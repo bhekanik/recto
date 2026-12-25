@@ -148,9 +148,102 @@ describe("accepting a branch merges it into what the owner has now", () => {
 		const s = await sharedDraft(words("a"));
 		const branch = await s.suggest("o1", "r1", words("a"), words("b"));
 		await s.write("o1", "o2", words("a"), `${words("a")} mine`);
+		const diff = await s.owner.query(api.review.getBranchDiff, branch);
+		expect(diff.conflictHunks).toEqual({ word: null, line: [0] });
+		const all = { ...branch, acceptedHunks: [0], acceptedConflicts: [0] };
+		await expect(
+			s.owner.mutation(api.review.acceptHunks, { ...all, granularity: "word" }),
+		).rejects.toThrow("review_too_many_changes");
 		expect(
-			(await s.owner.query(api.review.getBranchDiff, branch)).conflictHunks,
-		).toEqual({ word: null, line: [0] });
+			await s.owner.mutation(api.review.acceptHunks, {
+				...all,
+				granularity: "line",
+			}),
+		).toMatchObject({ markdown: words("b"), hunkCount: 1 });
+	});
+
+	it("offers a conflicting rewrite of too many lines as one choice, not hunks a client numbered itself", async () => {
+		const lines = (word: string) =>
+			Array.from({ length: 1600 }, (_, i) =>
+				i % 2 ? "same\n" : `${word}${i}\n`,
+			).join("");
+		const s = await sharedDraft(lines("a"));
+		const branch = await s.suggest("o1", "r1", lines("a"), lines("b"));
+		await s.write("o1", "o2", lines("a"), `${lines("a")}mine\n`);
+		const diff = await s.owner.query(api.review.getBranchDiff, branch);
+		expect(diff.conflictHunks.line).toEqual([0]);
+		const first = {
+			...branch,
+			granularity: "line" as const,
+			acceptedHunks: [0],
+		};
+		await expect(
+			s.owner.mutation(api.review.acceptHunks, first),
+		).rejects.toThrow("review_conflict");
+		const { markdown } = await s.owner.mutation(api.review.acceptHunks, {
+			...first,
+			acceptedConflicts: [0],
+		});
+		expect(markdown).toBe(diff.branchMarkdown);
+	});
+
+	it.each([
+		{
+			loses: "a word the merge keeps",
+			granularity: "word" as const,
+			base: "cat sat. a the cat \nthe \nX sat. ",
+			current: "own0 cat sat. a own2 the own1 \nthe \nX sat. ",
+			suggested: "cat the cat cat rev2 b b \nX sat. ",
+		},
+		{
+			loses: "a word in a conflict",
+			granularity: "word" as const,
+			base: "A bar foo X X X Y",
+			current: "A B X X X X Y",
+			suggested: "A X X X Z",
+		},
+		{
+			loses: "a line in a conflict",
+			granularity: "line" as const,
+			base: "Intro.\nOld1\nOld2\nSame\nSame\nEnd.\n",
+			current: "Intro.\nMine\nSame\nSame\nSame\nEnd.\n",
+			suggested: "Intro.\nSame\nSame\nFin.\n",
+		},
+		{
+			loses: "the choice about a reviewer's word",
+			granularity: "word" as const,
+			base: "A bar foo X X X Y",
+			current: "A X X X Y",
+			suggested: "A B X X X X Z",
+		},
+	])("marks every change that would lose $loses", async (example) => {
+		const { base, current, suggested, granularity } = example;
+		const s = await sharedDraft(base);
+		const branch = await s.suggest("o1", "r1", base, suggested);
+		await s.write("o1", "o2", base, current);
+		const diff = await s.owner.query(api.review.getBranchDiff, branch);
+		const unmarked = groupHunks(
+			diffRuns(diff.currentMarkdown, diff.branchMarkdown, granularity),
+		)
+			.map((hunk) => hunk.index)
+			.filter((index) => !diff.conflictHunks[granularity]?.includes(index));
+		const { markdown } = await s.owner.mutation(api.review.acceptHunks, {
+			...branch,
+			granularity,
+			acceptedHunks: unmarked,
+		});
+		expect(markdown).toBe(current);
+	});
+
+	it("moves the draft's time forward even when the clock is behind it, so an older review stays stale", async () => {
+		const s = await sharedDraft();
+		const branch = await s.suggest("o1", "r1", BASE, `${BASE}More.\n`);
+		const ahead = Date.now() + 60_000;
+		await s.t.run((ctx) =>
+			ctx.db.patch(branch.documentId, { updatedAt: ahead }),
+		);
+		await s.owner.mutation(api.review.acceptBranch, branch);
+		expect((await s.document()).updatedAt).toBeGreaterThan(ahead);
 	});
 
 	it("closes the branch without a new version when the owner already made the change", async () => {
@@ -164,7 +257,21 @@ describe("accepting a branch merges it into what the owner has now", () => {
 		expect((await s.document()).currentNodeId).toBe("o2");
 	});
 
-	it("keeps ghosts and alternatives that sit between two accepted changes", async () => {
+	it.each([
+		{
+			edits: "two accepted changes",
+			draft: BASE,
+			suggested: "First.\n\nTwo.\n\nThird.\n",
+		},
+		{
+			edits: "two unsaved edits",
+			draft: `Zero.\n\n${BASE}\nFour.\n`,
+			suggested: BASE.replace("Three.", "Three (suggestion)."),
+		},
+	])("keeps ghosts and alternatives that sit between $edits", async ({
+		draft,
+		suggested,
+	}) => {
 		const at = BASE.indexOf("Two.");
 		const s = await sharedDraft(
 			BASE,
@@ -184,15 +291,18 @@ describe("accepting a branch merges it into what the owner has now", () => {
 				ghosts: [{ id: "ghost", location: at + 3, length: 1 }],
 			}),
 		);
-		const suggested = "First.\n\nTwo.\n\nThird.\n";
 		const branch = await s.suggest("o1", "r1", BASE, suggested);
-		await s.owner.mutation(api.review.acceptBranch, branch);
+		if (draft !== BASE) await s.autosave(draft);
+		const { markdown } = await s.owner.mutation(
+			api.review.acceptBranch,
+			branch,
+		);
 
 		const state = materializeWriting(
 			(await s.document()).currentNodeId,
 			indexNodes(await s.nodes()),
 		);
-		const moved = suggested.indexOf("Two.");
+		const moved = markdown.indexOf("Two.");
 		expect(state.alternatives).toMatchObject([
 			{ location: moved, length: 3, detached: false },
 		]);

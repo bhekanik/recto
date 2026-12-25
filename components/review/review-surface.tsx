@@ -15,7 +15,8 @@ import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { timeFmt } from "@/lib/format";
-import { diffRuns, groupHunks } from "@/lib/history/diff";
+import { groupHunks } from "@/lib/history/diff";
+import { previewRuns } from "@/lib/review/merge";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { classifyRefusal } from "@/lib/sync/refusal";
 
@@ -49,7 +50,7 @@ type ReviewSurfaceProps = {
  * (fixed right aside, recto-panel, scrim, Escape-to-close, focus restore). Lists
  * the OPEN review branches for a document the owner owns; for the expanded branch
  * it word-diffs the live document against the result of merging the branch into it
- * (`review.getBranchDiff` → `diffRuns`, reusing the EXACT inline/side-by-side
+ * (`review.getBranchDiff` → `previewRuns`, reusing the EXACT inline/side-by-side
  * render block from history-panel.tsx and the user's diff granularity/layout
  * toggles from plan 001), and offers Accept (additive merge forward via
  * `review.acceptBranch`) / Reject (`review.rejectBranch`). After accept/reject the
@@ -268,7 +269,7 @@ type BranchDiffProps = {
 function BranchDiff({
 	documentId,
 	branchId,
-	granularity,
+	granularity: chosenGranularity,
 	layout,
 	onToggleGranularity,
 	onToggleLayout,
@@ -278,24 +279,25 @@ function BranchDiff({
 	onAcceptHunks,
 }: BranchDiffProps) {
 	const diff = useQuery(api.review.getBranchDiff, { documentId, branchId });
+	const wordsUnavailable =
+		chosenGranularity === "word" && diff?.conflictHunks.word === null;
+	const granularity = wordsUnavailable ? "line" : chosenGranularity;
 
 	// Diff the LIVE document (current) against the merged result, so the runs are
-	// exactly what accepting writes (ADR-40). Reuses the pure diffRuns from plan 001.
+	// exactly what accepting writes, and the hunks are the server's (ADR-40).
 	const runs = useMemo(() => {
 		if (!diff) return null;
-		return diffRuns(diff.currentMarkdown, diff.branchMarkdown, granularity);
+		return (
+			previewRuns(diff.currentMarkdown, diff.branchMarkdown, granularity)
+				?.runs ?? null
+		);
 	}, [diff, granularity]);
 
 	const hunks = useMemo(() => (runs ? groupHunks(runs) : []), [runs]);
 	const hunkCount = hunks.length;
 	const conflicts = useMemo(
-		() =>
-			new Set(
-				diff
-					? (diff.conflictHunks[granularity] ?? hunks.map((h) => h.index))
-					: [],
-			),
-		[diff, granularity, hunks],
+		() => new Set(diff?.conflictHunks[granularity]),
+		[diff, granularity],
 	);
 
 	// Per-hunk review mode. When on, each change is individually accept/reject-able
@@ -330,7 +332,7 @@ function BranchDiff({
 
 	const handlePrimaryAccept = useCallback(() => {
 		if (!diff) return;
-		if (!perHunk || (allAccepted && conflicts.size === 0)) {
+		if (!perHunk || (allAccepted && !diff.hasConflicts)) {
 			onAccept(diff.reviewed);
 			return;
 		}
@@ -385,6 +387,14 @@ function BranchDiff({
 					</AlertDescription>
 				</Alert>
 			)}
+			{wordsUnavailable && (
+				<Alert>
+					<AlertDescription>
+						There are too many changes to compare word by word, so this shows
+						whole lines.
+					</AlertDescription>
+				</Alert>
+			)}
 			{conflicts.size > 0 && (
 				<Alert>
 					<AlertDescription>
@@ -427,7 +437,7 @@ function BranchDiff({
 				<Button
 					size="sm"
 					disabled={
-						pending || !diff?.mergeable || (!perHunk && conflicts.size > 0)
+						pending || !diff?.mergeable || (!perHunk && diff.hasConflicts)
 					}
 					onClick={handlePrimaryAccept}
 					title={

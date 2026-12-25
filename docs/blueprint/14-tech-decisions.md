@@ -1151,13 +1151,13 @@ Accepting also did not check what the owner had read. A suggestion that arrived 
 
 **4. Changes that overlap or touch are conflicts.** Repeated text can make a change's position ambiguous, so a change also conflicts when it could equally sit inside the other side's change. The same change on both sides is not a conflict. The merged text shows the reviewer's version of a conflict and `conflictHunks` marks its hunks. `acceptBranch` refuses while a conflict exists. `acceptHunks` takes a conflicting hunk only when its index is also in `acceptedConflicts`.
 
-**5. Accept names what was on screen.** `getBranchDiff` returns `reviewed` (branch head, owner head, `updatedAt`) and both accepts take it back and refuse if any of it moved. `updatedAt` is included because an autosaved draft changes the text without moving the head. `reviewed` is optional while released Mac builds do not send it: see [`../issues/require-reviewed-heads-on-accept.md`](../issues/require-reviewed-heads-on-accept.md).
+**5. Accept names what was on screen.** `getBranchDiff` returns `reviewed` (branch head, owner head, `updatedAt`) and both accepts take it back and refuse if any of it moved. `updatedAt` is included because an autosaved draft changes the text without moving the head, and every write to the draft, accept included, moves it strictly forward. `reviewed` is optional while released Mac builds do not send it: see [`../issues/require-reviewed-heads-on-accept.md`](../issues/require-reviewed-heads-on-accept.md).
 
-**6. Only an open branch can be accepted or rejected.** A repeated accept after a lost response is refused and writes nothing.
+**6. Only an open branch can be accepted, rejected or written to.** A repeated accept after a lost response is refused and writes nothing. `reviewerAppend` uses the `branchId` it is given only when that branch is the caller's own and open. Otherwise it uses or opens the caller's own open branch. A node id that exists is accepted only from the reviewer who wrote it: a re-send returns the first answer and changes no branch. The server's clock stamps `createdAt`.
 
 **7. Missing history stops the merge.** `materialize` in `convex/history.ts` throws when an ancestor is missing; it used to rebuild wrong text. `getBranchDiff` then returns `mergeable: false` with the owner's text on both sides, and accepting refuses.
 
-**8. The accept node carries a narrow patch and an explicit writing state.** One node holds one contiguous patch. Mapping ghosts and alternatives through it would drop those between two distant changes, so accept maps them through each change and stores the result on the node. The snapshot is left out when the row would pass Convex's 1 MiB limit.
+**8. The accept node carries a narrow patch and an explicit writing state.** One node holds one contiguous patch. Mapping ghosts and alternatives through it would drop those between two distant changes, so accept maps them through each change and stores the result on the node. The node that records an autosaved draft (decision 3) gets the same treatment. The snapshot is left out when the row would pass Convex's 1 MiB limit.
 
 ### Alternatives rejected
 
@@ -1170,9 +1170,9 @@ Accepting also did not check what the owner had read. A suggestion that arrived 
 
 - A released Mac build shows the merged preview and can accept the changes that do not conflict. To take a reviewer's version of a conflict, the owner uses the web.
 - Beyond 1,000 changed tokens on one side, the merge compares lines instead of words, and past 1,000 changed lines it treats the document as one change. Larger rewrites can therefore report more conflicts.
-- Beyond 2,500 changed tokens between the current and the merged text, `conflictHunks` is null for that granularity and a client counts every hunk as a conflict. Without the limit the preview query can outlast Convex's execution limit.
+- Beyond 1,500 changed tokens between the current and the merged text, `conflictHunks.word` is null, `acceptHunks` refuses the word view with `review_too_many_changes`, and the review surface shows lines. Beyond 1,500 changed lines, the line view offers the whole merged draft as one conflicting change. The preview and the accept use the same `reviewHunks`, so they number hunks the same way. The limit keeps both under Convex's 1 second execution limit: the slowest measured preview (150,000 words, 5,000 edits a side) took 0.4 to 0.6 s in Node.
 - The hunks come from a second diff, of the current text against the merged text. A hunk that contains a conflict and a neighbouring change is marked as a conflict as a whole.
-- In heavily repeated text, that second diff can place a change on a different copy of the same words. The words the owner wrote in a conflict still survive when its marked hunks are left out.
+- In repeated text, that second diff can match different copies of the same words than the merge did, and split one conflict over several hunks. `mergeBranch` therefore returns the text it kept from both sides, and `conflictHunks` trusts the second diff only where the two agree. Every hunk between two such places is marked when a conflict lies between them. It is also marked when one of several hunks there deletes words the owner wrote and the merge keeps. So a change can be marked in the line view although `hasConflicts` is false; `acceptBranch` still accepts that branch whole.
 - A rejected or partly accepted suggestion can appear again if the same reviewer keeps writing on top of it.
 
 ### References

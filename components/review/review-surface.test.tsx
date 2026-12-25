@@ -47,14 +47,20 @@ describe("the review surface", () => {
 		convex.mutate.mockReset();
 	});
 
-	async function show() {
+	async function show(
+		conflictHunks: { word: number[] | null; line: number[] } = {
+			word: [1],
+			line: [0],
+		},
+	) {
 		convex.branches = [
 			{ _id: "branch", reviewerName: "Ada", nodeCount: 1, updatedAt: 0 },
 		];
 		convex.diff = {
 			currentMarkdown: "Uno and mine.",
 			branchMarkdown: "One and theirs.",
-			conflictHunks: { word: [1], line: [0] },
+			conflictHunks,
+			hasConflicts: true,
 			mergeable: true,
 			reviewed,
 		};
@@ -106,6 +112,22 @@ describe("the review surface", () => {
 			expect.objectContaining({
 				acceptedHunks: [0, 1],
 				acceptedConflicts: [1],
+			}),
+		);
+	});
+
+	it("shows and sends lines when there are too many changes to review word by word", async () => {
+		await show({ word: null, line: [0] });
+		expect(document.body.textContent).toContain("shows whole lines");
+		await press("Review each change");
+		await press("Accept conflicting change 1");
+		await press("Accept all");
+		expect(convex.mutate).toHaveBeenLastCalledWith(
+			"review:acceptHunks",
+			expect.objectContaining({
+				granularity: "line",
+				acceptedHunks: [0],
+				acceptedConflicts: [0],
 			}),
 		);
 	});
