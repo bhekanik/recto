@@ -54,7 +54,6 @@ export async function markHistory(
 				text = cached;
 				break;
 			}
-			if (path.length > MAX_ANCESTORS) throw new Error("History too deep");
 			const step: { nodeIds: string[]; next: string | null } =
 				await ctx.runQuery(internal.sweepRuns.ancestry, {
 					documentId,
@@ -68,6 +67,7 @@ export async function markHistory(
 					next = null;
 					break;
 				}
+				if (path.length === MAX_ANCESTORS) throw new Error("History too deep");
 				path.push(id);
 			}
 		}

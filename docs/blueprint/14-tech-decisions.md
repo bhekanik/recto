@@ -591,18 +591,20 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 
 - Each sweep is a chain of scheduled steps with its state in `migrationProgress`. A second start is refused while a run is active; a stalled run is resumed, for the orphan sweep within about two hours by an hourly job. A state row that cannot be read is logged and replaced by a fresh run.
 - The orphan sweep first re-indexes every draft, Overflow note and history node into `blobRefs`, indexing each node's rebuilt text around its change. Only then does it delete files with no index row. If anything could not be indexed, the run deletes nothing.
-- Every write path updates the index in the same transaction, so a reference added during the run protects its file. A mutation that writes a history node indexes the node's own text around the change (`nodeReferences.indexNode`, which shares `nodeTokens` with the sweep). It uses the text the caller sent when that text agrees with the patch, and otherwise replays from the nearest snapshot. If it cannot, or if the node is the late parent of nodes already stored, it marks an open orphan sweep incomplete.
-- Token extraction reads the text as written and again with JSON and Markdown backslash escapes removed. An extra token keeps a file; a missed one deletes it.
+- Every write path updates the index in the same transaction, so a reference added during the run protects its file. A mutation that writes a history node indexes the node's own text around the change (`nodeReferences.indexNode`, which shares `nodeTokens` with the sweep). It uses the text the caller sent when that text holds the patch's insertion at its position. A deletion inserts nothing, so the text cannot be checked that way; the node is then replayed from the nearest snapshot, as is any node whose text does not agree. If it cannot, or if the node is the late parent of nodes already stored, it marks an open orphan sweep incomplete.
+- Token extraction reads the text as written and again with JSON and Markdown backslash escapes and HTML character references decoded, up to four times. An extra token keeps a file; a missed one deletes it.
 - The memory the orphan sweep holds for history text does not depend on the shape of the history. It keeps at most 8 MiB of recent node texts and rebuilds any other parent from its nearest snapshot. Tokens are copied out of the text they came from, because V8 keeps a whole string alive for a slice of it.
 - An action that runs out of memory or time cannot record that it failed, so each attempt at a document is counted before it starts. After two attempts that never finished, the document is logged and skipped, the run is marked incomplete, and the rest of the deployment is still indexed.
+- Every client write of a history node is refused with `invalid_argument` if its patch cannot be parsed. An empty patch is accepted by `docNodes.append` only with a snapshot. A stored node with a snapshot never needs its patch, so a bad one there does not stop the sweep.
 - Retention deletes deepest-first. Each batch re-reads the head, versions and open branches, and stops at a node that has gained a child (`docNodes.by_document_parent`). A batch ends when the transaction's remaining read bytes are needed for the deletes, because a delete reads its row again.
 
 ### Consequences
 
 - The orphan sweep does not trust that the backfill migrations have run; it rebuilds what it relies on each day, at the cost of reading the corpus daily, as before.
 - Comment bodies are plain text in every view and are not indexed. A stored-file URL that exists only in a comment does not keep the file.
-- A file is kept, not deleted, whenever a source cannot be indexed, so one unreadable row stops file deletion until it is fixed (the log names its document).
-- A `commitEdit` costs one more index query. A `docNodes.append` without a snapshot also reads back to the nearest snapshot, at most 50 nodes at the normal cadence.
+- A file is kept, not deleted, whenever a source cannot be indexed, so one unreadable row stops file deletion until it is fixed (the log names its document). This includes a node without a snapshot whose parent is missing or whose chain to the nearest snapshot is longer than 10,000 nodes.
+- Rebuilding is slow for one shape of history. In a draft of about 940 KB with five or more branches written in turn, the 8 MiB cache misses on almost every node, and with up to 20,000 nodes the document may use up both of its attempts. The run then deletes nothing. A depth-first walk would avoid this and was not worth its complexity.
+- A `commitEdit` costs one more index query. A `commitEdit` that only deletes, and a `docNodes.append` without a snapshot, also read back to the nearest snapshot, at most 50 nodes at the normal cadence.
 
 ---
 

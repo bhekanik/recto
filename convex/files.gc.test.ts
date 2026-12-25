@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { computePatch, encodePatch } from "../lib/history/patch";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { nodeTokens } from "./nodeReferences";
 import schema from "./schema";
 import { extractStorageTokens } from "./storageTokens";
 
@@ -548,9 +549,56 @@ describe("plan 013 — document delete GC", () => {
 
 		expect(await exists(t, image.id)).toBe(true);
 		expect(errors).toHaveBeenCalledWith(
-			"orphanSweep: node not indexed as it was written",
+			"orphanSweep: history not indexed",
 			documentId,
+			expect.any(Error),
 		);
+	});
+
+	it("orphanSweep keeps an image completed by a deletion sent with other text", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Joined by a deletion" },
+		);
+		const image = await storeImage(t);
+		const full = imageMarkdown(image.url);
+		const cut = full.length - 9;
+		const broken = `${full.slice(0, cut)}~~${full.slice(cut)}`;
+		const commit = (
+			nodeId: string,
+			parentNodeId: string,
+			patch: string,
+			markdown: string,
+		) =>
+			owner.mutation(api.documents.commitEdit, {
+				documentId,
+				node: {
+					nodeId,
+					parentNodeId,
+					patch,
+					selection: null,
+					origin: "test",
+					createdAt: Date.now(),
+				},
+				markdown,
+				wordCount: 1,
+				expectedHeadNodeId: parentNodeId,
+				clientMutationId: nodeId,
+			});
+		await commit(
+			"n1",
+			rootNodeId,
+			encodePatch(computePatch("", broken)),
+			broken,
+		);
+		const run = await indexAll(t);
+
+		await commit("n2", "n1", encodePatch(computePatch(broken, full)), "");
+		await t.mutation(internal.files.sweepFiles, { run });
+
+		expect(await exists(t, image.id)).toBe(true);
 	});
 
 	it("orphanSweep deletes nothing after the backfill rewrites the index mid-run", async () => {
@@ -712,8 +760,27 @@ it.each([
 		JSON.stringify({ text: `/api/storage/${ID.replace("-", "\\-")}` }),
 		ID,
 	],
+	["a decimal reference", `![p](/api/storage/${ID.replace("-", "&#45;")})`, ID],
+	["hex references", `![p](/api&#x2F;storage&#X2f;${ID})`, ID],
+	["a named reference", `![p](/api&sol;storage/${ID})`, ID],
+	[
+		"a reference and an escape inside JSON",
+		JSON.stringify({
+			text: `/api/storage/${ID.replace("-", "\\-").replace("4c5d-", "4c5d&#45;")}`,
+		}).replaceAll("&", "\\u0026"),
+		ID,
+	],
+	["an impossible reference", `&#9999999; /api/storage/${ID}`, ID],
 	["emphasis", `_https://x.convex.cloud/api/storage/${ID}_`, ID],
 	["a bare id after a JSON escape", JSON.stringify({ a: `b\n${BARE}` }), BARE],
 ])("finds a stored file written with %s", (_, text, token) => {
 	expect(extractStorageTokens(text)).toContain(token);
+});
+
+it("indexes a stored file whose longest spelling was finished at one end", () => {
+	const spelled = [...`/api/storage/${ID}`]
+		.map((char) => `&#x${char.charCodeAt(0).toString(16).padStart(6, "0")};`)
+		.join("");
+	const patch = encodePatch({ from: 0, to: 0, insert: "&" });
+	expect(nodeTokens({ patch }, spelled)).toContain(ID);
 });

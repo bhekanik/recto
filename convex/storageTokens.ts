@@ -1,3 +1,5 @@
+import { characterEntities } from "character-entities";
+
 /**
  * Finding the stored files a piece of Markdown points at.
  *
@@ -33,20 +35,42 @@ const TOKEN_HEAD = /^[A-Za-z0-9+/=_%-]+/;
  */
 const BARE_ID = /(?<![A-Za-z0-9_-])([a-z][a-z0-9]{31})(?![A-Za-z0-9_-])/g;
 
-const ESCAPE = /\\(?:u([0-9a-fA-F]{4})|([\s\S]))/g;
+const ESCAPE =
+	/\\(?:u([0-9a-fA-F]{4})|([\s\S]))|&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g;
 const MAX_ESCAPE_DEPTH = 4;
+const MAX_CODE_POINT = 0x10ffff;
+const LONE_SURROGATE = /\p{Surrogate}/gu;
 
 function unescapeOnce(text: string): string {
-	return text.replace(ESCAPE, (_, code?: string, char = "") => {
-		if (code) return String.fromCharCode(Number.parseInt(code, 16));
-		return "bfnrt".includes(char) ? " " : char;
-	});
+	return text.replace(
+		ESCAPE,
+		(
+			written: string,
+			unit?: string,
+			char?: string,
+			decimal?: string,
+			hex?: string,
+			name?: string,
+		) => {
+			if (unit) return String.fromCharCode(Number.parseInt(unit, 16));
+			if (char) return "bfnrt".includes(char) ? " " : char;
+			if (name) {
+				return Object.hasOwn(characterEntities, name)
+					? (characterEntities[name] ?? written)
+					: written;
+			}
+			const point = decimal
+				? Number.parseInt(decimal, 10)
+				: Number.parseInt(hex ?? "", 16);
+			return point > MAX_CODE_POINT ? "\ufffd" : String.fromCodePoint(point);
+		},
+	);
 }
 
 /** Every storage token this text could be referring to. */
 export function extractStorageTokens(text: string): string[] {
 	const tokens = new Set<string>();
-	let form = text;
+	let form = text.replace(LONE_SURROGATE, "\ufffd");
 	for (let depth = 0; depth <= MAX_ESCAPE_DEPTH; depth += 1) {
 		for (const match of form.matchAll(SERVED_URL)) {
 			if (!match[1]) continue;
@@ -59,8 +83,9 @@ export function extractStorageTokens(text: string): string[] {
 		for (const match of form.matchAll(BARE_ID)) {
 			if (match[1]) tokens.add(match[1]);
 		}
-		if (!form.includes("\\")) break;
-		form = unescapeOnce(form);
+		const next = unescapeOnce(form).replace(LONE_SURROGATE, "\ufffd");
+		if (next === form) break;
+		form = next;
 	}
 	return [...tokens];
 }

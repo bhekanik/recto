@@ -153,7 +153,7 @@ export const ancestry = internalQuery({
 					q.eq("documentId", args.documentId).eq("nodeId", nodeId),
 				)
 				.unique();
-			if (!node) return { nodeIds, next: null };
+			if (!node) throw new Error(`Unknown node: ${nodeId}`);
 			nodeIds.push(nodeId);
 			next = node.snapshot === undefined ? node.parentNodeId : null;
 		}

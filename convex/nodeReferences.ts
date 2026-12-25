@@ -12,7 +12,7 @@ type HistoryNode = Pick<
 	"documentId" | "nodeId" | "parentNodeId" | "patch" | "snapshot" | "writing"
 >;
 
-const URL_REACH = 256;
+const URL_REACH = 512;
 const REBUILD_NODES = 200;
 const REBUILD_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT_LENGTH = 2_000_000;
@@ -52,7 +52,11 @@ export function nodeTokens(
 
 function agrees(text: string, patch: string): boolean {
 	const change = parsePatch(patch, Number.MAX_SAFE_INTEGER);
-	return change !== null && text.startsWith(change.insert, change.from);
+	return (
+		change !== null &&
+		change.insert !== "" &&
+		text.startsWith(change.insert, change.from)
+	);
 }
 
 async function rebuild(
