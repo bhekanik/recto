@@ -271,6 +271,7 @@ export const scanNodeRefs = internalMutation({
 			await syncBlobReferences(ctx, owner, "node", node._id, [
 				node.patch,
 				node.snapshot ?? "",
+				node.writing ?? "",
 			]);
 		}
 

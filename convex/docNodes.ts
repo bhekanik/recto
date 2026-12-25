@@ -67,6 +67,7 @@ export const append = mutation({
 		await syncBlobReferences(ctx, doc.userId, "node", nodeRowId, [
 			args.patch,
 			args.snapshot ?? "",
+			args.writing ?? "",
 		]);
 		return { nodeId: args.nodeId, duplicate: false };
 	},

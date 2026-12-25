@@ -23,6 +23,9 @@
  */
 const SERVED_URL = /\/api\/storage\/([^\s)"'<>\]]+)/g;
 
+/** The part of a capture before trailing punctuation or a JSON escape. */
+const TOKEN_HEAD = /^[A-Za-z0-9+/=_%-]+/;
+
 /**
  * A bare Convex document id: 32 characters of the id alphabet, not touching a
  * word character on either side. Deliberately narrow — a looser pattern would
@@ -33,10 +36,14 @@ const BARE_ID = /(?<![A-Za-z0-9_-])([a-z][a-z0-9]{31})(?![A-Za-z0-9_-])/g;
 /** Every storage token this text could be referring to. */
 export function extractStorageTokens(text: string): string[] {
 	const tokens = new Set<string>();
-	for (const match of text.matchAll(SERVED_URL)) {
-		if (match[1]) tokens.add(match[1]);
+	const unescaped = text.replaceAll("\\/", "/");
+	for (const match of unescaped.matchAll(SERVED_URL)) {
+		if (!match[1]) continue;
+		tokens.add(match[1]);
+		const head = match[1].match(TOKEN_HEAD)?.[0];
+		if (head) tokens.add(head);
 	}
-	for (const match of text.matchAll(BARE_ID)) {
+	for (const match of unescaped.matchAll(BARE_ID)) {
 		if (match[1]) tokens.add(match[1]);
 	}
 	return [...tokens];

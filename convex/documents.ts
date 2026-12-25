@@ -509,6 +509,7 @@ export const commitEdit = mutation({
 			await syncBlobReferences(ctx, doc.userId, "node", nodeRowId, [
 				args.node.patch,
 				args.node.snapshot ?? "",
+				args.node.writing ?? "",
 			]);
 		}
 

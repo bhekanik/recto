@@ -1,6 +1,7 @@
-import { convexTest } from "convex-test";
-import { describe, expect, it } from "vitest";
+import { convexTest, type TestConvex } from "convex-test";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 
 // Explicit module map for convex-test (mirrors lib/review/access.test.ts).
@@ -18,6 +19,8 @@ const modules: Record<string, () => Promise<unknown>> = {
 	"./accountPurge.ts": () => import("./accountPurge"),
 	"./blobReferences.ts": () => import("./blobReferences"),
 	"./storageTokens.ts": () => import("./storageTokens"),
+	"./sweepRuns.ts": () => import("./sweepRuns"),
+	"./overflow.ts": () => import("./overflow"),
 	"./files.ts": () => import("./files"),
 	"./_generated/api.js": () => import("./_generated/api"),
 	"./_generated/server.js": () => import("./_generated/server"),
@@ -36,10 +39,32 @@ function imageMarkdown(url: string): string {
 	return `![pic](${url})`;
 }
 
-/** Let Date.now() advance past stored files' _creationTime (real timers). */
-function ageFiles(): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, 5));
+async function sweep(
+	t: TestConvex<typeof schema>,
+	args: { graceMs?: number } = { graceMs: 0 },
+): Promise<void> {
+	vi.useFakeTimers();
+	vi.advanceTimersByTime(5);
+	await t.mutation(internal.files.orphanSweep, args);
+	await t.finishAllScheduledFunctions(vi.runAllTimers);
+	vi.useRealTimers();
 }
+
+async function storeImage(t: TestConvex<typeof schema>) {
+	return await t.run(async (ctx) => {
+		const id = await ctx.storage.store(new Blob([crypto.randomUUID()]));
+		const url = await ctx.storage.getUrl(id);
+		if (!url) throw new Error("expected a servable URL for stored blob");
+		return { id, url };
+	});
+}
+
+const exists = (t: TestConvex<typeof schema>, id: Id<"_storage">) =>
+	t.run(async (ctx) => (await ctx.db.system.get(id)) !== null);
+
+afterEach(() => {
+	vi.useRealTimers();
+});
 
 describe("plan 013 — document delete GC", () => {
 	it("documents.remove cascades docChunks", async () => {
@@ -230,14 +255,9 @@ describe("plan 013 — document delete GC", () => {
 			await ctx.db.patch(documentId, { markdown: imageMarkdown(url) });
 		});
 
-		await ageFiles();
-		const result = await t.mutation(internal.files.orphanSweep, {
-			graceMs: 0,
-		});
+		await sweep(t);
 
-		expect(result).toEqual({ scanned: 1, deleted: 0 });
-		const file = await t.run(async (ctx) => ctx.db.system.get(storageId));
-		expect(file).not.toBeNull();
+		expect(await exists(t, storageId)).toBe(true);
 	});
 
 	it("orphanSweep keeps blobs referenced only in docNodes history (snapshot or patch)", async () => {
@@ -284,18 +304,10 @@ describe("plan 013 — document delete GC", () => {
 			});
 		});
 
-		await ageFiles();
-		const result = await t.mutation(internal.files.orphanSweep, {
-			graceMs: 0,
-		});
+		await sweep(t);
 
-		expect(result).toEqual({ scanned: 2, deleted: 0 });
-		const kept = await t.run(async (ctx) => [
-			await ctx.db.system.get(snapshotRefId),
-			await ctx.db.system.get(patchRefId),
-		]);
-		expect(kept[0]).not.toBeNull();
-		expect(kept[1]).not.toBeNull();
+		expect(await exists(t, snapshotRefId)).toBe(true);
+		expect(await exists(t, patchRefId)).toBe(true);
 	});
 
 	it("orphanSweep deletes an unreferenced blob older than the grace window", async () => {
@@ -305,14 +317,9 @@ describe("plan 013 — document delete GC", () => {
 			ctx.storage.store(new Blob(["orphan"])),
 		);
 
-		await ageFiles();
-		const result = await t.mutation(internal.files.orphanSweep, {
-			graceMs: 0,
-		});
+		await sweep(t);
 
-		expect(result).toEqual({ scanned: 1, deleted: 1 });
-		const file = await t.run(async (ctx) => ctx.db.system.get(storageId));
-		expect(file).toBeNull();
+		expect(await exists(t, storageId)).toBe(false);
 	});
 
 	it("orphanSweep keeps an unreferenced blob still within the grace window", async () => {
@@ -323,10 +330,88 @@ describe("plan 013 — document delete GC", () => {
 		);
 
 		// Default 24h grace window — freshly stored file must survive.
-		const result = await t.mutation(internal.files.orphanSweep, {});
+		await sweep(t, {});
 
-		expect(result).toEqual({ scanned: 1, deleted: 0 });
-		const file = await t.run(async (ctx) => ctx.db.system.get(storageId));
-		expect(file).not.toBeNull();
+		expect(await exists(t, storageId)).toBe(true);
+	});
+
+	it("orphanSweep keeps images used only in Overflow, in alternatives, or across a split patch", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Hidden references" },
+		);
+		const overflow = await storeImage(t);
+		const alternative = await storeImage(t);
+		const split = await storeImage(t);
+		const unused = await storeImage(t);
+		const full = imageMarkdown(split.url);
+		const cut = full.length - 9;
+		await t.run(async (ctx) => {
+			await ctx.db.patch(documentId, {
+				overflowMarkdown: imageMarkdown(overflow.url),
+			});
+			const node = {
+				documentId,
+				selection: null,
+				origin: "test",
+				createdAt: Date.now(),
+			};
+			await ctx.db.insert("docNodes", {
+				...node,
+				nodeId: "before",
+				parentNodeId: rootNodeId,
+				patch: JSON.stringify({ from: 0, to: 0, insert: full.slice(cut) }),
+				writing: JSON.stringify({
+					text: imageMarkdown(alternative.url),
+				}).replaceAll("/", "\\/"),
+			});
+			await ctx.db.insert("docNodes", {
+				...node,
+				nodeId: "after",
+				parentNodeId: "before",
+				patch: JSON.stringify({ from: 0, to: 0, insert: full.slice(0, cut) }),
+			});
+		});
+
+		await sweep(t);
+
+		expect(await exists(t, overflow.id)).toBe(true);
+		expect(await exists(t, alternative.id)).toBe(true);
+		expect(await exists(t, split.id)).toBe(true);
+		expect(await exists(t, unused.id)).toBe(false);
+	});
+
+	it("orphanSweep keeps an image referenced after its documents were indexed", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const { documentId } = await owner.mutation(api.documents.create, {
+			title: "Late reference",
+		});
+		const image = await storeImage(t);
+		vi.useFakeTimers();
+		vi.advanceTimersByTime(5);
+		await t.mutation(internal.files.orphanSweep, { graceMs: 0 });
+		const run = await t.run(async (ctx) => {
+			const row = await ctx.db.query("migrationProgress").first();
+			return (JSON.parse(String(row?.cursor)) as { run: string }).run;
+		});
+		await t.mutation(internal.files.advanceMark, {
+			run,
+			cursor: "",
+			last: true,
+			complete: true,
+		});
+
+		await owner.mutation(api.overflow.save, {
+			documentId,
+			markdown: imageMarkdown(image.url),
+			expectedRevision: 0,
+			clientMutationId: "late",
+		});
+		await t.mutation(internal.files.sweepFiles, { run });
+
+		expect(await exists(t, image.id)).toBe(true);
 	});
 });
