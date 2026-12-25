@@ -3684,6 +3684,100 @@ describe("unsaved text survives (ADR-41)", () => {
 		s.unmount();
 	});
 
+	it("is saved when the server already stands where an undo wanted to go", async () => {
+		dagRows = [rootNode(), localNode()];
+		const s = mountStudio(fakeHandle());
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+		await settle();
+		s.run(() => s.history.undo());
+		await settleSavesAhead();
+		await respond(
+			NAMES.updatePointer,
+			{ applied: false, currentNodeId: ROOT, pointerRevision: 3 },
+			{
+				server: {
+					...AT_ROOT,
+					updatedAt: SERVER_CLOCK_AHEAD + 1,
+					pointerRevision: 3,
+					markdownHeadNodeId: ROOT,
+				},
+			},
+		);
+		await settle();
+
+		expect(s.syncStatus).toBe("saved");
+		expect(loadDraft(DOC_ID)).toBeNull();
+		s.type("Next words.");
+		await settle(600);
+		expect(lastCallTo(NAMES.commitEdit)?.args.expectedHeadNodeId).toBe(ROOT);
+		s.unmount();
+	});
+
+	it.each([
+		["refused", { applied: false }],
+		["applied", { applied: true, updatedAt: SERVER_CLOCK_AHEAD + 1 }],
+	])("shows another device's newer text that arrives before an undo is answered as %s", async (_name, answer) => {
+		dagRows = [rootNode(), localNode()];
+		const handle = fakeHandle();
+		const s = mountStudio(handle);
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+		await settle();
+		s.run(() => s.history.undo());
+		await settleSavesAhead();
+
+		const atRoot = {
+			...AT_ROOT,
+			updatedAt: SERVER_CLOCK_AHEAD + 1,
+			pointerRevision: 3,
+			markdownHeadNodeId: ROOT,
+		};
+		s.render(atRoot);
+		dagRows = [rootNode(), localNode(), remoteNode()];
+		s.render({
+			...serverAt(remoteNode(), REMOTE_TEXT),
+			updatedAt: SERVER_CLOCK_AHEAD + 2,
+			pointerRevision: 4,
+		});
+		await respond(NAMES.updatePointer, {
+			...answer,
+			currentNodeId: ROOT,
+			pointerRevision: 3,
+		});
+		await settle();
+
+		expect(handle.text).toBe(REMOTE_TEXT);
+		expect(s.history.currentNodeId).toBe(remoteNode().nodeId);
+		expect(s.syncStatus).toBe("saved");
+		s.unmount();
+	});
+
+	it("shows another device's autosave on the node an unanswered undo went to", async () => {
+		dagRows = [rootNode(), localNode()];
+		const handle = fakeHandle();
+		const s = mountStudio(handle);
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+		await settle();
+		s.run(() => s.history.undo());
+		await settleSavesAhead();
+
+		s.render({
+			...AT_ROOT,
+			markdown: "Autosaved on the other device.",
+			updatedAt: SERVER_CLOCK_AHEAD + 1,
+			pointerRevision: 3,
+			markdownHeadNodeId: ROOT,
+		});
+		await respond(NAMES.updatePointer, {
+			applied: false,
+			currentNodeId: ROOT,
+			pointerRevision: 3,
+		});
+		await settle();
+
+		expect(handle.text).toBe("Autosaved on the other device.");
+		s.unmount();
+	});
+
 	it("keeps another device's later move to a node this device once queued", async () => {
 		const child = localNode();
 		const grandchild: HistoryNode = {

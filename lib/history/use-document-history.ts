@@ -677,9 +677,10 @@ export function useDocumentHistory(args: {
 				});
 			}
 			const move = localMoveRef.current;
-			if (move?.token !== token) return;
-			if (appliedRevision === null) localMoveRef.current = null;
-			else move.appliedRevision = appliedRevision;
+			if (move?.token === token) {
+				if (appliedRevision === null) localMoveRef.current = null;
+				else move.appliedRevision = appliedRevision;
+			}
 			setReconcileTick((tick) => tick + 1);
 		},
 		[],
@@ -944,21 +945,21 @@ export function useDocumentHistory(args: {
 			})
 				.then((result) => {
 					if (!onAnswered()) return;
-					if (result.applied) {
+					if (result.applied || result.currentNodeId === entry.nodeId) {
 						confirmHead(result.pointerRevision, result.currentNodeId);
 						// Only now is the queue known to be superseded. Clearing it
 						// before the write would drop a remote head this move never
 						// managed to overwrite.
-						pendingRemotePointerRef.current = null;
+						const queued = pendingRemotePointerRef.current;
+						if (queued && queued.revision <= result.pointerRevision) {
+							pendingRemotePointerRef.current = null;
+						}
 						settleLocalMove(
 							entry.moveToken,
 							result.pointerRevision,
-							result.updatedAt,
+							result.applied ? result.updatedAt : 0,
 						);
-					} else if (
-						result.currentNodeId !== entry.nodeId &&
-						earlierHostNodeIdsRef.current.has(result.currentNodeId)
-					) {
+					} else if (earlierHostNodeIdsRef.current.has(result.currentNodeId)) {
 						moveHeadPastEarlierHost(
 							entry,
 							entry.nodeId,

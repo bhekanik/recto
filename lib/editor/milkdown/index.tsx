@@ -102,6 +102,8 @@ export type MilkdownEditorHandle = EditorHandle & {
 const rectoSlash = slashFactory("RECTO_SLASH");
 const rectoSelectionTooltip = tooltipFactory("RECTO_SELECTION");
 
+const REPORT_DELAY_MS = 200;
+
 const focusPluginKey = new PluginKey("recto-focus");
 
 /**
@@ -280,7 +282,14 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		const bridgeSessionRef = useRef(bridgeSession);
 		const programmaticRef = useRef(false);
 		const unreportedEditRef = useRef(false);
+		const reportTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 		const parserRef = useRef<Parser | null>(null);
+		const reportLastEdit = useCallback(() => {
+			clearTimeout(reportTimerRef.current);
+			if (!unreportedEditRef.current) return;
+			unreportedEditRef.current = false;
+			onChangeRef.current?.();
+		}, []);
 		// Milkdown renders BODY only; the YAML frontmatter (title/subtitle + any
 		// unknown keys) is held here and re-attached on getCanonicalMarkdown so the
 		// handle contract still speaks full canonical Markdown.
@@ -404,7 +413,8 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 								programmaticRef.current = true;
 								entry.run(created.ctx);
 								programmaticRef.current = false;
-								onChangeRef.current?.();
+								unreportedEditRef.current = true;
+								reportLastEdit();
 							}),
 					});
 					ctx.set(rectoSelectionTooltip.key, {
@@ -490,6 +500,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 											tr.getMeta("addToHistory") !== false
 										) {
 											unreportedEditRef.current = true;
+											clearTimeout(reportTimerRef.current);
+											reportTimerRef.current = setTimeout(
+												reportLastEdit,
+												REPORT_DELAY_MS,
+											);
 										}
 										return null;
 									},
@@ -499,16 +514,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				)
 				.config((ctx) => {
 					ctx.get(listenerCtx).markdownUpdated((_ctx, md, prevMd) => {
-						const wasTyped = unreportedEditRef.current;
-						unreportedEditRef.current = false;
-						if (programmaticRef.current) return;
-						if (md !== prevMd) {
-							// The bus carries full canonical (body + this pane's frontmatter).
-							bridgeSessionRef.current?.handleRichUpdate(
-								composeFrontmatter(metaRef.current, md, extraRef.current),
-							);
-							if (wasTyped) onChangeRef.current?.();
-						}
+						if (programmaticRef.current || md === prevMd) return;
+						// The bus carries full canonical (body + this pane's frontmatter).
+						bridgeSessionRef.current?.handleRichUpdate(
+							composeFrontmatter(metaRef.current, md, extraRef.current),
+						);
 					});
 				});
 
@@ -534,12 +544,6 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				// editor still mounting — the plugin reads live refs on its first render
 			}
 		}, [typewriter, focusDim, focusDimScope, focusBlur]);
-
-		const reportLastEdit = useCallback(() => {
-			if (!unreportedEditRef.current) return;
-			unreportedEditRef.current = false;
-			onChangeRef.current?.();
-		}, []);
 
 		useLayoutEffect(() => {
 			window.addEventListener("pagehide", reportLastEdit);
