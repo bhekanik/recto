@@ -91,6 +91,16 @@ it("keeps the words typed in Raw just after an edit in Rich", async () => {
 	expect(recorded).toEqual(["HelloA.\n", "HelloB.\n"]);
 });
 
+it("keeps the words typed in Rich while an older Raw edit is on its way", async () => {
+	const { typeInRich, typeInRaw, texts } = await openBoth("Hello.\n");
+	typeInRaw("Hello", "Hello1");
+	typeInRaw("Hello1", "Hello12");
+	typeInRaw("Hello12", "Hello1");
+	typeInRich("A", 7);
+	await wait(SETTLED);
+	expect(texts()).toEqual(["Hello1A.\n", "Hello1A.\n"]);
+});
+
 it("never brings back typed text after a seed replaced it", async () => {
 	const { rich, raw, typeInRich, typeInRaw, texts, recorded } =
 		await openBoth("Hello.\n");

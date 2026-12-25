@@ -108,8 +108,12 @@ export class BridgeSession {
 		return this.cmView !== null && this.pmView !== null;
 	}
 
+	supersedeRawUpdates(): void {
+		if (this.pmView) this.bridge.bumpVersion();
+	}
+
 	handleRichUpdate(markdown: string): void {
-		if (!this.bridge.shouldPropagate(false)) return;
+		if (!this.pmView || !this.bridge.shouldPropagate(false)) return;
 		const version = this.bridge.bumpVersion();
 		this.unparsed = markdown;
 		// Capture this edit's version so a later raw edit can supersede a still-queued

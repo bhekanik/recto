@@ -656,6 +656,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 										) {
 											return null;
 										}
+										bridgeSessionRef.current?.supersedeRawUpdates();
 										unreportedEditRef.current = {
 											structural:
 												isOutsideContent(cause) ||
