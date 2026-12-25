@@ -106,7 +106,7 @@ describe("placeDraft", () => {
 				baseNodeIds: ["sibling", "root"],
 				serverHeadNodeIds: ["root", "sibling"],
 			}),
-		).toEqual({ kind: "landed", superseded: true });
+		).toEqual({ kind: "landed", superseded: true, nodeId: "sibling" });
 	});
 
 	it("keeps an old-format draft, unless the document already grew from it", () => {
@@ -145,8 +145,13 @@ describe("placeDraft", () => {
 		expect(place({ ...undo, serverHeadNodeIds: ["mine"] })).toEqual({
 			kind: "landed",
 			superseded: true,
+			nodeId: "root",
 		});
-		expect(place(undo)).toEqual({ kind: "landed", superseded: true });
+		expect(place(undo)).toEqual({
+			kind: "landed",
+			superseded: true,
+			nodeId: "root",
+		});
 	});
 
 	it("branches a draft whose commit landed and was then undone elsewhere", () => {

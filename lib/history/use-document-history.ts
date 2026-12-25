@@ -18,7 +18,7 @@ import {
 import { classifyRefusal } from "@/lib/sync/refusal";
 import { readTextFacts } from "@/lib/sync/text-facts";
 import { toast } from "@/lib/ui/toast";
-import { placeDraft } from "./draft-lineage";
+import { type DraftConflict, placeDraft } from "./draft-lineage";
 import {
 	type GroupCommit,
 	GroupingController,
@@ -389,7 +389,7 @@ export function useDocumentHistory(args: {
 	getKeptDrafts?: () => RecoverableDraft[];
 	keepRecoveredDraft?: () => void;
 	onKeptDraftSettled?: (projectionId: string) => void;
-	onDraftConflict?: () => void;
+	onDraftConflict?: (conflict: DraftConflict) => void;
 	/** Unsaved local work the server has not answered yet (S2/S3). */
 	getPendingProjectionId?: () => string | null;
 	getIsBackedUp?: () => boolean;
@@ -1094,9 +1094,9 @@ export function useDocumentHistory(args: {
 	);
 
 	const restoreKeptDrafts = useCallback(
-		(headNodeId: string, map: Map<string, DocNode>): boolean => {
-			if (!documentId) return false;
-			let foundConflict = false;
+		(headNodeId: string, map: Map<string, DocNode>): string | null => {
+			if (!documentId) return null;
+			let newest: RecoverableDraft | null = null;
 			for (const draft of getKeptDrafts?.() ?? []) {
 				const nodeId = draft.projectionId;
 				const placement = placeDraft({ draft, headNodeId, nodesById: map });
@@ -1108,7 +1108,7 @@ export function useDocumentHistory(args: {
 					onKeptDraftSettled?.(nodeId);
 					continue;
 				}
-				foundConflict = true;
+				if (!newest || draft.updatedAt > newest.updatedAt) newest = draft;
 				const node = {
 					nodeId,
 					parentNodeId: placement.nodeId,
@@ -1135,7 +1135,7 @@ export function useDocumentHistory(args: {
 						);
 					});
 			}
-			return foundConflict;
+			return newest?.projectionId ?? null;
 		},
 		[appendNode, documentId, getKeptDrafts, onKeptDraftSettled, origin],
 	);
@@ -1233,18 +1233,27 @@ export function useDocumentHistory(args: {
 		const resumed =
 			recovered && placement?.kind === "resume" ? placement : null;
 		if (placement?.kind === "branch") keepRecoveredDraft?.();
-		const restoredBranches = restoreKeptDrafts(serverCurrentNodeId, map);
-		const superseded = placement?.kind === "landed" && placement.superseded;
+		const branchNodeId = restoreKeptDrafts(serverCurrentNodeId, map);
+		const supersededNodeId =
+			placement?.kind === "landed" && placement.superseded
+				? placement.nodeId
+				: null;
 		const localInput =
 			pending?.text.toCanonical() ??
 			(resumed && recovered ? recovered.markdown : null);
 		const coversSavedDraft =
 			savedDraft !== null && localInput !== null && localInput !== savedDraft;
 		const coversSavedText = coversSavedDraft || resumed?.baseKnown === false;
-		if (restoredBranches || superseded || coversSavedText) {
-			onDraftConflict?.();
+		const inHistoryNodeId = branchNodeId ?? supersededNodeId;
+		const conflict: DraftConflict | null = coversSavedText
+			? { kind: "restored" }
+			: inHistoryNodeId !== null
+				? { kind: "in-history", nodeId: inHistoryNodeId }
+				: null;
+		if (conflict) {
+			onDraftConflict?.(conflict);
 			toast(
-				coversSavedText
+				conflict.kind === "restored"
 					? "Restored your unsaved text. Undo to see the saved version."
 					: "This document changed since you last typed here. Your earlier text is in History.",
 				"info",
