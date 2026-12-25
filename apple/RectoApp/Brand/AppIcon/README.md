@@ -78,3 +78,11 @@ test "$(shasum -a 256 "$APP_ICON_OUTPUT/Recto-128.png" | cut -d ' ' -f 1)" = \
 
 Dark, accent and mono switching is intentionally deferred. Shipping guessed
 Icon Composer layers would change the mark.
+
+## Web icons
+
+The web app uses the same mark. `app/favicon.ico` holds the committed
+`Recto-16.png` and `Recto-32.png`, with their small-icon correction.
+`app/icon.png` is `Recto-256.png`, and `app/apple-icon.png` is
+`r-dark-paper.png` reduced to 180 px with `sips`. Next.js adds the links to
+every page from these file names.

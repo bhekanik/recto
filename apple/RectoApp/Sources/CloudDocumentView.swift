@@ -563,7 +563,7 @@ struct CloudDocumentView: View {
             if settings.aiEnabled, let ai {
                 Menu {
                     ForEach(AIController.trimPresets, id: \.target) { preset in
-                        Button("\(preset.label) (about \(preset.target)% shorter)") { ai.trim(target: preset.target) }
+                        Button(preset.label) { ai.trim(target: preset.target) }
                     }
                     Divider()
                     ForEach(AIController.ReviewPass.allCases, id: \.self) { pass in
@@ -573,7 +573,7 @@ struct CloudDocumentView: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .foregroundStyle(Color(nsColor: styler.theme.ink3))
                 .disabled(ai.labState != .idle)
-                .help("Lab").accessibilityLabel("Lab")
+                .help("Review or shorten the draft").accessibilityLabel("Review or shorten the draft")
             }
             Button { showsOverflow.toggle() } label: {
                 Image(systemName: "tray.full")
@@ -581,7 +581,7 @@ struct CloudDocumentView: View {
             .buttonStyle(.plain).focusable(false)
             .foregroundStyle(Color(nsColor: styler.theme.ink3))
             .padding(.horizontal, 12)
-            .help("Toggle Overflow").accessibilityLabel("Toggle Overflow")
+            .help("Overflow").accessibilityLabel("Overflow")
         }
     }
 
@@ -655,12 +655,12 @@ struct CloudDocumentView: View {
     /// The web's `handleCheckpoint`: name it, then tag the current node.
     private func checkpoint(_ model: CloudDocumentModel) {
         guard let label = TextPrompt.ask(
-            "Name this version", defaultValue: "Checkpoint \(Date().formatted(date: .abbreviated, time: .shortened))")
+            "Name this version", defaultValue: "Version \(Date().formatted(date: .abbreviated, time: .shortened))")
         else { return }
         let tagger = history ?? DocumentHistoryModel(document: model)
         tagger.followVersions(chrome.cloud)
         Task {
-            if !(await tagger.tagCurrent(label: label.isEmpty ? "Checkpoint" : label)), let message = tagger.errorMessage {
+            if !(await tagger.tagCurrent(label: label.isEmpty ? "Version" : label)), let message = tagger.errorMessage {
                 ExportController.presentError("Couldn't create the version.", RemoteCallError(code: nil, message: message), window: chrome.window)
             }
             if tagger !== history { tagger.stop() }

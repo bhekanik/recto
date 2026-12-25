@@ -23,13 +23,13 @@ private struct ConsentSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Enable AI features?").font(.headline)
-            Text("Recto sends the selected text or draft to OpenRouter and the model provider for transforms, reviews, and related-passage search. Full inputs and outputs are also sent to LangSmith for tracing and evals. Your saved OpenRouter key is used when configured; otherwise an eligible Recto house key is used. You can turn AI off later.")
+            Text("Turn on Assist?").font(.headline)
+            Text("Assist uses AI models to rewrite, review and find related passages. Recto sends the text you select, or your draft, to OpenRouter and the company that runs the model. The full text sent and the full reply also go to LangSmith, where Recto traces problems and tests quality. Assist uses your own OpenRouter key if you saved one. Otherwise it uses Recto’s key, if your account has access to it. You can turn Assist off later.")
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Decline", action: ai.declineConsent).keyboardShortcut(.cancelAction).disabled(busy)
-                Button(busy ? "Enabling…" : "Accept and enable") {
+                Button(busy ? "Turning on…" : "Accept and turn on") {
                     busy = true
                     Task { await ai.acceptConsent(); busy = false }
                 }
@@ -50,7 +50,7 @@ private struct KeySheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add your OpenRouter key").font(.headline)
-            Text("AI runs on your own OpenRouter account. The key is encrypted on Recto's server and used only for your requests.")
+            Text("Assist runs on your own OpenRouter account. The key is encrypted on Recto's server and used only for your requests.")
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("sk-or-…", text: $key).textFieldStyle(.roundedBorder)
             HStack {
@@ -78,7 +78,7 @@ private struct TransformSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             switch ai.transformState {
             case .picking:
-                Text("Transform with AI").font(.headline)
+                Text("Rewrite selection").font(.headline)
                 ForEach(TransformPreset.all) { preset in
                     Button {
                         Task { await ai.runTransform(instruction: preset.prompt, presetId: preset.id) }
@@ -97,10 +97,10 @@ private struct TransformSheet: View {
                     Button("Run", action: runFreeText).disabled(instruction.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             case .running:
-                ProgressView("Transforming…")
+                ProgressView("Rewriting…")
                     .frame(maxWidth: .infinity)
             case .done(let output, let warnings, let awaitingDecision):
-                Text("AI suggestion").font(.headline)
+                Text("Suggested rewrite").font(.headline)
                 ScrollView {
                     Text(output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }

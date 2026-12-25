@@ -917,7 +917,7 @@ struct AITests {
         ai.beginTransform(on: range)
         try await waitFor { ai.sheet == .transform }
         await ai.runTransform(instruction: "x", presetId: nil)
-        #expect(ai.errorMessage == "AI is off on shared documents.")
+        #expect(ai.errorMessage == "Assist is off while a document is shared.")
         #expect(model.storage.markdown == "Some text to change.", "nothing applied")
         await model.close()
     }
