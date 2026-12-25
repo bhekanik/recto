@@ -17,7 +17,7 @@ import { AiTransformPopover } from "@/components/ai/ai-transform-popover";
 import { AssistPanel } from "@/components/ai/assist-panel";
 import { RelatedPassagesPanel } from "@/components/ai/related-passages-panel";
 import { AskHost } from "@/components/ask-host";
-import { CommandPalette } from "@/components/command-palette";
+import { CommandPalette, type Unavailable } from "@/components/command-palette";
 import { DeleteAccountDialog } from "@/components/delete-account-dialog";
 import { DocumentSwitcher } from "@/components/document-switcher";
 import { EmptyState } from "@/components/empty-state";
@@ -143,6 +143,12 @@ const DOCUMENT_ACTIONS: ReadonlySet<ActionId> = new Set([
 	"toggle-email-preview",
 	"set-goal",
 ]);
+
+const NEEDS_DOCUMENT: Unavailable = { reason: "No document is open." };
+const NEEDS_OWNER: Unavailable = {
+	reason: "Only the person who owns this document can do that.",
+};
+const NEEDS_MAC: Unavailable = { reason: "It needs a Mac." };
 
 function StudioWorkspace() {
 	const {
@@ -305,12 +311,8 @@ function StudioWorkspace() {
 			await acceptAiConsent({ version: aiConsent.version });
 			settings.setAiEnabled(true);
 			setAiConsentOpen(false);
-		} catch (error) {
-			setAiConsentError(
-				error instanceof Error
-					? error.message
-					: "Assist could not be turned on. Try again.",
-			);
+		} catch {
+			setAiConsentError("Assist was not turned on. Try again.");
 		} finally {
 			setAiConsentBusy(false);
 		}
@@ -835,39 +837,75 @@ function StudioWorkspace() {
 	);
 
 	const paneCount = workspace ? countPanes(workspace.paneTree) : 0;
-	const isAvailable = useCallback(
-		(id: ActionId): boolean => {
-			const owned = activeDocId !== null && activeDocIsOwned;
-			if (id === "download-mac-app") return isMac;
-			if (id === "open-in-mac-app") return canOpenInMacApp;
+	const whyUnavailable = useCallback(
+		(id: ActionId): Unavailable | null => {
+			const noDocument = activeDocId === null ? NEEDS_DOCUMENT : null;
+			const notOwned = noDocument ?? (activeDocIsOwned ? null : NEEDS_OWNER);
+			if (id === "download-mac-app") return isMac ? null : NEEDS_MAC;
+			if (id === "open-in-mac-app") return isMac ? noDocument : NEEDS_MAC;
 			if (id === "split-v" || id === "split-h") {
-				return !isMobile && activeDocId !== null;
+				return isMobile
+					? { reason: "This screen is too narrow for two documents." }
+					: noDocument;
 			}
 			if (id === "close-pane" || id === "focus-next" || id === "focus-prev") {
-				return paneCount > 1;
+				return paneCount > 1
+					? null
+					: {
+							reason: "Only one document is on screen.",
+							fix: { id: "split-v" },
+						};
 			}
-			if (id === "review-surface") return canReview;
-			if (id === "add-comment" || id === "toggle-comments") return canComment;
-			if (id === "toggle-assist") return activeDocId !== null;
-			if (id === "toggle-ai") return !activeDocShared;
+			if (id === "review-surface") {
+				if (notOwned) return notOwned;
+				return canReview
+					? null
+					: { reason: "No one has suggested changes to this document." };
+			}
+			if (id === "add-comment" || id === "toggle-comments") {
+				if (noDocument) return noDocument;
+				return canComment ? null : NEEDS_OWNER;
+			}
+			if (id === "toggle-assist") return noDocument;
+			const shared = activeDocShared
+				? {
+						reason: "Assist is off while this document is shared.",
+						fix: { id: "manage-sharing" as const, label: "Stop sharing…" },
+					}
+				: null;
+			if (id === "toggle-ai") return shared;
 			if (id.startsWith("lab-") || id.startsWith("ai-")) {
-				return effectiveAiEnabled && owned;
+				if (notOwned ?? shared) return notOwned ?? shared;
+				return effectiveAiEnabled
+					? null
+					: { reason: "Assist is off.", fix: { id: "toggle-ai" } };
 			}
-			if (id === "cycle-dim-scope") return settings.focusDim;
-			if (id.startsWith("toggle-lint-")) return settings.lint;
-			if (id.startsWith("theme-")) return darkPalettes;
-			if (OWNER_ACTIONS.has(id)) return owned;
+			if (id === "cycle-dim-scope") {
+				return settings.focusDim
+					? null
+					: { reason: "Dimming is off.", fix: { id: "toggle-focus-dim" } };
+			}
+			if (id.startsWith("toggle-lint-")) {
+				return settings.lint
+					? null
+					: { reason: "Style check is off.", fix: { id: "toggle-lint" } };
+			}
+			if (id.startsWith("theme-")) {
+				return darkPalettes
+					? null
+					: { reason: "This colour theme is for dark mode only." };
+			}
+			if (OWNER_ACTIONS.has(id)) return notOwned;
 			if (DOCUMENT_ACTIONS.has(id) || id.startsWith("format-")) {
-				return activeDocId !== null;
+				return noDocument;
 			}
-			return true;
+			return null;
 		},
 		[
 			activeDocId,
 			activeDocIsOwned,
 			activeDocShared,
 			isMac,
-			canOpenInMacApp,
 			isMobile,
 			paneCount,
 			canReview,
@@ -1418,7 +1456,7 @@ function StudioWorkspace() {
 					documents={allDocuments}
 					headings={outline}
 					state={actionState}
-					isAvailable={isAvailable}
+					whyUnavailable={whyUnavailable}
 					onRunAction={runAction}
 					onOpenDocument={(id) => {
 						actions.setPaneDocument(workspace.activePaneId, id);

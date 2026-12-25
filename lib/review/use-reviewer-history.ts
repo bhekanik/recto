@@ -276,7 +276,7 @@ export function useReviewerHistory(args: {
 
 	// A reviewer never restores/tags/commits-programmatically on the owner's tree.
 	const noopRestore = useCallback(() => {}, []);
-	const noopTag = useCallback(async () => {}, []);
+	const noopTag = useCallback(async () => false, []);
 	const noopCommitProgrammatic = useCallback(() => null, []);
 
 	// A reviewer edits their own shadow branch through review.reviewerAppend, not
