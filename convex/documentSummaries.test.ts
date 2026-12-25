@@ -55,55 +55,128 @@ const legacyDocument = (t: Backend, index: number) =>
 		}),
 	);
 
-it("lists every document while the backfill runs and after it ends", async () => {
-	const t = convexTest(schema, modules);
-	for (let index = 0; index < 5; index += 1) await legacyDocument(t, index);
+const resume = (t: Backend, restart?: boolean) =>
+	t.mutation(internal.migrations.resumeDocumentSummaries, { restart });
 
-	await t.mutation(internal.migrations.backfillDocumentSummaries, { limit: 2 });
-	expect(
-		await t.run((ctx) => ctx.db.query("documentSummaries").collect()),
-	).toHaveLength(2);
-	expect(await list(t)).toEqual(await documentRows(t));
+const finish = (t: Backend) => t.finishAllScheduledFunctions(vi.runAllTimers);
 
-	await t.finishAllScheduledFunctions(vi.runAllTimers);
-	const [stale] = await t.run((ctx) => ctx.db.query("documents").collect());
-	if (!stale) throw new Error("no document");
-	await t.run((ctx) => ctx.db.patch(stale._id, { markdown: "unlisted" }));
-	expect(await list(t)).toEqual(await documentRows(t));
-	expect(
-		await t.run((ctx) => ctx.db.query("documentSummaries").collect()),
-	).toHaveLength(5);
-});
+const runNextStep = async (t: Backend) => {
+	vi.advanceTimersToNextTimer();
+	await t.finishInProgressScheduledFunctions();
+};
 
-it("repairs stale summaries on restart, with one chain at a time", async () => {
-	const t = convexTest(schema, modules);
-	for (let index = 0; index < 70; index += 1) await legacyDocument(t, index);
-	const resume = (restart?: boolean) =>
-		t.mutation(internal.migrations.resumeDocumentSummaries, { restart });
-	await resume();
-	await t.finishAllScheduledFunctions(vi.runAllTimers);
-	const [stale] = await t.run((ctx) => ctx.db.query("documents").take(1));
-	if (!stale) throw new Error("no document");
-	await t.run((ctx) => ctx.db.patch(stale._id, { title: "Saved by old code" }));
-	expect(await list(t)).not.toEqual(await documentRows(t));
-
-	await resume();
-	await resume(true);
-	expect(await list(t)).toEqual(await documentRows(t));
-	await resume(true);
-	const pending = await t.run(async (ctx) =>
+const pendingSteps = (t: Backend) =>
+	t.run(async (ctx) =>
 		(await ctx.db.system.query("_scheduled_functions").collect()).filter(
 			(job) => job.state.kind === "pending",
 		),
 	);
-	expect(pending).toHaveLength(1);
-	await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+it("lists every document while the backfill runs and after it ends", async () => {
+	const t = convexTest(schema, modules);
+	for (let index = 0; index < 70; index += 1) await legacyDocument(t, index);
+
+	await resume(t);
+	await runNextStep(t);
+	expect(
+		await t.run((ctx) => ctx.db.query("documentSummaries").collect()),
+	).toHaveLength(64);
 	expect(await list(t)).toEqual(await documentRows(t));
+
+	await finish(t);
+	const [stale] = await t.run((ctx) => ctx.db.query("documents").take(1));
+	if (!stale) throw new Error("no document");
+	await t.run((ctx) => ctx.db.patch(stale._id, { title: "Unlisted" }));
+	expect(await list(t)).not.toEqual(await documentRows(t));
+	await resume(t);
+	expect(await pendingSteps(t)).toHaveLength(0);
+});
+
+it("repairs everything an older backend changed, and lists the documents meanwhile", async () => {
+	const t = convexTest(schema, modules);
+	const owner = t.withIdentity(OWNER);
+	const { documentId: deleted } = await owner.mutation(
+		api.documents.create,
+		{},
+	);
+	const { documentId: renamed } = await owner.mutation(
+		api.documents.create,
+		{},
+	);
+	for (let index = 0; index < 70; index += 1) await legacyDocument(t, index);
+	await resume(t);
+	await finish(t);
+	await t.run(async (ctx) => {
+		await ctx.db.delete(deleted);
+		await ctx.db.patch(renamed, { title: "Saved by old code" });
+		for (const table of ["documentSummaries", "documentOwners"] as const) {
+			const row = await ctx.db
+				.query(table)
+				.withIndex("by_document", (q) => q.eq("documentId", renamed))
+				.unique();
+			if (row) await ctx.db.patch(row._id, { userId: REVIEWER.subject });
+		}
+	});
+	await legacyDocument(t, 70);
+
+	await resume(t, true);
+	for (let step = 0; (await pendingSteps(t)).length > 0; step += 1) {
+		if (step > 20) throw new Error("backfill did not converge");
+		expect(await list(t)).toEqual(await documentRows(t));
+		await runNextStep(t);
+	}
+
+	expect(await list(t)).toEqual(await documentRows(t));
+	const readHistory = (documentId: Id<"documents">, user = OWNER) =>
+		t.withIdentity(user).query(api.docNodes.newestPosition, { documentId });
+	expect(await readHistory(renamed)).toBeGreaterThan(0);
+	await expect(readHistory(renamed, REVIEWER)).rejects.toThrow("not found");
+	await expect(readHistory(deleted)).rejects.toThrow("not found");
+	expect(
+		await t.run(async (ctx) => [
+			(await ctx.db.query("documentSummaries").collect()).length,
+			(await ctx.db.query("documentOwners").collect()).length,
+		]),
+	).toEqual([72, 72]);
+});
+
+it("always starts a new chain on restart, and stops the older one", async () => {
+	const t = convexTest(schema, modules);
+	for (let index = 0; index < 70; index += 1) await legacyDocument(t, index);
+	await resume(t);
+	await resume(t);
+	expect(await pendingSteps(t)).toHaveLength(1);
+
+	await runNextStep(t);
+	await resume(t, true);
+	await resume(t, true);
+	await runNextStep(t);
+	await runNextStep(t);
+	await runNextStep(t);
+	expect(await pendingSteps(t)).toHaveLength(1);
+
+	await t.run(async (ctx) => {
+		for (const job of await ctx.db.system
+			.query("_scheduled_functions")
+			.collect()) {
+			if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+		}
+	});
+	await resume(t);
+	expect(await pendingSteps(t)).toHaveLength(0);
+	await resume(t, true);
+	expect(await pendingSteps(t)).toHaveLength(1);
+	await finish(t);
+	const [stale] = await t.run((ctx) => ctx.db.query("documents").take(1));
+	if (!stale) throw new Error("no document");
+	await t.run((ctx) => ctx.db.patch(stale._id, { title: "Unlisted" }));
+	expect(await list(t)).not.toEqual(await documentRows(t));
 });
 
 it("matches the documents after every kind of write", async () => {
 	const t = convexTest(schema, modules);
-	await t.mutation(internal.migrations.backfillDocumentSummaries, {});
+	await resume(t);
+	await finish(t);
 	const owner = t.withIdentity(OWNER);
 	const { documentId, rootNodeId } = await owner.mutation(
 		api.documents.create,

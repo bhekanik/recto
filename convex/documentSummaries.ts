@@ -31,11 +31,14 @@ export async function syncDocumentSummary(
 	ctx: MutationCtx,
 	doc: Doc<"documents">,
 ): Promise<void> {
-	if (!(await findOwner(ctx, doc._id))) {
+	const owner = await findOwner(ctx, doc._id);
+	if (!owner) {
 		await ctx.db.insert("documentOwners", {
 			documentId: doc._id,
 			userId: doc.userId,
 		});
+	} else if (owner.userId !== doc.userId) {
+		await ctx.db.patch(owner._id, { userId: doc.userId });
 	}
 	const next = {
 		documentId: doc._id,
@@ -52,6 +55,7 @@ export async function syncDocumentSummary(
 		return;
 	}
 	if (
+		existing.userId === next.userId &&
 		existing.title === next.title &&
 		existing.titleMode === next.titleMode &&
 		existing.wordCount === next.wordCount &&

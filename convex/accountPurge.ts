@@ -10,6 +10,7 @@ import {
 	removeBlobReferences,
 } from "./blobReferences";
 import { cleanupDocumentBatch } from "./documentCleanup";
+import { removeDocumentSummary } from "./documentSummaries";
 import { storageFileTokens } from "./storageTokens";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
@@ -461,6 +462,7 @@ export const purgeData = internalMutation({
 			// Nothing was deleted for this document, so every dependent table is
 			// empty and the document row itself can go.
 			if (state.deleted === before && state.budget > 0) {
+				await removeDocumentSummary(ctx, doc._id);
 				await ctx.db.delete(doc._id);
 				state.deleted += 1;
 				state.budget -= 1;

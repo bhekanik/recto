@@ -1210,7 +1210,7 @@ Drafts are keyed by document and tab, not by account. Recovery starts only when 
 | Undo, redo, branches, versions | every range, plus this tab's own unsent nodes |
 | Adopting a head from another device | the last whole history; a head that is not in it yet waits in the queue |
 
-While a new range loads, the hook keeps returning the last whole history.
+While a new range loads, the hook keeps returning the last whole history. It drops that history when the document leaves or the hook is paused. An old list can lack the server's head, and the next edit would then be stored against the wrong text.
 
 **5. `documentOwners` answers "whose document is this?".** The `documents` row changes on each save. A range that read it for the access check would run again on each save, and so would every other range. The owner row never changes. When it is missing, the query checks the `documents` row instead.
 
@@ -1218,9 +1218,18 @@ While a new range loads, the hook keeps returning the last whole history.
 
 ### Rollout
 
-The old queries stay, so the Mac app 0.1.8 and open web tabs keep working. `documents.list` reads the bodies until `migrationProgress` says that `backfillDocumentSummaries` is done. An hourly cron starts the backfill after the deploy, and restarts it if it makes no progress for 10 minutes. Each step reads at most 64 documents or about 4 MiB, and a step that repeats changes nothing. No body is moved or deleted.
+The old queries stay, so the Mac app 0.1.8 and open web tabs keep working. `documents.list` reads the bodies until `migrationProgress` says that `backfillDocumentSummaries` is done. An hourly cron starts the backfill after the deploy, and resumes it if it makes no progress for 10 minutes.
 
-If this backend is rolled back and deployed again, documents saved in between have old summaries. Run `bunx convex run --prod migrations:resumeDocumentSummaries '{"restart":true}'`. The list reads the bodies again until it ends.
+The backfill has two parts. The first copies the list fields of every document and corrects a wrong owner. The second reads `documentOwners` and removes both rows of each document that is gone. Every summary has an owner row, so this finds every leftover. Each step reads at most 64 documents or about 4 MiB, and a step that repeats changes nothing. No body is moved or deleted. Each chain of steps has its own id, and a chain stops when a newer one starts.
+
+**If this backend is rolled back, do this to deploy it again.** The older backend changes documents without changing their summaries, so a finished backfill is no longer true.
+
+1. In the commit you deploy, give `SUMMARY_BACKFILL` in `convex/documentSummaries.ts` a new name, such as `backfillDocumentSummaries2`. The new backend then finds no finished backfill, and `documents.list` reads the documents from its first request.
+2. Deploy.
+3. Immediately after the deploy, run `bunx convex run --prod migrations:resumeDocumentSummaries '{"restart":true}'`. If you do not, the hourly cron starts the same backfill.
+4. Run `bunx convex data migrationProgress --prod` until the row with the new name shows `done: true`. The list reads the summaries from then on.
+
+If you deployed without step 1, run step 3 at once. Until it runs, the list shows old titles and deleted documents, and it lacks the documents made during the rollback. The Mac app removes its copy of a document that is not in the list, unless that copy has unsent work, and downloads it again after step 3.
 
 ### Alternatives rejected
 
