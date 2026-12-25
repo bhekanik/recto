@@ -29,7 +29,10 @@ export function OverflowPanel({ notes, onMoveIntoDraft }: OverflowPanelProps) {
 		<div className="flex h-full flex-col">
 			<p className="px-[var(--space-4)] pt-[var(--space-3)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 				Spare passages for this document. They stay out of the draft and
-				exports. Select one and press Ctrl+Return to move it to the caret.
+				exports.{" "}
+				<span className="recto-key-hint">
+					Select one and press Ctrl+Return to move it to the caret.
+				</span>
 			</p>
 			<div className="flex min-h-0 flex-1 flex-col px-[var(--space-4)] py-[var(--space-3)]">
 				<Textarea
