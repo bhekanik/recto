@@ -27,7 +27,7 @@ export function EmptyState({ onCreate, pending }: EmptyStateProps) {
 				{pending ? "Opening…" : "Start writing"}
 			</Button>
 			<p
-				className="mt-[var(--space-3)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
+				className="recto-key-hint mt-[var(--space-3)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
 				aria-hidden="true"
 			>
 				or press <kbd className="recto-kbd">Enter</kbd>
