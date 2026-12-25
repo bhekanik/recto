@@ -433,6 +433,10 @@ public actor InMemoryTransport: RectoTransport {
     document.markdownHeadNodeId = currentNodeId
     if document.titleMode == .derived, let title { document.title = title }
     documents[documentId] = document
+    if faults.first == .dropAcknowledgement {
+      _ = takeFault()
+      throw TransportFault.offline
+    }
     notifyDocumentSubscribers()
     return UpdateCurrentNodeResponse(
       applied: true, currentNodeId: currentNodeId, updatedAt: now,

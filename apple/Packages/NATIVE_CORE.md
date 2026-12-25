@@ -225,7 +225,7 @@ is asked for in that time runs when the last of them ends, if the engine is
 started. A login waits for the subscriptions and for direct calls such as
 `reconcileHead(localId:)`. A `stop()` waits for these, for the drain, for a login
 the drain started, and for any other `stop()`. A direct call that waited through
-a `stop()` does nothing, because its lifecycle is over. Only the drain starts a
+a `stop()`, and any direct call or `drainNow()` on a stopped engine, does nothing. Only the drain starts a
 login, so there is never more than one. The engine's own tasks call the private
 variants that take a `generation`: a public direct call from one of them would
 wait for a login that waits for that task.

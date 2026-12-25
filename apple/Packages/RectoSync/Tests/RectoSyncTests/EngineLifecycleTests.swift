@@ -145,6 +145,35 @@ struct EngineLifecycleTests {
     await context.engine.stop()
   }
 
+  @Test("work asked for during or after a stop does not run on the stopped engine")
+  func stoppedEngineDoesNoWork() async throws {
+    let context = try await Context()
+    let transport = context.transport
+    try await context.startIntoLogin()
+    try await waitFor("the login") { await transport.loginCount == 1 }
+
+    let stopping = Task { await context.engine.stop() }
+    try await Task.sleep(for: .milliseconds(30))
+    let other = await transport.seedDocument(title: "seen after the stop")
+    let summaries = await transport.summaries()
+    let mirroring = Task { try await context.engine.mirrorLibrary(summaries) }
+    let draining = Task { await context.engine.drainNow() }
+    try await Task.sleep(for: .milliseconds(30))
+    await transport.releaseLogin()
+    await stopping.value
+    try await mirroring.value
+    await draining.value
+    await context.engine.drainNow()
+    #expect(try await context.store.document(convexId: other.documentId) == nil)
+    #expect(await transport.documents[context.documentId]?.title == "lifecycle")
+
+    await context.engine.start()
+    try await waitFor("the rename") {
+      await transport.documents[context.documentId]?.title == "renamed"
+    }
+    await context.engine.stop()
+  }
+
   @Test("a removed document takes its queue with it, and rows an earlier removal left go too")
   func removalClearsTheQueue() async throws {
     let context = try await Context()

@@ -119,6 +119,8 @@ public actor SyncEngine: SyncControlling {
 
   private var isQuiescing: Bool { isLoggingIn || stopsInProgress > 0 }
 
+  private var isStopped: Bool { !isRunning && lifecycle > 0 }
+
   private func openSockets() {
     guard isRunning, !isQuiescing else { return }
     let generation = lifecycle
@@ -126,7 +128,10 @@ public actor SyncEngine: SyncControlling {
     rehydration = Task { [weak self] in
       await self?.rehydrateIncompleteDocuments(generation: generation)
     }
-    overflowStart = Task { [overflow] in await overflow?.start() }
+    overflowStart = Task { [overflow] in
+      guard !Task.isCancelled else { return }
+      await overflow?.start()
+    }
     requestDrain()
   }
 
@@ -143,7 +148,7 @@ public actor SyncEngine: SyncControlling {
   private func beginDirectCall() async -> Int? {
     let generation = lifecycle
     while isQuiescing { await waitForSignal() }
-    guard isCurrent(generation) else { return nil }
+    guard isCurrent(generation), !isStopped else { return nil }
     directCalls += 1
     return generation
   }
@@ -819,12 +824,11 @@ public actor SyncEngine: SyncControlling {
 
   /// Drain everything and return when the queue is empty or stuck. Joins the
   /// running drain instead of starting another, and waits for a login or a stop
-  /// to end first. Used by the tests.
+  /// to end first. Does nothing on a stopped engine. Used by the tests.
   public func drainNow() async {
     drainRequested = true
-    let generation = lifecycle
     while isQuiescing { await waitForSignal() }
-    guard isRunning || isCurrent(generation) else { return }
+    guard !isStopped else { return }
     drainRequested = true
     await ensureDrainTask().value
   }
@@ -887,7 +891,7 @@ public actor SyncEngine: SyncControlling {
   private func scheduleBackoffWake() {
     backoffWake?.cancel()
     backoffWake = nil
-    guard isRunning else { return }
+    guard isRunning, !isQuiescing else { return }
     let generation = lifecycle
     backoffWake = Task { [weak self] in
       guard let delay = await self?.nextBackoff(generation: generation) else { return }
@@ -1345,6 +1349,7 @@ public actor SyncEngine: SyncControlling {
       guard let convexId = document.convexId, let nodeId = payload.nodeId else { return .completed }
       // The EVENT time, not now(): a retry of an old offline undo must not win
       // the server's last-write-wins check against a newer pointer move.
+      let expectedRevision = document.remotePointerRevision ?? 0
       let response = try await transport.updateCurrentNodeId(
         documentId: convexId, currentNodeId: nodeId,
         markdown: payload.markdown ?? "",
@@ -1354,10 +1359,14 @@ public actor SyncEngine: SyncControlling {
         // jobs in this document's FIFO queue legitimately bump the revision, and
         // sending the enqueue-time value would make our own commit reject our
         // own undo.
-        expectedPointerRevision: document.remotePointerRevision ?? 0,
+        expectedPointerRevision: expectedRevision,
         title: payload.title)
       try requireCurrent(generation)
-      guard response.applied else {
+      // An earlier send of this move can land and lose its reply. The server
+      // then refuses the replay, one revision on and already at this node.
+      let hasLanded =
+        response.currentNodeId == nodeId && response.pointerRevision == expectedRevision + 1
+      guard response.applied || hasLanded else {
         // Deliberately do NOT record the response's revision here. `reconcileHead`
         // compares the freshly fetched revision against the one still on the
         // row; storing it first turns "newer" into "equal" and a remote undo
