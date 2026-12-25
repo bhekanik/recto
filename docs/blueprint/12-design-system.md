@@ -315,7 +315,7 @@ Each component lists its **intent** and its **states**. Components consume the t
 
 - **Intent:** Keyboard-first global actions, mode switching, and document switching (`cmdk`, README §6; [`./13-keyboard-commands.md`](./13-keyboard-commands.md)).
 - **States:** closed · opening · open (idle) · filtering (query typed) · item highlighted · empty (no matches) · executing.
-- **Treatment:** centered overlay on `--color-bg-overlay` over a subtle scrim of `--color-bg-app` at low alpha; the highlighted item is the single place the **primary accent** marks "the live thing" (`--color-accent` text or a low-alpha `--color-accent-muted` fill); `--text-ui` for items, `--text-ui-sm` for shortcut hints in `--color-ink-tertiary`. Touch screens hide shortcut hints. Open/close motion per §7.
+- **Treatment:** centered overlay on `--color-bg-overlay` over a subtle scrim of `--color-bg-app` at low alpha; the highlighted item is the single place the **primary accent** marks "the live thing" (`--color-accent` text or a low-alpha `--color-accent-muted` fill); `--text-ui` for items, `--text-ui-sm` for shortcut hints in `--color-ink-tertiary`. Touch screens hide shortcut hints. A search that finds only a command that can't run now says why, and offers the command that unlocks it when there is one. Open/close motion per §7.
 
 ### 6.5 Document switcher
 
@@ -351,7 +351,7 @@ Each component lists its **intent** and its **states**. Components consume the t
 
 - **Intent:** Browse tagged **versions** (auto + manual, README D9; [`./08-version-control.md`](./08-version-control.md)) and perform additive restore.
 - **States:** closed · revealing · open · version selected · comparing/diff · restoring.
-- **Treatment:** a list panel on `--color-bg-overlay`; manual tags at `--color-ink-primary`, auto tags at `--color-ink-secondary`, timestamps at `--color-ink-tertiary`; the `kind: "auto" | "manual"` distinction (README §7) shown by ink level and a small label, not by competing colors.
+- **Treatment:** a list panel on `--color-bg-overlay`; version names at `--color-ink-primary`, timestamps at `--color-ink-tertiary`; only an automatic version carries a small label, because a version saved by hand is the normal case (README §7).
 
 ### 6.10 Dialogs & toasts
 

@@ -339,16 +339,11 @@ export function HistoryPanel({
 											<span className="min-w-0 flex-1 truncate text-[length:var(--text-ui-sm)] text-[var(--color-ink-primary)]">
 												{v.label}
 											</span>
-											<span
-												className={cn(
-													"shrink-0 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[0.625rem] uppercase tracking-wide",
-													v.kind === "manual"
-														? "text-[var(--color-ink-secondary)]"
-														: "text-[var(--color-ink-tertiary)]",
-												)}
-											>
-												{v.kind}
-											</span>
+											{v.kind === "auto" && (
+												<span className="shrink-0 text-[0.6875rem] text-[var(--color-ink-tertiary)]">
+													Automatic
+												</span>
+											)}
 											<span className="shrink-0 text-[0.6875rem] text-[var(--color-ink-tertiary)]">
 												{formatTime(v.createdAt)}
 											</span>

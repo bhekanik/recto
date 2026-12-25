@@ -74,7 +74,7 @@ const INLINE_STYLES: Record<string, string> = {
 		"margin:0 0 1em;border-left:3px solid #ccc;padding-left:1rem;color:#555;",
 	pre: "margin:0 0 1em;background:#f6f6f6;padding:1rem;border-radius:6px;overflow-x:auto;",
 	table: "margin:0 0 1em;border-collapse:collapse;width:100%;",
-	a: "color:#0b5;text-decoration:underline;",
+	a: "color:#007a38;text-decoration:underline;",
 	code: 'font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:0.9em;background:#f3f3f3;padding:0.1em 0.35em;border-radius:3px;',
 	th: "border:1px solid #ddd;padding:0.4em 0.6em;background:#f3f3f3;",
 	td: "border:1px solid #ddd;padding:0.4em 0.6em;",

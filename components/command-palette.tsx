@@ -29,6 +29,8 @@ type Item = Searchable & {
 	run: () => void;
 };
 
+export type Unavailable = { reason: string; fix?: ActionId };
+
 type CommandPaletteProps = {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
@@ -37,7 +39,7 @@ type CommandPaletteProps = {
 	documents: PaletteDocument[] | undefined;
 	headings: PaletteHeading[];
 	state: ActionState;
-	isAvailable: (id: ActionId) => boolean;
+	whyUnavailable: (id: ActionId) => Unavailable | null;
 	onRunAction: (id: ActionId) => void;
 	onOpenDocument: (id: Id<"documents">) => void;
 	onJumpToHeading: (index: number) => void;
@@ -90,7 +92,7 @@ function PaletteBody({
 	documents,
 	headings,
 	state,
-	isAvailable,
+	whyUnavailable,
 	onRunAction,
 	onOpenDocument,
 	onJumpToHeading,
@@ -103,7 +105,7 @@ function PaletteBody({
 	const commands = useMemo(
 		() =>
 			ACTIONS.filter(
-				(def) => def.inPalette !== false && isAvailable(def.id),
+				(def) => def.inPalette !== false && !whyUnavailable(def.id),
 			).map(
 				(def): Item => ({
 					key: def.id,
@@ -115,7 +117,7 @@ function PaletteBody({
 					run: () => onRunAction(def.id),
 				}),
 			),
-		[isAvailable, state, onRunAction],
+		[whyUnavailable, state, onRunAction],
 	);
 	const documentItems = useMemo(
 		() =>
@@ -177,22 +179,31 @@ function PaletteBody({
 		];
 	}, [scope, searching, query, headingItems, commands, documentItems]);
 
-	const visible = groups.filter(({ items }) => items.length > 0);
-	const unavailable = useMemo(
+	const matches = groups.filter(({ items }) => items.length > 0);
+	const blocked = useMemo(
 		() =>
 			rankMatches(
 				query,
-				ACTIONS.filter(
-					(def) => def.inPalette !== false && !isAvailable(def.id),
-				).map((def) => ({
-					kind: "command" as const,
-					label: actionLabel(def, state),
-					aliases: [def.label, ...(def.aliases ?? [])],
-					section: def.section,
-				})),
+				ACTIONS.flatMap((def) => {
+					const why = def.inPalette !== false && whyUnavailable(def.id);
+					if (!why) return [];
+					return {
+						...why,
+						kind: "command" as const,
+						label: actionLabel(def, state),
+						aliases: [def.label, ...(def.aliases ?? [])],
+						section: def.section,
+					};
+				}),
 			)[0],
-		[query, isAvailable, state],
+		[query, whyUnavailable, state],
 	);
+	const nothing = matches.length === 0;
+	const fix =
+		nothing && scope === "all" && blocked
+			? commands.find(({ key }) => key === blocked.fix)
+			: undefined;
+	const visible = fix ? [{ title: "Do this first", items: [fix] }] : matches;
 	const first = visible[0]?.items[0]?.key ?? "";
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new query puts the selection back on the best match
 	useEffect(() => {
@@ -221,15 +232,15 @@ function PaletteBody({
 					className="h-12 w-full bg-transparent text-[length:var(--text-ui)] text-[var(--color-ink-primary)] outline-none placeholder:text-[var(--color-ink-tertiary)]"
 				/>
 			</div>
-			{visible.length === 0 && (
+			{nothing && (
 				<p
 					role="status"
 					className="px-[var(--space-4)] py-[var(--space-5)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
 				>
 					{scope === "headings" && !searching
 						? "This document has no headings yet."
-						: scope === "all" && unavailable
-							? `"${unavailable.label.replace("…", "")}" is not available right now.`
+						: scope === "all" && blocked
+							? `“${blocked.label.replace("…", "")}” isn’t available now. ${blocked.reason}`
 							: `Nothing matches "${query.trim()}".`}
 				</p>
 			)}
