@@ -161,6 +161,7 @@ describe("typing in a pane", () => {
 					onFocus: noop,
 					onOpenSwitcher: noop,
 					onCreate: noop,
+					onCompareDraft: noop,
 					canClose: false,
 					onClose: noop,
 				}),

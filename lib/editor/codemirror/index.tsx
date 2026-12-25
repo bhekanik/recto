@@ -102,6 +102,7 @@ function spellcheckAttrs(enabled: boolean): Extension {
 	return EditorView.contentAttributes.of({
 		spellcheck: String(enabled),
 		"aria-label": "Document text",
+		tabindex: "0",
 	});
 }
 

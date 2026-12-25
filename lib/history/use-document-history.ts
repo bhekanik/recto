@@ -69,7 +69,7 @@ export type HistoryController = {
 	 */
 	commitWriting: (writing: string, markdown?: string) => string | null;
 	flush: () => void;
-	tagVersion: (label: string, kind?: "auto" | "manual") => Promise<void>;
+	tagVersion: (label: string, kind?: "auto" | "manual") => Promise<boolean>;
 	materializeAt: (nodeId: string) => string | null;
 	/**
 	 * The head this device is committing onto, read from a ref that advances
@@ -152,7 +152,7 @@ export type DiscardSummary = {
  */
 export type BlockedWrite = {
 	kind: "commit" | "pointer";
-	/** The server's own message, shown to the writer verbatim. */
+	/** Shown to the writer only when `code` is `too_large`. */
 	message: string;
 	terminal: boolean;
 	/** The server's refusal code, when it classified the failure. */
@@ -991,6 +991,9 @@ export function useDocumentHistory(args: {
 		})
 			.then(() => {
 				if (!onAnswered()) return;
+				if (entry.versionKind === "manual") {
+					toast(`Added "${entry.label}" to History.`, "success");
+				}
 				pumpOutboxRef.current();
 			})
 			.catch(() => {
@@ -998,7 +1001,12 @@ export function useDocumentHistory(args: {
 				// is reported and the queue moves on. Holding the queue for it would
 				// strand unrelated later writes behind a label.
 				if (!onAnswered()) return;
-				toast("Couldn't create that version.", "error");
+				if (entry.versionKind === "manual") {
+					toast(
+						`"${entry.label}" was not added to History. Try again.`,
+						"error",
+					);
+				}
 				pumpOutboxRef.current();
 			});
 	}, [
@@ -1252,12 +1260,6 @@ export function useDocumentHistory(args: {
 				: null;
 		if (conflict) {
 			onDraftConflict?.(conflict);
-			toast(
-				conflict.kind === "restored"
-					? "Restored your unsaved text. Undo to see the saved version."
-					: "This document changed since you last typed here. Your earlier text is in History.",
-				"info",
-			);
 		}
 
 		// Hydrate where the writer left off, which for a replayed move is its
@@ -1473,12 +1475,12 @@ export function useDocumentHistory(args: {
 
 	const tagVersion = useCallback(
 		async (label: string, kind: "auto" | "manual" = "manual") => {
-			if (!documentId) return;
+			if (!documentId) return false;
 			flush();
 			// Re-read after the flush: it may have just turned an open draft into
 			// the node the writer actually means to tag.
 			const id = currentNodeIdRef.current;
-			if (!id) return;
+			if (!id) return false;
 			// Queued behind the commit that created this node. Sent directly, a tag
 			// can reach the server before the node it names exists.
 			enqueue({
@@ -1489,6 +1491,7 @@ export function useDocumentHistory(args: {
 				label,
 				versionKind: kind,
 			});
+			return true;
 		},
 		[documentId, enqueue, flush],
 	);

@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery } from "convex/react";
 import { ArrowLeftRight, Check, GitBranch, History } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
 	DiffRunsBody,
@@ -34,6 +34,7 @@ type HistoryPanelProps = {
 	documentId: Id<"documents">;
 	view: HistoryView;
 	onViewChange: (view: HistoryView) => void;
+	compareWith?: string;
 };
 
 type Version = {
@@ -76,10 +77,23 @@ function formatTime(ms: number): string {
 		: d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
+function centreIn(box: HTMLElement | null, selector: string): void {
+	const target = box?.querySelector(selector);
+	if (!box || !target) return;
+	const { top, height } = box.getBoundingClientRect();
+	const at = target.getBoundingClientRect();
+	box.scrollTop += at.top + at.height / 2 - (top + height / 2);
+}
+
+function showFirstChange(comparison: HTMLElement | null): void {
+	centreIn(comparison, "ins, del");
+}
+
 export function HistoryPanel({
 	documentId,
 	view,
 	onViewChange,
+	compareWith,
 }: HistoryPanelProps) {
 	const history = useDocumentHistoryFor(documentId);
 	const {
@@ -95,7 +109,13 @@ export function HistoryPanel({
 	const renameVersion = useMutation(api.versions.rename);
 
 	const [preview, setPreview] = useState<string | null>(null);
-	const [compare, setCompare] = useState<[string, string] | null>(null);
+	const currentNodeId = history?.currentNodeId;
+	const [compareSel, setCompareSel] = useState<string[]>(() =>
+		compareWith && currentNodeId ? [compareWith, currentNodeId] : [],
+	);
+	const [compare, setCompare] = useState<[string, string] | null>(() =>
+		compareWith && currentNodeId ? [compareWith, currentNodeId] : null,
+	);
 
 	const taggedByNode = useMemo(() => {
 		const map = new Map<string, Version[]>();
@@ -133,6 +153,13 @@ export function HistoryPanel({
 	}, [history]);
 
 	const listRef = useRef<HTMLDivElement>(null);
+	const ready = history !== null;
+	useEffect(() => {
+		if (ready && view === "tree") {
+			centreIn(listRef.current, "[aria-current]");
+		}
+	}, [ready, view]);
+
 	const deleteVersion = useCallback(
 		async (version: Version) => {
 			const sure = await askConfirm({
@@ -150,7 +177,6 @@ export function HistoryPanel({
 		[documentId, removeVersion],
 	);
 
-	const [compareSel, setCompareSel] = useState<string[]>([]);
 	const setCompareSelection = useCallback((nodeId: string) => {
 		setCompareSel((prev) => {
 			const next = prev.includes(nodeId)
@@ -229,6 +255,7 @@ export function HistoryPanel({
 											setPreview(history.materializeAt(node.nodeId))
 										}
 										onClick={() => history.navigateTo(node.nodeId)}
+										aria-current={isCurrent || undefined}
 										className="flex min-w-0 flex-1 items-center gap-[var(--space-2)] px-[var(--space-2)] py-1.5 text-left text-[length:var(--text-ui-sm)]"
 									>
 										<span
@@ -312,16 +339,11 @@ export function HistoryPanel({
 											<span className="min-w-0 flex-1 truncate text-[length:var(--text-ui-sm)] text-[var(--color-ink-primary)]">
 												{v.label}
 											</span>
-											<span
-												className={cn(
-													"shrink-0 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[0.625rem] uppercase tracking-wide",
-													v.kind === "manual"
-														? "text-[var(--color-ink-secondary)]"
-														: "text-[var(--color-ink-tertiary)]",
-												)}
-											>
-												{v.kind}
-											</span>
+											{v.kind === "auto" && (
+												<span className="shrink-0 text-[0.6875rem] text-[var(--color-ink-tertiary)]">
+													Automatic
+												</span>
+											)}
 											<span className="shrink-0 text-[0.6875rem] text-[var(--color-ink-tertiary)]">
 												{formatTime(v.createdAt)}
 											</span>
@@ -408,9 +430,16 @@ export function HistoryPanel({
 						onToggleGranularity={toggleDiffGranularity}
 						onToggleLayout={toggleDiffLayout}
 					/>
-					<div className="min-h-0 flex-1 overflow-y-auto px-[var(--space-3)] py-[var(--space-2)] font-[family-name:var(--font-mono)] text-[0.75rem] leading-relaxed">
+					<section
+						key={compare?.join()}
+						ref={showFirstChange}
+						aria-label="Comparison"
+						// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs keyboard focus
+						tabIndex={0}
+						className="min-h-0 flex-1 overflow-y-auto px-[var(--space-3)] py-[var(--space-2)] font-[family-name:var(--font-mono)] text-[0.75rem] leading-relaxed"
+					>
 						<DiffRunsBody runs={compareDiff} layout={diffLayout} />
-					</div>
+					</section>
 				</div>
 			) : preview != null ? (
 				<section

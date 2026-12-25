@@ -127,8 +127,6 @@ describe("SyncStatusBar", () => {
 		expect(s.text()).not.toContain(REFUSED.message);
 
 		s.click(control);
-		// The server's own words, and the exact work at risk — the two things a
-		// one-click discard could not say.
 		expect(s.text()).toContain(REFUSED.message);
 		expect(s.text()).toContain("2 unsaved edits (1 from AI)");
 		expect(s.text()).toContain("1 saved version");
@@ -168,7 +166,7 @@ describe("SyncStatusBar", () => {
 		});
 		s.click(s.findButton("Not synced"));
 
-		expect(s.text()).toContain(STUMBLED.message);
+		expect(s.text()).not.toContain(STUMBLED.message);
 		s.click(s.findButton("Try again"));
 		expect(onRetry).toHaveBeenCalledTimes(1);
 		expect(onDiscard).not.toHaveBeenCalled();
