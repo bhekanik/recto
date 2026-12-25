@@ -1,4 +1,5 @@
 import Foundation
+import RectoSync
 
 /// `review.listShares`: someone the owner shared this document with.
 struct RemoteShare: Decodable, Equatable, Identifiable, Sendable {
@@ -7,7 +8,8 @@ struct RemoteShare: Decodable, Equatable, Identifiable, Sendable {
 
         /// The share dialog's words.
         var label: String { self == .suggester ? "Suggest" : "Comment" }
-        var hint: String { self == .suggester ? "Comment + tracked changes" : "Leave comments only" }
+        var hint: String { self == .suggester ? "Can comment and suggest edits" : "Can add comments" }
+        var access: String { self == .suggester ? "Can suggest edits" : "Can comment" }
     }
 
     let id: String
@@ -19,6 +21,13 @@ struct RemoteShare: Decodable, Equatable, Identifiable, Sendable {
         case id = "_id"
         case granteeEmail, role, createdAt
     }
+}
+
+/// What to say when the server refuses. Convex redacts plain errors in
+/// production, so only one with a code carries words meant for the writer.
+func refusalMessage(_ error: any Error, otherwise fallback: String) -> String {
+    guard let refusal = error as? RemoteCallError, refusal.code != nil else { return fallback }
+    return refusal.message
 }
 
 /// `review.listComments`.

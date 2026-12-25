@@ -90,8 +90,20 @@ final class RectoApplicationModel {
         let caret: DocumentLink.Caret
     }
 
+    /// The sign-out confirmation is on screen, asked for by the library's
+    /// account menu or the palette.
+    var isConfirmingSignOut = false
+    private(set) var isRetryingConnection = false
+    private(set) var connectionRetryFailed = false
+
     init(components: Components? = nil) {
         injectedComponents = components
+    }
+
+    /// Back to the opening screen, whose task runs `start` again.
+    func retryStartup() {
+        guard case .failed = startupState else { return }
+        startupState = .idle
     }
 
     func start(configuration: AppConfiguration? = nil) async {
@@ -108,7 +120,9 @@ final class RectoApplicationModel {
             }
             let configuration = try configuration ?? AppConfiguration()
             applyWebURL(configuration)
-            RectoAuth.configureClerk(publishableKey: configuration.clerkPublishableKey)
+            if !RectoAuth.isClerkConfigured {
+                RectoAuth.configureClerk(publishableKey: configuration.clerkPublishableKey)
+            }
             let store = try RectoStore(url: RectoStore.defaultURL())
             let auth = RectoAuth(store: store)
             let transport = await ConvexTransport(
@@ -251,15 +265,22 @@ final class RectoApplicationModel {
     func discardRetainedWork() async {
         guard let auth else { return }
         guard await auth.discardRetainedWorkAndClaim() else {
-            errorMessage = "Recto could not discard the retained work."
+            // Still blocked means nothing was deleted. Any other status means the
+            // delete went through and only the sign-in after it failed.
+            if case .blockedByRetainedWork = auth.status {
+                errorMessage = "The changes were not deleted. Try again."
+            }
             return
         }
         errorMessage = nil
     }
 
     func retryConnection() async {
-        guard let auth else { return }
-        _ = await auth.recoverConvexLoginIfNeeded()
+        guard let auth, !isRetryingConnection else { return }
+        isRetryingConnection = true
+        connectionRetryFailed = false
+        defer { isRetryingConnection = false }
+        connectionRetryFailed = await !auth.recoverConvexLoginIfNeeded()
         await refreshDocuments()
     }
 

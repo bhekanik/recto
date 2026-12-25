@@ -99,7 +99,7 @@ struct AlternativesPanel: View {
                 Button {
                     suggest(group?.range ?? range, currentScope)
                 } label: {
-                    Label("Suggest with AI", systemImage: "sparkle")
+                    Label("Suggest with AI", systemImage: "text.badge.plus")
                 }
                 .disabled(isSuggesting || targets.ranges[currentScope] == nil || model.preview != nil)
                 .padding(.horizontal, 12).padding(.top, 8)
@@ -123,9 +123,9 @@ struct AlternativesPanel: View {
     private func row(_ candidate: AlternativeCandidate, isOriginal: Bool, in group: AlternativeGroup) -> some View {
         let isShown = candidate.id == shownId
         return HStack(spacing: 8) {
-            // A filled dot for the writer's own wordings, a sparkle for the AI's.
-            Image(systemName: candidate.author == .ai ? "sparkle" : "circle.fill")
-                .font(.system(size: candidate.author == .ai ? 9 : 5))
+            // A filled dot for the writer's own wordings, a ring for suggested ones.
+            Image(systemName: candidate.author == .ai ? "circle" : "circle.fill")
+                .font(.system(size: candidate.author == .ai ? 7 : 5))
                 .foregroundStyle(Color(nsColor: isShown ? theme.accent : theme.ink3))
                 .frame(width: 12)
                 .accessibilityLabel(candidate.author == .ai ? "Suggested by AI" : "Your wording")

@@ -46,7 +46,7 @@ struct GeneralSettingsTab: View {
                         SettingLabel(
                             title: "AI features",
                             caption: "Transform a selection, review a draft, and find related passages.",
-                            symbol: "sparkles", tint: .purple)
+                            symbol: "text.badge.checkmark", tint: .purple)
                     }
                     Toggle(isOn: reviewAIChanges) {
                         SettingLabel(
@@ -61,7 +61,7 @@ struct GeneralSettingsTab: View {
                         SettingLabel(
                             title: "AI features",
                             caption: "Turn them on from a synced document: ⌘K, then “Toggle AI features”. Recto asks for consent first.",
-                            symbol: "sparkles", tint: .purple)
+                            symbol: "text.badge.checkmark", tint: .purple)
                     }
                 }
             } header: {

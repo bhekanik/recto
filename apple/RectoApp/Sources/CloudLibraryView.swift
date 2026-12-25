@@ -43,6 +43,12 @@ struct CloudLibraryView: View {
             .overlay {
                 if groups.isEmpty, !searchQuery.isEmpty {
                     ContentUnavailableView.search(text: searchQuery)
+                } else if groups.isEmpty {
+                    ContentUnavailableView {
+                        Text("No documents on this Mac yet")
+                    } actions: {
+                        Button("New document") { Task { await model.createDocument() } }
+                    }
                 }
             }
             .searchable(text: $searchQuery, placement: .sidebar, prompt: "Search")
@@ -69,10 +75,10 @@ struct CloudLibraryView: View {
                         Task { await model.createDocument() }
                     }
                     .help(CommandRegistry.help("New document", command: "new-document"))
-                    Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right") {
-                        Task { await model.signOut() }
+                    Menu("Account", systemImage: "person.crop.circle") {
+                        Button("Sign out…") { model.isConfirmingSignOut = true }
                     }
-                    .help("Sign out")
+                    .help("Account")
                 }
             }
         } detail: {
@@ -108,12 +114,22 @@ struct CloudLibraryView: View {
         }
         .overlay(alignment: .bottom) {
             if let errorMessage = model.errorMessage {
-                Text(errorMessage)
-                    .padding(10)
-                    .background(.regularMaterial, in: .rect(cornerRadius: 8))
-                    .padding()
-                    .textSelection(.enabled)
+                HStack(spacing: 10) {
+                    Text(errorMessage).textSelection(.enabled)
+                    Button("Dismiss", systemImage: "xmark") { model.errorMessage = nil }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                        .help("Dismiss")
+                }
+                .padding(10)
+                .background(.regularMaterial, in: .rect(cornerRadius: 8))
+                .padding()
             }
+        }
+        .confirmationDialog("Sign out of Recto?", isPresented: $model.isConfirmingSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { Task { await model.signOut() } }
+        } message: {
+            Text("This removes your synced documents from this Mac. They stay in your account. If a change hasn’t synced yet, Recto keeps you signed in.")
         }
     }
 }
