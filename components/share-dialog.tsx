@@ -97,6 +97,7 @@ type ShareFormProps = {
 };
 
 function ShareForm({ documentId, emailRef }: ShareFormProps) {
+	const shares = useQuery(api.review.listShares, { documentId });
 	const addShare = useMutation(api.review.addShare);
 	const [email, setEmail] = useState("");
 	const [role, setRole] = useState<GranteeRole>("suggester");
@@ -107,6 +108,9 @@ function ShareForm({ documentId, emailRef }: ShareFormProps) {
 		"idle",
 	);
 	const link = webDocumentURL(window.location.origin, documentId);
+	const hasAccess = shares?.some(
+		(share) => share.granteeEmail === sharedWith?.toLowerCase(),
+	);
 
 	const handleShare = async (event: FormEvent) => {
 		event.preventDefault();
@@ -228,7 +232,7 @@ function ShareForm({ documentId, emailRef }: ShareFormProps) {
 				</Button>
 			</div>
 			<div role="status" className="empty:hidden">
-				{sharedWith && (
+				{hasAccess && (
 					<p className="text-pretty text-[var(--color-ink-primary)]">
 						{sharedWith} now has access. Recto doesn’t send an email, so copy
 						the link and send it to them.
