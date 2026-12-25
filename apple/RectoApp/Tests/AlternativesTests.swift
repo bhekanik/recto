@@ -13,12 +13,12 @@ import Testing
 struct AlternativesTests {
     private let draft = "Much of the tension in design."
 
-    private func open() async throws -> CloudDocumentModel {
+    private func open(registry shared: DocumentSessionRegistry? = nil, store: RectoStore? = nil) async throws -> CloudDocumentModel {
         _ = NSApplication.shared
-        let store = try RectoStore.inMemory()
+        let store = try store ?? RectoStore.inMemory()
         let library = DocumentLibrary(store: store, sync: nil, origin: "alternatives-test")
         let document = try await library.createDocument(title: "Alternatives")
-        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
+        let registry = shared ?? DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
         let model = try await CloudDocumentModel.open(localId: document.localId, registry: registry)
         model.storage.markdown = draft
         model.accept(RectoEditorEdit(markdown: draft, structural: true))
@@ -55,6 +55,30 @@ struct AlternativesTests {
         model.restoreAlternative()
         #expect(model.storage.markdown == draft)
         #expect(model.state.markdown == draft)
+        await model.close()
+    }
+
+    @Test("a preview that ends over a changed draft shows the current draft in every pane", arguments: [true, false])
+    func draftChangedUnderPreview(keep: Bool) async throws {
+        let store = try RectoStore.inMemory()
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
+        let model = try await open(registry: registry, store: store)
+        let mirror = model.makeMirror()
+        await model.addAlternative("pressure", at: (draft as NSString).range(of: "tension"), scope: .word)
+        let group = try #require(model.writing.alternatives.first)
+        model.showAlternative(group.candidates[1].id, in: group.id)
+
+        let session = try await registry.session(for: model.localId)
+        let changed = draft + " Web sentence."
+        #expect(try await session.applyWriting(
+            expectedMarkdown: draft, replacing: NSRange(location: (draft as NSString).length, length: 0),
+            with: " Web sentence.", writing: model.state.writing))
+        #expect(await Self.until { model.state.markdown == changed })
+
+        if keep { await model.keepAlternative() } else { model.restoreAlternative() }
+        #expect(model.storage.markdown == changed)
+        #expect(mirror.markdown == changed)
+        await registry.release(model.localId)
         await model.close()
     }
 

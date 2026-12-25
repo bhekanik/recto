@@ -356,7 +356,7 @@ final class CloudDocumentModel {
             preview.article = await Self.articleFix(before: group.range, in: preview.base, candidate: candidate.text)
         }
         guard preview.shownId != preview.startId, let choice = shownChoice(preview) else {
-            for storage in allStorages { storage.markdown = preview.base }
+            showAcceptedText()
             return
         }
         await perform {
@@ -368,9 +368,9 @@ final class CloudDocumentModel {
 
     /// Put back the wording that showed before the preview.
     func restoreAlternative() {
-        guard let preview else { return }
-        self.preview = nil
-        for storage in allStorages { storage.markdown = preview.base }
+        guard preview != nil else { return }
+        preview = nil
+        showAcceptedText()
     }
 
     func removeAlternative(_ candidateId: String, from groupId: String) async {
@@ -481,7 +481,7 @@ final class CloudDocumentModel {
         }
         let overflowInsertion = consumeOverflowDrag(markdown, into: source)
         if !edits.accept(markdown: markdown, structural: edit.structural || overflowInsertion, origin: origin) {
-            for storage in allStorages { storage.markdown = edits.lastAcceptedMarkdown }
+            showAcceptedText()
         }
     }
 
@@ -607,19 +607,25 @@ final class CloudDocumentModel {
         await edits.waitUntilDrained()
         do {
             try await action()
-            if let updated = await session.currentState { adopt(updated) }
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
         }
+        if let updated = await session.currentState { adopt(updated) }
     }
 
     private func adopt(_ updated: DocumentState) {
         state = updated
-        guard edits.pendingCount == 0, preview == nil else { return }
+        guard edits.pendingCount == 0 else { return }
         edits.adoptAuthoritativeMarkdown(updated.markdown)
-        for storage in allStorages where !(storage.markdown as NSString).isEqual(to: updated.markdown) {
-            storage.markdown = updated.markdown
+        guard preview == nil else { return }
+        showAcceptedText()
+    }
+
+    private func showAcceptedText() {
+        let text = edits.lastAcceptedMarkdown
+        for storage in allStorages where !(storage.markdown as NSString).isEqual(to: text) {
+            storage.markdown = text
         }
     }
 }
