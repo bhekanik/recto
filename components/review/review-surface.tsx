@@ -279,8 +279,7 @@ function BranchDiff({
 	onAcceptHunks,
 }: BranchDiffProps) {
 	const diff = useQuery(api.review.getBranchDiff, { documentId, branchId });
-	const wordsUnavailable =
-		chosenGranularity === "word" && diff?.conflictHunks.word === null;
+	const wordsUnavailable = diff?.conflictHunks.word === null;
 	const granularity = wordsUnavailable ? "line" : chosenGranularity;
 
 	// Diff the LIVE document (current) against the merged result, so the runs are
@@ -394,7 +393,7 @@ function BranchDiff({
 					</AlertDescription>
 				</Alert>
 			)}
-			{wordsUnavailable && (
+			{wordsUnavailable && chosenGranularity === "word" && (
 				<Alert>
 					<AlertDescription>
 						There are too many changes to compare word by word, so this shows
@@ -417,7 +416,7 @@ function BranchDiff({
 					<DiffHunksBody
 						runs={runs}
 						accepted={accepted}
-						conflicts={conflicts}
+						conflicts={diff?.hasConflicts ? conflicts : new Set()}
 						onToggleHunk={toggleHunk}
 					/>
 				) : (
@@ -479,7 +478,7 @@ function describeConflicts({
 			? "1 change replaces text you also edited."
 			: `${count} changes replace text you also edited.`;
 	return perHunk
-		? `${summary} Your version stays unless you accept the change.`
+		? `${summary} Your version stays unless you accept ${count === 1 ? "the change" : "them"}.`
 		: `${summary} Review each change to choose which version to keep.`;
 }
 

@@ -149,5 +149,6 @@ describe("the review surface", () => {
 		expect(document.body.textContent).not.toContain("you also edited");
 		await press("Review each change");
 		expect(document.body.textContent).toContain("1 change needs your choice.");
+		await press("Accept change 1");
 	});
 });
