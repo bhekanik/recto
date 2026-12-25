@@ -28,6 +28,7 @@ import {
 	FOCUS_PANE_EVENT,
 	LAB_MARKS_EVENT,
 	LINT_COUNT_EVENT,
+	type LintCountDetail,
 	SWITCH_MODE_EVENT,
 } from "@/lib/events";
 import { useProseLint } from "@/lib/lint/use-prose-lint";
@@ -163,8 +164,11 @@ export function PaneEditor({
 	const documentId = leaf.documentId;
 	const sync = useDocumentSyncFor(documentId);
 	const documents = useQuery(api.documents.list, documentId ? {} : "skip");
-	const meta = documents?.find((d) => d._id === documentId);
-	const title = meta?.title ?? "Untitled";
+	const sharedWithMe = useQuery(api.review.listSharedWithMe, {});
+	const title =
+		[...(documents ?? []), ...(sharedWithMe ?? [])].find(
+			(d) => d._id === documentId,
+		)?.title ?? "Untitled";
 
 	const paneMarkdown = activePaneSnapshot(
 		paneSnapshot,
@@ -240,7 +244,7 @@ export function PaneEditor({
 		if (!isActive) return;
 		window.dispatchEvent(
 			new CustomEvent(LINT_COUNT_EVENT, {
-				detail: { count: lint ? lintCount : 0 },
+				detail: { count: lint ? lintCount : 0 } satisfies LintCountDetail,
 			}),
 		);
 	}, [isActive, lint, lintCount]);
@@ -547,6 +551,7 @@ export function PaneEditor({
 			setPendingCaret(caret);
 			actions.setPaneMode(leaf.paneId, to);
 			// Mode switch is a structural boundary — commit the pending undo node.
+			sync?.recordHistory();
 			sync?.flushHistory();
 			void sync?.flushMarkdown(liveMarkdown);
 		},

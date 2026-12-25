@@ -35,7 +35,7 @@ export function LabBar({ lab }: LabBarProps) {
 	if (!reading && !proposal) return null;
 	return (
 		<section
-			aria-label="Lab"
+			aria-label="Suggested cuts"
 			className="flex shrink-0 flex-wrap items-center gap-x-[var(--space-3)] gap-y-[var(--space-2)] border-t border-[var(--color-line)] bg-[var(--color-bg-raised)] px-[var(--space-4)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
 		>
 			{reading ? (

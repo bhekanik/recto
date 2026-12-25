@@ -1,5 +1,6 @@
 "use client";
 
+import type { HistoryView } from "@/components/history/history-panel";
 import type { Id } from "@/convex/_generated/dataModel";
 import { dispatchFormat, type FormatCommand } from "@/lib/editor/format";
 import type { ExportSource } from "@/lib/export";
@@ -20,11 +21,10 @@ import {
 } from "@/lib/keyboard/app-shortcuts";
 import type { Mode } from "@/lib/modes/types";
 import { SOURCE_REPOSITORY_URL } from "@/lib/project-links";
+import type { SideTool } from "@/lib/studio/settings-schema";
 import type { StudioSettingsApi } from "@/lib/studio/use-studio-settings";
 import type { WorkspaceActions } from "@/lib/workspace/use-workspace-persistence";
 import type { ReviewPass, TrimTarget } from "@/lib/writing/lab";
-
-type HistoryView = "tree" | "versions";
 
 export type ActionMapDeps = {
 	settings: StudioSettingsApi;
@@ -42,8 +42,6 @@ export type ActionMapDeps = {
 	summonAiTransform: () => void;
 	summonAddComment: () => void;
 	addFlag: () => void;
-	toggleNotes: () => void;
-	toggleOverflow: () => void;
 	stashInOverflow: () => void;
 	toggleGhost: () => void;
 	openAlternatives: () => void;
@@ -55,14 +53,19 @@ export type ActionMapDeps = {
 	activeDocId: Id<"documents"> | null;
 	activeDocIsOwned: boolean;
 	canComment: boolean;
-	setCommandScope: (scope: "all" | "documents" | "headings") => void;
-	setCommandOpen: (open: boolean) => void;
-	setHistoryPanel: (panel: { open: boolean; view: HistoryView }) => void;
+	goToHeading: () => void;
+	openSwitcher: () => void;
+	renameDocument: () => void;
+	deleteDocument: () => void;
+	showShortcuts: () => void;
+	toggleTool: (tool: SideTool) => void;
+	showHistory: (view: HistoryView) => void;
+	reviewDraft: () => void;
+	findRelated: () => void;
+	toggleEmailPreview: () => void;
+	editEmailFields: () => void;
 	setShareDialogOpen: (open: boolean) => void;
 	setReviewOpen: (open: boolean) => void;
-	setCommentsOpen: (updater: (v: boolean) => boolean) => void;
-	setAiReviewOpen: (open: boolean) => void;
-	setRelatedOpen: (open: boolean) => void;
 	setStatusVisible: (updater: (v: boolean) => boolean) => void;
 	setZen: (updater: (v: boolean) => boolean) => void;
 	setGoalConfigOpen: (open: boolean) => void;
@@ -99,14 +102,8 @@ export function createActionMap(
 		activeDocId,
 		activeDocIsOwned,
 		canComment,
-		setCommandScope,
-		setCommandOpen,
-		setHistoryPanel,
 		setShareDialogOpen,
 		setReviewOpen,
-		setCommentsOpen,
-		setAiReviewOpen,
-		setRelatedOpen,
 		setStatusVisible,
 		setZen,
 		setGoalConfigOpen,
@@ -114,6 +111,13 @@ export function createActionMap(
 
 	return {
 		"new-document": () => void handleCreate(),
+		"open-document": () => deps.openSwitcher(),
+		"rename-document": () => {
+			if (activeDocId && activeDocIsOwned) deps.renameDocument();
+		},
+		"delete-document": () => {
+			if (activeDocId && activeDocIsOwned) deps.deleteDocument();
+		},
 		"open-in-mac-app": () => {
 			if (!activeDocId) return;
 			if (deps.openInMacApp) {
@@ -137,23 +141,24 @@ export function createActionMap(
 			// Splits are hidden on mobile (only the active pane renders), so
 			// creating one would silently mutate an invisible tree.
 			if (isMobile) return;
-			actions.splitActivePane("vertical");
+			actions.splitActivePane("horizontal");
 		},
 		"split-h": () => {
 			if (isMobile) return;
-			actions.splitActivePane("horizontal");
+			actions.splitActivePane("vertical");
 		},
 		"close-pane": () => actions.closeActivePane(),
 		"focus-next": () => actions.focusNextPane(),
 		"focus-prev": () => actions.focusPrevPane(),
-		"go-to-heading": () => {
-			setCommandScope("headings");
-			setCommandOpen(true);
-		},
-		"toggle-outline": () => settings.toggleOutline(),
+		"go-to-heading": () => deps.goToHeading(),
+		"toggle-outline": () => deps.toggleTool("outline"),
 		checkpoint: () => handleCheckpoint(),
-		"undo-tree": () => setHistoryPanel({ open: true, view: "tree" }),
-		"version-history": () => setHistoryPanel({ open: true, view: "versions" }),
+		"undo-tree": () => {
+			if (activeDocId && activeDocIsOwned) deps.showHistory("tree");
+		},
+		"version-history": () => {
+			if (activeDocId && activeDocIsOwned) deps.showHistory("versions");
+		},
 		undo: () => getController()?.undo(),
 		redo: () => getController()?.redo(),
 		"manage-sharing": () => {
@@ -163,16 +168,15 @@ export function createActionMap(
 			if (activeDocId && activeDocIsOwned) setReviewOpen(true);
 		},
 		"toggle-comments": () => {
-			if (canComment) setCommentsOpen((v) => !v);
+			if (canComment) deps.toggleTool("comments");
 		},
 		"add-comment": () => {
 			if (canComment) summonAddComment();
 		},
 		"add-flag": () => deps.addFlag(),
-		"toggle-notes": () => deps.toggleNotes(),
-		"toggle-notes-pin": () => settings.toggleNotesPinned(),
+		"toggle-notes": () => deps.toggleTool("notes"),
 		"toggle-overflow": () => {
-			if (deps.activeDocIsOwned) deps.toggleOverflow();
+			if (deps.activeDocIsOwned) deps.toggleTool("overflow");
 		},
 		"stash-in-overflow": () => {
 			if (deps.activeDocIsOwned) deps.stashInOverflow();
@@ -185,6 +189,7 @@ export function createActionMap(
 		},
 		...labActions(deps),
 		"toggle-ai": () => (deps.toggleAiEnabled ?? settings.toggleAiEnabled)(),
+		"toggle-assist": () => deps.toggleTool("assist"),
 		"toggle-transform-mode": () => settings.toggleAiTransformMode(),
 		"ai-transform": () => {
 			if (effectiveAiEnabled) summonAiTransform();
@@ -193,10 +198,10 @@ export function createActionMap(
 			// `effectiveAiEnabled` already folds in the 010 no-AI-on-shared gate
 			// (settings.aiEnabled && !activeDocShared), so AI review only runs on
 			// the owner's own un-shared doc — never on a shared/shared-with-me doc.
-			if (effectiveAiEnabled) setAiReviewOpen(true);
+			if (effectiveAiEnabled) deps.reviewDraft();
 		},
 		"ai-related": () => {
-			if (effectiveAiEnabled) setRelatedOpen(true);
+			if (effectiveAiEnabled) deps.findRelated();
 		},
 		"ai-reindex": () => {
 			if (effectiveAiEnabled) void handleReindex();
@@ -234,19 +239,22 @@ export function createActionMap(
 		"zoom-out": () => settings.zoomOut(),
 		"zoom-reset": () => settings.zoomReset(),
 		"toggle-spellcheck": () => settings.toggleSpellcheck(),
+		"toggle-lint": () => settings.toggleLint(),
 		"toggle-lint-passive": () => settings.toggleLintCategory("passive"),
 		"toggle-lint-readability": () => settings.toggleLintCategory("readability"),
 		"toggle-lint-adverb": () => settings.toggleLintCategory("adverb"),
 		"toggle-lint-weasel": () => settings.toggleLintCategory("weasel"),
 		"toggle-smart-paste": () => settings.toggleSmartPaste(),
-		"toggle-toolbar": () => settings.toggleTopToolbar(),
+		"toggle-toolbar": () => settings.toggleFormattingToolbar(),
 		"toggle-typewriter": () => settings.toggleTypewriter(),
 		"toggle-focus-dim": () => settings.toggleFocusDim(),
 		"toggle-focus-blur": () => settings.toggleFocusBlur(),
 		"toggle-quiet-chrome": () => settings.toggleQuietChrome(),
 		...formatActions(),
 		"cycle-dim-scope": () => settings.cycleFocusDimScope(),
-		"toggle-email-preview": () => settings.togglePreviewVariant(),
+		"toggle-email-preview": () => deps.toggleEmailPreview(),
+		"edit-email-fields": () => deps.editEmailFields(),
+		"show-shortcuts": () => deps.showShortcuts(),
 		"set-goal": () => setGoalConfigOpen(true),
 		"toggle-goal-style": () => settings.toggleGoalStyle(),
 		"toggle-goal-scope": () => settings.toggleGoalScope(),

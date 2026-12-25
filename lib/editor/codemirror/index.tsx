@@ -39,6 +39,7 @@ import {
 	setCommentHighlights,
 } from "@/lib/review/comment-decorations-cm";
 import { dispatchOpenComment } from "@/lib/review/summon";
+import { askLink } from "@/lib/ui/ask";
 import type { WritingMark } from "@/lib/writing/marks";
 import {
 	setLabMarks,
@@ -84,7 +85,10 @@ type CodeMirrorEditorProps = {
 };
 
 function spellcheckAttrs(enabled: boolean): Extension {
-	return EditorView.contentAttributes.of({ spellcheck: String(enabled) });
+	return EditorView.contentAttributes.of({
+		spellcheck: String(enabled),
+		"aria-label": "Document text",
+	});
 }
 
 /** Decoration marking the active sentence/paragraph so CSS can keep it bright. */
@@ -277,10 +281,16 @@ function applyCmFormat(
 			wrapInline(view, "`");
 			return;
 		case "link": {
+			if (opts?.href === undefined) {
+				void askLink().then((href) => {
+					if (href) applyCmFormat(view, "link", { href });
+					else view.focus();
+				});
+				return;
+			}
+			const { href } = opts;
 			const { from, to } = view.state.selection.main;
 			const text = view.state.sliceDoc(from, to) || "text";
-			const href = opts?.href ?? window.prompt("Link URL", "https://") ?? "";
-			if (!href) return;
 			view.dispatch({
 				changes: { from, to, insert: `[${text}](${href})` },
 				selection: { anchor: from + 1, head: from + 1 + text.length },

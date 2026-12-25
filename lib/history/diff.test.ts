@@ -6,6 +6,7 @@ import {
 	diffLines,
 	diffRuns,
 	groupHunks,
+	withoutUnchangedFrontmatter,
 } from "./diff";
 
 const rebuildOld = (runs: DiffRun[]) =>
@@ -208,5 +209,27 @@ describe("legacy diffLines (kept for tests/legacy)", () => {
 	it("still returns DiffLine[] with a same line", () => {
 		const lines = diffLines("a\nb", "a\nc");
 		expect(lines.some((l) => l.type === "same" && l.text === "a")).toBe(true);
+	});
+});
+
+describe("withoutUnchangedFrontmatter", () => {
+	const head = "---\ntitle: Trams\n---\n\n";
+
+	it("drops the block when both sides share it, keeping every run", () => {
+		const runs = diffRuns(`${head}It was not far.`, `${head}It was never far.`);
+		const shown = withoutUnchangedFrontmatter(runs);
+		expect(shown).toHaveLength(runs.length);
+		expect(groupHunks(shown)).toEqual(groupHunks(runs));
+		expect(shown[0]).toEqual({ type: "same", text: "It was " });
+	});
+
+	it("keeps the block when the title itself changed", () => {
+		const runs = diffRuns(`${head}Far.`, "---\ntitle: Fish\n---\n\nFar.");
+		expect(withoutUnchangedFrontmatter(runs)).toEqual(runs);
+	});
+
+	it("leaves a draft without frontmatter alone", () => {
+		const runs = diffRuns("A line.", "A new line.");
+		expect(withoutUnchangedFrontmatter(runs)).toEqual(runs);
 	});
 });

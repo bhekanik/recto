@@ -65,6 +65,7 @@ import {
 	commentPlugin,
 	setCommentMeta,
 } from "@/lib/review/comment-decorations-pm";
+import { askLink } from "@/lib/ui/ask";
 import type { WritingMark } from "@/lib/writing/marks";
 import { caretSectionRange } from "./caret-section";
 import { flagPlugin, milkdownFlagEditing } from "./flags";
@@ -424,7 +425,10 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 												"recto-focus-dim",
 											focusBlurRef.current && "recto-focus-blur",
 										].filter(Boolean);
-										return classes.length ? { class: classes.join(" ") } : {};
+										return {
+											"aria-label": "Document text",
+											...(classes.length ? { class: classes.join(" ") } : {}),
+										};
 									},
 									decorations: (state) => {
 										if (focusBlurRef.current)
@@ -599,6 +603,21 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			runFormat(command: FormatCommand, opts?: { href?: string }) {
 				const editor = editorRef.current;
 				if (!editor) return;
+				const runLink = (href: string) => {
+					const view = editor.ctx.get(editorViewCtx);
+					const link = view.state.schema.marks.link;
+					if (view.state.selection.empty && link) {
+						view.dispatch(
+							view.state.tr.replaceSelectionWith(
+								view.state.schema.text(href, [link.create({ href })]),
+								false,
+							),
+						);
+					} else {
+						editor.action(callCommand(toggleLinkCommand.key, { href }));
+					}
+					view.focus();
+				};
 				try {
 					// Keep edits flowing to sync — formatting is a real user edit, so
 					// we do NOT mark it programmatic (that would suppress handleRichUpdate).
@@ -616,10 +635,15 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 							editor.action(callCommand(toggleInlineCodeCommand.key));
 							break;
 						case "link": {
-							const href =
-								opts?.href ?? window.prompt("Link URL", "https://") ?? "";
-							if (!href) break;
-							editor.action(callCommand(toggleLinkCommand.key, { href }));
+							const { href } = opts ?? {};
+							if (href === undefined) {
+								void askLink().then((answer) => {
+									if (answer) runLink(answer);
+									else editor.ctx.get(editorViewCtx).focus();
+								});
+								return;
+							}
+							runLink(href);
 							break;
 						}
 						case "h1":

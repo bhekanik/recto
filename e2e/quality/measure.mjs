@@ -368,7 +368,8 @@ async function palette() {
 	await page.context().close();
 }
 
-const footer = (page) => page.locator("footer").first().innerText();
+const footer = async (page) =>
+	(await page.locator("footer").first().innerText()).replace(/\s+/g, " ");
 
 async function signals() {
 	const user = uChrome;
@@ -387,6 +388,9 @@ async function signals() {
 	await wait(150);
 	const spell = (await page.getByRole("option").allInnerTexts())[0] ?? "";
 	await page.keyboard.press("Escape");
+	await command(page, ["style check"], /^turn on style check/i);
+	await wait(2500);
+	const style = await footer(page);
 	const recorded = await dailyAfterOpen();
 	await tally("5 Honest signals", [
 		[
@@ -413,6 +417,10 @@ async function signals() {
 					note: spell,
 				},
 		],
+		[
+			"The style check marks a very wordy draft",
+			() => /[1-9]\d* style mark/.test(style) || { ok: false, note: style },
+		],
 		["Save state is in words", () => /saved|saving|synced/i.test(status)],
 		[
 			"Icon buttons have names",
@@ -436,10 +444,14 @@ async function dailyAfterOpen() {
 		}),
 	);
 	await page.keyboard.press("Enter").catch(() => undefined);
-	const create = page
-		.getByRole("button", { name: /create|start writing|new document/i })
-		.first();
-	if (await create.count()) await create.click();
+	await editor(page)
+		.waitFor({ timeout: 2500 })
+		.catch(() =>
+			page
+				.getByRole("button", { name: /create|start writing|new document/i })
+				.first()
+				.click(),
+		);
 	await editor(page).waitFor();
 	await editor(page).click();
 	await page.keyboard.type("one two three four five six seven eight nine ten", {
@@ -846,6 +858,35 @@ async function journeys() {
 		[
 			"No page errors",
 			() => page.errors.length === 0 || { ok: false, note: page.errors[0] },
+		],
+		[
+			"Switch views the moment you stop typing",
+			async () => {
+				const lost = [];
+				for (const gap of [0, 300, 500]) {
+					await command(page, ["new document"], /^new document/i);
+					const title = page.getByLabel("Document title");
+					await title.waitFor();
+					await wait(1200);
+					await title.fill(`Gap ${gap}`);
+					await wait(gap);
+					await title.press("Enter");
+					await page.keyboard.type("Last words.");
+					await page.keyboard.press("Control+Shift+P");
+					await wait(2000);
+					const preview = await page.locator(".recto-preview").innerText();
+					await page.keyboard.press("Control+Shift+R");
+					await wait(800);
+					if (![preview, await text()].every((t) => t.includes("Last words.")))
+						lost.push(gap);
+				}
+				return (
+					lost.length === 0 || {
+						ok: false,
+						note: `text lost after ${lost.join(", ")} ms`,
+					}
+				);
+			},
 		],
 	]);
 	await page.context().close();

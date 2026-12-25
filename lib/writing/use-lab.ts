@@ -59,8 +59,9 @@ export type LabBusy =
 	| { kind: "review"; pass: ReviewPass }
 	| { kind: "suggest" };
 
-const SWITCH_MODE = "Switch to Rich, Raw or Vim to use the Lab.";
-const BUSY = "The Lab is already reading the draft.";
+const SWITCH_MODE =
+	"Preview is read-only. Switch to Rich text, Markdown or Vim to use Assist.";
+const BUSY = "Assist is already reading the draft.";
 /** How long a pass waits for this device's edits to reach the server. */
 const SYNC_WAIT_MS = 5_000;
 
@@ -238,7 +239,7 @@ export function useLab({
 			}
 			if (live() !== outcome.source.markdown) {
 				toast(
-					"The draft changed while the Lab read it. Nothing is shown; run it again.",
+					"The draft changed while Assist read it, so nothing is shown. Run it again.",
 					"info",
 				);
 				return;
@@ -249,7 +250,7 @@ export function useLab({
 				outcome.result.cuts,
 				outcome.result.dropped,
 			);
-			if (!next) toast("The Lab found nothing it would cut.", "info");
+			if (!next) toast("Nothing to cut. The draft is already tight.", "info");
 			setProposal(next);
 		},
 		[canStart, setBusy, setProposal, request, runTrim, live],
@@ -322,7 +323,7 @@ export function useLab({
 			}
 			const wordings = outcome.result.alternatives;
 			if (wordings.length === 0) {
-				toast("The AI had no other wordings for this passage.", "info");
+				toast("No other wordings found for this passage.", "info");
 				return;
 			}
 			alternativesRef.current.addSuggested(
@@ -417,7 +418,7 @@ export function useLab({
 					)
 				: null;
 		if (!result) {
-			toast("The draft changed since the Lab read it. Run it again.", "error");
+			toast("The draft changed since this review. Run it again.", "error");
 			return;
 		}
 		target.controller.commitWriting(

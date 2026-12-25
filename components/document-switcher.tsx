@@ -1,375 +1,337 @@
 "use client";
 
 import { Command } from "cmdk";
-import { useMutation, useQuery } from "convex/react";
-import { FilePlus, Pencil, Share2, Trash2, Users } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useQuery } from "convex/react";
+import { Columns2, FilePlus, Pencil, Share, Trash2 } from "lucide-react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 
 import { ShareDialog } from "@/components/share-dialog";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { reconcileDeletedDocument } from "@/lib/workspace/operations";
-import { openDocumentIdsFromTree } from "@/lib/workspace/queries";
+import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
+import { rankMatches, type Searchable } from "@/lib/keyboard/palette-search";
+import type { useDocumentActions } from "@/lib/studio/use-document-actions";
 import { useWorkspace } from "@/lib/workspace/workspace-context";
 
 type DocumentSwitcherProps = {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
+	canSplit: boolean;
+	documentActions: ReturnType<typeof useDocumentActions>;
 };
+
+type Row = Searchable & {
+	id: Id<"documents">;
+	owned: boolean;
+	detail: string;
+};
+
+const ITEM =
+	"recto-item flex min-h-9 cursor-pointer items-center gap-[var(--space-3)] px-[var(--space-3)] py-[var(--space-1)] text-[length:var(--text-ui-sm)]";
+
+const GROUP =
+	"[&_[cmdk-group-heading]]:px-[var(--space-3)] [&_[cmdk-group-heading]]:pt-[var(--space-2)] [&_[cmdk-group-heading]]:pb-[var(--space-1)] [&_[cmdk-group-heading]]:text-[length:var(--text-ui-sm)] [&_[cmdk-group-heading]]:text-[var(--color-ink-tertiary)]";
+
+function words(count: number): string {
+	return `${count.toLocaleString()} ${count === 1 ? "word" : "words"}`;
+}
 
 export function DocumentSwitcher({
 	open,
 	onOpenChange,
+	canSplit,
+	documentActions,
 }: DocumentSwitcherProps) {
-	const { workspace, actions } = useWorkspace();
-	const documents = useQuery(api.documents.list, open ? {} : "skip");
-	// Docs shared WITH the caller — a SEPARATE query (not merged into
-	// documents.list) so the switcher's optimistic-update contract is untouched.
-	const sharedWithMe = useQuery(
-		api.review.listSharedWithMe,
-		open ? {} : "skip",
-	);
-	const createDocument = useMutation(api.documents.create).withOptimisticUpdate(
-		(localStore) => {
-			const current = localStore.getQuery(api.documents.list, {});
-			if (current === undefined) return;
-			const now = Date.now();
-			localStore.setQuery(api.documents.list, {}, [
-				{
-					_id: crypto.randomUUID() as Id<"documents">,
-					title: "Untitled",
-					titleMode: "derived" as const,
-					wordCount: 0,
-					updatedAt: now,
-					documentUuid: undefined,
-				},
-				...current,
-			]);
-		},
-	);
-	const renameDocument = useMutation(api.documents.rename).withOptimisticUpdate(
-		(localStore, args) => {
-			const current = localStore.getQuery(api.documents.list, {});
-			if (current === undefined) return;
-			localStore.setQuery(
-				api.documents.list,
-				{},
-				current.map((doc) =>
-					doc._id === args.documentId
-						? {
-								...doc,
-								title: args.title.trim() || "Untitled",
-								titleMode: "manual" as const,
-								updatedAt: Date.now(),
-							}
-						: doc,
-				),
-			);
-		},
-	);
-	const removeDocument = useMutation(api.documents.remove).withOptimisticUpdate(
-		(localStore, args) => {
-			const current = localStore.getQuery(api.documents.list, {});
-			if (current === undefined) return;
-			localStore.setQuery(
-				api.documents.list,
-				{},
-				current.filter((doc) => doc._id !== args.documentId),
-			);
-		},
-	);
-
-	const [renameId, setRenameId] = useState<Id<"documents"> | null>(null);
-	const [renameValue, setRenameValue] = useState("");
-	const [pending, setPending] = useState(false);
-	const [selectedDocId, setSelectedDocId] = useState<Id<"documents"> | null>(
-		null,
-	);
-	const [shareTarget, setShareTarget] = useState<{
-		id: Id<"documents">;
-		title: string;
-	} | null>(null);
-
-	const close = useCallback(() => onOpenChange(false), [onOpenChange]);
-	const activePaneId = workspace?.activePaneId ?? "";
-
-	const handleSwitch = useCallback(
-		(documentId: Id<"documents">) => {
-			if (!activePaneId) return;
-			actions.setPaneDocument(activePaneId, documentId);
-			close();
-		},
-		[actions, activePaneId, close],
-	);
-
-	const handleOpenInSplit = useCallback(
-		(documentId: Id<"documents">) => {
-			const result = actions.splitActivePane("horizontal");
-			if (result) {
-				actions.setPaneDocument(result.newPaneId, documentId);
-			}
-			close();
-		},
-		[actions, close],
-	);
-
-	const handleCreate = useCallback(async () => {
-		setPending(true);
-		try {
-			const { documentId } = await createDocument({});
-			if (activePaneId) {
-				actions.setPaneDocument(activePaneId, documentId);
-			}
-			close();
-		} finally {
-			setPending(false);
-		}
-	}, [actions, activePaneId, close, createDocument]);
-
-	const handleRename = useCallback(async () => {
-		if (!renameId) return;
-		setPending(true);
-		try {
-			await renameDocument({ documentId: renameId, title: renameValue });
-			setRenameId(null);
-		} finally {
-			setPending(false);
-		}
-	}, [renameDocument, renameId, renameValue]);
-
-	const handleDelete = useCallback(
-		async (documentId: Id<"documents">, title: string) => {
-			if (!workspace) return;
-			if (
-				!window.confirm(
-					`Delete "${title}"? This permanently removes the document.`,
-				)
-			) {
-				return;
-			}
-			setPending(true);
-			try {
-				await removeDocument({ documentId });
-				const remaining = openDocumentIdsFromTree(workspace.paneTree).filter(
-					(id) => id !== documentId,
-				);
-				const fallback = remaining[0] ?? null;
-				const tree = reconcileDeletedDocument(
-					workspace.paneTree,
-					documentId,
-					fallback,
-				);
-				actions.replaceWorkspace(tree, workspace.activePaneId);
-			} finally {
-				setPending(false);
-			}
-		},
-		[actions, removeDocument, workspace],
-	);
-
+	const [shareTarget, setShareTarget] = useState<Row | null>(null);
+	const pickedRef = useRef(false);
 	useEffect(() => {
-		if (!open) return;
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
-				event.preventDefault();
-				close();
-			}
-		};
-		window.addEventListener("keydown", onKeyDown, true);
-		return () => window.removeEventListener("keydown", onKeyDown, true);
-	}, [open, close]);
-
-	if (!open) return null;
-
-	if (renameId) {
-		return (
-			<div
-				className="recto-scrim fixed inset-0 z-[100] flex items-center justify-center p-[var(--space-4)]"
-				role="dialog"
-				aria-modal="true"
-				aria-labelledby="recto-rename-title"
-			>
-				<div className="recto-panel w-full max-w-sm p-[var(--space-5)]">
-					<h2
-						id="recto-rename-title"
-						className="text-[length:var(--text-ui)] font-[var(--font-reading)] text-[var(--color-ink-primary)]"
-					>
-						Rename document
-					</h2>
-					<Input
-						className="mt-[var(--space-4)]"
-						value={renameValue}
-						onChange={(event) => setRenameValue(event.target.value)}
-						autoFocus
-					/>
-					<div className="mt-[var(--space-5)] flex justify-end gap-[var(--space-2)]">
-						<Button variant="ghost" onClick={() => setRenameId(null)}>
-							Cancel
-						</Button>
-						<Button disabled={pending} onClick={() => void handleRename()}>
-							Save
-						</Button>
-					</div>
-				</div>
-			</div>
-		);
-	}
-
+		if (open) pickedRef.current = false;
+	}, [open]);
 	return (
 		<>
-			<div
-				className="fixed inset-0 z-[100] flex items-start justify-center px-4 pt-[min(20vh,8rem)]"
-				role="dialog"
-				aria-modal="true"
-				aria-label="Document switcher"
-			>
-				<button
-					type="button"
-					className="recto-scrim absolute inset-0"
-					aria-label="Close document switcher"
-					onClick={close}
-				/>
-				<Command
-					className="recto-panel relative z-10 w-full max-w-lg overflow-hidden"
-					onMouseDown={(event) => event.stopPropagation()}
-					onKeyDown={(event) => {
-						if (event.key === "Enter" && event.shiftKey && selectedDocId) {
-							event.preventDefault();
-							handleOpenInSplit(selectedDocId);
-						}
-					}}
-					loop
+			<Dialog open={open} onOpenChange={onOpenChange}>
+				<DialogContent
+					aria-label="Document switcher"
+					showCloseButton={false}
+					finalFocus={() => !pickedRef.current}
+					className="recto-panel top-[min(18vh,7rem)] block translate-y-0 overflow-hidden p-0 ring-0 sm:max-w-lg"
 				>
-					<div className="border-b border-[var(--color-line)] px-[var(--space-4)]">
-						<Command.Input
-							placeholder="Search documents…"
-							autoFocus
-							className="h-12 w-full bg-transparent text-[length:var(--text-ui)] text-[var(--color-ink-primary)] outline-none placeholder:text-[var(--color-ink-tertiary)]"
-						/>
-					</div>
-					<Command.List className="max-h-80 overflow-y-auto p-[var(--space-2)]">
-						<Command.Empty className="px-[var(--space-3)] py-[var(--space-6)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-							No matching documents.
-						</Command.Empty>
-
-						<Command.Group heading="Actions">
-							<Command.Item
-								value="create new document"
-								onSelect={() => void handleCreate()}
-								className="recto-item flex cursor-pointer items-center gap-[var(--space-2)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
-							>
-								<FilePlus
-									aria-hidden
-									className="size-4 text-[var(--color-ink-tertiary)]"
-								/>
-								<span>Create new document</span>
-							</Command.Item>
-						</Command.Group>
-
-						<Command.Group heading="Documents">
-							{documents?.map((doc) => (
-								<Command.Item
-									key={doc._id}
-									value={`${doc.title} ${doc.wordCount}`}
-									onSelect={() => handleSwitch(doc._id)}
-									onPointerMove={() => setSelectedDocId(doc._id)}
-									className="recto-item group flex cursor-pointer items-center gap-[var(--space-2)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--text-ui-sm)]"
-								>
-									<span className="min-w-0 flex-1 truncate text-[var(--color-ink-primary)]">
-										{doc.title}
-									</span>
-									<span className="text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)] tabular-nums">
-										{doc.wordCount.toLocaleString()} w
-									</span>
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										className="size-7 px-0 text-[var(--color-ink-tertiary)] opacity-0 transition-opacity duration-[var(--motion-fast)] group-hover:opacity-100 group-aria-selected:opacity-100"
-										onClick={(event) => {
-											event.stopPropagation();
-											setRenameId(doc._id);
-											setRenameValue(doc.title);
-										}}
-										aria-label={`Rename ${doc.title}`}
-									>
-										<Pencil aria-hidden className="size-3.5" />
-									</Button>
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										className="size-7 px-0 text-[var(--color-ink-tertiary)] opacity-0 transition-opacity duration-[var(--motion-fast)] group-hover:opacity-100 group-aria-selected:opacity-100"
-										onClick={(event) => {
-											event.stopPropagation();
-											setShareTarget({ id: doc._id, title: doc.title });
-										}}
-										aria-label={`Share ${doc.title}`}
-									>
-										<Share2 aria-hidden className="size-3.5" />
-									</Button>
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										className="size-7 px-0 text-[var(--color-ink-tertiary)] opacity-0 transition-opacity duration-[var(--motion-fast)] hover:text-[var(--color-danger)] group-hover:opacity-100 group-aria-selected:opacity-100"
-										onClick={(event) => {
-											event.stopPropagation();
-											void handleDelete(doc._id, doc.title);
-										}}
-										aria-label={`Delete ${doc.title}`}
-									>
-										<Trash2 aria-hidden className="size-3.5" />
-									</Button>
-								</Command.Item>
-							))}
-						</Command.Group>
-
-						{sharedWithMe && sharedWithMe.length > 0 && (
-							<Command.Group heading="Shared with you">
-								{sharedWithMe.map((doc) => (
-									<Command.Item
-										key={doc._id}
-										value={`shared ${doc.title}`}
-										onSelect={() => handleSwitch(doc._id)}
-										className="recto-item flex cursor-pointer items-center gap-[var(--space-2)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--text-ui-sm)]"
-									>
-										<Users
-											aria-hidden
-											className="size-3.5 shrink-0 text-[var(--color-ink-tertiary)]"
-										/>
-										<span className="min-w-0 flex-1 truncate text-[var(--color-ink-primary)]">
-											{doc.title}
-										</span>
-										<span className="shrink-0 rounded-[var(--radius-sm)] bg-[var(--color-bg-hover)] px-[var(--space-2)] py-px text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-											{doc.role === "suggester" ? "Suggest" : "Comment"}
-										</span>
-									</Command.Item>
-								))}
-							</Command.Group>
-						)}
-					</Command.List>
-					<div className="flex items-center gap-[var(--space-2)] border-t border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-3)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-						<kbd className="recto-kbd">Enter</kbd>
-						<span>switch</span>
-						<span aria-hidden className="text-[var(--color-line-strong)]">
-							·
-						</span>
-						<kbd className="recto-kbd">Shift+Enter</kbd>
-						<span>open in split</span>
-					</div>
-				</Command>
-			</div>
+					<SwitcherBody
+						canSplit={canSplit}
+						documentActions={documentActions}
+						onLeave={(picked) => {
+							pickedRef.current = true;
+							onOpenChange(false);
+							if (picked) dispatchFocusEditor();
+						}}
+						onReturn={() => onOpenChange(true)}
+						onShare={setShareTarget}
+					/>
+				</DialogContent>
+			</Dialog>
 			<ShareDialog
 				documentId={shareTarget?.id ?? null}
-				title={shareTarget?.title ?? ""}
+				title={shareTarget?.label ?? ""}
 				open={shareTarget !== null}
-				onOpenChange={(o) => {
-					if (!o) setShareTarget(null);
+				onOpenChange={(next) => {
+					if (!next) setShareTarget(null);
 				}}
 			/>
 		</>
+	);
+}
+
+function SwitcherBody({
+	canSplit,
+	documentActions,
+	onLeave,
+	onReturn,
+	onShare,
+}: {
+	canSplit: boolean;
+	documentActions: DocumentSwitcherProps["documentActions"];
+	onLeave: (picked: boolean) => void;
+	onReturn: () => void;
+	onShare: (row: Row) => void;
+}) {
+	const { workspace, actions } = useWorkspace();
+	const documents = useQuery(api.documents.list, {});
+	const sharedWithMe = useQuery(api.review.listSharedWithMe, {});
+	const [query, setQuery] = useState("");
+	const [selected, setSelected] = useState("");
+	const frameRef = useRef<HTMLDivElement>(null);
+	const [toolsTop, setToolsTop] = useState<number | null>(null);
+
+	const rows = useMemo(() => {
+		const owned = (documents ?? []).map(
+			(doc): Row => ({
+				id: doc._id,
+				label: doc.title,
+				kind: "document",
+				owned: true,
+				detail: words(doc.wordCount),
+			}),
+		);
+		const shared = (sharedWithMe ?? []).map(
+			(doc): Row => ({
+				id: doc._id,
+				label: doc.title,
+				kind: "document",
+				owned: false,
+				detail: doc.role === "suggester" ? "Can suggest" : "Can comment",
+			}),
+		);
+		const match = (list: Row[]) =>
+			query.trim() ? rankMatches(query, list, 200) : list;
+		return { owned: match(owned), shared: match(shared) };
+	}, [documents, sharedWithMe, query]);
+
+	const all = [...rows.owned, ...rows.shared];
+	const row = all.find(({ id }) => id === selected) ?? null;
+	const first = all[0]?.id ?? "";
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new query puts the selection back on the best match
+	useEffect(() => setSelected(first), [first, query]);
+
+	const placeTools = useCallback(() => {
+		const frame = frameRef.current;
+		const item = frame?.querySelector('[cmdk-item][data-selected="true"]');
+		if (!frame || !item) {
+			setToolsTop(null);
+			return;
+		}
+		const frameBox = frame.getBoundingClientRect();
+		const box = item.getBoundingClientRect();
+		const inView =
+			box.top >= frameBox.top - 1 && box.bottom <= frameBox.bottom + 1;
+		setToolsTop(inView ? box.top - frameBox.top : null);
+	}, []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the selected row and the list decide where the buttons sit
+	useLayoutEffect(() => {
+		placeTools();
+		const frame = requestAnimationFrame(placeTools);
+		return () => cancelAnimationFrame(frame);
+	}, [placeTools, selected, rows]);
+
+	const show = (documentId: Id<"documents">) => {
+		if (workspace) actions.setPaneDocument(workspace.activePaneId, documentId);
+		onLeave(true);
+	};
+	const showBeside = (documentId: Id<"documents">) => {
+		const result = actions.splitActivePane("horizontal");
+		if (result) actions.setPaneDocument(result.newPaneId, documentId);
+		onLeave(true);
+	};
+	const ask = async (question: () => Promise<void>) => {
+		onLeave(false);
+		await question();
+		onReturn();
+	};
+
+	const item = (entry: Row) => (
+		<Command.Item
+			key={entry.id}
+			value={entry.id}
+			onSelect={() => show(entry.id)}
+			className={ITEM}
+		>
+			<span className="min-w-0 flex-1 truncate text-[var(--color-ink-primary)]">
+				{entry.label}
+			</span>
+			<span
+				className={`shrink-0 tabular-nums text-[var(--color-ink-secondary)] ${entry.id === selected && toolsTop !== null ? "invisible min-w-28" : ""}`}
+			>
+				{entry.detail}
+			</span>
+		</Command.Item>
+	);
+
+	return (
+		<Command
+			label="Documents"
+			shouldFilter={false}
+			value={selected}
+			onValueChange={setSelected}
+			loop
+			onKeyDown={(event) => {
+				if (event.key === "Enter" && event.shiftKey && row && canSplit) {
+					event.preventDefault();
+					showBeside(row.id);
+				}
+			}}
+		>
+			<div className="border-b border-[var(--color-line)] px-[var(--space-4)]">
+				<Command.Input
+					autoFocus
+					value={query}
+					onValueChange={setQuery}
+					placeholder="Search documents…"
+					className="h-12 w-full bg-transparent text-[length:var(--text-ui)] text-[var(--color-ink-primary)] outline-none placeholder:text-[var(--color-ink-tertiary)]"
+				/>
+			</div>
+			{documents !== undefined && all.length === 0 && (
+				<p
+					role="status"
+					className="px-[var(--space-4)] py-[var(--space-5)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
+				>
+					{query.trim()
+						? `No document matches "${query.trim()}".`
+						: "No documents yet."}
+				</p>
+			)}
+			<div ref={frameRef} className="relative overflow-hidden">
+				<Command.List
+					onScroll={placeTools}
+					className={
+						all.length === 0
+							? "hidden"
+							: "max-h-[22rem] overflow-y-auto p-[var(--space-1)]"
+					}
+				>
+					{rows.owned.length > 0 && (
+						<Command.Group heading="Your documents" className={GROUP}>
+							{rows.owned.map(item)}
+						</Command.Group>
+					)}
+					{rows.shared.length > 0 && (
+						<Command.Group heading="Shared with you" className={GROUP}>
+							{rows.shared.map(item)}
+						</Command.Group>
+					)}
+				</Command.List>
+				{row && toolsTop !== null && (
+					<div
+						role="toolbar"
+						aria-label={`Actions for ${row.label}`}
+						className="absolute right-[var(--space-3)] flex h-9 items-center"
+						style={{ top: toolsTop }}
+						onKeyDown={(event) => {
+							if (event.key === "Enter") event.stopPropagation();
+						}}
+					>
+						{canSplit && (
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								aria-label={`Open ${row.label} side by side`}
+								title="Open side by side"
+								onClick={() => showBeside(row.id)}
+							>
+								<Columns2 aria-hidden />
+							</Button>
+						)}
+						{row.owned && (
+							<>
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label={`Rename ${row.label}`}
+									title="Rename"
+									onClick={() =>
+										void ask(() => documentActions.rename(row.id, row.label))
+									}
+								>
+									<Pencil aria-hidden />
+								</Button>
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label={`Share ${row.label}`}
+									title="Share"
+									onClick={() => {
+										onLeave(false);
+										onShare(row);
+									}}
+								>
+									<Share aria-hidden />
+								</Button>
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label={`Delete ${row.label}`}
+									title="Delete"
+									className="hover:text-[var(--color-danger)]"
+									onClick={() =>
+										void ask(() => documentActions.remove(row.id, row.label))
+									}
+								>
+									<Trash2 aria-hidden />
+								</Button>
+							</>
+						)}
+					</div>
+				)}
+			</div>
+			<div className="flex items-center justify-between gap-[var(--space-2)] border-t border-[var(--color-line)] px-[var(--space-2)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+				<Button
+					variant="ghost"
+					size="sm"
+					disabled={documentActions.creating}
+					onKeyDown={(event) => {
+						if (event.key === "Enter") event.stopPropagation();
+					}}
+					onClick={() => {
+						onLeave(true);
+						void documentActions.create();
+					}}
+				>
+					<FilePlus aria-hidden />
+					New document
+				</Button>
+				{canSplit && (
+					<span className="hidden pr-[var(--space-2)] sm:inline">
+						<kbd className="recto-kbd">⇧↵</kbd> side by side
+					</span>
+				)}
+			</div>
+		</Command>
 	);
 }
