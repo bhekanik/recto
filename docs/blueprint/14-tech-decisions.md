@@ -35,6 +35,7 @@
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
 | [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
+| [ADR-46](#adr-46--typing-costs-one-serialization-per-pause) | Typing costs one serialization per pause | D8, D11, D15 |
 
 ---
 
@@ -600,6 +601,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-19 | D8, D10 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`03-data-model.md`](./03-data-model.md) |
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
 | ADR-41 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
+| ADR-46 | D8, D11, D15 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 
 ---
 
@@ -1182,3 +1184,43 @@ Drafts are keyed by document and tab, not by account. Recovery starts only when 
 ### References
 
 - [`10-sync-persistence.md`](./10-sync-persistence.md) §6 · [`07-undo-tree.md`](./07-undo-tree.md) §5
+
+---
+
+## ADR-46 — Typing costs one serialization per pause
+
+**Status:** Accepted (2026-12-25). Extends **ADR-19** (one edit is one transaction) and **ADR-41** (draft recovery).
+
+### Context
+
+In Raw and Vim, each key turned the whole document into canonical Markdown twice and counted its words. In a 100 KB document a key took about a quarter of a second to appear. Each pause then uploaded the text twice: `updateMarkdown` sent it, and `commitEdit` sent it again with the node.
+
+### Decision
+
+1. **A key passes on the text as typed.** `TextSnapshot` (`lib/editor/text-snapshot.ts`) holds the typed text and makes the canonical Markdown on the first request. CodeMirror returns one snapshot for each document version, so all readers of a version share one serialization. `getCanonicalMarkdown()` always describes the current text.
+2. **The crash copy is still written on every key.** Raw and Vim store the typed text with `asTyped: true`. Recovery makes it canonical. No timer sits between a key and storage.
+3. **History groups typed text and serializes a group after it closes.** One task serializes and the next task commits, so a key can run between them. `flush()` does all of that work at once. Undo, a version tag, an AI accept and a mode switch call it first.
+4. **`commitEdit` is the upload for a pause.** It carries the text, the word count and the derived title. The autosave waits while history has an open group, and sends nothing when a commit with the same text is on its way. `updateMarkdown` stays for text that no commit carries.
+
+### Why one upload is safe
+
+- **Conflicts.** `commitEdit` names the head it expects, and the server refuses it when the head moved. An `updateMarkdown` sent beside a commit was refused in the same case, so it protected nothing extra.
+- **History not ready.** Without a known head, the autosave already sent nothing. The text stays in the crash copy and goes out when the head arrives.
+
+### Alternatives rejected
+
+- **Write the crash copy on a timer.** Rejected: a crash would lose the words typed since the last write.
+- **Serialize in a worker.** Rejected for now: undo and close need the canonical text at once, so the main thread would need the same code path anyway.
+- **Keep both uploads.** Rejected: the second one costs a full copy of the document for each pause and adds no protection.
+
+### Consequences
+
+- The word count changes at a pause, or about every 5 s of unbroken typing. It no longer changes on every key.
+- A node row over about 1 MiB is refused, as before. The autosave used to save the text in that case. Now the text stays in the crash copy and the document shows as not synced. This needs a very large paste into a document of several hundred KB.
+- Rich mode still serializes when Milkdown reports a change. Sync and history now share that result.
+- `updateMarkdown` can still send text beside a commit in two cases. In Rich, the editor can hold words that Milkdown has not reported yet. In any mode, an edit that changes nothing in the canonical text, such as a space at the end of a line, can arrive while a commit is in flight. Both saves are safe, because the server refuses one that names a head it does not have.
+- The outline, the flags list and the hidden preview still parse the whole document after each commit. A key that lands on that work can wait for it.
+
+### References
+
+- [`10-sync-persistence.md`](./10-sync-persistence.md) §2, §6 · [`07-undo-tree.md`](./07-undo-tree.md) §5

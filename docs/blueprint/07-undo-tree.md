@@ -201,8 +201,10 @@ async function navigateTo(documentId: Id<"documents">, nodeId: string): Promise<
 > between them let a client mistake its own unpublished pointer move for a
 > remote one and walk the pointer backwards onto an ancestor
 > ([`../../plans/022-undo-pointer-race.md`](../../plans/022-undo-pointer-race.md)).
-> `documents.updateMarkdown` still saves draft text between node commits, so
-> `documents.markdown` can briefly run ahead of `currentNodeId`'s materialization.
+> The web client uses `documents.updateMarkdown` only for text no node will carry
+> ([ADR-46](./14-tech-decisions.md#adr-46--typing-costs-one-serialization-per-pause)),
+> so `documents.markdown` can run ahead of `currentNodeId`'s materialization until
+> the next commit.
 
 ### 5.2 Re-projecting into BOTH editor engines
 
