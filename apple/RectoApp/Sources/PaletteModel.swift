@@ -41,6 +41,13 @@ extension PaletteItem {
     }
 }
 
+/// A command that can't run now: why, and the command that would let it.
+struct BlockedPaletteItem: Equatable, Sendable {
+    let item: PaletteItem
+    let reason: String
+    var fix: String?
+}
+
 struct PaletteSection: Equatable, Sendable {
     let title: String
     let items: [PaletteItem]
@@ -56,20 +63,26 @@ final class PaletteModel {
         didSet {
             guard query != oldValue else { return }
             visibleSections = Self.filter(sections, query: query)
+            notice = nil
+            if visibleSections.isEmpty { explainNoMatch() }
             selectedIndex = 0
         }
     }
 
     private(set) var visibleSections: [PaletteSection]
+    /// Said above the list when the query names nothing that can run.
+    private(set) var notice: String?
     /// Index into ``visibleItems``.
     private(set) var selectedIndex = 0
 
     @ObservationIgnored private let sections: [PaletteSection]
+    @ObservationIgnored private let blocked: [BlockedPaletteItem]
     @ObservationIgnored private let onRun: (PaletteItem) -> Void
     @ObservationIgnored private let onClose: () -> Void
 
-    init(sections: [PaletteSection], run: @escaping (PaletteItem) -> Void, close: @escaping () -> Void) {
+    init(sections: [PaletteSection], blocked: [BlockedPaletteItem] = [], run: @escaping (PaletteItem) -> Void, close: @escaping () -> Void) {
         self.sections = sections
+        self.blocked = blocked
         onRun = run
         onClose = close
         visibleSections = sections
@@ -83,6 +96,19 @@ final class PaletteModel {
     }
 
     var hasMatches: Bool { !visibleSections.isEmpty }
+
+    private func explainNoMatch() {
+        guard let best = PaletteSearch.rank(blocked.map(\.item), query: query).first,
+              let match = blocked.first(where: { $0.item.id == best.id }) else {
+            notice = "Nothing matches “\(query.trimmingCharacters(in: .whitespaces))”."
+            return
+        }
+        let name = match.item.label.replacingOccurrences(of: "…", with: "")
+        notice = "“\(name)” isn’t available now. \(match.reason)"
+        if let fix = sections.flatMap(\.items).first(where: { $0.id == match.fix }) {
+            visibleSections = [PaletteSection(title: "Do this first", items: [fix])]
+        }
+    }
 
     func moveSelection(by delta: Int) {
         let count = visibleItems.count

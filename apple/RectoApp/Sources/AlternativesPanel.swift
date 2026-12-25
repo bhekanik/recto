@@ -69,7 +69,7 @@ struct AlternativesPanel: View {
                     if isSuggesting {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.mini)
-                            Text("Asking the AI…").font(.system(size: 12))
+                            Text("Finding other wordings…").font(.system(size: 12))
                         }
                         .foregroundStyle(Color(nsColor: theme.ink3))
                         .padding(.vertical, 4).padding(.horizontal, 6)

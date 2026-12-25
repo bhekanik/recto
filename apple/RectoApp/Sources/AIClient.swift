@@ -91,7 +91,7 @@ struct AIClient {
             switch self {
             case .notSynced: "Some changes haven't synced yet. Assist works on the synced draft. Try again once it has."
             case .consentRequired: "Accept the Assist notice first."
-            case .keyRequired: "Add your OpenRouter key to use AI."
+            case .keyRequired: "Add your OpenRouter key to use Assist."
             case .message(let text): text
             }
         }
