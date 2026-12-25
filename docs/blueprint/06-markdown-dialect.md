@@ -384,7 +384,7 @@ What the contract guarantees, in product terms (blueprint `README.md` §4, princ
 - Hand-edit raw Markdown, then open it in **rich** → no content is lost or reshaped beyond normalization.
 - Re-saving an unedited document does **not** churn `documents.markdown` (no spurious diff, no undo-tree noise, no sync write — see [`05-lossless-bridge.md`](./05-lossless-bridge.md) and `10-sync-persistence.md`).
 
-What it does **not** promise: that *cosmetic* input (a `*` bullet, a Setext heading, ragged table spacing, trailing-space hard breaks) survives **verbatim**. Those are normalized to the canonical form (§3). The contract is **byte-stability of the canonical form**, which is what "lossless within the supported dialect" means. The one place we promise *verbatim* survival is **YAML frontmatter body** (§4.3) — and we achieve it by never touching the YAML internals.
+What it does **not** promise: that *cosmetic* input (a `*` bullet, a Setext heading, ragged table spacing, trailing-space hard breaks) survives **verbatim**. Those are normalized to the canonical form (§3) in the block the writer edits; rich mode leaves every other block as it was saved ([ADR-43](./14-tech-decisions.md#adr-43--rich-mode-keeps-the-text-it-was-given)). The contract is **byte-stability of the canonical form**, which is what "lossless within the supported dialect" means. The one place we promise *verbatim* survival through an edit is **YAML frontmatter body** (§4.3): changing a header field rewrites only that field's lines.
 
 Anything that would violate the contract is, by definition, **out of dialect** and is the rich editor's responsibility not to produce (§7) and the parser's responsibility to degrade gracefully (preserve as text, never crash).
 

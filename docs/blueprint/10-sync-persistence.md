@@ -89,7 +89,7 @@ Convex queries are reactive, so an **idle** pane on another device (or another t
 
 The guard has two parts:
 
-1. **Idle-only re-seed.** Only a pane that is **not focused** re-hydrates from a fresh query result. The focused pane is authoritative; it ignores query echoes entirely. A pane re-seeds when it regains focus only if it was flagged stale while idle.
+1. **Idle-only re-seed.** Only a pane that is **not focused** re-hydrates from a fresh query result. The focused pane is authoritative; it ignores query echoes entirely. A pane re-seeds when it regains focus only if it was flagged stale while idle. In one window, a pane is seeded once when it opens a document; after that, a pane that is not active takes each new projection once ([ADR-43](./14-tech-decisions.md#adr-43--rich-mode-keeps-the-text-it-was-given)).
 2. **Last-writer guard.** Each write carries an `origin` (the device/client id, persisted on `docNodes.origin`). When a query result arrives, a pane ignores updates whose newest change originated from *itself within its own debounce window* — that is the round-trip of its own save, not a remote change. Remote-origin updates (different `origin`, or newer `updatedAt` than this pane last wrote) are the ones that trigger an idle re-hydrate.
 
 ```

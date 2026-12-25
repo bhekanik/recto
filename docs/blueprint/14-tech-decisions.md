@@ -34,6 +34,7 @@
 | [ADR-18](#adr-18--shadcn-ui-is-the-component-system-compose-dont-reinvent) | shadcn/ui is the component system; compose, don't reinvent | D13, P3 |
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
+| [ADR-43](#adr-43--rich-mode-keeps-the-text-it-was-given) | Rich mode keeps the text it was given | D1, D2, D11 |
 
 ---
 
@@ -598,6 +599,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-16 | D8 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`../plan/phase-0-spikes.md`](../plan/phase-0-spikes.md) |
 | ADR-19 | D8, D10 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`03-data-model.md`](./03-data-model.md) |
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
+| ADR-43 | D1, D2, D11 | [`06-markdown-dialect.md`](./06-markdown-dialect.md), [`10-sync-persistence.md`](./10-sync-persistence.md) |
 
 ---
 
@@ -1127,3 +1129,43 @@ And deleting the Clerk user does not cover it: Clerk's own Sign in with Apple gu
 
 - [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §4.1, §10 · [`03-data-model.md`](./03-data-model.md) §1.2, §3.4–§3.6 · [`10-sync-persistence.md`](./10-sync-persistence.md) §8 · [`11-clipboard-export.md`](./11-clipboard-export.md)
 - [App Store Review Guideline 5.1.1(v)](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) · [Apple TN3194 — Handling account deletions and revoking tokens for Sign in with Apple](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple) · [Clerk Backend API — Delete user](https://clerk.com/docs/reference/backend-api/tag/Users#operation/DeleteUser)
+
+---
+
+## ADR-43 — Rich mode keeps the text it was given
+
+**Status:** Accepted (2026-12-25). Supports **D1** (Markdown is canonical), **D2** (no convert on every mode switch) and **D11** (the editor owns live text).
+
+### Context
+
+Rich mode read a document back in Milkdown's own form. A tight `-` list came back as a loose `*` list. `<br>`, unused link definitions and the words after a fence's language were dropped. An opening `---` block was parsed and written again, or deleted when it was not YAML. So opening a document changed it, saved it and added a history node.
+
+The pane also decided that a seed had landed by comparing text. Those texts never matched, so it seeded the same document every 30 ms for six seconds, over anything typed in that time.
+
+### Decision
+
+1. **Rich keeps the seeded text for every top-level block the writer did not edit.** This is Milkdown's `preserveSourceCtx` (7.25). An edited block is written with `CANONICAL_STRINGIFY`. `remarkMarker` is left out of the preset, because it would write typed emphasis as `*` instead of the canonical `_`.
+2. **A document that arrives canonical stays canonical. One that does not keeps its own form.** Earlier versions saved `*` lists. Opening one of those writes nothing, and an edit changes only the block it is in. Raw mode shows the canonical form, but a view switch without an edit gives back the saved text.
+3. **`splitFrontmatter` returns the frontmatter bytes and the body bytes, and the two together are the input.** A header edit rewrites only the lines of that field. A `---` block that is not a YAML mapping is body text, so Rich shows it.
+4. **The editor holds a seed until it can show it. The pane seeds a document once.** After that, only `useDocumentSync` and the history hook replace the text of the active pane. A pane that is not active takes each later projection once. No rule compares text.
+5. **A programmatic seed is not an edit.** It carries `addToHistory: false`, so the change listener does not report it.
+
+### Alternatives rejected
+
+- **Normalise Milkdown's output on every read.** It fixes the list form, but it cannot bring back what the parser dropped, and it rewrites documents that were saved in another form.
+- **Migrate the saved `*` lists.** It would write to every affected document for no gain to the writer.
+- **Hide an unreadable `---` block and keep its bytes.** The writer would not see text that is in the document.
+
+### Consequences
+
+- **A reference link in an edited paragraph becomes an inline link.** Its definition goes when no other block uses it. The words and the target are kept. Reference links in other paragraphs do not change.
+- Inside an edited block, layout becomes canonical: table padding, two-space line breaks and character references such as `&copy;`.
+- Editing one item of a `*` list rewrites that whole list with `-`, because a list is one block.
+- Preview and the exports still leave out an opening `---` block that is not a YAML mapping, although Rich shows it.
+- The first read after an edit also normalises the document. The result is cached, so later reads of the same text cost nothing.
+
+### References
+
+- [`06-markdown-dialect.md`](./06-markdown-dialect.md) §4.3, §5 · [`10-sync-persistence.md`](./10-sync-persistence.md) §3
+- `lib/editor/milkdown/fidelity.test.ts` · `components/workspace/pane-editor.test.tsx` · `lib/markdown/frontmatter.test.ts`
+- [Milkdown releases](https://github.com/Milkdown/milkdown/releases)
