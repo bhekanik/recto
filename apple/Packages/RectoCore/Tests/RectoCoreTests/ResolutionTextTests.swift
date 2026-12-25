@@ -31,6 +31,20 @@ struct ResolutionTextTests {
     return (server, mac, session, localId)
   }
 
+  /// A request that left before the conflict was recorded and is still open.
+  private func holdRequest(
+    _ server: InMemoryTransport, _ mac: Harness, _ localId: String
+  ) async throws -> Task<Bool, Never> {
+    try await mac.store.setQueueBlocked(documentLocalId: localId, reason: nil)
+    let draining = Task { await mac.sync.drainOneJob(localId: localId) }
+    for _ in 0..<1_000 where await server.delayedCallsStarted == 0 {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    try await mac.store.setQueueBlocked(
+      documentLocalId: localId, reason: QueueBlockReason.diverged.rawValue)
+    return draining
+  }
+
   private func resolve(_ session: DocumentSession, keepingLocal: Bool) async throws {
     if keepingLocal {
       try await session.resolveDivergenceKeepingLocal()
@@ -66,10 +80,7 @@ struct ResolutionTextTests {
     await server.delayCalls()
     _ = try await DocumentLibrary(store: mac.store, sync: nil, origin: "mac")
       .renameDocument(localId: localId, title: "slow")
-    let draining = Task { await mac.sync.drainOneJob(localId: localId) }
-    for _ in 0..<1_000 where await server.delayedCallsStarted == 0 {
-      try await Task.sleep(for: .milliseconds(5))
-    }
+    let draining = try await holdRequest(server, mac, localId)
     try #require(await server.delayedCallsStarted == 1)
 
     let resolving = Task { try await resolve(session, keepingLocal: keepingLocal) }
@@ -97,6 +108,35 @@ struct ResolutionTextTests {
     #expect(try await mac.store.document(localId: localId)?.syncState != .diverged)
   }
 
+  @Test("a choice in History overtaken by a newer conflict moves nothing")
+  func overtakenHistoryChoice() async throws {
+    let (server, mac, session, localId) = try await diverged()
+    await server.delayCalls()
+    _ = try await DocumentLibrary(store: mac.store, sync: nil, origin: "mac")
+      .renameDocument(localId: localId, title: "slow")
+    let draining = try await holdRequest(server, mac, localId)
+    let seen = try #require(try await mac.store.document(localId: localId))
+    let clicked = try #require(seen.divergedRemoteHeadNodeId)
+    let choosing = Task { try await session.navigate(to: clicked) }
+    for _ in 0..<1_000
+    where try await mac.store.document(localId: localId)?.queueBlockedReason != "resolving" {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let newer = try await server.commitFromOtherClient(
+      documentId: try #require(seen.convexId), parentNodeId: clicked, markdown: "one web again")
+    try await mac.sync.reconcileHead(localId: localId)
+    await server.releaseDelayedCalls()
+    _ = await draining.value
+
+    #expect(try await !choosing.value)
+    let after = try #require(try await mac.store.document(localId: localId))
+    #expect(after.localHeadNodeId == seen.localHeadNodeId)
+    #expect(after.divergedRemoteHeadNodeId == newer)
+    #expect(after.syncState == .diverged)
+    #expect(
+      try await !mac.store.pendingJobs(documentLocalId: localId).contains { $0.kind == .pointerMove })
+  }
+
   @Test("a choice overtaken by a newer conflict leaves the draft and the queue as they were",
     arguments: [true, false])
   func overtakenChoice(keepingLocal: Bool) async throws {
@@ -106,10 +146,7 @@ struct ResolutionTextTests {
     await server.delayCalls()
     _ = try await DocumentLibrary(store: mac.store, sync: nil, origin: "mac")
       .renameDocument(localId: localId, title: "slow")
-    let draining = Task { await mac.sync.drainOneJob(localId: localId) }
-    for _ in 0..<1_000 where await server.delayedCallsStarted == 0 {
-      try await Task.sleep(for: .milliseconds(5))
-    }
+    let draining = try await holdRequest(server, mac, localId)
 
     let resolving = Task { try await resolve(session, keepingLocal: keepingLocal) }
     for _ in 0..<1_000

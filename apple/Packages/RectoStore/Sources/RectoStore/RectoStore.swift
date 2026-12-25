@@ -1171,6 +1171,10 @@ public actor RectoStore {
         document.editorIngressAcknowledged = false
         document.divergedRemoteHeadNodeId = nil
         document.queueBlockedReason = nil
+        // The other branch can hold a server draft that was never shown here. One
+        // below the revision that was seen makes the server refuse every move
+        // until a reconciliation has taken that text in.
+        document.remotePointerRevision = (document.remotePointerRevision ?? 0) - 1
         document.draftRevision += 1
         // Not `.synced` even with an empty queue: the other branch can hold a
         // server draft that only the reconciliation after this one takes in.

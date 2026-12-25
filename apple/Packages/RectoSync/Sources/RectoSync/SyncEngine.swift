@@ -994,6 +994,9 @@ public actor SyncEngine: SyncControlling {
         return false
       }
     }
+    // The pass listed this document earlier. A conflict can have been recorded
+    // since, and its queue belongs to the branch the user has yet to choose.
+    guard document.queueBlockedReason == nil else { return false }
     guard let job, let jobId = job.id else {
       do {
         return try await skipRefusedText(localId: localId, generation: generation)

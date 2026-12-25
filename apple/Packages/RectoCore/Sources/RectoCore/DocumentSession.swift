@@ -942,6 +942,7 @@ public actor DocumentSession {
       }
       for _ in 0..<Self.maxMoveAttempts {
         guard !Task.isCancelled else { return false }
+        let conflict = document?.divergedRemoteHeadNodeId
         do {
           return try await move()
         } catch let error as StoreError {
@@ -951,6 +952,11 @@ public actor DocumentSession {
           }
           try await rebuildControllerFromStore()
           publish()
+          // The writer chose a version that is no longer the other side. Trying
+          // again would be a plain move to it, with the conflict still open.
+          if case .resolutionRaced = error, document?.divergedRemoteHeadNodeId != conflict {
+            return false
+          }
           if document?.hasLocalDraft == true {
             armIdleCommitForDraft()
             return false
@@ -972,9 +978,15 @@ public actor DocumentSession {
     guard controller != nil, nodesById[nodeId] != nil else { return }
     // Going to the other branch of a conflict is the choice to keep it. A plain
     // move would leave the conflict open, with the queue held behind it.
-    if document?.divergedRemoteHeadNodeId == nodeId,
-      try await performResolve(keepingLocal: false, navigatingTo: nodeId)
-    { return }
+    if document?.divergedRemoteHeadNodeId == nodeId {
+      if try await performResolve(keepingLocal: false, navigatingTo: nodeId) { return }
+      if document?.divergedRemoteHeadNodeId != nil {
+        throw StoreError.resolutionRaced(documentLocalId)
+      }
+    }
+    // The second click of a double click. A move to the node we are on would only
+    // overwrite the server's draft there.
+    if document?.localHeadNodeId == nodeId, controller?.hasPendingDraft != true { return }
     if document?.holdsServerDraft == true { try await performFlush(claimingServerDraft: true) }
     isRepositioning = true
     defer { isRepositioning = false }

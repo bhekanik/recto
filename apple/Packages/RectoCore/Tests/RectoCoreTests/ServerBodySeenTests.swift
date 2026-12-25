@@ -1,11 +1,11 @@
 import Foundation
 import RectoHistory
 import RectoStore
-import RectoSync
 import RectoSyncTesting
 import Testing
 
 @testable import RectoCore
+@testable import RectoSync
 
 @Suite("a web draft the Mac could not take in yet")
 struct ServerBodySeenTests {
@@ -130,6 +130,61 @@ struct ServerBodySeenTests {
     try await context.session.applyLocalChange(markdown: "one", selection: nil)
     try await context.refresh()
     try await context.expectBothShow("two web", head: context.two)
+  }
+
+  enum Second: CaseIterable { case click, undo, undoAndBack }
+
+  @Test("is not overwritten by a move right after the web's version was chosen",
+    arguments: Second.allCases, [true, false])
+  func moveBeforeTheCheck(second: Second, throughHistory: Bool) async throws {
+    let context = try await open()
+    let web = try await context.server.commitFromOtherClient(
+      documentId: context.documentId, parentNodeId: context.two, markdown: "two web")
+    try await context.webTypes("two web draft")
+    try await context.session.applyLocalChange(markdown: "two mac", selection: nil, structural: true)
+    try await context.mac.sync.reconcileHead(localId: context.localId)
+    try #require(
+      try await context.mac.store.document(localId: context.localId)?.syncState == .diverged)
+
+    if throughHistory {
+      #expect(try await context.session.navigate(to: web))
+    } else {
+      try await context.session.resolveDivergenceKeepingRemote()
+    }
+    switch second {
+    case .click: #expect(try await context.session.navigate(to: web))
+    case .undo: #expect(try await context.session.undo())
+    case .undoAndBack:
+      #expect(try await context.session.undo())
+      #expect(try await context.session.navigate(to: web))
+    }
+    for _ in 0..<3 {
+      await context.mac.sync.drainNow()
+      try await context.mac.sync.reconcileHead(localId: context.localId)
+    }
+    await context.mac.sync.drainNow()
+    try await context.expectBothShow("two web draft", head: web)
+
+    #expect(try await context.session.undo())
+    await context.mac.sync.drainNow()
+    #expect(await context.server.documents[context.documentId]?.markdown != "two web draft")
+  }
+
+  @Test("is not overwritten by a move the queue listed before the conflict")
+  func moveListedBeforeTheConflict() async throws {
+    let context = try await open()
+    try await context.webMoves(to: context.one, "one")
+    try await context.refresh()
+    #expect(try await context.session.navigate(to: context.two))
+    _ = try await context.server.commitFromOtherClient(
+      documentId: context.documentId, parentNodeId: context.one, markdown: "one web")
+    try await context.webTypes("one web draft")
+    try await context.mac.sync.reconcileHead(localId: context.localId)
+    try #require(
+      try await context.mac.store.document(localId: context.localId)?.syncState == .diverged)
+
+    #expect(await !context.mac.sync.drainOneJob(localId: context.localId))
+    #expect(await context.server.documents[context.documentId]?.markdown == "one web draft")
   }
 
   enum Leave: CaseIterable { case resolver, history, olderBuild, bannerAfterOlderBuild }

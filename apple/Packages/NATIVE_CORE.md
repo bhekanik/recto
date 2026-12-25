@@ -320,6 +320,12 @@ answer that arrives after the choice does not open the divergence again.
 "Keep remote" may add moved text back to Overflow, but never removes any: the
 remote branch may never have held it.
 
+"Keep remote" also sets `remotePointerRevision` to one below the revision seen.
+The remote branch can hold a draft that this device has not shown yet. The server
+then refuses an undo sent right after the choice, and the next check shows the
+draft. A choice made in History returns `false` when a newer remote head took its
+place during the wait.
+
 Both resolvers take a `ResolutionExpectation` — expected local head, expected
 draft revision, expected divergent remote head, expected remote pointer revision
 — checked inside the transaction, before the pending draft becomes a node there. The user chooses against a snapshot and the sheet then suspends
