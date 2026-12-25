@@ -7,11 +7,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
-import { loadDraft } from "@/lib/sync/draft-buffer";
+import { loadDraft, saveDraft } from "@/lib/sync/draft-buffer";
 import { displaySyncStatus } from "@/lib/sync/sync-indicator";
 import type { SyncStatus } from "@/lib/sync/use-document-sync";
 
-import type { HistoryController, HistoryNode } from "./use-document-history";
+import type {
+	DocumentHistory,
+	HistoryController,
+	HistoryNode,
+} from "./use-document-history";
 
 // ---------------------------------------------------------------------------
 // convex/react stubs. Queries are fed by the harness; mutations record their
@@ -100,6 +104,7 @@ const NAMES = {
 	updatePointer: getFunctionName(api.documents.updateCurrentNodeId),
 	ensureRoot: getFunctionName(api.docNodes.ensureRoot),
 	createVersion: getFunctionName(api.versions.create),
+	appendNode: getFunctionName(api.docNodes.append),
 };
 
 function callsTo(name: string): MutationCall[] {
@@ -440,9 +445,13 @@ function mountStudio(
 
 	function Harness(props: { server: ServerDoc | undefined }) {
 		const { server } = props;
-		const historyApiRef = useRef<HistoryController | null>(null);
+		const historyApiRef = useRef<DocumentHistory | null>(null);
 		const getCurrentHeadNodeId = useCallback(
 			() => historyApiRef.current?.getHeadNodeId() ?? null,
+			[],
+		);
+		const getDraftLineage = useCallback(
+			() => historyApiRef.current?.getDraftLineage() ?? null,
 			[],
 		);
 		const getHasPendingDraft = useCallback(
@@ -459,9 +468,9 @@ function mountStudio(
 			getEditorHandle,
 			serverMarkdown: server?.markdown,
 			serverUpdatedAt: server?.updatedAt,
-			serverCurrentNodeId: server?.currentNodeId,
 			enabled: server !== undefined,
 			getCurrentHeadNodeId,
+			getDraftLineage,
 			getHasPendingDraft,
 			reconcileRemote,
 		});
@@ -476,7 +485,12 @@ function mountStudio(
 			serverPointerRevision: server?.pointerRevision,
 			serverMarkdownHeadNodeId: server?.markdownHeadNodeId,
 			getBaselineUpdatedAt: syncHook.getBaselineUpdatedAt,
+			recoveryReady: syncHook.recoveryReady,
 			getRecoveredDraft: syncHook.getRecoveredDraft,
+			getKeptDrafts: syncHook.getKeptDrafts,
+			keepRecoveredDraft: syncHook.keepRecoveredDraft,
+			onKeptDraftSettled: syncHook.settleKeptDraft,
+			onDraftConflict: syncHook.reportDraftConflict,
 			enabled: server !== undefined,
 			origin: "test-device",
 			onProjection: (projection) => {
@@ -491,7 +505,10 @@ function mountStudio(
 						projection.resolvedProjectionId,
 					);
 				} else if (projection.source === "recovered-draft") {
-					syncHook.adoptRecoveredDraft(projection.markdown, projection.kind);
+					syncHook.adoptRecoveredDraft(
+						projection.markdown,
+						projection.projectionId ?? crypto.randomUUID(),
+					);
 				} else {
 					syncHook.markLocalProjectionPending(
 						projection.markdown,
@@ -1469,7 +1486,11 @@ describe("studio sync + history contract", () => {
 		const handle = fakeHandle();
 		window.localStorage.setItem(
 			`recto:draft:${DOC_ID}`,
-			JSON.stringify({ markdown: "", updatedAt: 9_999, origin: "other" }),
+			JSON.stringify({
+				markdown: "",
+				updatedAt: 9_999,
+				baseNodeIds: [LOCAL_NODE],
+			}),
 		);
 
 		dagRows = [rootNode(), localNode()];
@@ -1632,7 +1653,11 @@ describe("studio sync + history contract", () => {
 		const handle = fakeHandle();
 		window.localStorage.setItem(
 			`recto:draft:${DOC_ID}`,
-			JSON.stringify({ markdown: "", updatedAt: 9_999, origin: "other" }),
+			JSON.stringify({
+				markdown: "",
+				updatedAt: 9_999,
+				baseNodeIds: [LOCAL_NODE],
+			}),
 		);
 
 		dagRows = [rootNode(), localNode()];
@@ -1967,17 +1992,9 @@ describe("studio sync + history contract", () => {
 		);
 		expect(save).toBeDefined();
 
-		// Another host writes a newer draft into the SHARED record while this
-		// write is still out. The stored id is now someone else's work.
-		window.localStorage.setItem(
-			`recto:draft:${DOC_ID}`,
-			JSON.stringify({
-				markdown: "B, from another host",
-				updatedAt: 9_999,
-				origin: "other",
-				projectionId: "someone-elses-work",
-			}),
-		);
+		// Another host in this tab writes a newer draft into the SHARED record
+		// while this write is still out. The stored id is now someone else's work.
+		saveDraft(DOC_ID, "B, from another host", "someone-elses-work");
 
 		if (save) {
 			save.settled = true;
@@ -3249,6 +3266,7 @@ describe("studio sync + history contract", () => {
 
 describe("unsaved text survives (ADR-41)", () => {
 	const SERVER_CLOCK_AHEAD = 9_000_000_000_000;
+	const FULL = "First sentence. Second sentence. Third.";
 
 	beforeEach(() => {
 		(
@@ -3276,6 +3294,171 @@ describe("unsaved text survives (ADR-41)", () => {
 		};
 	}
 
+	async function typeThreeSentences() {
+		const s = mountStudio(fakeHandle());
+		s.render(AT_ROOT);
+		for (const text of [
+			"First sentence.",
+			"First sentence. Second sentence.",
+			FULL,
+		]) {
+			s.type(text);
+			await settle();
+		}
+		return s;
+	}
+
+	it("F2: queued edits are still there after a switch, whatever the server clock says", async () => {
+		const first = await typeThreeSentences();
+		const landed = sentNode(callsTo(NAMES.commitEdit)[0]);
+		first.unmount();
+
+		dagRows = [rootNode(), landed];
+		const reopened = fakeHandle();
+		const second = mountStudio(reopened);
+		second.render(serverAt(landed, "First sentence."));
+		await settle();
+
+		expect(reopened.text).toBe(FULL);
+		expect(second.syncStatus).not.toBe("saved");
+		expect(second.sync.pendingConflict).toBe(false);
+		const resent = lastCallTo(NAMES.commitEdit);
+		expect(resent?.args.markdown).toBe(FULL);
+		expect(resent?.args.expectedHeadNodeId).toBe(landed.nodeId);
+		second.unmount();
+	});
+
+	it("F2: a write from before the switch that lands late does not replace newer text", async () => {
+		const first = await typeThreeSentences();
+		first.unmount();
+		const reopened = fakeHandle();
+		const second = mountStudio(reopened);
+		second.render(AT_ROOT);
+		await settle();
+		expect(reopened.text).toBe(FULL);
+
+		const [late, resent] = callsTo(NAMES.commitEdit).map(sentNode);
+		if (!late || !resent) throw new Error("both hosts should have committed");
+		const head = serverAt(late, "First sentence.");
+		await settleSavesAhead();
+		await respond(
+			NAMES.commitEdit,
+			{
+				committed: true,
+				headNodeId: late.nodeId,
+				updatedAt: head.updatedAt,
+				pointerRevision: 2,
+			},
+			{ server: head, dag: [rootNode(), late] },
+		);
+		await settleSavesAhead();
+		await respond(
+			NAMES.commitEdit,
+			{
+				committed: false,
+				diverged: true,
+				remoteHeadNodeId: late.nodeId,
+				remotePointerRevision: 2,
+			},
+			{ dag: [rootNode(), late, resent] },
+		);
+		await settle();
+
+		expect(reopened.text).toBe(FULL);
+		const move = lastCallTo(NAMES.updatePointer);
+		expect(move?.args.currentNodeId).toBe(resent.nodeId);
+		expect(move?.args.expectedPointerRevision).toBe(2);
+		second.unmount();
+	});
+
+	it("F2: a draft another device overtook becomes a branch, and is kept until the server has it", async () => {
+		const first = mountStudio(fakeHandle());
+		first.render(AT_ROOT);
+		first.type("Typed on this device.");
+		first.unmount();
+
+		mutationCalls.length = 0;
+		dagRows = [rootNode(), remoteNode()];
+		const reopened = fakeHandle();
+		const second = mountStudio(reopened);
+		second.render(serverAt(remoteNode(), REMOTE_TEXT));
+		await settle();
+
+		expect(reopened.text).toBe(REMOTE_TEXT);
+		expect(second.sync.pendingConflict).toBe(true);
+		expect(second.history.hasPendingWrites).toBe(true);
+		const branch = lastCallTo(NAMES.appendNode);
+		expect(branch?.args.parentNodeId).toBe(ROOT);
+		expect(second.history.materializeAt(String(branch?.args.nodeId))).toBe(
+			"Typed on this device.",
+		);
+		expect(callsTo(NAMES.commitEdit)).toEqual([]);
+		expect(window.localStorage.length).toBe(1);
+
+		await respond(NAMES.appendNode, {
+			nodeId: branch?.args.nodeId,
+			duplicate: false,
+		});
+		expect(window.localStorage.length).toBe(0);
+		expect(second.history.hasPendingWrites).toBe(false);
+		second.unmount();
+	});
+
+	it("F2: text typed after an unsent undo reopens on the node it was typed on", async () => {
+		dagRows = [rootNode(), localNode()];
+		const atLocal = serverAt(localNode(), LOCAL_TEXT);
+		const first = mountStudio(fakeHandle());
+		first.render(atLocal);
+		first.run(() => first.history.undo());
+		first.type("A different direction.");
+		first.unmount();
+
+		mutationCalls.length = 0;
+		const reopened = fakeHandle();
+		const second = mountStudio(reopened);
+		second.render(atLocal);
+		await settle(600);
+
+		expect(reopened.text).toBe("A different direction.");
+		expect(second.sync.pendingConflict).toBe(false);
+		expect(mutationCalls[0]?.name).toBe(NAMES.updatePointer);
+		expect(mutationCalls[0]?.args.currentNodeId).toBe(ROOT);
+		second.unmount();
+	});
+
+	it("F2: another device's autosave on the same node stays in history", async () => {
+		const first = mountStudio(fakeHandle());
+		first.render(AT_ROOT);
+		first.type("Typed on this device.");
+		first.unmount();
+
+		mutationCalls.length = 0;
+		const second = mountStudio(fakeHandle());
+		second.render({
+			...AT_ROOT,
+			markdown: "Autosaved elsewhere.",
+			updatedAt: SERVER_CLOCK_AHEAD,
+			markdownHeadNodeId: ROOT,
+		});
+		await settle();
+		expect(sentNode(callsTo(NAMES.commitEdit)[0]).parentNodeId).toBe(ROOT);
+		expect(callsTo(NAMES.commitEdit)[0]?.args.markdown).toBe(
+			"Autosaved elsewhere.",
+		);
+		expect(second.projectedMarkdown).toBe("Typed on this device.");
+		second.unmount();
+	});
+
+	it("F2: an edit that closes the previous one leaves the newest text in storage", async () => {
+		const s = mountStudio(fakeHandle());
+		s.render(AT_ROOT);
+		s.type("A long opening line.");
+		s.type("X A long opening line.");
+		expect(callsTo(NAMES.commitEdit)).toHaveLength(1);
+		expect(loadDraft(DOC_ID)?.markdown).toBe("X A long opening line.");
+		s.unmount();
+	});
+
 	it("F10: a full disk stops neither the save, the history, nor the close warning", async () => {
 		const s = mountStudio(fakeHandle());
 		s.render(AT_ROOT);
@@ -3298,6 +3481,22 @@ describe("unsaved text survives (ADR-41)", () => {
 		await settle();
 		expect(s.syncStatus).toBe("saved");
 		s.unmount();
+	});
+
+	it("leaves the draft alone while the document is not this account's to read", async () => {
+		const first = mountStudio(fakeHandle());
+		first.render(AT_ROOT);
+		first.type("Private words.");
+		first.unmount();
+
+		const other = fakeHandle();
+		const second = mountStudio(other);
+		second.render(undefined);
+		await settle();
+		expect(second.projectedMarkdown).toBeNull();
+		expect(other.seeds).toEqual([]);
+		expect(loadDraft(DOC_ID)?.markdown).toBe("Private words.");
+		second.unmount();
 	});
 
 	it("SEC-1: redo returns to the owner's edit, never into a suggestion", async () => {

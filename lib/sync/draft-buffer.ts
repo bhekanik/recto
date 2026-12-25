@@ -1,5 +1,7 @@
+import { getTabId } from "./tab-identity";
+
 const DRAFT_PREFIX = "recto:draft:";
-const ORIGIN_KEY = "recto:client-origin";
+const KEPT_SLOT_PREFIX = "kept-";
 
 /**
  * What a unit of unsaved work IS. The three are not interchangeable: matching
@@ -10,10 +12,14 @@ const ORIGIN_KEY = "recto:client-origin";
  */
 export type ProjectionKind = "draft" | "commit" | "pointer";
 
-export type DraftRecord = {
+export type DraftLineage = {
+	baseNodeIds: string[];
+	serverHeadNodeIds: string[];
+};
+
+export type DraftRecord = Partial<DraftLineage> & {
 	markdown: string;
 	updatedAt: number;
-	origin: string;
 	/**
 	 * Identifies the unsaved work this record holds. An acknowledgement may only
 	 * retire a draft whose id it names: text equality cannot tell "the write I
@@ -32,6 +38,15 @@ export type DraftRecord = {
 	/** For pointer work: the node the move was trying to reach. */
 	pointerNodeId?: string;
 };
+
+export type RecoverableDraft = DraftRecord & { projectionId: string };
+
+type RecoverableDrafts = {
+	current: RecoverableDraft | null;
+	kept: RecoverableDraft[];
+};
+
+type StoredDraft = { key: string; draft: RecoverableDraft };
 
 function readItem(key: string): string | null {
 	try {
@@ -58,15 +73,27 @@ function removeItem(key: string): void {
 	}
 }
 
-/** Stable per-client origin id for last-writer guard. */
-export function getClientOrigin(): string {
-	if (typeof window === "undefined") return "server";
-	let origin = readItem(ORIGIN_KEY);
-	if (!origin) {
-		origin = crypto.randomUUID();
-		writeItem(ORIGIN_KEY, origin);
+function slotKey(documentId: string, slot: string): string {
+	return `${DRAFT_PREFIX}${documentId}:${slot}`;
+}
+
+function ownKey(documentId: string): string {
+	return slotKey(documentId, getTabId());
+}
+
+function keptKey(documentId: string, projectionId: string): string {
+	return slotKey(documentId, KEPT_SLOT_PREFIX + projectionId);
+}
+
+function readDraft(key: string): DraftRecord | null {
+	const raw = readItem(key);
+	if (!raw) return null;
+	try {
+		const parsed = JSON.parse(raw) as DraftRecord | null;
+		return typeof parsed?.markdown === "string" ? parsed : null;
+	} catch {
+		return null;
 	}
-	return origin;
 }
 
 /** Persist a local draft copy for crash/offline recovery. */
@@ -74,7 +101,7 @@ export function saveDraft(
 	documentId: string,
 	markdown: string,
 	projectionId?: string,
-	projection?: {
+	projection?: Partial<DraftLineage> & {
 		kind: ProjectionKind;
 		pointerNodeId?: string;
 	},
@@ -82,102 +109,127 @@ export function saveDraft(
 	const record: DraftRecord = {
 		markdown,
 		updatedAt: Date.now(),
-		origin: getClientOrigin(),
 		projectionId,
 		projectionKind: projection?.kind,
 		pointerNodeId: projection?.pointerNodeId,
+		baseNodeIds: projection?.baseNodeIds,
+		serverHeadNodeIds: projection?.serverHeadNodeIds,
 	};
-	return writeItem(`${DRAFT_PREFIX}${documentId}`, JSON.stringify(record));
+	return writeItem(ownKey(documentId), JSON.stringify(record));
 }
 
-/** Read stored draft if present. */
+/** Read this tab's stored draft if present. */
 export function loadDraft(documentId: string): DraftRecord | null {
-	const raw = readItem(`${DRAFT_PREFIX}${documentId}`);
-	if (!raw) return null;
-	try {
-		const parsed = JSON.parse(raw) as DraftRecord;
-		if (!parsed.origin) {
-			return { ...parsed, origin: getClientOrigin() };
-		}
-		return parsed;
-	} catch {
-		return null;
-	}
+	return readDraft(ownKey(documentId));
 }
 
-/** Clear draft after successful sync. */
+/** Clear this tab's draft after successful sync. */
 export function clearDraft(documentId: string): void {
-	removeItem(`${DRAFT_PREFIX}${documentId}`);
+	removeItem(ownKey(documentId));
 }
 
-/** What draft recovery decided, on open, before any editor exists. */
-export type DraftRecovery = {
-	markdown: string;
-	hadConflict: boolean;
-	draftOrigin?: string;
-	/** Pointer work still waiting: the node the writer was trying to reach. */
-	pendingPointerNodeId?: string;
-	/** Identity of the surviving work, so its acknowledgement can name it. */
-	projectionId?: string;
-	/** What kind of work survived, so a markdown write cannot retire it. */
-	projectionKind?: ProjectionKind;
-};
+function moveDraft(from: string, to: string, draft: RecoverableDraft): void {
+	const value = JSON.stringify(draft);
+	if (from === to) {
+		writeItem(to, value);
+		return;
+	}
+	if (writeItem(to, value)) {
+		removeItem(from);
+		return;
+	}
+	const original = readItem(from);
+	removeItem(from);
+	if (!writeItem(to, value) && original !== null) writeItem(from, original);
+}
 
-/** Pick fresher content between server markdown and local draft. */
-export function reconcileDraft(
-	serverMarkdown: string,
-	serverUpdatedAt: number,
+export function keepDraftAside(
 	documentId: string,
-	/** The head the server is on, so pointer work can be judged against it. */
-	serverHeadNodeId?: string,
-): DraftRecovery {
-	const draft = loadDraft(documentId);
-	if (!draft) {
-		return { markdown: serverMarkdown, hadConflict: false };
-	}
-
-	// Pointer work is judged against the HEAD, not the body. A move changes no
-	// text, so an identical body says nothing about whether it landed — deleting
-	// it on that basis lost undos the server had never accepted.
-	if (draft.projectionKind === "pointer" && draft.pointerNodeId) {
-		if (serverHeadNodeId === draft.pointerNodeId) {
-			// The head is where the move was going: it landed after all.
-			clearDraft(documentId);
-			return { markdown: serverMarkdown, hadConflict: false };
-		}
-		return {
-			markdown: draft.markdown,
-			hadConflict: draft.markdown !== serverMarkdown,
-			draftOrigin: draft.origin,
-			pendingPointerNodeId: draft.pointerNodeId,
-			projectionId: draft.projectionId,
-			projectionKind: "pointer",
-		};
-	}
-
-	if (draft.markdown === serverMarkdown) {
-		clearDraft(documentId);
-		return { markdown: serverMarkdown, hadConflict: false };
-	}
-
-	if (draft.updatedAt > serverUpdatedAt) {
-		return {
-			markdown: draft.markdown,
-			hadConflict: true,
-			draftOrigin: draft.origin,
-			projectionId: draft.projectionId,
-			projectionKind: draft.projectionKind ?? "draft",
-		};
-	}
-
-	clearDraft(documentId);
-	return { markdown: serverMarkdown, hadConflict: false };
+	draft: RecoverableDraft,
+): void {
+	moveDraft(ownKey(documentId), keptKey(documentId, draft.projectionId), draft);
 }
 
-/** True when this client wrote the draft (not a remote device). */
-export function isOwnDraftOrigin(draftOrigin: string | undefined): boolean {
-	if (!draftOrigin) return false;
-	return draftOrigin === getClientOrigin();
+export function releaseKeptDraft(
+	documentId: string,
+	projectionId: string,
+): void {
+	removeItem(keptKey(documentId, projectionId));
+}
+
+function storageKeys(): string[] {
+	try {
+		return Array.from({ length: localStorage.length }, (_, index) =>
+			localStorage.key(index),
+		).filter((key) => key !== null);
+	} catch {
+		return [];
+	}
+}
+
+function isAbandoned(
+	slot: string,
+	liveTabs: ReadonlySet<string> | null,
+): boolean {
+	if (slot.startsWith(KEPT_SLOT_PREFIX)) return true;
+	return liveTabs !== null && !liveTabs.has(slot);
+}
+
+function findAbandonedDrafts(
+	documentId: string,
+	liveTabs: ReadonlySet<string> | null,
+): StoredDraft[] {
+	const legacyKey = `${DRAFT_PREFIX}${documentId}`;
+	const slotPrefix = slotKey(documentId, "");
+	const own = ownKey(documentId);
+	return storageKeys()
+		.filter((key) => {
+			if (key === own) return false;
+			if (key === legacyKey) return true;
+			return (
+				key.startsWith(slotPrefix) &&
+				isAbandoned(key.slice(slotPrefix.length), liveTabs)
+			);
+		})
+		.flatMap((key) => {
+			const draft = readDraft(key);
+			return draft ? [{ key, draft: identified(draft) }] : [];
+		})
+		.sort((a, b) => b.draft.updatedAt - a.draft.updatedAt);
+}
+
+function identified(draft: DraftRecord): RecoverableDraft {
+	return { ...draft, projectionId: draft.projectionId ?? newProjectionId() };
+}
+
+export function takeRecoverableDrafts(
+	documentId: string,
+	liveTabs: ReadonlySet<string> | null,
+	hasNewerInput: boolean,
+): RecoverableDrafts {
+	const own = ownKey(documentId);
+	const stored = loadDraft(documentId);
+	const candidates = [
+		...(stored ? [{ key: own, draft: identified(stored) }] : []),
+		...findAbandonedDrafts(documentId, liveTabs),
+	];
+	const currentEntry = hasNewerInput
+		? undefined
+		: candidates.find(
+				({ key }) => !key.startsWith(slotKey(documentId, KEPT_SLOT_PREFIX)),
+			);
+	const kept: RecoverableDraft[] = [];
+	for (const { key, draft } of candidates) {
+		if (key === currentEntry?.key) continue;
+		if (draft.projectionId === currentEntry?.draft.projectionId) {
+			removeItem(key);
+			continue;
+		}
+		moveDraft(key, keptKey(documentId, draft.projectionId), draft);
+		kept.push(draft);
+	}
+	if (currentEntry) moveDraft(currentEntry.key, own, currentEntry.draft);
+	return { current: currentEntry?.draft ?? null, kept };
 }
 
 /** A fresh identity for a unit of unsaved work (S2). */

@@ -19,12 +19,13 @@ import { BridgeSession } from "@/lib/bridge/coordinator";
 import { getDeviceOrigin } from "@/lib/history/origin";
 import {
 	type BlockedWrite,
+	type DocumentHistory,
 	type HistoryController,
 	useDocumentHistory,
 } from "@/lib/history/use-document-history";
 import { deriveTitleFromMarkdown } from "@/lib/markdown";
 import { useReviewerHistory } from "@/lib/review/use-reviewer-history";
-import type { ProjectionKind } from "@/lib/sync/draft-buffer";
+import { newProjectionId, type ProjectionKind } from "@/lib/sync/draft-buffer";
 import { type SyncStatus, useDocumentSync } from "@/lib/sync/use-document-sync";
 import { DocumentModelRegistry } from "./document-registry";
 import { openDocumentIdsFromTree } from "./queries";
@@ -164,9 +165,13 @@ function OwnerSyncHost({
 	// this render keeps current. Every getter reads a ref INSIDE the history hook
 	// that advances synchronously on commit/navigate, so a mode switch that
 	// flushes history and markdown in one tick sees the new head (R5).
-	const historyApiRef = useRef<HistoryController | null>(null);
+	const historyApiRef = useRef<DocumentHistory | null>(null);
 	const getCurrentHeadNodeId = useCallback(
 		() => historyApiRef.current?.getHeadNodeId() ?? null,
+		[],
+	);
+	const getDraftLineage = useCallback(
+		() => historyApiRef.current?.getDraftLineage() ?? null,
 		[],
 	);
 	const getHasPendingDraft = useCallback(
@@ -183,11 +188,11 @@ function OwnerSyncHost({
 		getEditorHandle,
 		serverMarkdown: document?.markdown,
 		serverUpdatedAt: document?.updatedAt,
-		serverCurrentNodeId: document?.currentNodeId,
 		enabled,
 		deriveTitle: deriveTitleFromMarkdown,
 		isManualTitle: document?.titleMode !== "derived",
 		getCurrentHeadNodeId,
+		getDraftLineage,
 		getHasPendingDraft,
 		reconcileRemote,
 	});
@@ -243,7 +248,10 @@ function OwnerSyncHost({
 					projection.resolvedProjectionId,
 				);
 			} else if (projection.source === "recovered-draft") {
-				adoptRecoveredDraft(projection.markdown, projection.kind);
+				adoptRecoveredDraft(
+					projection.markdown,
+					projection.projectionId ?? newProjectionId(),
+				);
 			} else {
 				// A programmatic seed (AI accept, version restore) never reaches
 				// handleEditorChange, and a pointer move changes no text at all, so
@@ -279,7 +287,12 @@ function OwnerSyncHost({
 		onProjection,
 		onProjectionSettled: settleLocalProjection,
 		getPendingProjectionId: sync.getPendingProjectionId,
+		recoveryReady: sync.recoveryReady,
 		getRecoveredDraft: sync.getRecoveredDraft,
+		getKeptDrafts: sync.getKeptDrafts,
+		keepRecoveredDraft: sync.keepRecoveredDraft,
+		onKeptDraftSettled: sync.settleKeptDraft,
+		onDraftConflict: sync.reportDraftConflict,
 	});
 	historyApiRef.current = history;
 

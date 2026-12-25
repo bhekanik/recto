@@ -8,9 +8,15 @@ import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { countWords } from "@/lib/markdown";
 import { caretAtOffset } from "@/lib/modes/caret";
-import { newProjectionId, type ProjectionKind } from "@/lib/sync/draft-buffer";
+import {
+	type DraftLineage,
+	newProjectionId,
+	type ProjectionKind,
+	type RecoverableDraft,
+} from "@/lib/sync/draft-buffer";
 import { classifyRefusal } from "@/lib/sync/refusal";
 import { toast } from "@/lib/ui/toast";
+import { placeDraft } from "./draft-lineage";
 import {
 	type GroupCommit,
 	GroupingController,
@@ -24,6 +30,7 @@ import {
 	unionMerge,
 } from "./materialize";
 import { isSuggestionOrigin } from "./origin";
+import { computePatch, encodePatch } from "./patch";
 
 export type HistoryNode = DocNode & {
 	createdAt: number;
@@ -107,6 +114,10 @@ export type HistoryController = {
 	 * remote revision as handled — reconciliation is retried automatically.
 	 */
 	reconcileRemote: () => boolean;
+};
+
+export type DocumentHistory = HistoryController & {
+	getDraftLineage: () => DraftLineage | null;
 };
 
 const AUTO_VERSION_MS = 120_000; // tag an auto version ~2min after activity settles
@@ -368,22 +379,15 @@ export function useDocumentHistory(args: {
 		serverUpdatedAt: number;
 		ok: boolean;
 	}) => void;
-	/**
-	 * A draft restored from storage on open, resolved without an editor. `kind`
-	 * and `pointerNodeId` are what make a recovered POINTER move replayable:
-	 * without them it looked like plain text, no queue entry was rebuilt, and the
-	 * next markdown acknowledgement retired a move the server never took.
-	 */
-	getRecoveredDraft?: () => {
-		present: boolean;
-		markdown: string;
-		projectionId?: string;
-		kind?: ProjectionKind;
-		pointerNodeId?: string;
-	} | null;
+	recoveryReady?: boolean;
+	getRecoveredDraft?: () => RecoverableDraft | null;
+	getKeptDrafts?: () => RecoverableDraft[];
+	keepRecoveredDraft?: () => void;
+	onKeptDraftSettled?: (projectionId: string) => void;
+	onDraftConflict?: () => void;
 	/** Unsaved local work the server has not answered yet (S2/S3). */
 	getPendingProjectionId?: () => string | null;
-}): HistoryController {
+}): DocumentHistory {
 	const {
 		documentId,
 		getEditorHandle,
@@ -397,7 +401,12 @@ export function useDocumentHistory(args: {
 		origin,
 		onProjection,
 		onProjectionSettled,
+		recoveryReady = true,
 		getRecoveredDraft,
+		getKeptDrafts,
+		keepRecoveredDraft,
+		onKeptDraftSettled,
+		onDraftConflict,
 		getPendingProjectionId,
 	} = args;
 
@@ -409,6 +418,7 @@ export function useDocumentHistory(args: {
 	const ensureRoot = useMutation(api.docNodes.ensureRoot);
 	const updatePointer = useMutation(api.documents.updateCurrentNodeId);
 	const createVersion = useMutation(api.versions.create);
+	const appendNode = useMutation(api.docNodes.append);
 
 	const [localNodes, setLocalNodes] = useState<HistoryNode[]>([]);
 	const [currentNodeId, setCurrentNodeId] = useState<string | null>(null);
@@ -466,6 +476,15 @@ export function useDocumentHistory(args: {
 	// Deliberately NOT advanced by a raw query observation, which is what a
 	// queued pointer move compares against — see the pointer send in pumpOutbox.
 	const confirmedPointerRevisionRef = useRef(0);
+	const confirmedHeadNodeIdRef = useRef<string | null>(null);
+	const confirmHead = useCallback((revision: number, nodeId: string) => {
+		if (revision < confirmedPointerRevisionRef.current) return;
+		confirmedPointerRevisionRef.current = revision;
+		confirmedHeadNodeIdRef.current = nodeId;
+	}, []);
+	const unansweredNodeIdsRef = useRef(new Set<string>());
+	const earlierHostNodeIdsRef = useRef(new Set<string>());
+	const [restoringCount, setRestoringCount] = useState(0);
 	// Armed only by an explicit Retry that the server asked us to delay
 	// (`retryAfter`). Never an automatic retry loop.
 	const retryTimerRef = useRef<number | null>(null);
@@ -533,6 +552,10 @@ export function useDocumentHistory(args: {
 		setPendingWriteCount(0);
 		setBlockedWrite(null);
 		confirmedPointerRevisionRef.current = 0;
+		confirmedHeadNodeIdRef.current = null;
+		unansweredNodeIdsRef.current.clear();
+		earlierHostNodeIdsRef.current.clear();
+		setRestoringCount(0);
 		if (retryTimerRef.current !== null) {
 			window.clearTimeout(retryTimerRef.current);
 			retryTimerRef.current = null;
@@ -781,6 +804,24 @@ export function useDocumentHistory(args: {
 			return true;
 		};
 
+		const moveHeadPastEarlierHost = (
+			overtaken: OutboxEntry,
+			nodeId: string,
+			markdown: string,
+			remoteHeadNodeId: string,
+			remoteRevision: number,
+		) => {
+			confirmHead(remoteRevision, remoteHeadNodeId);
+			outboxRef.current.unshift({
+				kind: "pointer",
+				moveToken: overtaken.moveToken,
+				projectionId: overtaken.projectionId,
+				nodeId,
+				markdown,
+			});
+			setPendingWriteCount(outboxRef.current.length);
+		};
+
 		/**
 		 * The write came back rejected. What that MEANS is the whole question.
 		 *
@@ -817,15 +858,23 @@ export function useDocumentHistory(args: {
 			void commitEdit(entry.args)
 				.then((result) => {
 					if (!onAnswered()) return;
+					unansweredNodeIdsRef.current.delete(entry.args.node.nodeId);
 					if (result.committed) {
-						confirmedPointerRevisionRef.current = Math.max(
-							confirmedPointerRevisionRef.current,
-							result.pointerRevision,
-						);
+						confirmHead(result.pointerRevision, result.headNodeId);
 						settleLocalMove(
 							entry.moveToken,
 							result.pointerRevision,
 							result.updatedAt,
+						);
+					} else if (
+						earlierHostNodeIdsRef.current.has(result.remoteHeadNodeId)
+					) {
+						moveHeadPastEarlierHost(
+							entry,
+							entry.args.node.nodeId,
+							entry.args.markdown,
+							result.remoteHeadNodeId,
+							result.remotePointerRevision,
 						);
 					} else {
 						// Another writer owns the head. Queue theirs so the next safe
@@ -879,12 +928,7 @@ export function useDocumentHistory(args: {
 				.then((result) => {
 					if (!onAnswered()) return;
 					if (result.applied) {
-						confirmedPointerRevisionRef.current = Math.max(
-							confirmedPointerRevisionRef.current,
-							result.pointerRevision,
-						);
-					}
-					if (result.applied) {
+						confirmHead(result.pointerRevision, result.currentNodeId);
 						// Only now is the queue known to be superseded. Clearing it
 						// before the write would drop a remote head this move never
 						// managed to overwrite.
@@ -893,6 +937,17 @@ export function useDocumentHistory(args: {
 							entry.moveToken,
 							result.pointerRevision,
 							result.updatedAt,
+						);
+					} else if (
+						result.currentNodeId !== entry.nodeId &&
+						earlierHostNodeIdsRef.current.has(result.currentNodeId)
+					) {
+						moveHeadPastEarlierHost(
+							entry,
+							entry.nodeId,
+							entry.markdown,
+							result.currentNodeId,
+							result.pointerRevision,
 						);
 					} else {
 						// Refused by the compare-and-set: the server told us which head
@@ -930,6 +985,7 @@ export function useDocumentHistory(args: {
 			});
 	}, [
 		commitEdit,
+		confirmHead,
 		createVersion,
 		documentId,
 		queueRemotePointer,
@@ -967,6 +1023,7 @@ export function useDocumentHistory(args: {
 				node,
 			);
 			setPointer(commit.nodeId);
+			unansweredNodeIdsRef.current.add(commit.nodeId);
 			const projectionId = newProjectionId();
 			const moveToken = startLocalMove(
 				commit.nodeId,
@@ -1016,11 +1073,57 @@ export function useDocumentHistory(args: {
 		],
 	);
 
+	const restoreKeptDrafts = useCallback(
+		(headNodeId: string, map: Map<string, DocNode>): boolean => {
+			if (!documentId) return false;
+			let foundConflict = false;
+			for (const draft of getKeptDrafts?.() ?? []) {
+				const nodeId = draft.projectionId;
+				const placement = placeDraft({ draft, headNodeId, nodesById: map });
+				if (
+					map.has(nodeId) ||
+					placement.kind === "landed" ||
+					placement.kind === "replay"
+				) {
+					onKeptDraftSettled?.(nodeId);
+					continue;
+				}
+				foundConflict = true;
+				const node = {
+					nodeId,
+					parentNodeId: placement.nodeId,
+					patch: encodePatch(
+						computePatch(materialize(placement.nodeId, map), draft.markdown),
+					),
+					selection: null,
+					origin,
+					createdAt: Date.now(),
+				};
+				setLocalNodes((prev) => [...prev, node]);
+				setRestoringCount((count) => count + 1);
+				void appendNode({ documentId, ...node })
+					.then(() => {
+						onKeptDraftSettled?.(nodeId);
+						setRestoringCount((count) => count - 1);
+					})
+					.catch(() => {
+						toast(
+							"Couldn't save some recovered text. It is still kept in this browser.",
+							"error",
+						);
+					});
+			}
+			return foundConflict;
+		},
+		[appendNode, documentId, getKeptDrafts, onKeptDraftSettled, origin],
+	);
+
 	// Hydrate the grouping controller once the DAG + pointer are known.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reconcileTick is a retry signal, not a value the body reads — a failed ensureRoot bumps it to re-attempt hydration
 	useEffect(() => {
 		if (!enabled || !documentId) return;
 		if (hydratedRef.current) return;
+		if (!recoveryReady) return;
 		if (dagRows === undefined || serverCurrentNodeId === undefined) return;
 
 		// Legacy document with no nodes yet — create a root lazily (ADR-17 #1).
@@ -1060,55 +1163,52 @@ export function useDocumentHistory(args: {
 		// SAFETY: docNodes rows carry createdAt/origin/selection; the query type
 		// is the narrower DocNode, so this widens to what the rows actually hold.
 		const map = indexNodes(dagRows as HistoryNode[]);
-		confirmedPointerRevisionRef.current = Math.max(
-			confirmedPointerRevisionRef.current,
-			serverPointerRevision ?? 0,
-		);
+		confirmHead(serverPointerRevision ?? 0, serverCurrentNodeId);
 
 		// Local input outranks anything from the server: keystrokes that landed
-		// before the DAG resolved, or a draft recovered from storage. The recovery
-		// result is a tagged flag rather than a non-empty string, because a draft
-		// that deletes everything is still one the writer meant to keep.
+		// before the DAG resolved, or a draft recovered from storage.
 		const pending = pendingRecordRef.current;
 		pendingRecordRef.current = null;
 		const recovered = getRecoveredDraft?.() ?? null;
+		const placement = recovered
+			? placeDraft({
+					draft: recovered,
+					headNodeId: serverCurrentNodeId,
+					nodesById: map,
+				})
+			: null;
+		earlierHostNodeIdsRef.current = new Set(
+			recovered?.serverHeadNodeIds?.slice(1),
+		);
 
 		// A pointer move the server never confirmed, restored from storage.
 		// Recovery reconstructed no queue entry for it, so the automatic markdown
 		// save that follows hydration retired the recovered record and reported
 		// "Saved" for a move the server never took. It is replayed instead, under
 		// its STORED identity, so only its own acknowledgement can retire it.
-		//
-		// Not when keystrokes beat the DAG: those already rewrote the stored
-		// record as a plain draft, so the id here could never be acknowledged, and
-		// the writer has moved on from the move anyway.
-		const recoveredPointer =
-			recovered?.present &&
-			recovered.kind === "pointer" &&
-			recovered.pointerNodeId !== undefined &&
-			recovered.projectionId !== undefined &&
-			recovered.pointerNodeId !== serverCurrentNodeId &&
-			pending === null
-				? {
-						nodeId: recovered.pointerNodeId,
-						projectionId: recovered.projectionId,
-					}
-				: null;
 		const replayPointer =
-			recoveredPointer && map.has(recoveredPointer.nodeId)
-				? recoveredPointer
+			recovered && placement?.kind === "replay"
+				? { nodeId: placement.nodeId, projectionId: recovered.projectionId }
 				: null;
-		// The target is not in the DAG: the commit that would have created it
-		// never landed, so this move is dead and nobody can apply it. What
-		// survives is the TEXT, so the record is demoted to a plain draft. Left
-		// claiming a pointer move it would never be retired by anything — the
-		// document would sit unsynced for ever and its own autosave could not
-		// clear it.
-		const demoteRecovered = recoveredPointer !== null && replayPointer === null;
+		const resumed =
+			recovered && placement?.kind === "resume" ? placement : null;
+		if (placement?.kind === "branch") keepRecoveredDraft?.();
+		const restoredBranches = restoreKeptDrafts(serverCurrentNodeId, map);
+		const superseded = placement?.kind === "landed" && placement.superseded;
+		if (restoredBranches || superseded || resumed?.baseKnown === false) {
+			onDraftConflict?.();
+			toast(
+				resumed?.baseKnown === false
+					? "Restored your unsaved text. Undo to see the saved version."
+					: "This document changed since you last typed here. Your earlier text is in History.",
+				"info",
+			);
+		}
 
 		// Hydrate where the writer left off, which for a replayed move is its
 		// target rather than the head the server is still showing.
-		const headNodeId = replayPointer?.nodeId ?? serverCurrentNodeId;
+		const headNodeId =
+			replayPointer?.nodeId ?? resumed?.nodeId ?? serverCurrentNodeId;
 		const rootMarkdown = map.has(headNodeId)
 			? materialize(headNodeId, map)
 			: (serverMarkdown ?? "");
@@ -1153,8 +1253,19 @@ export function useDocumentHistory(args: {
 			return;
 		}
 
+		if (headNodeId !== serverCurrentNodeId) {
+			const projectionId = newProjectionId();
+			enqueue({
+				kind: "pointer",
+				moveToken: startLocalMove(headNodeId, rootMarkdown, projectionId),
+				projectionId,
+				nodeId: headNodeId,
+				markdown: rootMarkdown,
+			});
+		}
+
 		const localInput =
-			pending?.markdown ?? (recovered?.present ? recovered.markdown : null);
+			pending?.markdown ?? (resumed && recovered ? recovered.markdown : null);
 
 		// Opening is the first thing this device has seen, so there is no earlier
 		// baseline for the server to be newer than.
@@ -1165,6 +1276,10 @@ export function useDocumentHistory(args: {
 			serverMarkdownHeadNodeId,
 			isNewerThanBaseline: true,
 		});
+
+		if (resumed && serverDraft !== null && serverDraft !== localInput) {
+			controller.record(serverDraft, null, { structural: true });
+		}
 
 		const shown = localInput ?? serverDraft ?? rootMarkdown;
 		if (editorText !== shown) handle?.seed(shown, { programmatic: true });
@@ -1181,15 +1296,19 @@ export function useDocumentHistory(args: {
 			shown,
 			localInput === null ? "server" : "recovered-draft",
 			serverUpdatedAt ?? 0,
-			undefined,
-			demoteRecovered ? { kind: "draft" } : undefined,
+			resumed ? recovered?.projectionId : undefined,
 		);
 	}, [
 		enabled,
 		documentId,
+		confirmHead,
 		dagRows,
 		enqueue,
+		keepRecoveredDraft,
+		onDraftConflict,
 		reconcileTick,
+		recoveryReady,
+		restoreKeptDrafts,
 		rootFailed,
 		serverCurrentNodeId,
 		serverMarkdown,
@@ -1428,6 +1547,28 @@ export function useDocumentHistory(args: {
 		() => (pendingRemotePointerRef.current ? null : headNodeIdRef.current),
 		[],
 	);
+	const getDraftLineage = useCallback((): DraftLineage | null => {
+		const headNodeId = headNodeIdRef.current;
+		const confirmedHead = confirmedHeadNodeIdRef.current;
+		if (headNodeId === null || confirmedHead === null) return null;
+		const baseNodeIds: string[] = [];
+		let next: string | null | undefined = headNodeId;
+		while (next) {
+			baseNodeIds.push(next);
+			if (!unansweredNodeIdsRef.current.has(next)) break;
+			next = nodesByIdRef.current.get(next)?.parentNodeId;
+		}
+		return {
+			baseNodeIds,
+			serverHeadNodeIds: [
+				confirmedHead,
+				...unansweredNodeIdsRef.current,
+				...outboxRef.current.flatMap((entry) =>
+					entry.kind === "pointer" ? [entry.nodeId] : [],
+				),
+			],
+		};
+	}, []);
 	const hasPendingDraft = useCallback(
 		() => controllerRef.current?.hasPendingDraft ?? false,
 		[],
@@ -1475,6 +1616,7 @@ export function useDocumentHistory(args: {
 		for (const entry of discarded) settleLocalMove(entry.moveToken, null);
 		localMoveRef.current = null;
 		inFlightRef.current.clear();
+		unansweredNodeIdsRef.current.clear();
 		resyncProjectionIdRef.current = null;
 
 		// The discarded commits created nodes the server never received. Left in
@@ -1509,10 +1651,7 @@ export function useDocumentHistory(args: {
 		setPointer(serverHead);
 		headNodeIdRef.current = serverHead;
 		pendingRemotePointerRef.current = null;
-		confirmedPointerRevisionRef.current = Math.max(
-			confirmedPointerRevisionRef.current,
-			serverPointerRevision ?? 0,
-		);
+		confirmHead(serverPointerRevision ?? 0, serverHead);
 
 		// Say what is now true of the recovery record, rather than leaving it
 		// describing work that no longer exists. A refused POINTER move between
@@ -1544,6 +1683,7 @@ export function useDocumentHistory(args: {
 		}
 		setReconcileTick((tick) => tick + 1);
 	}, [
+		confirmHead,
 		getPendingProjectionId,
 		publishProjection,
 		serverCurrentNodeId,
@@ -1645,12 +1785,7 @@ export function useDocumentHistory(args: {
 			// latest snapshot, which may be somebody ELSE's move that this client
 			// has not adopted — taking it let a queued move pass the CAS against a
 			// head it had never seen.
-			if (queued) {
-				confirmedPointerRevisionRef.current = Math.max(
-					confirmedPointerRevisionRef.current,
-					queued.revision,
-				);
-			}
+			if (queued) confirmHead(queued.revision, queued.nodeId);
 			return true;
 		}
 
@@ -1696,12 +1831,7 @@ export function useDocumentHistory(args: {
 		// ADOPTED, not merely observed: this device is now on that state, so the
 		// next move it makes genuinely follows this revision. Same rule as above —
 		// only a queued remote move is a pointer fact.
-		if (queued) {
-			confirmedPointerRevisionRef.current = Math.max(
-				confirmedPointerRevisionRef.current,
-				queued.revision,
-			);
-		}
+		if (queued) confirmHead(queued.revision, queued.nodeId);
 		window.setTimeout(() => {
 			navigatingRef.current = false;
 		}, 200);
@@ -1719,6 +1849,7 @@ export function useDocumentHistory(args: {
 		toast("Updated from another device", "info");
 		return true;
 	}, [
+		confirmHead,
 		getBaselineUpdatedAt,
 		getPendingProjectionId,
 		publishProjection,
@@ -1857,7 +1988,8 @@ export function useDocumentHistory(args: {
 		tagVersion,
 		materializeAt,
 		getHeadNodeId,
-		hasPendingWrites: pendingWriteCount > 0,
+		getDraftLineage,
+		hasPendingWrites: pendingWriteCount + restoringCount > 0,
 		blockedWrite,
 		retryBlockedWrite,
 		resolveBlockedWrite,

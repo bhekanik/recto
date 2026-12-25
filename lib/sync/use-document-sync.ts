@@ -10,13 +10,17 @@ import type { EditorHandle } from "@/lib/editor/handle";
 import { countWords } from "@/lib/markdown";
 import {
 	clearDraft,
-	isOwnDraftOrigin,
+	type DraftLineage,
+	keepDraftAside,
 	loadDraft,
 	newProjectionId,
 	type ProjectionKind,
-	reconcileDraft,
+	type RecoverableDraft,
+	releaseKeptDraft,
 	saveDraft,
+	takeRecoverableDrafts,
 } from "@/lib/sync/draft-buffer";
+import { canDetectLiveTabs, findLiveTabs } from "@/lib/sync/tab-identity";
 import { toast } from "@/lib/ui/toast";
 
 export const DEBOUNCE_MS = 500;
@@ -33,22 +37,6 @@ export type SyncStatus =
 	| "saved"
 	| "unsynced"
 	| "unresolved";
-
-/** A local draft restored from storage. `present: false` means there was none. */
-export type RecoveredDraft = {
-	present: boolean;
-	markdown: string;
-	/**
-	 * The work's identity and kind, carried across the reload. Without them the
-	 * history hook cannot tell a recovered POINTER move from plain text, so it
-	 * rebuilt no queue entry and the next markdown acknowledgement retired the
-	 * move — reporting "Saved" for a pointer the server never took.
-	 */
-	projectionId?: string;
-	kind?: ProjectionKind;
-	/** For pointer work: the node the move was trying to reach. */
-	pointerNodeId?: string;
-};
 
 /** Unsaved work waiting on the server. */
 export type PendingProjection = {
@@ -71,13 +59,6 @@ type UseDocumentSyncArgs = {
 	getEditorHandle: () => EditorHandle | null;
 	serverMarkdown: string | undefined;
 	serverUpdatedAt: number | undefined;
-	/**
-	 * `documents.currentNodeId`. Draft recovery judges a stored POINTER move
-	 * against the head the SERVER is on, which is the only thing that can say
-	 * whether the move landed. It used to be handed this device's own head,
-	 * which is still null while recovery runs, so the check never fired.
-	 */
-	serverCurrentNodeId?: string | undefined;
 	enabled: boolean;
 	deriveTitle?: (markdown: string) => string | undefined;
 	isManualTitle?: boolean;
@@ -88,6 +69,7 @@ type UseDocumentSyncArgs = {
 	 * `documents.currentNodeId` (ADR-19).
 	 */
 	getCurrentHeadNodeId?: () => string | null;
+	getDraftLineage?: () => DraftLineage | null;
 	/** Local keystrokes the undo tree has not captured yet (history hook). */
 	getHasPendingDraft?: () => boolean;
 	/**
@@ -114,15 +96,17 @@ type UseDocumentSyncResult = {
 	) => void;
 	/** The server revision the editor currently reflects (ADR-19, Y1). */
 	getBaselineUpdatedAt: () => number;
+	recoveryReady: boolean;
 	/** A draft restored from storage on open, resolved without an editor. */
-	getRecoveredDraft: () => RecoveredDraft | null;
+	getRecoveredDraft: () => RecoverableDraft | null;
+	getKeptDrafts: () => RecoverableDraft[];
+	keepRecoveredDraft: () => void;
+	settleKeptDraft: (projectionId: string) => void;
+	reportDraftConflict: () => void;
 	/** The unsaved work on screen, or null when everything is acknowledged. */
 	getPendingProjectionId: () => string | null;
 	/** Report a recovered draft the history hook has put on screen (unsaved). */
-	adoptRecoveredDraft: (
-		markdown: string,
-		kindOverride?: ProjectionKind,
-	) => void;
+	adoptRecoveredDraft: (markdown: string, projectionId: string) => void;
 	/** A local transition is on screen but the server has not taken it yet. */
 	markLocalProjectionPending: (
 		markdown: string,
@@ -156,11 +140,11 @@ export function useDocumentSync({
 	getEditorHandle,
 	serverMarkdown,
 	serverUpdatedAt,
-	serverCurrentNodeId,
 	enabled,
 	deriveTitle,
 	isManualTitle = false,
 	getCurrentHeadNodeId,
+	getDraftLineage,
 	getHasPendingDraft,
 	reconcileRemote,
 }: UseDocumentSyncArgs): UseDocumentSyncResult {
@@ -182,9 +166,10 @@ export function useDocumentSync({
 	const hasSeededRef = useRef(false);
 	// Draft recovery is resolved from storage alone. Gating it on an editor
 	// handle lost the draft entirely when the only pane was preview (which
-	// registers no handle), and `present` is a flag rather than a non-empty
-	// string because deleting everything is a draft a writer meant to keep.
-	const recoveredRef = useRef<RecoveredDraft | null>(null);
+	// registers no handle).
+	const recoveredRef = useRef<RecoverableDraft | null>(null);
+	const keptDraftsRef = useRef<RecoverableDraft[]>([]);
+	const [recoveryReady, setRecoveryReady] = useState(false);
 	const lastStoredIdRef = useRef<string | null>(null);
 	const storageWarnedRef = useRef(false);
 	// The unsaved work currently on screen. Acknowledgements match on its id,
@@ -219,18 +204,29 @@ export function useDocumentSync({
 		lastFlushedMarkdownRef.current = null;
 		projectedBaselineUpdatedAtRef.current = 0;
 		recoveredRef.current = null;
+		keptDraftsRef.current = [];
+		lastStoredIdRef.current = null;
+		setRecoveryReady(false);
 		pendingProjectionRef.current = null;
 		lastAcceptedRevisionRef.current = 0;
-		lastStoredIdRef.current = null;
+	}, [documentId]);
+
+	const keepRecoveredDraft = useCallback(() => {
+		const recovered = recoveredRef.current;
+		if (!documentId || recovered === null) return;
+		recoveredRef.current = null;
+		keptDraftsRef.current = [...keptDraftsRef.current, recovered];
+		keepDraftAside(documentId, recovered);
 	}, [documentId]);
 
 	const setPending = useCallback(
 		(pending: PendingProjection) => {
 			pendingProjectionRef.current = pending;
-			if (!documentId) return;
+			if (!documentId || !hasSeededRef.current) return;
 			const stored = saveDraft(documentId, pending.markdown, pending.id, {
 				kind: pending.kind,
 				pointerNodeId: pending.pointerNodeId,
+				...getDraftLineage?.(),
 			});
 			if (stored) {
 				lastStoredIdRef.current = pending.id;
@@ -243,7 +239,7 @@ export function useDocumentSync({
 				"error",
 			);
 		},
-		[documentId],
+		[documentId, getDraftLineage],
 	);
 
 	/**
@@ -281,8 +277,8 @@ export function useDocumentSync({
 
 	/**
 	 * Retire the pending work an acknowledgement names, if it is still ours to
-	 * retire. A stored record this host did not write blocks it: the stored copy
-	 * is shared across hosts, so a host acknowledging its own old write would
+	 * retire. A stored record this host did not write blocks it: hosts in one tab
+	 * share the stored copy, so a host acknowledging its own old write would
 	 * otherwise delete a draft another host had written since. An older record of
 	 * this host's own, left behind by a failed write, does not.
 	 *
@@ -503,13 +499,14 @@ export function useDocumentSync({
 		const markdown = editorRef.getCanonicalMarkdown();
 		const words = countWords(markdown);
 		setWordCount(words);
-		// Typing supersedes whatever was pending: a later acknowledgement of the
-		// older work must not retire this text.
-		setPending({ id: newProjectionId(), kind: "draft", markdown });
 		pendingMarkdownRef.current = markdown;
 		setSyncStatus("unsynced");
 		debouncedFlush();
-	}, [debouncedFlush, setPending]);
+		keepRecoveredDraft();
+		// Typing supersedes whatever was pending: a later acknowledgement of the
+		// older work must not retire this text.
+		setPending({ id: newProjectionId(), kind: "draft", markdown });
+	}, [debouncedFlush, keepRecoveredDraft, setPending]);
 
 	// Resolve draft recovery on open. Deliberately NOT gated on an editor
 	// handle: a preview-only pane registers none, and waiting for one meant the
@@ -518,71 +515,77 @@ export function useDocumentSync({
 	useEffect(() => {
 		if (!enabled || !documentId || serverMarkdown === undefined) return;
 		if (hasSeededRef.current) return;
+		let cancelled = false;
+		let interval: number | null = null;
 
-		const {
-			markdown,
-			hadConflict,
-			draftOrigin,
-			pendingPointerNodeId,
-			projectionId,
-			projectionKind,
-		} = reconcileDraft(
-			serverMarkdown,
-			serverUpdatedAt ?? 0,
-			documentId,
-			serverCurrentNodeId,
-		);
-		// A draft that deletes everything is still a draft the writer meant to
-		// keep, so presence is a flag rather than "the text is non-empty" — and a
-		// pending POINTER move is present even though its text matches the
-		// server's exactly, because a move changes no text at all.
-		const present = markdown !== serverMarkdown || pendingPointerNodeId != null;
-		recoveredRef.current = {
-			present,
-			markdown,
-			projectionId,
-			kind: projectionKind,
-			pointerNodeId: pendingPointerNodeId,
+		const recover = (liveTabs: ReadonlySet<string> | null) => {
+			if (cancelled) return;
+			const typedAlready = pendingProjectionRef.current;
+			const { current, kept } = takeRecoverableDrafts(
+				documentId,
+				liveTabs,
+				typedAlready !== null,
+			);
+			recoveredRef.current = current;
+			keptDraftsRef.current = kept;
+			expectedUpdatedAtRef.current = serverUpdatedAt ?? 0;
+			lastWrittenUpdatedAtRef.current = serverUpdatedAt ?? 0;
+			lastHandledServerUpdatedAtRef.current = serverUpdatedAt ?? 0;
+			hasSeededRef.current = true;
+			if (typedAlready) setPending(typedAlready);
+			setRecoveryReady(true);
+
+			// With a projection owner, the history hook decides what reaches the
+			// editor — it is the only thing that can tell a trustworthy draft from a
+			// legacy body. Without one (the reviewer surface) this hook still seeds.
+			if (reconcileRemote) return;
+
+			const markdown = current?.markdown ?? serverMarkdown;
+			const trySeed = (): boolean => {
+				const editorRef = getEditorHandleRef.current();
+				if (!editorRef) return false;
+				editorRef.seed(markdown, { programmatic: true });
+				setWordCount(countWords(markdown));
+				lastFlushedMarkdownRef.current = markdown;
+				projectedBaselineUpdatedAtRef.current = serverUpdatedAt ?? 0;
+				return true;
+			};
+			if (trySeed()) return;
+			interval = window.setInterval(() => {
+				if (trySeed() && interval !== null) window.clearInterval(interval);
+			}, 50);
 		};
 
-		expectedUpdatedAtRef.current = serverUpdatedAt ?? 0;
-		lastWrittenUpdatedAtRef.current = serverUpdatedAt ?? 0;
-		lastHandledServerUpdatedAtRef.current = serverUpdatedAt ?? 0;
-		hasSeededRef.current = true;
+		if (canDetectLiveTabs()) void findLiveTabs().then(recover);
+		else recover(null);
 
-		if (present && hadConflict && !isOwnDraftOrigin(draftOrigin)) {
-			setPendingConflict(true);
-		}
-
-		// With a projection owner, the history hook decides what reaches the
-		// editor — it is the only thing that can tell a trustworthy draft from a
-		// legacy body. Without one (the reviewer surface) this hook still seeds.
-		if (reconcileRemote) return;
-
-		const trySeed = (): boolean => {
-			const editorRef = getEditorHandleRef.current();
-			if (!editorRef) return false;
-			editorRef.seed(markdown, { programmatic: true });
-			setWordCount(countWords(markdown));
-			lastFlushedMarkdownRef.current = markdown;
-			projectedBaselineUpdatedAtRef.current = serverUpdatedAt ?? 0;
-			return true;
+		return () => {
+			cancelled = true;
+			if (interval !== null) window.clearInterval(interval);
 		};
-		if (trySeed()) return;
-		const interval = window.setInterval(() => {
-			if (trySeed()) window.clearInterval(interval);
-		}, 50);
-		return () => window.clearInterval(interval);
 	}, [
 		enabled,
 		documentId,
 		reconcileRemote,
-		serverCurrentNodeId,
 		serverMarkdown,
 		serverUpdatedAt,
+		setPending,
 	]);
 
 	const getRecoveredDraft = useCallback(() => recoveredRef.current, []);
+	const getKeptDrafts = useCallback(() => keptDraftsRef.current, []);
+
+	const settleKeptDraft = useCallback(
+		(projectionId: string) => {
+			keptDraftsRef.current = keptDraftsRef.current.filter(
+				(draft) => draft.projectionId !== projectionId,
+			);
+			if (documentId) releaseKeptDraft(documentId, projectionId);
+		},
+		[documentId],
+	);
+
+	const reportDraftConflict = useCallback(() => setPendingConflict(true), []);
 
 	/**
 	 * A local transition (an AI accept, a version restore, an undo) is showing,
@@ -598,8 +601,19 @@ export function useDocumentSync({
 			kind: ProjectionKind,
 			pointerNodeId?: string,
 		) => {
+			const typed = pendingProjectionRef.current;
+			if (
+				kind === "commit" &&
+				typed?.kind === "draft" &&
+				typed.markdown !== markdown &&
+				typed.markdown === getEditorHandleRef.current()?.getCanonicalMarkdown()
+			) {
+				setPending(typed);
+				return;
+			}
 			setWordCount(countWords(markdown));
 			pendingMarkdownRef.current = markdown;
+			recoveredRef.current = null;
 			// The kind is persisted too: on reload a pointer move must still be
 			// recognisable as one, or recovery judges it by its body and throws it
 			// away.
@@ -638,34 +652,14 @@ export function useDocumentSync({
 	 * draft on the next open: cleared from storage, never sent.
 	 */
 	const adoptRecoveredDraft = useCallback(
-		(markdown: string, kindOverride?: PendingProjection["kind"]) => {
+		(markdown: string, projectionId: string) => {
 			setWordCount(countWords(markdown));
 			pendingMarkdownRef.current = markdown;
-			// Adopt the STORED identity, not a fresh one. Without it the next flush
-			// saw nothing pending, claimed a new id and re-stamped the record as a
-			// plain draft — which erased the fact that a pointer move was still
-			// waiting, and the reload after that threw it away.
-			const stored = documentId ? loadDraft(documentId) : null;
-			if (!documentId || !stored?.projectionId) {
-				setSyncStatus("unsynced");
-				return;
-			}
-			// The history hook may DEMOTE recovered pointer work whose target no
-			// longer exists in the tree: nothing can apply that move, so only the
-			// text is left. Storage has to agree, or the next reload resurrects it.
-			const kind = kindOverride ?? stored.projectionKind ?? "draft";
-			pendingProjectionRef.current = {
-				id: stored.projectionId,
-				kind,
-				markdown,
-				pointerNodeId: kind === "pointer" ? stored.pointerNodeId : undefined,
-			};
-			if (kind !== stored.projectionKind) {
-				saveDraft(documentId, markdown, stored.projectionId, { kind });
-			}
+			recoveredRef.current = null;
+			setPending({ id: projectionId, kind: "draft", markdown });
 			setSyncStatus("unsynced");
 		},
-		[documentId],
+		[setPending],
 	);
 
 	// Idle re-hydrate when remote write arrives (G7.4 origin/updatedAt guard)
@@ -747,6 +741,7 @@ export function useDocumentSync({
 			resolvedProjectionId?: string,
 		) => {
 			setWordCount(countWords(markdown));
+			recoveredRef.current = null;
 			observeServerRevision(serverRevisionUpdatedAt, markdown);
 			// This projection RESOLVES the transition it names — the server refused
 			// that move and this is the state it kept instead. Without saying so,
@@ -795,7 +790,12 @@ export function useDocumentSync({
 		getCurrentMarkdown,
 		acceptRemoteProjection,
 		getBaselineUpdatedAt,
+		recoveryReady,
 		getRecoveredDraft,
+		getKeptDrafts,
+		keepRecoveredDraft,
+		settleKeptDraft,
+		reportDraftConflict,
 		adoptRecoveredDraft,
 		markLocalProjectionPending,
 		settleLocalProjection,
