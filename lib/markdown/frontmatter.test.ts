@@ -85,12 +85,30 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 			"---\ntitle: Draft: the second one\nnotes: call Sam\n---\n\nChapter two.\n",
 			"---\n- a\n- b\n---\n\nA list, not a header.\n",
 			"\n\n    code first\n",
+			"---\ntitle: T\n---   ",
+			"---\ntitle: T\n---\n\n    ",
+			"    ",
 			"",
 		];
 		for (const markdown of documents) {
 			const { meta, body, frontmatter } = splitFrontmatter(markdown);
 			expect(composeFrontmatter(meta, body, frontmatter)).toBe(markdown);
 		}
+	});
+
+	it.each([
+		["---\ntitle: T\n---   ", "---\ntitle: T\n---   \n\nHello\n"],
+		["---\ntitle: T\n---", "---\ntitle: T\n---\n\nHello\n"],
+		["---\r\ntitle: T\r\n---", "---\r\ntitle: T\r\n---\r\n\r\nHello\n"],
+		["---\ntitle: T\n---\n\n    ", "---\ntitle: T\n---\n\nHello\n"],
+		["\n    ", "\nHello\n"],
+	])("takes the first typed words of %j as a paragraph", (markdown, typed) => {
+		const { meta, frontmatter } = splitFrontmatter(markdown);
+		expect(composeFrontmatter(meta, "Hello\n", frontmatter)).toBe(typed);
+		if (!meta.title) return;
+		expect(
+			composeFrontmatter({ ...meta, title: "New" }, "Hello\n", frontmatter),
+		).toBe(typed.replace("title: T", "title: New"));
 	});
 
 	it("shows a block that is not a YAML mapping as body text", () => {
@@ -121,6 +139,33 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 		).toBe(
 			`${head.replace("2026-06-16\n", "2026-06-16\nsubject: Hi\n")}Body.\n`,
 		);
+	});
+
+	it("keeps Windows line ends, comments and key order around a changed field", () => {
+		const head =
+			"---\r\n# mine\r\ntitle: Old\r\n  # why\r\ntags: [a, b]\r\n---\r\n\r\n";
+		const { meta, body, frontmatter } = splitFrontmatter(`${head}Body.\r\n`);
+		expect(
+			composeFrontmatter(
+				{ ...meta, title: "New", subject: "Hi" },
+				body,
+				frontmatter,
+			),
+		).toBe(
+			`${head.replace("Old", "New").replace("b]\r\n", "b]\r\nsubject: Hi\r\n")}Body.\r\n`,
+		);
+		expect(composeFrontmatter({ ...EMPTY_META, title: "T" }, "Body.\r\n")).toBe(
+			"---\r\ntitle: T\r\n---\r\n\r\nBody.\r\n",
+		);
+	});
+
+	it("replaces a block value whole, with the lines that start with #", () => {
+		const { meta, body, frontmatter } = splitFrontmatter(
+			"---\n# mine\ntitle: |\n  Old\n  # part of it\n---\n\nBody.\n",
+		);
+		expect(
+			composeFrontmatter({ ...meta, title: "New" }, body, frontmatter),
+		).toBe("---\n# mine\ntitle: New\n---\n\nBody.\n");
 	});
 
 	it("keeps every key when a block's layout can't be edited by line", () => {
