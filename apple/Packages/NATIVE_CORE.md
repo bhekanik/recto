@@ -142,7 +142,7 @@ advanced — would be told `diverged` instead of getting its original answer.
   drainable documents, so backgrounding the app cannot drop it and let the
   pointer move queued behind a conflict drain on the next launch.
 - **A barrier is either durable or provisional** (`QueueBlockReason`). `diverged`
-  and `removed` wait for a person. `resolving` lasts as long as one conflict
+  waits for a person. `resolving` lasts as long as one conflict
   choice; one that no choice in this process owns becomes `diverged` again, or
   provisional when the conflict is already gone. `commit-rejected`, `pointer-move-rejected`
   and `draft-head-moved` are **provisional**: they exist only so the tail cannot
@@ -154,6 +154,17 @@ advanced — would be told `diverged` instead of getting its original answer.
   the remote ancestor as server lag. `SyncEngine.start()` sweeps any a crash
   abandoned (`reconcileAbandonedBarriers()`), and a reconciliation that fails
   schedules the same sweep with a backoff.
+- **An empty queue settles its document.** When the last job of a document goes,
+  the engine reconciles and then calls `RectoStore.markSyncedIfSettled`, also for
+  a document that an earlier attempt marked `failed`. The store refuses while a
+  job is queued or parked, a barrier holds the queue, the heads differ, or
+  `DocumentRecord.holdsUnsentText` is true. That last one means a local draft
+  that differs from the head and that the server did not acknowledge as a draft.
+  `start()` also settles a document that an earlier build left `failed`.
+- **A removal takes the whole queue with it.** After `documents.remove`,
+  `RectoStore.deleteDocumentRow` deletes the row and all its jobs, parked ones
+  included, in one transaction. A queue whose document row is already gone is
+  deleted on the next drain. A row goes only when the server has no such document.
 - **A deferred adoption does not spend the ordering signal.** `pointerRevision`
   is recorded only by the adoption that actually happens; recording it while
   deferring turns "newer" into "equal" and the remote undo reads as lag.
@@ -203,10 +214,24 @@ advanced — would be told `diverged` instead of getting its original answer.
 Nothing reaches the network until `SyncEngine.start()`. `requestDrain()` and
 `openDocument(_:)` on a stopped engine record the intent and return — `start()`
 then opens the library subscription, the node subscription for every open
-document, and the drain loop. `drainNow()` drains synchronously (tests and
-`flush()`). `stop()` drops every socket but keeps the open-document set and the
-outbox, so `resume()` (foreground, network change, reconnect) brings the same
-documents back up. A second `start()` only asks for a drain.
+document, and the drain loop. `drainNow()` returns when the queue is empty or
+stuck; the tests use it. `stop()` drops every socket but keeps the open-document
+set and the outbox, so `resume()` (foreground, network change, reconnect) brings
+the same documents back up. A second `start()` only asks for a drain.
+
+**A stop and a login leave nothing running beside them.** While a `stop()` or a
+login runs, no socket opens and no drain, sweep or direct call starts. Work that
+is asked for in that time runs when the last of them ends, if the engine is
+started. A login waits for the subscriptions and for direct calls such as
+`reconcileHead(localId:)`. A `stop()` waits for these, for the drain, for a login
+the drain started, and for any other `stop()`. A direct call that waited through
+a `stop()` does nothing, because its lifecycle is over. Only the drain starts a
+login, so there is never more than one. The engine's own tasks call the private
+variants that take a `generation`: a public direct call from one of them would
+wait for a login that waits for that task.
+
+A failed send checks the lifecycle after the login and before each write. A
+stopped engine marks no job, reports no state and schedules no retry.
 
 A subscription that ends reopens after a backoff while the engine runs, and
 never after `stop()`. A read that fails is retried alone: the other documents in
@@ -386,7 +411,7 @@ foreground resume rebuilds sockets and does **not** log in again: `loginFromCach
 swaps the FFI callback while the Rust worker may still be executing the previous
 one (convex-swift #26), and the existing bridge refreshes an expired token by
 itself. The one path that must replace it — auth-error recovery — stops every
-subscription first and awaits them.
+subscription first and awaits them, and nothing new starts until it ends.
 
 **`RectoAuth` is the only thing that changes the Convex identity**, and it does
 so in exactly one order: freeze editing → stop and **await** every socket →
@@ -426,10 +451,10 @@ also carries a lifecycle generation it re-checks after every external await.
 
 ```
 swift test --package-path apple/Packages/RectoHistory   # 52 — web parity
-swift test --package-path apple/Packages/RectoStore     # 57 — incl. an upgrade from every schema since v1
+swift test --package-path apple/Packages/RectoStore     # 58 — incl. an upgrade from every schema since v1
 swift test --package-path apple/Packages/RectoAuth      # 51
-swift test --package-path apple/Packages/RectoSync      # 85 — server contract + live flows
-swift test --package-path apple/Packages/RectoCore      # 110 — acceptance, provenance, repros
+swift test --package-path apple/Packages/RectoSync      # 90 — server contract + live flows
+swift test --package-path apple/Packages/RectoCore      # 115 — acceptance, provenance, repros
 ```
 
 SwiftPM has served a **stale cross-package module** here more than once: editing
