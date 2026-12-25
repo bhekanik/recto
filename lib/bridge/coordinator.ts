@@ -19,7 +19,8 @@ import { throttleTrailing } from "./schedule";
 export class BridgeSession {
 	readonly bridge = new Bridge();
 
-	private mdast: Root;
+	private unparsed: string | null;
+	private parsed: Root = { type: "root", children: [] };
 	private cmView: EditorView | null = null;
 	private pmView: PMEditorView | null = null;
 	private milkdownParser: Parser | null = null;
@@ -39,7 +40,8 @@ export class BridgeSession {
 		(text: string, version: number) => {
 			if (this.bridge.isStale(version)) return;
 			if (!this.pmView || !this.milkdownParser) return;
-			this.mdast = parseMarkdown(text);
+			this.unparsed = null;
+			this.parsed = parseMarkdown(text);
 			// The rich surface renders BODY only — strip frontmatter so the raw
 			// pane's `---` block never lands as content in ProseMirror.
 			const { body } = splitFrontmatter(text);
@@ -50,7 +52,15 @@ export class BridgeSession {
 	);
 
 	constructor(initialMarkdown = "") {
-		this.mdast = parseMarkdown(normalizeMarkdown(initialMarkdown));
+		this.unparsed = initialMarkdown;
+	}
+
+	private get mdast(): Root {
+		if (this.unparsed !== null) {
+			this.parsed = parseMarkdown(normalizeMarkdown(this.unparsed));
+			this.unparsed = null;
+		}
+		return this.parsed;
 	}
 
 	get canonicalMarkdown(): string {
@@ -58,7 +68,7 @@ export class BridgeSession {
 	}
 
 	setMarkdown(markdown: string): void {
-		this.mdast = parseMarkdown(normalizeMarkdown(markdown));
+		this.unparsed = markdown;
 	}
 
 	connectRaw(cmView: EditorView): void {
@@ -86,7 +96,7 @@ export class BridgeSession {
 	handleRichUpdate(markdown: string): void {
 		if (!this.bridge.shouldPropagate(false)) return;
 		const version = this.bridge.bumpVersion();
-		this.mdast = parseMarkdown(normalizeMarkdown(markdown));
+		this.unparsed = markdown;
 		// Capture this edit's version so a later raw edit can supersede a still-queued
 		// rich→raw apply (symmetry with handleRawUpdate / scheduleRawToRichFn).
 		this.scheduleRichToRawFn(version);

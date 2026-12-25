@@ -205,14 +205,29 @@ export function PaneEditor({
 	// never a reactive query, so the editor keeps owning live state. The hook
 	// debounces + runs off the typing hot path (worker, idle fallback).
 	const [changeTick, setChangeTick] = useState(0);
-	const handleEditorChange = useCallback(() => {
-		sync?.handleEditorChange();
-		setChangeTick((t) => t + 1);
-		// The Lab drops a trim proposal and moves its findings on any edit.
-		window.dispatchEvent(
-			new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
-		);
-	}, [sync, documentId]);
+	const handleEditorChange = useCallback(
+		(handle: EditorHandle | null) => {
+			sync?.handleEditorChange({ handle });
+			setChangeTick((t) => t + 1);
+			// The Lab drops a trim proposal and moves its findings on any edit.
+			window.dispatchEvent(
+				new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
+			);
+		},
+		[sync, documentId],
+	);
+	const handleRichChange = useCallback(
+		() => handleEditorChange(richRef.current),
+		[handleEditorChange],
+	);
+	const handleCodeChange = useCallback(
+		() => handleEditorChange(cmRef.current),
+		[handleEditorChange],
+	);
+	useEffect(() => {
+		if (!isActive) return;
+		return () => richRef.current?.reportLastEdit?.();
+	}, [isActive]);
 
 	const {
 		docIssues,
@@ -222,7 +237,7 @@ export function PaneEditor({
 		() => getEditorHandle()?.getCanonicalMarkdown() ?? "",
 		lintCategories,
 		lint,
-		changeTick,
+		`${changeTick}:${editorReady}:${sync?.projectionGeneration}`,
 	);
 
 	// Push fresh issues into whichever surfaces are mounted: CM takes full-doc
@@ -415,8 +430,9 @@ export function PaneEditor({
 	// Fresh-pane seed: a new split clones an empty editor that is immediately
 	// focused, so the idle hydration above skips it (focus guard) and the central
 	// sync has already seeded the *previous* active pane. Seed this pane once,
-	// retrying until Milkdown's async ProseMirror view is live. Guarded so it
-	// never re-seeds a pane the writer has since edited or cleared.
+	// retrying until Milkdown's async ProseMirror view is live. Only a blank body
+	// is seeded, and only until text shows: whatever else is in the pane is the
+	// writer's.
 	useEffect(() => {
 		if (freshSeedDoneRef.current) return;
 		if (!editorReady || !documentId || leaf.mode === "preview") return;
@@ -437,24 +453,15 @@ export function PaneEditor({
 			if (cancelled) return true;
 			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 			if (!handle) return false;
-			const currentBody = splitFrontmatter(
-				handle.getCanonicalMarkdown(),
-			).body.trim();
-			// Body already matches (incl. both empty) — nothing to do.
-			if (currentBody === expectedBody) {
-				freshSeedDoneRef.current = true;
-				return true;
+			const isBlank = () =>
+				splitFrontmatter(handle.getCanonicalMarkdown()).body.trim() === "";
+			if (expectedBody !== "" && isBlank()) {
+				handle.seed(expected, { programmatic: true });
+				// A no-op seed means the inner editor isn't ready yet — retry.
+				if (isBlank()) return false;
 			}
-			handle.seed(expected, { programmatic: true });
-			// A no-op seed means the inner editor isn't ready yet — retry.
-			const afterBody = splitFrontmatter(
-				handle.getCanonicalMarkdown(),
-			).body.trim();
-			if (afterBody === expectedBody) {
-				freshSeedDoneRef.current = true;
-				return true;
-			}
-			return false;
+			freshSeedDoneRef.current = true;
+			return true;
 		};
 
 		if (trySeed()) return;
@@ -548,7 +555,7 @@ export function PaneEditor({
 			actions.setPaneMode(leaf.paneId, to);
 			// Mode switch is a structural boundary — commit the pending undo node.
 			sync?.flushHistory();
-			void sync?.flushMarkdown(liveMarkdown);
+			if (!outgoing?.readOnly) void sync?.flushMarkdown();
 		},
 		[actions, getEditorHandle, leaf.mode, leaf.paneId, markdown, sync],
 	);
@@ -684,9 +691,10 @@ export function PaneEditor({
 								onEnterBody={() => richRef.current?.focus()}
 							/>
 							<MilkdownEditor
+								key={documentId}
 								ref={richRef}
 								bridgeSession={bridgeSession}
-								onChange={handleEditorChange}
+								onChange={handleRichChange}
 								onMeta={handleEditorMeta}
 								typewriter={typewriterEffective}
 								focusDim={focusDim}
@@ -700,10 +708,11 @@ export function PaneEditor({
 					</div>
 					<div className={paneClass(isCode)} inert={!isCode}>
 						<CodeMirrorEditor
+							key={documentId}
 							ref={cmRef}
 							vimEnabled={leaf.mode === "vim"}
 							bridgeSession={bridgeSession}
-							onChange={handleEditorChange}
+							onChange={handleCodeChange}
 							onVimModeChange={setVimSubMode}
 							spellcheck={spellcheck}
 							smartPaste={smartPaste}
