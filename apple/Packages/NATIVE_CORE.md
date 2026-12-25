@@ -60,11 +60,11 @@ await registry.release(documentLocalId)                          // flushes when
 |---|---|
 | `applyLocalChange(markdown:selection:structural:)` | Feed canonical Markdown after every change. Grouping decides whether a node closes. Pass `structural: true` for a paste, a block change or a mode switch. |
 | `tickIdle()` | The 500 ms idle boundary. Called for you unless `schedulesTimers: false`. |
-| `undo()` / `redo()` | Pointer moves. `redo` takes the most recently created child (vim's rule, and the web's) that is not a suggestion, and does not move from a suggestion or below one. Return `false` at the ends. |
-| `navigate(to:)` | Jump anywhere in the DAG. Flushes the pending draft first so you branch from a real node. A node the server refused is committed again as a copy, because the server cannot point at it. |
+| `undo()` / `redo()` | Pointer moves. `undo` takes the nearest ancestor that is not a suggestion. `redo` takes the most recently created child (vim's rule, and the web's) that is not a suggestion, and does not move from a suggestion or below one. Return `false` at the ends, and when text was typed while the move was prepared: the text stays. |
+| `navigate(to:)` | Jump anywhere in the DAG. Flushes the pending draft first so you branch from a real node. Returns `false` when text was typed while the jump was prepared: the text stays. A node the server refused is committed again as a copy, because the server cannot point at it. |
 | `selection(at:)` | The caret stored on a node, to restore after a navigation. |
 | `flush()` | Commit the pending draft and push the queue. Call on background, window close, scene disconnect and mode switch. |
-| `resolveDivergenceKeepingLocal()` / `…KeepingRemote()` | The two non-manual outcomes of the compare sheet. Neither deletes anything: a pending draft becomes a node first. Both throw `StoreError.resolutionRaced`, and change nothing, when the text or the divergence moved during the choice. Show its `localizedDescription` and keep the sheet open. |
+| `resolveDivergenceKeepingLocal()` / `…KeepingRemote()` | The two non-manual outcomes of the compare sheet. Neither deletes anything: a pending draft becomes a node first. Both throw `StoreError.resolutionRaced` when the text or the divergence moved during the choice. Then the draft, the queue and the divergence are as they were. Show its `localizedDescription` and keep the sheet open. |
 
 Every one of these is **serialized**: actor isolation does not prevent
 reentrancy, so a navigation that suspends while materializing would otherwise be
@@ -142,7 +142,9 @@ advanced — would be told `diverged` instead of getting its original answer.
   drainable documents, so backgrounding the app cannot drop it and let the
   pointer move queued behind a conflict drain on the next launch.
 - **A barrier is either durable or provisional** (`QueueBlockReason`). `diverged`
-  and `removed` wait for a person. `commit-rejected`, `pointer-move-rejected`
+  and `removed` wait for a person. `resolving` lasts as long as one conflict
+  choice; one that no choice in this process owns becomes `diverged` again, or
+  provisional when the conflict is already gone. `commit-rejected`, `pointer-move-rejected`
   and `draft-head-moved` are **provisional**: they exist only so the tail cannot
   drain while the reconciliation that follows classifies the situation, and that
   reconciliation must promote them to a divergence or release them. A
@@ -174,7 +176,13 @@ advanced — would be told `diverged` instead of getting its original answer.
 - **A `too_large` refusal does not hold later text.** While the refused node is
   what the document shows, its job stays parked. When the head moves on, each
   queued reference to the node becomes its parent, and the queue drains in the
-  same order (`RectoStore.skipRefusedNode`). The node stays in local history.
+  same order (`RectoStore.rewriteRefusedQueue`). The node stays in local history.
+  A refused draft goes when newer text is queued. After a refused pointer move
+  the next commit becomes `appendNode` plus a new `pointerMove`. A rename or a
+  delete goes past any refused job. A node over 950,000 bytes is refused here,
+  before `docNodes.append`, which has no size check of its own.
+- **A `diverged` answer without a head is a failed call.** The commit stays
+  queued and is retried.
 - **A `diverged` answer can be a success.** When the server's head descends from
   the node we sent, an earlier attempt landed and its reply was lost. The job
   completes and the document reconciles. The pointer revision is not recorded,
@@ -198,13 +206,20 @@ then opens the library subscription, the node subscription for every open
 document, and the drain loop. `drainNow()` drains synchronously (tests and
 `flush()`). `stop()` drops every socket but keeps the open-document set and the
 outbox, so `resume()` (foreground, network change, reconnect) brings the same
-documents back up.
+documents back up. A second `start()` only asks for a drain.
 
 A subscription that ends reopens after a backoff while the engine runs, and
 never after `stop()`. A read that fails is retried alone: the other documents in
 the same library list still update. A document that a list lacks is deleted only
-when `documents.get` also returns nothing, because a list can be older than the
-document.
+when `documents.get` also returns `null`, because a list can be older than the
+document. A read that ends without a value throws: it is not a `null`.
+
+**A decision is checked again where it is written.** `reconcileHead` reads the
+row, waits for the server, and decides. `RectoStore.recordReconciledHead` writes
+the result only when the local head, the pointer revision, the divergence and the
+barrier are still the ones it read; otherwise the engine reads and decides again.
+`setSyncState` keeps a divergence and ignores a server position older than the
+row's.
 
 ---
 
@@ -255,7 +270,7 @@ its answer:
 
 Both resolvers take a `ResolutionExpectation` — expected local head, expected
 draft revision, expected divergent remote head, expected remote pointer revision
-— checked inside the transaction. The user chooses against a snapshot and the sheet then suspends
+— checked inside the transaction, before the pending draft becomes a node there. The user chooses against a snapshot and the sheet then suspends
 while materializing; without the CAS a resolution can adopt a stale head *and*
 clear a divergence nobody ever saw. `resolveDivergenceKeepingLocal()` also
 demotes the old branch's commits to `appendNode` and queues the rebased commit
@@ -410,11 +425,11 @@ also carries a lifecycle generation it re-checks after every external await.
 ## Tests
 
 ```
-swift test --package-path apple/Packages/RectoHistory   # 39 — web parity
-swift test --package-path apple/Packages/RectoStore     # 56 — incl. an upgrade from every schema since v1
-swift test --package-path apple/Packages/RectoAuth      # 50
-swift test --package-path apple/Packages/RectoSync      # 77 — server contract + live flows
-swift test --package-path apple/Packages/RectoCore      # 106 — acceptance, provenance, repros
+swift test --package-path apple/Packages/RectoHistory   # 52 — web parity
+swift test --package-path apple/Packages/RectoStore     # 57 — incl. an upgrade from every schema since v1
+swift test --package-path apple/Packages/RectoAuth      # 51
+swift test --package-path apple/Packages/RectoSync      # 85 — server contract + live flows
+swift test --package-path apple/Packages/RectoCore      # 110 — acceptance, provenance, repros
 ```
 
 SwiftPM has served a **stale cross-package module** here more than once: editing

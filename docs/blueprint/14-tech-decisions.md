@@ -1147,19 +1147,24 @@ The Mac lost text, or stopped following a document, in six ways:
 - A lost reply followed by a web edit looked like a conflict.
 - A node that the server refused as too large blocked every later edit in that document.
 
-Redo could also move into a reviewer's suggestion, because it took the newest child of any origin.
+Undo and redo could also move into a reviewer's suggestion, because they took any parent and the newest child of any origin.
+
+A review of the first fix found the same mistake in more places. The Mac read a value, waited for the network or the disk, and then wrote a decision that the value no longer supported.
 
 ### Decision
 
 1. **A draft records where it came from.** `documents.draftFromServer` marks the server's text. Newer server text replaces it. Close, flush and timers do not commit it. Sign-out does not count it. The first local edit makes the draft local, and the server never replaces a local draft.
-2. **Undo, a jump and a conflict choice commit a server draft first.** These actions replace the text on the screen, so the text becomes a node in the history before it goes.
-3. **Migration v12 marks an existing draft as the server's only with proof.** The row must have no editor write mark, no stored caret, no queued job and no conflict, and the server's stamp must name the local head. Every released build writes the mark with each typed draft. Any other row stays local, because a wrong guess there costs a needless conflict and a wrong guess the other way costs text. A marked row also forgets its last read time, so the next library read fetches the body again.
-4. **Only the document's own query proves a removal.** A list that lacks a document makes the Mac ask for that document. It deletes the row only when the answer is empty.
+2. **Undo, a jump and a conflict choice commit a server draft first.** These actions replace the text on the screen, so the text becomes a node in the history before it goes. Undo, redo and a jump read the store first, so they see a server draft that arrived a moment before. If the writer types while the move is prepared, the move stops and the text stays.
+3. **Migration v12 marks an existing draft as the server's only with proof.** The row must have no editor write mark, no stored caret, no queued job, no held queue and no conflict, and the server's stamp must name the local head. Every released build writes the mark with each typed draft. Migration v5, which adds the mark, sets it on each draft that is older than the mark. Any other row stays local, because a wrong guess there costs a needless conflict and a wrong guess the other way costs text. A marked row also forgets its last read time, so the next library read fetches the body again.
+4. **Only the document's own query proves a removal.** A list that lacks a document makes the Mac ask for that document. It deletes the row only when the server answers that there is no document. A read that ends without an answer, or that was cancelled, is a failed read.
 5. **A failure stays with its document.** The other documents still update. The Mac retries the failed read with the outbox backoff, reopens a subscription that ended, and releases a queue that a failed read left on hold. All of this stops with the engine.
-6. **A conflict choice commits the draft first.** The Mac waits for the queue, then turns the draft into a node, then resolves. The transaction also checks the draft revision. If text arrives in between, nothing changes and the resolver throws `StoreError.resolutionRaced`, whose message asks the writer to choose again.
-7. **Redo skips suggestions.** It ignores nodes with an origin that starts with `review:` or `ai:review:`, and it does not move at all from a suggestion or from a node below one. `review-accept`, `ai:<label>` and `restore` are the owner's own edits and stay redoable.
+6. **A conflict choice is one transaction.** The Mac holds the queue and waits for the call in flight. Then one transaction checks the text, the draft revision and the conflict, turns the draft into a node, and resolves. If one of them moved, nothing changes: the draft, the queued jobs and the conflict stay, and the resolver throws `StoreError.resolutionRaced`, whose message asks the writer to choose again. A hold that a crash left behind is released at the next start, or becomes the conflict again.
+7. **Undo and redo skip suggestions.** Undo takes the nearest ancestor that is not a suggestion, and `canUndo` uses the same rule. Redo ignores nodes with an origin that starts with `review:` or `ai:review:`, and it does not move at all from a suggestion or from a node below one. `review-accept`, `ai:<label>` and `restore` are the owner's own edits and stay redoable.
 8. **A commit is accepted when the server's head descends from it.** The Mac does not record the new pointer revision in this case, so a queued undo cannot overwrite the web edit.
 9. **A refused node leaves the queue when the document moves on.** Each queued reference to that node becomes its parent, which is where the server still is. The first node after it gets a new parent and a new patch. The refused node stays in the local history. A jump to it commits a copy, because the server has no such node.
+10. **A pointer move or a draft that is too large holds nothing back.** Newer text replaces a refused draft. After a refused pointer move, the next commit goes up as a node on its own and a new pointer move follows it, because the server's head never reached the commit's parent. A rename or a delete goes past any refused job. The Mac also refuses a node over 950,000 bytes itself, because `docNodes.append` fails on such a node without a refusal code.
+11. **The transaction that writes a decision checks it again.** Reconciliation compares the local head, the pointer revision, the conflict and the hold with the values it read. When one changed, it reads again and decides again. A late reply never closes a conflict and never takes the server's position back. A conflict reply that names no head is a failed call, so the commit stays in the queue.
+12. **The engine has one set of sockets.** A second `start()` only asks for a drain. No document socket opens while the sign-in to Convex is replaced, and that sign-in refuses a session other than the one whose work is in the queue. `stop()` also waits for the tasks of documents that were just closed. A document created on the Mac gets its subscription when the server gives it an id.
 
 ### Alternatives rejected
 
@@ -1168,6 +1173,8 @@ Redo could also move into a reviewer's suggestion, because it took the newest ch
 - **Retry a raced conflict choice without asking.** The writer chose between two texts, and one of them has changed.
 - **Move the head to a new node after a refusal.** An open window holds the old head, so its next commit would fail. A new parent for an unsent node changes nothing that another device has seen.
 - **Upload the refused node on its own.** `docNodes.append` cannot make a body smaller.
+- **Give the commit after a refused pointer move a new parent.** The server already has its real parent, so the history can stay as the writer made it.
+- **Repeat an undo that typing overtook.** The second undo would remove the words that were just typed.
 
 ### Consequences
 
