@@ -211,7 +211,7 @@ function ShareForm({ documentId, emailRef }: ShareFormProps) {
 			</fieldset>
 
 			<p className="text-pretty text-[var(--color-ink-secondary)]">
-				AI features are off while a document is shared.
+				Assist is off while a document is shared.
 			</p>
 
 			<div className="flex items-center justify-end gap-[var(--space-2)]">
