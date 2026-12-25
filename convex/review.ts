@@ -1,5 +1,5 @@
 import type { GenericMutationCtx, GenericQueryCtx } from "convex/server";
-import { ConvexError, getDocumentSize, v } from "convex/values";
+import { ConvexError, getDocumentSize, type Infer, v } from "convex/values";
 import { z } from "zod";
 import { computePatch, encodePatch } from "../lib/history/patch";
 import {
@@ -905,6 +905,7 @@ export const applyAiReview = internalMutation({
 
 type ReviewRefusalCode =
 	| "review_changed"
+	| "review_closed"
 	| "review_conflict"
 	| "review_history_missing";
 
@@ -921,6 +922,14 @@ async function requireBranch(
 		throw new Error("Branch not found");
 	}
 	return branch;
+}
+
+function requireOpenBranch(branch: Doc<"reviewBranches">): void {
+	if (branch.status === "open") return;
+	refuseReview(
+		"review_closed",
+		`These suggestions were already ${branch.status}. Nothing was changed.`,
+	);
 }
 
 function forkNodeId(
@@ -995,6 +1004,44 @@ async function requireMerge(
 	refuseReview(
 		"review_history_missing",
 		"The version these suggestions were written on is missing from this draft's history, so they can't be merged safely. Reject them and ask for a new review.",
+	);
+}
+
+const reviewedValidator = v.object({
+	branchHeadNodeId: v.string(),
+	headNodeId: v.string(),
+	updatedAt: v.number(),
+});
+type Reviewed = Infer<typeof reviewedValidator>;
+
+function reviewedNow(
+	doc: Doc<"documents">,
+	branch: Doc<"reviewBranches">,
+): Reviewed {
+	return {
+		branchHeadNodeId: branch.headNodeId,
+		headNodeId: doc.currentNodeId,
+		updatedAt: doc.updatedAt,
+	};
+}
+
+function requireReviewed(
+	reviewed: Reviewed | undefined,
+	doc: Doc<"documents">,
+	branch: Doc<"reviewBranches">,
+): void {
+	if (!reviewed) return;
+	const now = reviewedNow(doc, branch);
+	if (
+		reviewed.branchHeadNodeId === now.branchHeadNodeId &&
+		reviewed.headNodeId === now.headNodeId &&
+		reviewed.updatedAt === now.updatedAt
+	) {
+		return;
+	}
+	refuseReview(
+		"review_changed",
+		"The draft or the suggestions changed after you opened this review. Nothing was changed. Check the updated changes and accept again.",
 	);
 }
 
@@ -1120,7 +1167,7 @@ async function applyAccepted(
  * granularity, the hunks that overlap the owner's own edits, or null when there
  * are too many changes to tell and every hunk counts as one. `mergeable` is
  * false when the history the merge needs is gone; both texts are then the
- * owner's and accepting refuses.
+ * owner's and accepting refuses. `reviewed` goes back with either accept.
  */
 export const getBranchDiff = query({
 	args: {
@@ -1130,6 +1177,7 @@ export const getBranchDiff = query({
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
 		const branch = await requireBranch(ctx, args);
+		const reviewed = reviewedNow(doc, branch);
 		const loaded = await loadMerge(ctx, doc, branch);
 		if (!loaded) {
 			return {
@@ -1137,6 +1185,7 @@ export const getBranchDiff = query({
 				currentMarkdown: doc.markdown,
 				conflictHunks: { word: [], line: [] },
 				mergeable: false,
+				reviewed,
 			};
 		}
 		const { owner, merge } = loaded;
@@ -1150,6 +1199,7 @@ export const getBranchDiff = query({
 			currentMarkdown: owner.markdown,
 			conflictHunks: { word: conflictsIn("word"), line: conflictsIn("line") },
 			mergeable: true,
+			reviewed,
 		};
 	},
 });
@@ -1165,10 +1215,13 @@ export const acceptBranch = mutation({
 	args: {
 		documentId: v.id("documents"),
 		branchId: v.id("reviewBranches"),
+		reviewed: v.optional(reviewedValidator),
 	},
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
 		const branch = await requireBranch(ctx, args);
+		requireOpenBranch(branch);
+		requireReviewed(args.reviewed, doc, branch);
 		const loaded = await requireMerge(ctx, doc, branch);
 		if (loaded.merge.conflicts.length > 0) {
 			refuseReview(
@@ -1206,10 +1259,13 @@ export const acceptHunks = mutation({
 		/** Stable hunk indices to accept (see history.groupHunks). */
 		acceptedHunks: v.array(v.number()),
 		acceptedConflicts: v.optional(v.array(v.number())),
+		reviewed: v.optional(reviewedValidator),
 	},
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
 		const branch = await requireBranch(ctx, args);
+		requireOpenBranch(branch);
+		requireReviewed(args.reviewed, doc, branch);
 		const loaded = await requireMerge(ctx, doc, branch);
 		const { owner, merge } = loaded;
 
@@ -1253,7 +1309,7 @@ export const acceptHunks = mutation({
 });
 
 /**
- * Owner-only REJECT — status flag only, NO node deletion. The retention
+ * Owner-only REJECT of an open branch — status flag only, NO node deletion. The retention
  * cron (convex/retention.ts, plan 014) finishes the job once the branch has
  * been closed past the 30-day window: the abandoned branch nodes are pruned and
  * this `reviewBranches` row is GC'd.
@@ -1266,6 +1322,7 @@ export const rejectBranch = mutation({
 	handler: async (ctx, args) => {
 		await requireOwnedDocument(ctx, args.documentId);
 		const branch = await requireBranch(ctx, args);
+		requireOpenBranch(branch);
 		await ctx.db.patch(branch._id, {
 			status: "rejected",
 			updatedAt: Date.now(),

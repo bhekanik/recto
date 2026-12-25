@@ -112,7 +112,10 @@ describe("accepting a branch merges it into what the owner has now", () => {
 		await s.autosave(draft);
 
 		const diff = await s.owner.query(api.review.getBranchDiff, branch);
-		const accepted = await s.owner.mutation(api.review.acceptBranch, branch);
+		const accepted = await s.owner.mutation(api.review.acceptBranch, {
+			...branch,
+			reviewed: diff.reviewed,
+		});
 
 		expect(diff.currentMarkdown).toBe(draft);
 		expect(diff.branchMarkdown).toBe(
@@ -209,6 +212,64 @@ describe("accepting a branch merges it into what the owner has now", () => {
 });
 
 describe("an accept is refused, and the draft left alone, when", () => {
+	it.each([
+		"the reviewer wrote more",
+		"the owner committed",
+		"the owner's draft autosaved",
+	])("%s after the review was opened", async (change) => {
+		const s = await sharedDraft();
+		const benign = BASE.replace("One.", "One, thanks.");
+		const branch = await s.suggest("o1", "r1", BASE, benign);
+		const { reviewed } = await s.owner.query(api.review.getBranchDiff, branch);
+		if (change === "the reviewer wrote more") {
+			await s.suggest("r1", "r2", benign, "Never reviewed.");
+		} else if (change === "the owner committed") {
+			await s.write("o1", "o2", BASE, `Zero. ${BASE}`);
+		} else {
+			await s.autosave(`Zero. ${BASE}`);
+		}
+		const before = await s.document();
+		await expect(
+			s.owner.mutation(api.review.acceptBranch, { ...branch, reviewed }),
+		).rejects.toThrow("review_changed");
+		await expect(
+			s.owner.mutation(api.review.acceptHunks, {
+				...branch,
+				reviewed,
+				granularity: "word",
+				acceptedHunks: [0],
+			}),
+		).rejects.toThrow("review_changed");
+		expect(await s.document()).toEqual(before);
+	});
+
+	it("the branch was already accepted or rejected, even from a client that sends no heads", async () => {
+		const s = await sharedDraft();
+		const branch = await s.suggest("o1", "r1", BASE, `${BASE}Accepted.\n`);
+		const all = {
+			...branch,
+			granularity: "word" as const,
+			acceptedHunks: [0],
+		};
+		const refusedEverywhere = async () => {
+			const before = await s.document();
+			for (const call of [
+				() => s.owner.mutation(api.review.acceptBranch, branch),
+				() => s.owner.mutation(api.review.acceptHunks, all),
+				() => s.owner.mutation(api.review.rejectBranch, branch),
+			]) {
+				await expect(call()).rejects.toThrow("review_closed");
+			}
+			expect(await s.document()).toEqual(before);
+		};
+		await s.owner.mutation(api.review.acceptBranch, branch);
+		await refusedEverywhere();
+		await s.t.run((ctx) =>
+			ctx.db.patch(branch.branchId, { status: "rejected" }),
+		);
+		await refusedEverywhere();
+	});
+
 	it("a change conflicts with the owner's, until the owner picks the reviewer's version of it", async () => {
 		const s = await sharedDraft();
 		const branch = await s.suggest(
