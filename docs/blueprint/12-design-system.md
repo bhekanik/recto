@@ -164,6 +164,7 @@ The **editor body** (Rich text and Preview prose, and the base size for Raw/Vim)
 | Line-height | 1.6 (range 1.5–1.7) | Open enough for long-form reading |
 | Paragraph spacing | ~0.75em–1em between paragraphs | Rhythm over rules; no dividers between paragraphs |
 | Raw/Vim base size | ~16–17px monospace | Slightly tighter than reading body; monospace runs visually larger, so it is set a touch smaller for parity |
+| Raw/Vim column | 84 characters, with a `--space-4` margin on each side | The same phone margin as rich text, so the text does not move sideways when the mode changes on a phone |
 
 ### 3.4 The measure (max line length)
 
@@ -314,7 +315,7 @@ Each component lists its **intent** and its **states**. Components consume the t
 
 - **Intent:** Keyboard-first global actions, mode switching, and document switching (`cmdk`, README §6; [`./13-keyboard-commands.md`](./13-keyboard-commands.md)).
 - **States:** closed · opening · open (idle) · filtering (query typed) · item highlighted · empty (no matches) · executing.
-- **Treatment:** centered overlay on `--color-bg-overlay` over a subtle scrim of `--color-bg-app` at low alpha; the highlighted item is the single place the **primary accent** marks "the live thing" (`--color-accent` text or a low-alpha `--color-accent-muted` fill); `--text-ui` for items, `--text-ui-sm` for shortcut hints in `--color-ink-tertiary`. Open/close motion per §7.
+- **Treatment:** centered overlay on `--color-bg-overlay` over a subtle scrim of `--color-bg-app` at low alpha; the highlighted item is the single place the **primary accent** marks "the live thing" (`--color-accent` text or a low-alpha `--color-accent-muted` fill); `--text-ui` for items, `--text-ui-sm` for shortcut hints in `--color-ink-tertiary`. Touch screens hide shortcut hints. Open/close motion per §7.
 
 ### 6.5 Document switcher
 
@@ -357,7 +358,7 @@ Each component lists its **intent** and its **states**. Components consume the t
 - **Intent:** Confirm consequential actions (dialogs) and report transient outcomes (toasts) — e.g. export complete ([`../plan/phase-5-polish-and-export.md`](../plan/phase-5-polish-and-export.md)), restore confirmation.
 - **States (dialog):** closed · open · confirming · destructive (uses `--color-danger` only on the destructive action). **States (toast):** entering · visible · auto-dismissing · dismissed.
 - **Treatment:** dialogs on `--color-bg-overlay` over a low-alpha scrim, centered, `--radius-lg`; toasts on `--color-bg-raised` anchored bottom-trailing above the status bar; semantic color only when the toast reports success/warning/error (§2.4).
-- **Recovery:** an action that removes someone's access or work asks first and states what really happens on the server. A failed action keeps its dialog open, says what is still true and lets the writer try again. Error toasts stay for 10 seconds and can be dismissed; other toasts leave after 3.
+- **Recovery:** an action that removes someone's access or work asks first and states what really happens on the server. A failed action keeps its dialog open, says what is still true and lets the writer try again. A short question, such as deleting a version or a comment or rejecting suggestions, closes first; a toast then reports a failure, and the panel behind stays open. Error toasts stay for 10 seconds and can be dismissed; other toasts leave after 3.
 - **Sharing:** Recto sends no email. After adding a person, the dialog says so and offers the document link to copy.
 - **Whole-page failures:** a page that doesn't exist and a page that crashes both use `components/recovery-page.tsx`. It says what happened in plain words and always offers "Open your documents".
 

@@ -206,7 +206,7 @@ export function AlternativesPanel({
 						Suggest wordings
 					</Button>
 				)}
-				<p className="text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+				<p className="recto-key-hint text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 					↑↓ compare in place · return adds or keeps · esc restores
 				</p>
 			</div>
