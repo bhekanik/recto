@@ -4,11 +4,13 @@ import { useAuth } from "@clerk/nextjs";
 import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { DraftConflictNotice } from "@/components/sync/draft-conflict-notice";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DocumentHeader } from "@/components/workspace/document-header";
 import { EmptyPaneBound } from "@/components/workspace/empty-pane";
 import { PaneShell } from "@/components/workspace/pane-shell";
 import { api } from "@/convex/_generated/api";
+import type { Id } from "@/convex/_generated/dataModel";
 import {
 	CodeMirrorEditor,
 	type CodeMirrorEditorHandle,
@@ -28,8 +30,10 @@ import {
 	FOCUS_PANE_EVENT,
 	LAB_MARKS_EVENT,
 	LINT_COUNT_EVENT,
+	type LintCountDetail,
 	SWITCH_MODE_EVENT,
 } from "@/lib/events";
+import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import { useProseLint } from "@/lib/lint/use-prose-lint";
 import {
 	type DocumentMeta,
@@ -73,12 +77,18 @@ const CONVEX_SITE_URL = (
 	)
 ).replace(/\/$/, "");
 
+export type CompareDraft = (
+	documentId: Id<"documents">,
+	nodeId: string,
+) => void;
+
 type PaneEditorProps = {
 	leaf: PaneLeaf;
 	isActive: boolean;
 	onFocus: () => void;
 	onOpenSwitcher: () => void;
 	onCreate: () => void;
+	onCompareDraft: CompareDraft;
 	/** Whether this pane can be closed (more than one pane open). */
 	canClose: boolean;
 	onClose: () => void;
@@ -89,6 +99,10 @@ function focusEditor(handle: EditorHandle): void {
 	requestAnimationFrame(() => handle.focus());
 }
 
+function isBlank(handle: EditorHandle): boolean {
+	return splitFrontmatter(handle.getCanonicalMarkdown()).body.trim() === "";
+}
+
 /** Per-leaf editor surface; parent keys by paneId for stable mount. */
 export function PaneEditor({
 	leaf,
@@ -96,6 +110,7 @@ export function PaneEditor({
 	onFocus,
 	onOpenSwitcher,
 	onCreate,
+	onCompareDraft,
 	canClose,
 	onClose,
 }: PaneEditorProps) {
@@ -163,8 +178,11 @@ export function PaneEditor({
 	const documentId = leaf.documentId;
 	const sync = useDocumentSyncFor(documentId);
 	const documents = useQuery(api.documents.list, documentId ? {} : "skip");
-	const meta = documents?.find((d) => d._id === documentId);
-	const title = meta?.title ?? "Untitled";
+	const sharedWithMe = useQuery(api.review.listSharedWithMe, {});
+	const title =
+		[...(documents ?? []), ...(sharedWithMe ?? [])].find(
+			(d) => d._id === documentId,
+		)?.title ?? "Untitled";
 
 	const paneMarkdown = activePaneSnapshot(
 		paneSnapshot,
@@ -207,6 +225,7 @@ export function PaneEditor({
 	const [changeTick, setChangeTick] = useState(0);
 	const handleEditorChange = useCallback(
 		(handle: EditorHandle | null) => {
+			paneSeededRef.current = true;
 			sync?.handleEditorChange({ handle });
 			setChangeTick((t) => t + 1);
 			// The Lab drops a trim proposal and moves its findings on any edit.
@@ -255,7 +274,7 @@ export function PaneEditor({
 		if (!isActive) return;
 		window.dispatchEvent(
 			new CustomEvent(LINT_COUNT_EVENT, {
-				detail: { count: lint ? lintCount : 0 },
+				detail: { count: lint ? lintCount : 0 } satisfies LintCountDetail,
 			}),
 		);
 	}, [isActive, lint, lintCount]);
@@ -384,12 +403,29 @@ export function PaneEditor({
 		setEditorReady(false);
 	}, [documentId, sync]);
 
+	const viewStateRef = useRef(leaf.viewState);
+	viewStateRef.current = leaf.viewState;
+	const restoreView = useCallback((handle: EditorHandle) => {
+		if (paneSeededRef.current || isBlank(handle)) return;
+		paneSeededRef.current = true;
+		const { selection, scrollTop } = viewStateRef.current;
+		requestAnimationFrame(() => {
+			const { anchor, head } = selection ?? { anchor: 0, head: 0 };
+			handle.importCaret({ offset: head, anchor, head });
+			const root = handle.getRootElement();
+			if (root && scrollTop > 0) {
+				const max = Math.max(0, root.scrollHeight - root.clientHeight);
+				root.scrollTop = scrollTop * max;
+			}
+		});
+	}, []);
+
 	// Per-pane idle hydration. The active/focused pane owns its live state and is
 	// seeded + idle-rehydrated by useDocumentSync (D11); here we keep any OTHER
 	// pane bound to the same document (a D6 second pane) showing the canonical
 	// markdown, and restore its persisted cursor/scroll on first seed. We never
 	// seed a focused editor — that would clobber the writer's caret.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: sync?.markdown drives re-hydration; leaf.viewState read once on first seed
+	// biome-ignore lint/correctness/useExhaustiveDependencies: sync?.markdown drives re-hydration
 	useEffect(() => {
 		if (!editorReady || !documentId || !sync) return;
 		// Null means the history hook has not decided what this document shows yet
@@ -406,25 +442,7 @@ export function PaneEditor({
 
 		handle.seed(sync.markdown, { programmatic: true });
 
-		if (!paneSeededRef.current) {
-			paneSeededRef.current = true;
-			const sel = leaf.viewState.selection;
-			const scrollFraction = leaf.viewState.scrollTop;
-			requestAnimationFrame(() => {
-				if (sel) {
-					handle.importCaret({
-						offset: sel.head,
-						anchor: sel.anchor,
-						head: sel.head,
-					});
-				}
-				const root = handle.getRootElement();
-				if (root && scrollFraction > 0) {
-					const max = Math.max(0, root.scrollHeight - root.clientHeight);
-					root.scrollTop = scrollFraction * max;
-				}
-			});
-		}
+		restoreView(handle);
 	}, [editorReady, documentId, sync, sync?.markdown, leaf.mode, paneMarkdown]);
 
 	// Fresh-pane seed: a new split clones an empty editor that is immediately
@@ -453,13 +471,12 @@ export function PaneEditor({
 			if (cancelled) return true;
 			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 			if (!handle) return false;
-			const isBlank = () =>
-				splitFrontmatter(handle.getCanonicalMarkdown()).body.trim() === "";
-			if (expectedBody !== "" && isBlank()) {
+			if (expectedBody !== "" && isBlank(handle)) {
 				handle.seed(expected, { programmatic: true });
 				// A no-op seed means the inner editor isn't ready yet — retry.
-				if (isBlank()) return false;
+				if (isBlank(handle)) return false;
 			}
+			restoreView(handle);
 			freshSeedDoneRef.current = true;
 			return true;
 		};
@@ -473,7 +490,14 @@ export function PaneEditor({
 			cancelled = true;
 			window.clearInterval(interval);
 		};
-	}, [editorReady, documentId, leaf.mode, sync?.markdown, paneMarkdown]);
+	}, [
+		editorReady,
+		documentId,
+		leaf.mode,
+		sync?.markdown,
+		paneMarkdown,
+		restoreView,
+	]);
 
 	// Capture this pane's cursor/scroll when it loses focus so cross-device resume
 	// can restore a recent caret position (blueprint 09 §4.2 — recent is enough).
@@ -675,6 +699,21 @@ export function PaneEditor({
 			onFocus={onFocus}
 			canClose={canClose}
 			onClose={onClose}
+			notice={
+				<DraftConflictNotice
+					conflict={sync?.draftConflict ?? null}
+					onCompare={(nodeId) => {
+						if (!documentId) return;
+						onFocus();
+						onCompareDraft(documentId, nodeId);
+					}}
+					onDismiss={() => {
+						sync?.dismissDraftConflict();
+						onFocus();
+						dispatchFocusEditor();
+					}}
+				/>
+			}
 		>
 			{loading ? (
 				<Skeleton className="m-[var(--space-4)] min-h-[30vh] rounded-[var(--radius-lg)]" />

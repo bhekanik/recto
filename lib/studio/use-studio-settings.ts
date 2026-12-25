@@ -14,6 +14,7 @@ import type {
 	LintCategory,
 	PreviewVariant,
 	ReadingFont,
+	SideTool,
 	StudioSettings,
 	Theme,
 } from "@/lib/studio/settings-schema";
@@ -40,6 +41,7 @@ export type {
 	LintOptions,
 	PreviewVariant,
 	ReadingFont,
+	SideTool,
 	StudioSettings,
 	Theme,
 } from "@/lib/studio/settings-schema";
@@ -77,7 +79,7 @@ export type StudioSettingsApi = StudioSettings & {
 	zoomOut: () => void;
 	zoomReset: () => void;
 	toggleSpellcheck: () => void;
-	toggleTopToolbar: () => void;
+	toggleFormattingToolbar: () => void;
 	toggleSmartPaste: () => void;
 	setDiffGranularity: (g: DiffGranularity) => void;
 	toggleDiffGranularity: () => void;
@@ -94,13 +96,11 @@ export type StudioSettingsApi = StudioSettings & {
 	toggleFocusDim: () => void;
 	toggleFocusBlur: () => void;
 	toggleQuietChrome: () => void;
-	toggleNotesPinned: () => void;
 	setFocusDimScope: (scope: FocusScope) => void;
 	cycleFocusDimScope: () => void;
 	toggleLint: () => void;
 	toggleLintCategory: (category: LintCategory) => void;
-	toggleOutline: () => void;
-	setOutlineOpen: (open: boolean) => void;
+	setSideTool: (tool: SideTool | null) => void;
 	setPreviewVariant: (variant: PreviewVariant) => void;
 	togglePreviewVariant: () => void;
 	setAiEnabled: (enabled: boolean) => void;
@@ -182,8 +182,8 @@ export function useStudioSettings(): StudioSettingsApi {
 		setSettings((s) => ({ ...s, spellcheck: !s.spellcheck }));
 	}, []);
 
-	const toggleTopToolbar = useCallback(() => {
-		setSettings((s) => ({ ...s, topToolbar: !s.topToolbar }));
+	const toggleFormattingToolbar = useCallback(() => {
+		setSettings((s) => ({ ...s, formattingToolbar: !s.formattingToolbar }));
 	}, []);
 
 	const toggleSmartPaste = useCallback(() => {
@@ -262,10 +262,6 @@ export function useStudioSettings(): StudioSettingsApi {
 		setSettings((s) => ({ ...s, quietChrome: !s.quietChrome }));
 	}, []);
 
-	const toggleNotesPinned = useCallback(() => {
-		setSettings((s) => ({ ...s, notesPinned: !s.notesPinned }));
-	}, []);
-
 	const setFocusDimScope = useCallback((focusDimScope: FocusScope) => {
 		setSettings((s) => ({ ...s, focusDimScope }));
 	}, []);
@@ -291,12 +287,8 @@ export function useStudioSettings(): StudioSettingsApi {
 		}));
 	}, []);
 
-	const toggleOutline = useCallback(() => {
-		setSettings((s) => ({ ...s, outlineOpen: !s.outlineOpen }));
-	}, []);
-
-	const setOutlineOpen = useCallback((outlineOpen: boolean) => {
-		setSettings((s) => ({ ...s, outlineOpen }));
+	const setSideTool = useCallback((sideTool: SideTool | null) => {
+		setSettings((s) => ({ ...s, sideTool }));
 	}, []);
 
 	const setPreviewVariant = useCallback((previewVariant: PreviewVariant) => {
@@ -341,7 +333,7 @@ export function useStudioSettings(): StudioSettingsApi {
 		zoomOut,
 		zoomReset,
 		toggleSpellcheck,
-		toggleTopToolbar,
+		toggleFormattingToolbar,
 		toggleSmartPaste,
 		setDiffGranularity,
 		toggleDiffGranularity,
@@ -358,13 +350,11 @@ export function useStudioSettings(): StudioSettingsApi {
 		toggleFocusDim,
 		toggleFocusBlur,
 		toggleQuietChrome,
-		toggleNotesPinned,
 		setFocusDimScope,
 		cycleFocusDimScope,
 		toggleLint,
 		toggleLintCategory,
-		toggleOutline,
-		setOutlineOpen,
+		setSideTool,
 		setPreviewVariant,
 		togglePreviewVariant,
 		setAiEnabled,

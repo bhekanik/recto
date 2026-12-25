@@ -100,5 +100,23 @@ export function useZenMode(): UseZenModeResult {
 			document.removeEventListener("fullscreenchange", onFullscreenChange);
 	}, []);
 
+	useEffect(() => {
+		if (!zen) return;
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== "Escape" || event.defaultPrevented) return;
+			if (document.fullscreenElement) return;
+			const target = event.target as HTMLElement | null;
+			if (
+				target?.closest?.(
+					'[role="dialog"], [role="alertdialog"], [role="menu"]',
+				)
+			)
+				return;
+			setZen(false);
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [zen]);
+
 	return { zen, setZen, chromeRevealed, chromeHoverProps };
 }

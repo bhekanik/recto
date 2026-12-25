@@ -8,6 +8,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { snapshotText, TextSnapshot } from "@/lib/editor/text-snapshot";
+import type { DraftConflict } from "@/lib/history/draft-lineage";
 import {
 	clearDraft,
 	type DraftLineage,
@@ -86,7 +87,7 @@ type UseDocumentSyncArgs = {
 type UseDocumentSyncResult = {
 	wordCount: number;
 	syncStatus: SyncStatus;
-	pendingConflict: boolean;
+	draftConflict: DraftConflict | null;
 	handleEditorChange: (text?: TextSnapshot) => void;
 	flushSync: () => Promise<void>;
 	flushMarkdown: () => Promise<void>;
@@ -105,7 +106,8 @@ type UseDocumentSyncResult = {
 	getKeptDrafts: () => RecoverableDraft[];
 	keepRecoveredDraft: () => void;
 	settleKeptDraft: (projectionId: string) => void;
-	reportDraftConflict: () => void;
+	reportDraftConflict: (conflict: DraftConflict) => void;
+	dismissDraftConflict: () => void;
 	/** The unsaved work on screen, or null when everything is acknowledged. */
 	getPendingProjectionId: () => string | null;
 	getIsBackedUp: () => boolean;
@@ -157,7 +159,9 @@ export function useDocumentSync({
 
 	const [wordCount, setWordCount] = useState(0);
 	const [syncStatus, setSyncStatus] = useState<SyncStatus>("idle");
-	const [pendingConflict, setPendingConflict] = useState(false);
+	const [draftConflict, setDraftConflict] = useState<DraftConflict | null>(
+		null,
+	);
 
 	const expectedUpdatedAtRef = useRef<number>(0);
 	// The server revision the EDITOR is actually showing. Distinct from
@@ -616,7 +620,7 @@ export function useDocumentSync({
 		[documentId, setPending],
 	);
 
-	const reportDraftConflict = useCallback(() => setPendingConflict(true), []);
+	const dismissDraftConflict = useCallback(() => setDraftConflict(null), []);
 
 	/**
 	 * A local transition (an AI accept, a version restore, an undo) is showing,
@@ -832,7 +836,7 @@ export function useDocumentSync({
 	return {
 		wordCount,
 		syncStatus,
-		pendingConflict,
+		draftConflict,
 		handleEditorChange,
 		flushSync,
 		flushMarkdown,
@@ -844,7 +848,8 @@ export function useDocumentSync({
 		getKeptDrafts,
 		keepRecoveredDraft,
 		settleKeptDraft,
-		reportDraftConflict,
+		reportDraftConflict: setDraftConflict,
+		dismissDraftConflict,
 		adoptRecoveredDraft,
 		markLocalProjectionPending,
 		settleLocalProjection,

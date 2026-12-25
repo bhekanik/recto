@@ -96,7 +96,10 @@ export function useAlternatives({
 	const open = useCallback((): AlternativeTargets | null => {
 		const target = resolve();
 		if (!target) {
-			toast("Switch to Rich, Raw or Vim to compare wordings.", "info");
+			toast(
+				"Preview is read-only. Switch to Rich text, Markdown or Vim to compare wordings.",
+				"info",
+			);
 			return null;
 		}
 		const { handle } = target;
@@ -282,10 +285,7 @@ export function useAlternatives({
 				() => crypto.randomUUID(),
 			);
 			if (!next) {
-				toast(
-					"Alternatives cannot overlap another passage with alternatives.",
-					"info",
-				);
+				toast("This passage overlaps another one that has wordings.", "info");
 				return;
 			}
 			if (next !== state) commit(next);
@@ -305,10 +305,7 @@ export function useAlternatives({
 			target.controller.flush();
 			const markdown = target.handle.getCanonicalMarkdown();
 			if (markdown !== base) {
-				toast(
-					"The draft changed while the AI was suggesting. Try again.",
-					"info",
-				);
+				toast("The draft changed in the meantime. Try again.", "info");
 				return false;
 			}
 			const state =
@@ -324,10 +321,7 @@ export function useAlternatives({
 				() => crypto.randomUUID(),
 			);
 			if (!next) {
-				toast(
-					"Alternatives cannot overlap another passage with alternatives.",
-					"info",
-				);
+				toast("This passage overlaps another one that has wordings.", "info");
 				return false;
 			}
 			if (next !== state) commit(next);

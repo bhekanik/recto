@@ -18,7 +18,7 @@ import {
 import { classifyRefusal } from "@/lib/sync/refusal";
 import { readTextFacts } from "@/lib/sync/text-facts";
 import { toast } from "@/lib/ui/toast";
-import { placeDraft } from "./draft-lineage";
+import { type DraftConflict, placeDraft } from "./draft-lineage";
 import {
 	type GroupCommit,
 	GroupingController,
@@ -70,7 +70,7 @@ export type HistoryController = {
 	 */
 	commitWriting: (writing: string, markdown?: string) => string | null;
 	flush: () => void;
-	tagVersion: (label: string, kind?: "auto" | "manual") => Promise<void>;
+	tagVersion: (label: string, kind?: "auto" | "manual") => Promise<boolean>;
 	materializeAt: (nodeId: string) => string | null;
 	/**
 	 * The head this device is committing onto, read from a ref that advances
@@ -153,7 +153,7 @@ export type DiscardSummary = {
  */
 export type BlockedWrite = {
 	kind: "commit" | "pointer";
-	/** The server's own message, shown to the writer verbatim. */
+	/** Shown to the writer only when `code` is `too_large`. */
 	message: string;
 	terminal: boolean;
 	/** The server's refusal code, when it classified the failure. */
@@ -390,7 +390,7 @@ export function useDocumentHistory(args: {
 	getKeptDrafts?: () => RecoverableDraft[];
 	keepRecoveredDraft?: () => void;
 	onKeptDraftSettled?: (projectionId: string) => void;
-	onDraftConflict?: () => void;
+	onDraftConflict?: (conflict: DraftConflict) => void;
 	/** Unsaved local work the server has not answered yet (S2/S3). */
 	getPendingProjectionId?: () => string | null;
 	getIsBackedUp?: () => boolean;
@@ -989,6 +989,9 @@ export function useDocumentHistory(args: {
 		})
 			.then(() => {
 				if (!onAnswered()) return;
+				if (entry.versionKind === "manual") {
+					toast(`Added "${entry.label}" to History.`, "success");
+				}
 				pumpOutboxRef.current();
 			})
 			.catch(() => {
@@ -996,7 +999,12 @@ export function useDocumentHistory(args: {
 				// is reported and the queue moves on. Holding the queue for it would
 				// strand unrelated later writes behind a label.
 				if (!onAnswered()) return;
-				toast("Couldn't create that version.", "error");
+				if (entry.versionKind === "manual") {
+					toast(
+						`"${entry.label}" was not added to History. Try again.`,
+						"error",
+					);
+				}
 				pumpOutboxRef.current();
 			});
 	}, [
@@ -1092,9 +1100,9 @@ export function useDocumentHistory(args: {
 	);
 
 	const restoreKeptDrafts = useCallback(
-		(headNodeId: string, map: Map<string, DocNode>): boolean => {
-			if (!documentId) return false;
-			let foundConflict = false;
+		(headNodeId: string, map: Map<string, DocNode>): string | null => {
+			if (!documentId) return null;
+			let newest: RecoverableDraft | null = null;
 			for (const draft of getKeptDrafts?.() ?? []) {
 				const nodeId = draft.projectionId;
 				const placement = placeDraft({ draft, headNodeId, nodesById: map });
@@ -1106,7 +1114,7 @@ export function useDocumentHistory(args: {
 					onKeptDraftSettled?.(nodeId);
 					continue;
 				}
-				foundConflict = true;
+				if (!newest || draft.updatedAt > newest.updatedAt) newest = draft;
 				const node = {
 					nodeId,
 					parentNodeId: placement.nodeId,
@@ -1133,7 +1141,7 @@ export function useDocumentHistory(args: {
 						);
 					});
 			}
-			return foundConflict;
+			return newest?.projectionId ?? null;
 		},
 		[appendNode, documentId, getKeptDrafts, onKeptDraftSettled, origin],
 	);
@@ -1231,22 +1239,25 @@ export function useDocumentHistory(args: {
 		const resumed =
 			recovered && placement?.kind === "resume" ? placement : null;
 		if (placement?.kind === "branch") keepRecoveredDraft?.();
-		const restoredBranches = restoreKeptDrafts(serverCurrentNodeId, map);
-		const superseded = placement?.kind === "landed" && placement.superseded;
+		const branchNodeId = restoreKeptDrafts(serverCurrentNodeId, map);
+		const supersededNodeId =
+			placement?.kind === "landed" && placement.superseded
+				? placement.nodeId
+				: null;
 		const localInput =
 			pending?.text.toCanonical() ??
 			(resumed && recovered ? recovered.markdown : null);
 		const coversSavedDraft =
 			savedDraft !== null && localInput !== null && localInput !== savedDraft;
 		const coversSavedText = coversSavedDraft || resumed?.baseKnown === false;
-		if (restoredBranches || superseded || coversSavedText) {
-			onDraftConflict?.();
-			toast(
-				coversSavedText
-					? "Restored your unsaved text. Undo to see the saved version."
-					: "This document changed since you last typed here. Your earlier text is in History.",
-				"info",
-			);
+		const inHistoryNodeId = branchNodeId ?? supersededNodeId;
+		const conflict: DraftConflict | null = coversSavedText
+			? { kind: "restored" }
+			: inHistoryNodeId !== null
+				? { kind: "in-history", nodeId: inHistoryNodeId }
+				: null;
+		if (conflict) {
+			onDraftConflict?.(conflict);
 		}
 
 		// Hydrate where the writer left off, which for a replayed move is its
@@ -1462,12 +1473,12 @@ export function useDocumentHistory(args: {
 
 	const tagVersion = useCallback(
 		async (label: string, kind: "auto" | "manual" = "manual") => {
-			if (!documentId) return;
+			if (!documentId) return false;
 			flush();
 			// Re-read after the flush: it may have just turned an open draft into
 			// the node the writer actually means to tag.
 			const id = currentNodeIdRef.current;
-			if (!id) return;
+			if (!id) return false;
 			// Queued behind the commit that created this node. Sent directly, a tag
 			// can reach the server before the node it names exists.
 			enqueue({
@@ -1478,6 +1489,7 @@ export function useDocumentHistory(args: {
 				label,
 				versionKind: kind,
 			});
+			return true;
 		},
 		[documentId, enqueue, flush],
 	);

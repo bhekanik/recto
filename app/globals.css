@@ -216,7 +216,7 @@
 
 	/* Raw + Vim source — a centered, bounded monospace column that also scales. */
 	.codemirror .cm-editor {
-		max-inline-size: 84ch;
+		max-inline-size: calc(84ch + 2 * var(--space-4));
 		margin-inline: auto;
 		font-size: calc(var(--text-body) * 0.92 * var(--reading-scale, 1));
 	}
@@ -283,6 +283,13 @@
 		padding: 0.0625rem 0.3125rem;
 		background: var(--color-bg-app);
 		white-space: nowrap;
+	}
+
+	@media (hover: none) and (pointer: coarse) {
+		.recto-kbd,
+		.recto-key-hint {
+			display: none;
+		}
 	}
 
 	@keyframes recto-fade-in {
@@ -514,6 +521,14 @@
 .cm-editor .cm-selectionLayer .cm-selectionBackground,
 .cm-editor.cm-focused .cm-selectionLayer .cm-selectionBackground {
 	background: var(--color-selection) !important;
+}
+
+.codemirror .cm-editor.cm-focused {
+	outline: none;
+}
+
+.codemirror .cm-editor .cm-line {
+	padding-inline: var(--space-4);
 }
 
 .cm-editor .cm-cursor {
@@ -861,6 +876,21 @@
 /* The header supplies the top breathing room, so the body shouldn't double it. */
 .recto-rich-pane .milkdown .ProseMirror {
 	padding-block-start: var(--space-4);
+}
+
+.recto-doc-header + .recto-prose {
+	padding-block-start: var(--space-4);
+}
+
+.recto-email-body {
+	--color-ink-primary: #1a1a1a;
+	--color-ink-secondary: #555555;
+	--color-ink-tertiary: #6b6b6b;
+	--color-accent: #555555;
+	--color-accent-2: #1a56b0;
+	--color-line: #dddddd;
+	--color-line-strong: #cccccc;
+	--reading-font: "Source Serif 4", Georgia, "Times New Roman", serif;
 }
 
 /* Phones: trim the side gutters so the writing column keeps its width on a

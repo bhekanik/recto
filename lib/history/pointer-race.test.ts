@@ -2349,6 +2349,11 @@ describe("studio sync + history contract", () => {
 	});
 
 	it("M1: a second version tag waits for the first to answer", async () => {
+		const toasts: string[] = [];
+		const onToast = (event: Event) => {
+			toasts.push((event as CustomEvent<{ message: string }>).detail.message);
+		};
+		window.addEventListener("recto:toast", onToast);
 		const handle = fakeHandle();
 		dagRows = [rootNode()];
 		const s = mountStudio(handle);
@@ -2367,12 +2372,15 @@ describe("studio sync + history contract", () => {
 		expect(callsTo(NAMES.createVersion)).toHaveLength(1);
 		expect(lastCallTo(NAMES.createVersion)?.args.label).toBe("v1");
 		expectOneWriteInFlight();
+		expect(toasts).toEqual([]);
 
 		await respond(NAMES.createVersion, null);
 		await settle(0);
 		const sent = callsTo(NAMES.createVersion);
 		expect(sent).toHaveLength(2);
 		expect(sent.map((c) => c.args.label)).toEqual(["v1", "v2"]);
+		expect(toasts).toEqual(['Added "v1" to History.']);
+		window.removeEventListener("recto:toast", onToast);
 		s.unmount();
 	});
 
@@ -2697,7 +2705,7 @@ describe("studio sync + history contract", () => {
 		// A label names no text and nothing chains off it, so its refusal is
 		// reported and the queue moves on. Holding for it stranded unrelated
 		// later writes behind a version name.
-		expect(toasts.some((t) => t.includes("version"))).toBe(true);
+		expect(toasts).toEqual(['"v1" was not added to History. Try again.']);
 		expect(s.history.blockedWrite).toBeNull();
 		expect(callsTo(NAMES.createVersion)).toHaveLength(2);
 		expect(lastCallTo(NAMES.createVersion)?.args.label).toBe("v2");
@@ -3330,7 +3338,7 @@ describe("unsaved text survives (ADR-41)", () => {
 
 		expect(reopened.text).toBe(FULL);
 		expect(second.syncStatus).not.toBe("saved");
-		expect(second.sync.pendingConflict).toBe(false);
+		expect(second.sync.draftConflict).toBeNull();
 		const resent = lastCallTo(NAMES.commitEdit);
 		expect(resent?.args.markdown).toBe(FULL);
 		expect(resent?.args.expectedHeadNodeId).toBe(landed.nodeId);
@@ -3394,10 +3402,15 @@ describe("unsaved text survives (ADR-41)", () => {
 		await settle();
 
 		expect(reopened.text).toBe(REMOTE_TEXT);
-		expect(second.sync.pendingConflict).toBe(true);
 		expect(second.history.hasPendingWrites).toBe(true);
 		const branch = lastCallTo(NAMES.appendNode);
 		expect(branch?.args.parentNodeId).toBe(ROOT);
+		expect(second.sync.draftConflict).toEqual({
+			kind: "in-history",
+			nodeId: branch?.args.nodeId,
+		});
+		second.run(() => second.sync.dismissDraftConflict());
+		expect(second.sync.draftConflict).toBeNull();
 		expect(second.history.materializeAt(String(branch?.args.nodeId))).toBe(
 			"Typed on this device.",
 		);
@@ -3429,7 +3442,7 @@ describe("unsaved text survives (ADR-41)", () => {
 		await settle(600);
 
 		expect(reopened.text).toBe("A different direction.");
-		expect(second.sync.pendingConflict).toBe(false);
+		expect(second.sync.draftConflict).toBeNull();
 		expect(mutationCalls[0]?.name).toBe(NAMES.updatePointer);
 		expect(mutationCalls[0]?.args.currentNodeId).toBe(ROOT);
 		second.unmount();
@@ -3455,7 +3468,7 @@ describe("unsaved text survives (ADR-41)", () => {
 			"Autosaved elsewhere.",
 		);
 		expect(second.projectedMarkdown).toBe("Typed on this device.");
-		expect(second.sync.pendingConflict).toBe(true);
+		expect(second.sync.draftConflict).toEqual({ kind: "restored" });
 		second.unmount();
 
 		const third = mountStudio(fakeHandle());
@@ -3515,12 +3528,15 @@ describe("unsaved text survives (ADR-41)", () => {
 		await settle();
 
 		expect(reopened.text).toBe(AHEAD_TEXT);
-		expect(second.sync.pendingConflict).toBe(true);
 		expect(callsTo(NAMES.updatePointer)).toEqual([]);
 		const branch = lastCallTo(NAMES.appendNode);
 		expect(
 			branch && second.history.materializeAt(String(branch.args.nodeId)),
 		).toBe(typed ?? undefined);
+		expect(second.sync.draftConflict).toEqual({
+			kind: "in-history",
+			nodeId: branch?.args.nodeId ?? ROOT,
+		});
 		second.unmount();
 	});
 

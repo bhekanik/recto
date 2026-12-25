@@ -27,6 +27,15 @@ export function diffRuns(
 	}));
 }
 
+export function withoutUnchangedFrontmatter(runs: DiffRun[]): DiffRun[] {
+	const [first, ...rest] = runs;
+	if (first?.type !== "same") return runs;
+	const block = /^---\n[\s\S]*?\n---(?:\n+|$)/.exec(first.text);
+	return block
+		? [{ ...first, text: first.text.slice(block[0].length) }, ...rest]
+		: runs;
+}
+
 /**
  * One reviewable HUNK of a branch diff: a maximal group of consecutive non-`same`
  * runs (add/del), addressable by its stable `index` (the position of the hunk in
@@ -194,9 +203,9 @@ export function nodeLabel(
 	// AI transforms tag their node `ai:<instruction label>` (plan 009).
 	if (origin?.startsWith("ai:")) {
 		const label = origin.slice(3).trim();
-		return label ? `AI: ${label}` : "AI edit";
+		return label ? `Assist: ${label}` : "Assist edit";
 	}
-	if (origin === "ai") return "AI edit";
+	if (origin === "ai") return "Assist edit";
 	try {
 		const { from, to, insert } = JSON.parse(patch) as {
 			from: number;
