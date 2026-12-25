@@ -60,22 +60,24 @@ export function useHistoryNodes(
 	}, [documentId, opened, ranges]);
 	const results = useQueries(queries);
 
-	const covered = useMemo(
-		() =>
-			coverHistory(
-				ranges,
-				(range) => settled<Page>(results[rangeKey(range)]),
-				opened ? 0 : settled<number>(results[NEWEST]),
-			),
-		[opened, ranges, results],
-	);
+	const covered = useMemo(() => {
+		const { nodes, ranges: next } = coverHistory(
+			ranges,
+			(range) => settled<Page>(results[rangeKey(range)]),
+			opened ? 0 : settled<number>(results[NEWEST]),
+		);
+		return {
+			ranges: next,
+			nodes: nodes && [
+				...new Map(nodes.map((node) => [node.nodeId, node])).values(),
+			],
+		};
+	}, [opened, ranges, results]);
 
-	const lastComplete = useRef<{
-		documentId: Id<"documents"> | null;
-		nodes: StoredNode[];
-	} | null>(null);
+	const lastComplete = useRef<StoredNode[] | undefined>(undefined);
+	if (stored !== loading) lastComplete.current = undefined;
 	if (documentId !== null && covered.nodes) {
-		lastComplete.current = { documentId, nodes: covered.nodes };
+		lastComplete.current = covered.nodes;
 	}
 
 	const nextOpened = opened || (documentId !== null && covered.nodes !== null);
@@ -87,7 +89,5 @@ export function useHistoryNodes(
 		setLoading({ documentId, ranges: covered.ranges, opened: nextOpened });
 	}
 
-	return lastComplete.current?.documentId === documentId
-		? lastComplete.current.nodes
-		: undefined;
+	return lastComplete.current;
 }
