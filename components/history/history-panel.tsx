@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery } from "convex/react";
 import { ArrowLeftRight, Check, GitBranch, History } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 import {
 	DiffRunsBody,
@@ -23,7 +23,7 @@ import {
 import { saveVersion } from "@/lib/history/save-version";
 import type { HistoryNode } from "@/lib/history/use-document-history";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
-import { askText } from "@/lib/ui/ask";
+import { askConfirm, askText } from "@/lib/ui/ask";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { useDocumentHistoryFor } from "@/lib/workspace/workspace-context";
@@ -132,6 +132,24 @@ export function HistoryPanel({
 		void saveVersion(history);
 	}, [history]);
 
+	const listRef = useRef<HTMLDivElement>(null);
+	const deleteVersion = useCallback(
+		async (version: Version) => {
+			const sure = await askConfirm({
+				title: `Delete the version “${version.label}”?`,
+				description:
+					"This removes the version from the list. The document does not change.",
+				confirm: "Delete version",
+			});
+			if (!sure) return;
+			removeVersion({ documentId, versionId: version._id }).then(
+				() => listRef.current?.focus(),
+				() => toast("The version was not deleted. Try again.", "error"),
+			);
+		},
+		[documentId, removeVersion],
+	);
+
 	const [compareSel, setCompareSel] = useState<string[]>([]);
 	const setCompareSelection = useCallback((nodeId: string) => {
 		setCompareSel((prev) => {
@@ -147,7 +165,13 @@ export function HistoryPanel({
 		});
 	}, []);
 
-	if (!history) return null;
+	if (!history) {
+		return (
+			<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+				Loading…
+			</p>
+		);
+	}
 
 	return (
 		<div className="flex h-full flex-col">
@@ -182,7 +206,11 @@ export function HistoryPanel({
 				</div>
 			</div>
 
-			<div className="min-h-0 flex-1 overflow-y-auto px-[var(--space-2)] py-[var(--space-2)]">
+			<div
+				ref={listRef}
+				tabIndex={-1}
+				className="min-h-0 flex-1 overflow-y-auto px-[var(--space-2)] py-[var(--space-2)] outline-none"
+			>
 				{view === "tree" ? (
 					<ul className="flex flex-col">
 						{rows.map(({ node, depth }) => {
@@ -298,7 +326,7 @@ export function HistoryPanel({
 												{formatTime(v.createdAt)}
 											</span>
 										</div>
-										<div className="flex items-center gap-[var(--space-3)] text-[0.6875rem] text-[var(--color-ink-tertiary)]">
+										<div className="flex items-center gap-[var(--space-3)] text-[0.6875rem] text-[var(--color-ink-tertiary)] [&>button]:min-h-6">
 											<button
 												type="button"
 												onClick={() => history.restoreVersion(v.nodeId)}
@@ -348,12 +376,7 @@ export function HistoryPanel({
 											)}
 											<button
 												type="button"
-												onClick={() =>
-													void removeVersion({
-														documentId,
-														versionId: v._id,
-													})
-												}
+												onClick={() => void deleteVersion(v)}
 												className="transition-colors hover:text-[var(--color-danger)]"
 											>
 												Delete
@@ -362,7 +385,12 @@ export function HistoryPanel({
 									</li>
 								);
 							})}
-							{versions !== undefined && versions.length === 0 && (
+							{versions === undefined && (
+								<li className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+									Loading…
+								</li>
+							)}
+							{versions?.length === 0 && (
 								<li className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 									No versions yet. Save one before a big change.
 								</li>
