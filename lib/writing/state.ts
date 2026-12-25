@@ -1,5 +1,5 @@
-import { type DocNode, materialize } from "@/lib/history/materialize";
-import { computePatch, decodePatch, type TextPatch } from "@/lib/history/patch";
+import { type DocNode, materialize } from "../history/materialize";
+import { computePatch, decodePatch, type TextPatch } from "../history/patch";
 
 /**
  * Working material attached to a draft's text, as the Mac stores it on history
