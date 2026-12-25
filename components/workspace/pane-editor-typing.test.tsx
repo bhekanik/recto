@@ -10,7 +10,9 @@ import {
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { Id } from "@/convex/_generated/dataModel";
 import type { Mode } from "@/lib/modes/types";
+import type { PaneLeaf } from "@/lib/workspace/types";
 
 type FakeEditor = { text: string; isReady: boolean; type(text: string): void };
 
@@ -136,22 +138,27 @@ describe("typing in a pane", () => {
 	});
 
 	function show(documentId: string, mode: Mode = "rich") {
-		const props = {
-			leaf: {
-				kind: "leaf",
-				paneId: "pane",
-				documentId,
-				mode,
-				viewState: { selection: null, scrollTop: 0 },
-			},
-			isActive: true,
-			onFocus: () => {},
-			onOpenSwitcher: () => {},
-			onCreate: () => {},
-			canClose: false,
-			onClose: () => {},
-		} as unknown as Parameters<typeof PaneEditor>[0];
-		act(() => root.render(createElement(PaneEditor, props)));
+		const leaf: PaneLeaf = {
+			type: "pane",
+			paneId: "pane",
+			documentId: documentId as Id<"documents">,
+			mode,
+			viewState: { selection: null, scrollTop: 0 },
+		};
+		const noop = () => {};
+		act(() =>
+			root.render(
+				createElement(PaneEditor, {
+					leaf,
+					isActive: true,
+					onFocus: noop,
+					onOpenSwitcher: noop,
+					onCreate: noop,
+					canClose: false,
+					onClose: noop,
+				}),
+			),
+		);
 	}
 
 	const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
