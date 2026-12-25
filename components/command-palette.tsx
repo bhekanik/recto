@@ -29,7 +29,10 @@ type Item = Searchable & {
 	run: () => void;
 };
 
-export type Unavailable = { reason: string; fix?: ActionId };
+export type Unavailable = {
+	reason: string;
+	fix?: { id: ActionId; label?: string };
+};
 
 type CommandPaletteProps = {
 	open: boolean;
@@ -201,9 +204,16 @@ function PaletteBody({
 	const nothing = matches.length === 0;
 	const fix =
 		nothing && scope === "all" && blocked
-			? commands.find(({ key }) => key === blocked.fix)
+			? commands.find(({ key }) => key === blocked.fix?.id)
 			: undefined;
-	const visible = fix ? [{ title: "Do this first", items: [fix] }] : matches;
+	const visible = fix
+		? [
+				{
+					title: "Do this first",
+					items: [{ ...fix, label: blocked?.fix?.label ?? fix.label }],
+				},
+			]
+		: matches;
 	const first = visible[0]?.items[0]?.key ?? "";
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new query puts the selection back on the best match
 	useEffect(() => {

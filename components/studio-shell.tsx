@@ -851,7 +851,10 @@ function StudioWorkspace() {
 			if (id === "close-pane" || id === "focus-next" || id === "focus-prev") {
 				return paneCount > 1
 					? null
-					: { reason: "Only one document is on screen.", fix: "split-v" };
+					: {
+							reason: "Only one document is on screen.",
+							fix: { id: "split-v" },
+						};
 			}
 			if (id === "review-surface") {
 				if (notOwned) return notOwned;
@@ -867,7 +870,7 @@ function StudioWorkspace() {
 			const shared = activeDocShared
 				? {
 						reason: "Assist is off while this document is shared.",
-						fix: "manage-sharing" as const,
+						fix: { id: "manage-sharing" as const, label: "Stop sharing…" },
 					}
 				: null;
 			if (id === "toggle-ai") return shared;
@@ -875,17 +878,17 @@ function StudioWorkspace() {
 				if (notOwned ?? shared) return notOwned ?? shared;
 				return effectiveAiEnabled
 					? null
-					: { reason: "Assist is off.", fix: "toggle-ai" };
+					: { reason: "Assist is off.", fix: { id: "toggle-ai" } };
 			}
 			if (id === "cycle-dim-scope") {
 				return settings.focusDim
 					? null
-					: { reason: "Dimming is off.", fix: "toggle-focus-dim" };
+					: { reason: "Dimming is off.", fix: { id: "toggle-focus-dim" } };
 			}
 			if (id.startsWith("toggle-lint-")) {
 				return settings.lint
 					? null
-					: { reason: "Style check is off.", fix: "toggle-lint" };
+					: { reason: "Style check is off.", fix: { id: "toggle-lint" } };
 			}
 			if (id.startsWith("theme-")) {
 				return darkPalettes
