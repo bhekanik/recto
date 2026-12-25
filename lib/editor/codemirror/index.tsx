@@ -83,6 +83,18 @@ type CodeMirrorEditorProps = {
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
 };
 
+const SEARCH_PHRASES = EditorState.phrases.of({
+	next: "Next",
+	previous: "Previous",
+	all: "Select all",
+	"match case": "Match case",
+	regexp: "Regular expression",
+	"by word": "Whole word",
+	replace: "Replace",
+	"replace all": "Replace all",
+	close: "Close find and replace",
+});
+
 function spellcheckAttrs(enabled: boolean): Extension {
 	return EditorView.contentAttributes.of({ spellcheck: String(enabled) });
 }
@@ -551,6 +563,7 @@ export const CodeMirrorEditor = forwardRef<
 			commentHighlightExtension(),
 			writingMarksExtension(),
 			search({ top: true }),
+			SEARCH_PHRASES,
 			// AFTER vimExt so vim's keymap wins in normal mode (its `/` search keeps
 			// working); the search keymap only binds panel chords (Mod-F, Enter, etc.).
 			keymap.of(searchKeymap),
