@@ -426,6 +426,7 @@ export const CodeMirrorEditor = forwardRef<
 	const onVimModeChangeRef = useRef(onVimModeChange);
 	const bridgeSessionRef = useRef(bridgeSession);
 	const programmaticRef = useRef(false);
+	const isEditedRef = useRef(false);
 	const vimCompartmentRef = useRef(new Compartment());
 	const spellcheckCompartmentRef = useRef(new Compartment());
 	const focusCompartmentRef = useRef(new Compartment());
@@ -462,6 +463,7 @@ export const CodeMirrorEditor = forwardRef<
 				tr.annotation(bridgeOrigin),
 			);
 			if (programmatic || programmaticRef.current) return;
+			isEditedRef.current = true;
 			bridgeSessionRef.current?.handleRawUpdate(
 				update.state.doc.toString(),
 				false,
@@ -633,6 +635,8 @@ export const CodeMirrorEditor = forwardRef<
 		seed(markdownText: string, opts?: { programmatic?: boolean }) {
 			const view = viewRef.current;
 			if (!view) return;
+			bridgeSessionRef.current?.setMarkdown(markdownText);
+			isEditedRef.current = false;
 			const normalized = normalizeMarkdown(markdownText);
 			const current = view.state.doc.toString();
 			if (current === normalized) return;
@@ -654,6 +658,7 @@ export const CodeMirrorEditor = forwardRef<
 			return takeSnapshot().toCanonical();
 		},
 		getTextSnapshot: takeSnapshot,
+		isEdited: () => isEditedRef.current,
 		exportCaret() {
 			const view = viewRef.current;
 			if (!view) return { offset: 0, anchor: 0, head: 0 };

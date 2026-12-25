@@ -1,12 +1,14 @@
 import {
 	codeBlockSchema,
 	commonmark,
+	imageAttr,
+	imageSchema,
 	linkAttr,
 	linkSchema,
 	remarkMarker,
 } from "@milkdown/preset-commonmark";
 
-import { isLiveLink } from "./outside-content";
+import { isLiveImage, isLiveLink } from "./outside-content";
 
 const codeBlockWithMeta = codeBlockSchema.extendSchema((previous) => (ctx) => {
 	const schema = previous(ctx);
@@ -49,8 +51,21 @@ const linkWithSafeHref = linkSchema.extendSchema((previous) => (ctx) => ({
 	],
 }));
 
+const imageWithSafeSrc = imageSchema.extendSchema((previous) => (ctx) => ({
+	...previous(ctx),
+	toDOM: (node) => [
+		"img",
+		{
+			...ctx.get(imageAttr.key)(node),
+			...node.attrs,
+			src: isLiveImage(node.attrs.src) ? node.attrs.src : null,
+		},
+	],
+}));
+
 export const canonicalCommonmark = [
 	...commonmark.filter((plugin) => !remarkMarker.includes(plugin)),
 	...codeBlockWithMeta,
 	...linkWithSafeHref,
+	...imageWithSafeSrc,
 ];

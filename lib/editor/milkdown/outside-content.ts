@@ -1,9 +1,14 @@
 import { Fragment, type Node, Slice } from "@milkdown/prose/model";
+import type { Transaction } from "@milkdown/prose/state";
 
-import { isSafeLinkUrl } from "@/lib/export/sanitize";
+import { isSafeImageUrl, isSafeLinkUrl } from "@/lib/export/sanitize";
 
 export function isLiveLink(href: string): boolean {
 	return isSafeLinkUrl(href, document.baseURI);
+}
+
+export function isLiveImage(src: string): boolean {
+	return isSafeImageUrl(src, document.baseURI);
 }
 
 export function withoutUnsafeContent(slice: Slice): Slice {
@@ -15,6 +20,7 @@ export function withoutUnsafeContent(slice: Slice): Slice {
 				if (value) kept.push(node.type.schema.text(value));
 				return;
 			}
+			if (node.type.name === "image" && !isLiveImage(node.attrs.src)) return;
 			const marked = node.mark(
 				node.marks.filter(
 					({ type, attrs }) => type.name !== "link" || isLiveLink(attrs.href),
@@ -27,13 +33,46 @@ export function withoutUnsafeContent(slice: Slice): Slice {
 	return new Slice(clean(slice.content), slice.openStart, slice.openEnd);
 }
 
-export function sliceToInsert({ content, childCount }: Node): Slice {
-	const joins = (block: Node | null) =>
-		block?.type.name === "paragraph" ||
-		(childCount === 1 && block?.type.name === "heading");
+export function sliceToInsert({ content }: Node): Slice {
+	const joins = (block: Node | null) => block?.type.name === "paragraph";
 	return new Slice(
 		content,
 		joins(content.firstChild) ? 1 : 0,
 		joins(content.lastChild) ? 1 : 0,
 	);
+}
+
+export function plainTextOf({ content }: Slice): string {
+	return content.textBetween(0, content.size, "\n", ({ type }) =>
+		type.name === "hardbreak" ? "\n" : "",
+	);
+}
+
+export function trimSpacesAround(
+	tr: Transaction,
+	from: number,
+	to: number,
+	{ openStart, openEnd }: Slice,
+): Transaction {
+	const $from = tr.doc.resolve(from);
+	const $to = tr.doc.resolve(to);
+	if (openEnd === 0 && $to.parent.isTextblock) {
+		const after = $to.parent.textBetween(
+			$to.parentOffset,
+			$to.parent.content.size,
+			"",
+			"\ufffc",
+		);
+		tr.delete(to, to + after.length - after.trimStart().length);
+	}
+	if (openStart === 0 && $from.parent.isTextblock) {
+		const before = $from.parent.textBetween(
+			0,
+			$from.parentOffset,
+			"",
+			"\ufffc",
+		);
+		tr.delete(from - (before.length - before.trimEnd().length), from);
+	}
+	return tr;
 }

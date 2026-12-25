@@ -3,6 +3,10 @@ import type { FormatCommand } from "@/lib/editor/format";
 import type { TextSnapshot } from "@/lib/editor/text-snapshot";
 import type { CaretPosition } from "@/lib/modes/types";
 
+export type EditorChange = {
+	structural?: boolean;
+};
+
 /** Shared editor surface API for sync and mode switching. */
 export type EditorHandle = {
 	/**
@@ -12,6 +16,7 @@ export type EditorHandle = {
 	 */
 	readOnly?: boolean;
 	reportLastEdit?: () => void;
+	isEdited?: () => boolean;
 	seed: (markdown: string, opts?: { programmatic?: boolean }) => void;
 	getCanonicalMarkdown: () => string;
 	getTextSnapshot?: () => TextSnapshot;
