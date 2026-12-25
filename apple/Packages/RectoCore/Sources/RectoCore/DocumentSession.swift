@@ -331,7 +331,7 @@ public actor DocumentSession {
       },
       canUndo: head?.parentNodeId != nil || controller?.hasPendingDraft == true
         || document.holdsServerDraft,
-      canRedo: !children(of: document.localHeadNodeId).isEmpty,
+      canRedo: redoTarget(from: document.localHeadNodeId) != nil,
       writing: liveWriting)
   }
 
@@ -925,13 +925,14 @@ public actor DocumentSession {
     }
   }
 
-  /// Move to the most recently created child — vim's behaviour, and the web's.
+  /// Move to the most recently created child that is not a suggestion — vim's
+  /// behaviour, and the web's.
   @discardableResult
   public func redo() async throws -> Bool {
     try await withTransition {
       try requireWritable()
       try await performFlush()
-      guard let document, let target = children(of: document.localHeadNodeId).last else {
+      guard let document, let target = redoTarget(from: document.localHeadNodeId) else {
         return false
       }
       try await performNavigate(to: target)
@@ -1201,11 +1202,17 @@ public actor DocumentSession {
       job: job)
   }
 
-  private func children(of nodeId: String) -> [String] {
-    nodesById.values
-      .filter { $0.parentNodeId == nodeId }
-      .sorted { ($0.createdAt, $0.nodeId) < ($1.createdAt, $1.nodeId) }
-      .map(\.nodeId)
+  private func redoTarget(from nodeId: String) -> String? {
+    guard !ancestorChain(nodeId, nodesById).contains(where: isSuggestion) else { return nil }
+    return nodesById.values
+      .filter { $0.parentNodeId == nodeId && !isSuggestion($0.nodeId) }
+      .max { ($0.createdAt, $0.nodeId) < ($1.createdAt, $1.nodeId) }?
+      .nodeId
+  }
+
+  private func isSuggestion(_ nodeId: String) -> Bool {
+    guard let origin = nodesById[nodeId]?.origin else { return false }
+    return origin.hasPrefix("review:") || origin.hasPrefix("ai:review:")
   }
 
   private func scheduleIdleCommit(generation: Int) {
