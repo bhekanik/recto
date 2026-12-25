@@ -1252,12 +1252,6 @@ export function useDocumentHistory(args: {
 				: null;
 		if (conflict) {
 			onDraftConflict?.(conflict);
-			toast(
-				conflict.kind === "restored"
-					? "Restored your unsaved text. Undo to see the saved version."
-					: "This document changed since you last typed here. Your earlier text is in History.",
-				"info",
-			);
 		}
 
 		// Hydrate where the writer left off, which for a replayed move is its

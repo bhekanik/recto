@@ -1189,7 +1189,7 @@ Drafts are keyed by document and tab, not by account. Recovery starts only when 
 
 ### Consequences
 
-- `draftConflict` is set when a draft becomes a branch (`in-history`, with the node that holds the text) or opens over other saved text (`restored`). It stays until `dismissDraftConflict`. No component renders it yet; a toast tells the writer.
+- `draftConflict` is set when a draft becomes a branch (`in-history`, with the node that holds the text) or opens over other saved text (`restored`). It stays until `dismissDraftConflict`. Every pane that shows the document renders it as a line above the text (`components/sync/draft-conflict-notice.tsx`). For `in-history`, Compare opens All edits with that node and the current one selected. Compare does not dismiss the line; only the writer does.
 - A draft for a document its owner deleted stays in storage. The client cannot tell it from another account's draft.
 - The draft holds the document's text, not the state of an open alternative.
 - The client cannot tell whose unconfirmed text is saved on a head. If this device saved it, the writer can see a notice about their own earlier text.
