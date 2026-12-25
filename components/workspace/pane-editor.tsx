@@ -205,14 +205,29 @@ export function PaneEditor({
 	// never a reactive query, so the editor keeps owning live state. The hook
 	// debounces + runs off the typing hot path (worker, idle fallback).
 	const [changeTick, setChangeTick] = useState(0);
-	const handleEditorChange = useCallback(() => {
-		sync?.handleEditorChange();
-		setChangeTick((t) => t + 1);
-		// The Lab drops a trim proposal and moves its findings on any edit.
-		window.dispatchEvent(
-			new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
-		);
-	}, [sync, documentId]);
+	const handleEditorChange = useCallback(
+		(handle: EditorHandle | null) => {
+			sync?.handleEditorChange({ handle });
+			setChangeTick((t) => t + 1);
+			// The Lab drops a trim proposal and moves its findings on any edit.
+			window.dispatchEvent(
+				new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
+			);
+		},
+		[sync, documentId],
+	);
+	const handleRichChange = useCallback(
+		() => handleEditorChange(richRef.current),
+		[handleEditorChange],
+	);
+	const handleCodeChange = useCallback(
+		() => handleEditorChange(cmRef.current),
+		[handleEditorChange],
+	);
+	useEffect(() => {
+		if (!isActive) return;
+		return () => richRef.current?.reportLastEdit?.();
+	}, [isActive]);
 
 	const {
 		docIssues,
@@ -679,7 +694,7 @@ export function PaneEditor({
 								key={documentId}
 								ref={richRef}
 								bridgeSession={bridgeSession}
-								onChange={handleEditorChange}
+								onChange={handleRichChange}
 								onMeta={handleEditorMeta}
 								typewriter={typewriterEffective}
 								focusDim={focusDim}
@@ -697,7 +712,7 @@ export function PaneEditor({
 							ref={cmRef}
 							vimEnabled={leaf.mode === "vim"}
 							bridgeSession={bridgeSession}
-							onChange={handleEditorChange}
+							onChange={handleCodeChange}
 							onVimModeChange={setVimSubMode}
 							spellcheck={spellcheck}
 							smartPaste={smartPaste}

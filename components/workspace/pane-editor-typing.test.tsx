@@ -11,6 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
+import type { EditorHandle } from "@/lib/editor/handle";
 import type { Mode } from "@/lib/modes/types";
 import type { PaneLeaf } from "@/lib/workspace/types";
 
@@ -20,6 +21,7 @@ const studio = vi.hoisted(() => ({
 	editor: null as FakeEditor | null,
 	isEditorReady: true,
 	reported: [] as string[],
+	reportedText: [] as (string | undefined)[],
 	saved: [] as string[],
 }));
 
@@ -52,10 +54,13 @@ vi.mock("@/lib/workspace/workspace-context", () => {
 	const syncFor = (documentId: string) => ({
 		markdown: `Saved text of ${documentId}.`,
 		projectionGeneration: "g1",
-		handleEditorChange: () => studio.reported.push(documentId),
+		handleEditorChange: (change?: { handle?: EditorHandle | null }) => {
+			studio.reported.push(documentId);
+			studio.reportedText.push(change?.handle?.getCanonicalMarkdown());
+		},
 		flushHistory: () => {},
-		flushMarkdown: async (markdown: string) => {
-			studio.saved.push(markdown);
+		flushMarkdown: async () => {
+			studio.saved.push(documentId);
 		},
 	});
 	const syncs = new Map<string, ReturnType<typeof syncFor>>();
@@ -101,6 +106,7 @@ vi.mock("@/lib/editor/milkdown", () => ({
 				if (editor.current.isReady) editor.current.text = markdown;
 			},
 			getCanonicalMarkdown: () => editor.current.text,
+			reportLastEdit: report,
 			getRootElement: () => null,
 			isFocused: () => true,
 			exportCaret: () => ({ offset: 0, anchor: 0, head: 0 }),
@@ -127,6 +133,7 @@ describe("typing in a pane", () => {
 		Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 		studio.isEditorReady = true;
 		studio.reported = [];
+		studio.reportedText = [];
 		studio.saved = [];
 		root = createRoot(document.body.appendChild(document.createElement("div")));
 	});
@@ -137,7 +144,7 @@ describe("typing in a pane", () => {
 		vi.useRealTimers();
 	});
 
-	function show(documentId: string, mode: Mode = "rich") {
+	function show(documentId: string, mode: Mode = "rich", isActive = true) {
 		const leaf: PaneLeaf = {
 			type: "pane",
 			paneId: "pane",
@@ -150,7 +157,7 @@ describe("typing in a pane", () => {
 			root.render(
 				createElement(PaneEditor, {
 					leaf,
-					isActive: true,
+					isActive,
 					onFocus: noop,
 					onOpenSwitcher: noop,
 					onCreate: noop,
@@ -184,6 +191,14 @@ describe("typing in a pane", () => {
 
 		expect(studio.reported).toEqual(["a"]);
 		expect(studio.editor?.text).toBe("Saved text of b.");
+	});
+
+	it("is reported at once, with its own text, when the writer moves to another pane", async () => {
+		show("a");
+		await wait(500);
+		studio.editor?.type("Last words in this pane.");
+		show("a", "rich", false);
+		expect(studio.reportedText).toEqual(["Last words in this pane."]);
 	});
 
 	it("is not overwritten by the older text of a preview the writer leaves", async () => {

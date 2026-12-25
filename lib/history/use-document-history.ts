@@ -944,7 +944,7 @@ export function useDocumentHistory(args: {
 			})
 				.then((result) => {
 					if (!onAnswered()) return;
-					if (result.applied) {
+					if (result.applied || result.currentNodeId === entry.nodeId) {
 						confirmHead(result.pointerRevision, result.currentNodeId);
 						// Only now is the queue known to be superseded. Clearing it
 						// before the write would drop a remote head this move never
@@ -953,12 +953,9 @@ export function useDocumentHistory(args: {
 						settleLocalMove(
 							entry.moveToken,
 							result.pointerRevision,
-							result.updatedAt,
+							result.applied ? result.updatedAt : 0,
 						);
-					} else if (
-						result.currentNodeId !== entry.nodeId &&
-						earlierHostNodeIdsRef.current.has(result.currentNodeId)
-					) {
+					} else if (earlierHostNodeIdsRef.current.has(result.currentNodeId)) {
 						moveHeadPastEarlierHost(
 							entry,
 							entry.nodeId,

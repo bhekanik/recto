@@ -102,6 +102,8 @@ export type MilkdownEditorHandle = EditorHandle & {
 const rectoSlash = slashFactory("RECTO_SLASH");
 const rectoSelectionTooltip = tooltipFactory("RECTO_SELECTION");
 
+const REPORT_DELAY_MS = 200;
+
 const focusPluginKey = new PluginKey("recto-focus");
 
 /**
@@ -280,7 +282,14 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		const bridgeSessionRef = useRef(bridgeSession);
 		const programmaticRef = useRef(false);
 		const unreportedEditRef = useRef(false);
+		const reportTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 		const parserRef = useRef<Parser | null>(null);
+		const reportLastEdit = useCallback(() => {
+			clearTimeout(reportTimerRef.current);
+			if (!unreportedEditRef.current) return;
+			unreportedEditRef.current = false;
+			onChangeRef.current?.();
+		}, []);
 		// Milkdown renders BODY only; the YAML frontmatter (title/subtitle + any
 		// unknown keys) is held here and re-attached on getCanonicalMarkdown so the
 		// handle contract still speaks full canonical Markdown.
@@ -490,6 +499,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 											tr.getMeta("addToHistory") !== false
 										) {
 											unreportedEditRef.current = true;
+											clearTimeout(reportTimerRef.current);
+											reportTimerRef.current = setTimeout(
+												reportLastEdit,
+												REPORT_DELAY_MS,
+											);
 										}
 										return null;
 									},
@@ -534,12 +548,6 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				// editor still mounting — the plugin reads live refs on its first render
 			}
 		}, [typewriter, focusDim, focusDimScope, focusBlur]);
-
-		const reportLastEdit = useCallback(() => {
-			if (!unreportedEditRef.current) return;
-			unreportedEditRef.current = false;
-			onChangeRef.current?.();
-		}, []);
 
 		useLayoutEffect(() => {
 			window.addEventListener("pagehide", reportLastEdit);

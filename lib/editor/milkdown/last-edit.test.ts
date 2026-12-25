@@ -129,6 +129,18 @@ describe("the last words typed in Rich", () => {
 		expect(loadDraft(DOC_ID)).toBeNull();
 	});
 
+	it("are reported when they put back the text an undo has just removed", async () => {
+		const editor = await openInRich();
+		editor.type(" AGAIN");
+		await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+		editor.seed(SAVED);
+		localStorage.clear();
+		editor.type(" AGAIN");
+		await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+		expect(loadDraft(DOC_ID)?.markdown).toContain("AGAIN");
+		editor.close();
+	});
+
 	it("are not invented when the writer typed nothing", async () => {
 		const editor = await openInRich();
 		localStorage.clear();
