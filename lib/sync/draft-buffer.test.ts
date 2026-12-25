@@ -19,7 +19,7 @@ function fakeLocks() {
 						held.delete(name);
 						waiting.get(name)?.shift()?.();
 					});
-					void run();
+					void run().then(() => held.get(name)?.());
 				};
 				if (!held.has(name)) return grant();
 				waiting.set(name, [...(waiting.get(name) ?? []), grant]);
@@ -113,14 +113,92 @@ describe("drafts kept per tab", () => {
 		expect(a.loadDraft(DOC_ID)?.markdown).toBe("Tab A's sentence.");
 	});
 
-	it("carries a draft stored before tabs had slots into this tab's slot", async () => {
-		window.localStorage.setItem(
-			`recto:draft:${DOC_ID}`,
-			JSON.stringify({ markdown: "Old format.", updatedAt: 1, origin: "x" }),
-		);
+	it("keeps the tab's id, and so its draft, when the browser refuses the lock", async () => {
 		const a = await openTab("a");
-		expect((await a.recover()).current?.markdown).toBe("Old format.");
-		expect(a.loadDraft(DOC_ID)?.markdown).toBe("Old format.");
-		expect(window.localStorage.length).toBe(1);
+		a.saveDraft(DOC_ID, "Tab A's sentence.", "from-a");
+		vi.stubGlobal("navigator", {
+			locks: {
+				request: async () => {
+					throw new DOMException("not allowed", "SecurityError");
+				},
+			},
+		});
+
+		const reloaded = await openTab("a");
+		expect(reloaded.tabId).toBe("a");
+		expect((await reloaded.recover()).current?.markdown).toBe(
+			"Tab A's sentence.",
+		);
+	});
+
+	it("lets a reload take over the tab as soon as the old page goes", async () => {
+		await openTab("a");
+		window.dispatchEvent(
+			new PageTransitionEvent("pagehide", { persisted: false }),
+		);
+		expect((await openTab("a")).tabId).toBe("a");
+	});
+
+	describe("a draft stored by the version before tabs had slots", () => {
+		const LEGACY_KEY = `recto:draft:${DOC_ID}`;
+		const WEEK_MS = 7 * 24 * 60 * 60 * 1_000;
+
+		function saveFromOldVersion(markdown: string, projectionId?: string) {
+			window.localStorage.setItem(
+				LEGACY_KEY,
+				JSON.stringify({ markdown, updatedAt: Date.now(), projectionId }),
+			);
+		}
+
+		it("comes back once and is left for the old tab, which may still be open", async () => {
+			saveFromOldVersion("Old format.");
+			const a = await openTab("a");
+			expect((await a.recover()).current?.markdown).toBe("Old format.");
+			expect(a.loadDraft(DOC_ID)?.markdown).toBe("Old format.");
+			expect(window.localStorage.getItem(LEGACY_KEY)).not.toBeNull();
+
+			a.clearDraft(DOC_ID);
+			const b = await openTab("b");
+			expect(await b.recover()).toEqual({ current: null, kept: [] });
+
+			saveFromOldVersion("Old format, and one more line.", "typed-later");
+			expect((await b.recover()).current?.markdown).toBe(
+				"Old format, and one more line.",
+			);
+		});
+
+		it("is removed a week after it came back", async () => {
+			saveFromOldVersion("Old format.");
+			const a = await openTab("a");
+			await a.recover();
+			a.clearDraft(DOC_ID);
+
+			vi.advanceTimersByTime(WEEK_MS);
+			expect(await a.recover()).toEqual({ current: null, kept: [] });
+			expect(window.localStorage.length).toBe(0);
+		});
+	});
+
+	it("never overwrites or clears a kept draft that storage has no room to move", async () => {
+		const a = await openTab("a");
+		a.saveDraft(DOC_ID, "Text from another branch.", "branched");
+		const { current } = await a.recover();
+		const setItem = window.localStorage.setItem;
+		window.localStorage.setItem = (key, value) => {
+			if (key.includes(":kept-")) throw new DOMException("full");
+			setItem(key, value);
+		};
+
+		expect(current && a.keepDraftAside(DOC_ID, current)).toBe(false);
+		expect(a.saveDraft(DOC_ID, "Typed since.", "typed-since")).toBe(false);
+		a.clearDraft(DOC_ID);
+		const reloaded = await openTab("b");
+		locks.closeTab("a");
+		expect((await reloaded.recover()).current?.markdown).toBe(
+			"Text from another branch.",
+		);
+
+		a.releaseKeptDraft(DOC_ID, "branched");
+		expect(a.saveDraft(DOC_ID, "Typed since.", "typed-since")).toBe(true);
 	});
 });

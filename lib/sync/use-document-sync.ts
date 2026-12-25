@@ -614,9 +614,14 @@ export function useDocumentSync({
 			keptDraftsRef.current = keptDraftsRef.current.filter(
 				(draft) => draft.projectionId !== projectionId,
 			);
-			if (documentId) releaseKeptDraft(documentId, projectionId);
+			if (!documentId) return;
+			releaseKeptDraft(documentId, projectionId);
+			const pending = pendingProjectionRef.current;
+			if (pending && pending.id !== lastStoredIdRef.current) {
+				setPending(pending);
+			}
 		},
-		[documentId],
+		[documentId, setPending],
 	);
 
 	const reportDraftConflict = useCallback(() => setPendingConflict(true), []);

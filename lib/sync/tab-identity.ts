@@ -5,6 +5,8 @@ const RELOAD_GRACE_MS = 1_000;
 let tabId: string | null = null;
 let claim: Promise<boolean> | null = null;
 
+type LockOutcome = "held" | "taken" | "unavailable";
+
 function rememberTabId(id: string): string {
 	tabId = id;
 	try {
@@ -38,26 +40,36 @@ export function canDetectLiveTabs(): boolean {
 	return lockManager() !== null;
 }
 
-function holdTabLock(locks: LockManager, id: string): Promise<boolean> {
+function untilPageIsGone(): Promise<void> {
+	return new Promise((resolve) => {
+		window.addEventListener("pagehide", ({ persisted }) => {
+			if (!persisted) resolve();
+		});
+	});
+}
+
+function holdTabLock(locks: LockManager, id: string): Promise<LockOutcome> {
 	const giveUp = new AbortController();
 	const timer = setTimeout(() => giveUp.abort(), RELOAD_GRACE_MS);
 	return new Promise((resolve) => {
 		locks
 			.request(LOCK_PREFIX + id, { signal: giveUp.signal }, () => {
 				clearTimeout(timer);
-				resolve(true);
-				return new Promise<never>(() => {});
+				resolve("held");
+				return untilPageIsGone();
 			})
 			.catch(() => {
 				clearTimeout(timer);
-				resolve(false);
+				resolve(giveUp.signal.aborted ? "taken" : "unavailable");
 			});
 	});
 }
 
 async function claimTab(locks: LockManager): Promise<boolean> {
-	if (await holdTabLock(locks, getTabId())) return true;
-	return holdTabLock(locks, rememberTabId(crypto.randomUUID()));
+	const outcome = await holdTabLock(locks, getTabId());
+	if (outcome !== "taken") return outcome === "held";
+	const retry = await holdTabLock(locks, rememberTabId(crypto.randomUUID()));
+	return retry === "held";
 }
 
 export async function findLiveTabs(): Promise<ReadonlySet<string> | null> {
