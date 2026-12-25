@@ -92,4 +92,20 @@ describe("generateDocxBlob", () => {
 			expect(documentXml).toContain(text);
 		expect(relsXml).not.toMatch(/Target="(javascript|vbscript|file):/);
 	});
+
+	it("writes reference links as web addresses and uses the first definition of a label", async () => {
+		const blob = await generateDocxBlob(
+			"[share][a] [relative][b] [control][c] [twice][d]\n\n[a]: \\\\\\\\evil.com\\\\share\\\\x.docm\n[b]: /doc/abc\n[c]: <java\u0001script:alert(1)>\n[d]: https://safe.example/\n[d]: javascript:alert(1)\n",
+			"T",
+		);
+		const relsXml = await unzipEntry(blob, "word/_rels/document.xml.rels");
+		const targets = [
+			...relsXml.matchAll(/Target="([^"]*)" TargetMode="External"/g),
+		].map(([, target]) => target);
+		const origin = window.location.origin;
+		expect(targets).toHaveLength(4);
+		expect(targets).toContain(`${origin}/doc/abc`);
+		expect(targets).toContain("https://safe.example/");
+		for (const target of targets) expect(target).toMatch(/^https?:\/\//);
+	});
 });

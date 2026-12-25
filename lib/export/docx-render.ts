@@ -65,7 +65,8 @@ function imagesToLinks(origin: string) {
 /** Resolve root-relative link hrefs to absolute https URLs (pitfall 2.1.4). */
 function absolutizeLinkUrls(origin: string) {
 	return (tree: MdastRoot) => {
-		visit(tree, "link", (node) => {
+		visit(tree, (node) => {
+			if (node.type !== "link" && node.type !== "definition") return;
 			if (node.url.startsWith("#")) return; // in-document anchor
 			node.url = absolutize(node.url, origin);
 		});
@@ -74,8 +75,11 @@ function absolutizeLinkUrls(origin: string) {
 
 function unwrapUnsafeLinks(origin: string) {
 	return (tree: MdastRoot) => {
+		const defined = new Set<string>();
 		const unsafe = new Set<string>();
 		visit(tree, "definition", (node) => {
+			if (defined.has(node.identifier)) return;
+			defined.add(node.identifier);
 			if (!isSafeLinkUrl(node.url, origin)) unsafe.add(node.identifier);
 		});
 		visit(tree, (node, index, parent) => {
