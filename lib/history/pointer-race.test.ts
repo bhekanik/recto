@@ -553,6 +553,7 @@ function mountStudio(
 			},
 			onProjectionSettled: syncHook.settleLocalProjection,
 			getPendingProjectionId: syncHook.getPendingProjectionId,
+			getIsBackedUp: syncHook.getIsBackedUp,
 		});
 		historyApiRef.current = h;
 		history = h;
@@ -3647,6 +3648,38 @@ describe("unsaved text survives (ADR-41)", () => {
 		expect(second.syncStatus).toBe("saved");
 		expect(window.localStorage.length).toBe(0);
 		second.unmount();
+	});
+
+	it("still sends every queued edit after a switch when storage is full", async () => {
+		const s = mountStudio(fakeHandle());
+		s.render(AT_ROOT);
+		window.localStorage.setItem = () => {
+			throw new DOMException("full", "QuotaExceededError");
+		};
+		for (const text of ["First sentence.", "First sentence. Second."]) {
+			s.type(text);
+			await settle(600);
+		}
+		s.type(FULL);
+		s.unmount();
+
+		let revision = 1;
+		for (let sent = 0; sent < 3; sent += 1) {
+			await settleSavesAhead();
+			const node = sentNode(lastCallTo(NAMES.commitEdit));
+			revision += 1;
+			await respond(NAMES.commitEdit, {
+				committed: true,
+				headNodeId: node.nodeId,
+				updatedAt: 1_000 + revision,
+				pointerRevision: revision,
+			});
+		}
+		expect(callsTo(NAMES.commitEdit).map(({ args }) => args.markdown)).toEqual([
+			"First sentence.",
+			"First sentence. Second.",
+			FULL,
+		]);
 	});
 
 	it("F2: an edit that closes the previous one leaves the newest text in storage", async () => {

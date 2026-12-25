@@ -298,6 +298,7 @@ function OwnerSyncHost({
 		onProjection,
 		onProjectionSettled: settleLocalProjection,
 		getPendingProjectionId: sync.getPendingProjectionId,
+		getIsBackedUp: sync.getIsBackedUp,
 		recoveryReady: sync.recoveryReady,
 		getRecoveredDraft: sync.getRecoveredDraft,
 		getKeptDrafts: sync.getKeptDrafts,

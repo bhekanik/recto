@@ -109,6 +109,8 @@ type UseDocumentSyncResult = {
 	reportDraftConflict: () => void;
 	/** The unsaved work on screen, or null when everything is acknowledged. */
 	getPendingProjectionId: () => string | null;
+	/** Whether this browser's storage holds the unsaved work on screen. */
+	getIsBackedUp: () => boolean;
 	/** Report a recovered draft the history hook has put on screen (unsaved). */
 	adoptRecoveredDraft: (markdown: string, projectionId: string) => void;
 	/** A local transition is on screen but the server has not taken it yet. */
@@ -869,5 +871,6 @@ export function useDocumentSync({
 		markLocalProjectionPending,
 		settleLocalProjection,
 		getPendingProjectionId,
+		getIsBackedUp,
 	};
 }

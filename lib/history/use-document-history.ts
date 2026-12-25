@@ -393,6 +393,8 @@ export function useDocumentHistory(args: {
 	onDraftConflict?: () => void;
 	/** Unsaved local work the server has not answered yet (S2/S3). */
 	getPendingProjectionId?: () => string | null;
+	/** Whether this browser's storage holds the unsaved work on screen. */
+	getIsBackedUp?: () => boolean;
 }): DocumentHistory {
 	const {
 		documentId,
@@ -415,6 +417,7 @@ export function useDocumentHistory(args: {
 		onKeptDraftSettled,
 		onDraftConflict,
 		getPendingProjectionId,
+		getIsBackedUp,
 	} = args;
 
 	const dagRows = useQuery(
@@ -526,6 +529,8 @@ export function useDocumentHistory(args: {
 	onProjectionRef.current = onProjection;
 	const onProjectionSettledRef = useRef(onProjectionSettled);
 	onProjectionSettledRef.current = onProjectionSettled;
+	const getIsBackedUpRef = useRef(getIsBackedUp);
+	getIsBackedUpRef.current = getIsBackedUp;
 	// Bumped whenever something happens that could unblock a queued adoption
 	// (a local move settles, the editor blurs). The reconciliation lives in an
 	// effect, so it needs a state dependency to re-run on.
@@ -1997,15 +2002,22 @@ export function useDocumentHistory(args: {
 			// published a recovery id through a host that no longer exists, and
 			// sent a commit for a document the writer had already closed — which a
 			// reopened host then had to reconcile against.
+			//
+			// Unless storage could not keep the text. Then this queue is its only
+			// copy, so the last draft joins it and it is sent to the end.
+			const isBackedUp = getIsBackedUpRef.current?.() ?? true;
+			if (!isBackedUp) controllerRef.current?.flush();
 			controllerRef.current?.dispose();
 			controllerRef.current = null;
 
-			outboxRef.current = [];
-			outboxActiveRef.current = null;
-			inFlightRef.current.clear();
-			if (retryTimerRef.current !== null) {
-				window.clearTimeout(retryTimerRef.current);
-				retryTimerRef.current = null;
+			if (isBackedUp) {
+				outboxRef.current = [];
+				outboxActiveRef.current = null;
+				inFlightRef.current.clear();
+				if (retryTimerRef.current !== null) {
+					window.clearTimeout(retryTimerRef.current);
+					retryTimerRef.current = null;
+				}
 			}
 			// Every other hook-owned timer, so nothing survives to touch state or
 			// storage behind us.
