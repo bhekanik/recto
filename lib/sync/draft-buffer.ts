@@ -33,13 +33,38 @@ export type DraftRecord = {
 	pointerNodeId?: string;
 };
 
+function readItem(key: string): string | null {
+	try {
+		return localStorage.getItem(key);
+	} catch {
+		return null;
+	}
+}
+
+function writeItem(key: string, value: string): boolean {
+	try {
+		localStorage.setItem(key, value);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function removeItem(key: string): void {
+	try {
+		localStorage.removeItem(key);
+	} catch {
+		return;
+	}
+}
+
 /** Stable per-client origin id for last-writer guard. */
 export function getClientOrigin(): string {
 	if (typeof window === "undefined") return "server";
-	let origin = localStorage.getItem(ORIGIN_KEY);
+	let origin = readItem(ORIGIN_KEY);
 	if (!origin) {
 		origin = crypto.randomUUID();
-		localStorage.setItem(ORIGIN_KEY, origin);
+		writeItem(ORIGIN_KEY, origin);
 	}
 	return origin;
 }
@@ -53,7 +78,7 @@ export function saveDraft(
 		kind: ProjectionKind;
 		pointerNodeId?: string;
 	},
-): void {
+): boolean {
 	const record: DraftRecord = {
 		markdown,
 		updatedAt: Date.now(),
@@ -62,12 +87,12 @@ export function saveDraft(
 		projectionKind: projection?.kind,
 		pointerNodeId: projection?.pointerNodeId,
 	};
-	localStorage.setItem(`${DRAFT_PREFIX}${documentId}`, JSON.stringify(record));
+	return writeItem(`${DRAFT_PREFIX}${documentId}`, JSON.stringify(record));
 }
 
 /** Read stored draft if present. */
 export function loadDraft(documentId: string): DraftRecord | null {
-	const raw = localStorage.getItem(`${DRAFT_PREFIX}${documentId}`);
+	const raw = readItem(`${DRAFT_PREFIX}${documentId}`);
 	if (!raw) return null;
 	try {
 		const parsed = JSON.parse(raw) as DraftRecord;
@@ -82,7 +107,7 @@ export function loadDraft(documentId: string): DraftRecord | null {
 
 /** Clear draft after successful sync. */
 export function clearDraft(documentId: string): void {
-	localStorage.removeItem(`${DRAFT_PREFIX}${documentId}`);
+	removeItem(`${DRAFT_PREFIX}${documentId}`);
 }
 
 /** What draft recovery decided, on open, before any editor exists. */

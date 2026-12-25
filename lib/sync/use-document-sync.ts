@@ -17,6 +17,7 @@ import {
 	reconcileDraft,
 	saveDraft,
 } from "@/lib/sync/draft-buffer";
+import { toast } from "@/lib/ui/toast";
 
 export const DEBOUNCE_MS = 500;
 
@@ -184,6 +185,8 @@ export function useDocumentSync({
 	// registers no handle), and `present` is a flag rather than a non-empty
 	// string because deleting everything is a draft a writer meant to keep.
 	const recoveredRef = useRef<RecoveredDraft | null>(null);
+	const lastStoredIdRef = useRef<string | null>(null);
+	const storageWarnedRef = useRef(false);
 	// The unsaved work currently on screen. Acknowledgements match on its id,
 	// never on text: equality cannot tell our own write coming back from
 	// someone else's that happens to carry the same words, and a stale host
@@ -218,7 +221,30 @@ export function useDocumentSync({
 		recoveredRef.current = null;
 		pendingProjectionRef.current = null;
 		lastAcceptedRevisionRef.current = 0;
+		lastStoredIdRef.current = null;
 	}, [documentId]);
+
+	const setPending = useCallback(
+		(pending: PendingProjection) => {
+			pendingProjectionRef.current = pending;
+			if (!documentId) return;
+			const stored = saveDraft(documentId, pending.markdown, pending.id, {
+				kind: pending.kind,
+				pointerNodeId: pending.pointerNodeId,
+			});
+			if (stored) {
+				lastStoredIdRef.current = pending.id;
+				return;
+			}
+			if (storageWarnedRef.current) return;
+			storageWarnedRef.current = true;
+			toast(
+				"This browser can't keep a backup of your unsaved text. Keep this tab open until it says Saved.",
+				"error",
+			);
+		},
+		[documentId],
+	);
 
 	/**
 	 * Record where the server got to. Revisions only ever move forwards, and
@@ -255,9 +281,10 @@ export function useDocumentSync({
 
 	/**
 	 * Retire the pending work an acknowledgement names, if it is still ours to
-	 * retire. BOTH the in-memory record and the stored one must name it: the
-	 * stored copy is shared across hosts, so a host acknowledging its own old
-	 * write would otherwise delete a draft another host had written since.
+	 * retire. A stored record this host did not write blocks it: the stored copy
+	 * is shared across hosts, so a host acknowledging its own old write would
+	 * otherwise delete a draft another host had written since. An older record of
+	 * this host's own, left behind by a failed write, does not.
 	 *
 	 * `retirable` is required rather than defaulting to "any kind", because the
 	 * permissive answer is the one that loses work: it is what let a markdown
@@ -279,7 +306,13 @@ export function useDocumentSync({
 			// "Saved" for a move the server never took.
 			if (!retirable.includes(pending.kind)) return false;
 			const stored = loadDraft(documentId);
-			if (!stored || stored.projectionId !== projectionId) return false;
+			if (
+				stored &&
+				stored.projectionId !== projectionId &&
+				stored.projectionId !== lastStoredIdRef.current
+			) {
+				return false;
+			}
 			pendingProjectionRef.current = null;
 			pendingMarkdownRef.current = null;
 			clearDraft(documentId);
@@ -340,12 +373,13 @@ export function useDocumentSync({
 			// Claim identity only now, with a write actually going out. Creating it
 			// earlier marked the document dirty on every no-op flush, which left a
 			// pending id nothing would ever acknowledge.
-			if (pendingProjectionRef.current === null) {
-				const id = newProjectionId();
-				pendingProjectionRef.current = { id, kind: "draft", markdown };
-				saveDraft(documentId, markdown, id);
-			}
-			const projectionId = pendingProjectionRef.current.id;
+			const pending: PendingProjection = pendingProjectionRef.current ?? {
+				id: newProjectionId(),
+				kind: "draft",
+				markdown,
+			};
+			if (pendingProjectionRef.current === null) setPending(pending);
+			const projectionId = pending.id;
 			setSyncStatus("saving");
 
 			try {
@@ -395,6 +429,7 @@ export function useDocumentSync({
 			isManualTitle,
 			observeServerRevision,
 			retirePending,
+			setPending,
 			updateMarkdown,
 		],
 	);
@@ -470,19 +505,11 @@ export function useDocumentSync({
 		setWordCount(words);
 		// Typing supersedes whatever was pending: a later acknowledgement of the
 		// older work must not retire this text.
-		const projectionId = newProjectionId();
-		pendingProjectionRef.current = {
-			id: projectionId,
-			kind: "draft",
-			markdown,
-		};
-		if (documentId) {
-			saveDraft(documentId, markdown, projectionId, { kind: "draft" });
-		}
+		setPending({ id: newProjectionId(), kind: "draft", markdown });
 		pendingMarkdownRef.current = markdown;
 		setSyncStatus("unsynced");
 		debouncedFlush();
-	}, [debouncedFlush, documentId]);
+	}, [debouncedFlush, setPending]);
 
 	// Resolve draft recovery on open. Deliberately NOT gated on an editor
 	// handle: a preview-only pane registers none, and waiting for one meant the
@@ -573,21 +600,13 @@ export function useDocumentSync({
 		) => {
 			setWordCount(countWords(markdown));
 			pendingMarkdownRef.current = markdown;
-			pendingProjectionRef.current = {
-				id: projectionId,
-				kind,
-				markdown,
-				pointerNodeId,
-			};
 			// The kind is persisted too: on reload a pointer move must still be
 			// recognisable as one, or recovery judges it by its body and throws it
 			// away.
-			if (documentId) {
-				saveDraft(documentId, markdown, projectionId, { kind, pointerNodeId });
-			}
+			setPending({ id: projectionId, kind, markdown, pointerNodeId });
 			setSyncStatus("unsynced");
 		},
-		[documentId],
+		[setPending],
 	);
 
 	/** The server took it (or did not). Only success may retire the draft. */

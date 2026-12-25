@@ -3261,6 +3261,11 @@ describe("unsaved text survives (ADR-41)", () => {
 		vi.useFakeTimers();
 	});
 
+	function sentNode(call: MutationCall | undefined): HistoryNode {
+		if (!call) throw new Error("no commit was sent");
+		return call.args.node as HistoryNode;
+	}
+
 	function serverAt(node: HistoryNode, markdown: string): ServerDoc {
 		return {
 			currentNodeId: node.nodeId,
@@ -3270,6 +3275,30 @@ describe("unsaved text survives (ADR-41)", () => {
 			markdownHeadNodeId: node.nodeId,
 		};
 	}
+
+	it("F10: a full disk stops neither the save, the history, nor the close warning", async () => {
+		const s = mountStudio(fakeHandle());
+		s.render(AT_ROOT);
+		window.localStorage.setItem = () => {
+			throw new DOMException("full", "QuotaExceededError");
+		};
+		s.type(TYPED);
+		await settle(600);
+
+		expect(s.syncStatus).not.toBe("saved");
+		const closing = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(closing);
+		expect(closing.defaultPrevented).toBe(true);
+
+		await settleSavesAhead();
+		const commit = lastCallTo(NAMES.commitEdit);
+		expect(commit?.args.markdown).toBe(TYPED);
+		const node = sentNode(commit);
+		await ackHeadCommit(node.nodeId, TYPED, 2_000, 2, [rootNode(), node]);
+		await settle();
+		expect(s.syncStatus).toBe("saved");
+		s.unmount();
+	});
 
 	it("SEC-1: redo returns to the owner's edit, never into a suggestion", async () => {
 		const suggestion = (nodeId: string, origin: string): HistoryNode => ({
