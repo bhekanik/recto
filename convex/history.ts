@@ -62,7 +62,8 @@ export function applyPatch(parentMarkdown: string, patchRaw: string): string {
 
 /**
  * Reconstruct the canonical Markdown at a node: walk up to the nearest ancestor
- * with a snapshot (the root always has one), then replay patches forward.
+ * with a snapshot (the root always has one), then replay patches forward. Throws
+ * when an ancestor is missing: text rebuilt without it would be wrong.
  */
 export function materialize(targetNodeId: string, nodes: ServerNode[]): string {
 	const byId = new Map(nodes.map((n) => [n.nodeId, n]));
@@ -79,6 +80,9 @@ export function materialize(targetNodeId: string, nodes: ServerNode[]): string {
 
 	const base = chain[0];
 	if (!base) throw new Error("Empty materialization chain");
+	if (base.snapshot == null && base.parentNodeId != null) {
+		throw new Error(`Missing ancestor: ${base.parentNodeId}`);
+	}
 
 	let markdown = base.snapshot ?? "";
 	for (let i = 1; i < chain.length; i++) {
@@ -92,8 +96,7 @@ export function materialize(targetNodeId: string, nodes: ServerNode[]): string {
 // Per-hunk diff partitioning (plan: per-hunk accept/reject)
 //
 // MUST stay in sync with lib/history/diff.ts (`DiffRun` / `groupHunks` /
-// `applyAcceptedHunks`). Convex modules can't import from lib/ (the bundle is
-// self-contained), so the run computation + grouping is duplicated here. Both
+// `applyAcceptedHunks`): the run computation + grouping is duplicated here. Both
 // sides diff with the SAME `diff` package over the SAME (current, branch,
 // granularity) inputs, so the hunk `index` the owner picks in the UI maps to the
 // same hunk the server reconstructs — this is the contract that lets per-hunk

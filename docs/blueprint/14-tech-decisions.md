@@ -34,6 +34,7 @@
 | [ADR-18](#adr-18--shadcn-ui-is-the-component-system-compose-dont-reinvent) | shadcn/ui is the component system; compose, don't reinvent | D13, P3 |
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
+| [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed) | Accepting suggestions is a three-way merge of what the owner reviewed | plan 010 |
 
 ---
 
@@ -1127,3 +1128,49 @@ And deleting the Clerk user does not cover it: Clerk's own Sign in with Apple gu
 
 - [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §4.1, §10 · [`03-data-model.md`](./03-data-model.md) §1.2, §3.4–§3.6 · [`10-sync-persistence.md`](./10-sync-persistence.md) §8 · [`11-clipboard-export.md`](./11-clipboard-export.md)
 - [App Store Review Guideline 5.1.1(v)](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) · [Apple TN3194 — Handling account deletions and revoking tokens for Sign in with Apple](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple) · [Clerk Backend API — Delete user](https://clerk.com/docs/reference/backend-api/tag/Users#operation/DeleteUser)
+
+---
+
+## ADR-40 — Accepting suggestions is a three-way merge of what the owner reviewed
+
+**Status:** Accepted (2026-12-25). Replaces the accept rule of [`../../plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) Phase C.
+
+### Context
+
+Accepting a branch wrote the reviewer's copy of the text over the owner's current text. A reviewer's copy starts from an older version, so everything the owner wrote after that version was removed. The diff on screen showed the removal as part of the suggestion.
+
+Accepting also did not check what the owner had read. A suggestion that arrived after the owner opened the diff was applied unread. An accepted or rejected branch could be accepted again.
+
+### Decision
+
+**1. Accept applies changes, not a copy.** `lib/review/merge.ts` finds what the reviewer changed and what the owner changed since the version the reviewer started from, and applies the reviewer's changes to the owner's current text. `getBranchDiff`, `acceptBranch` and `acceptHunks` use the same merge, so the preview is the text that accepting writes.
+
+**2. The merge starts from the reviewer's real starting text.** This is the first ancestor of the branch head that no reviewer wrote. `reviewBranches.baseNodeId` is the owner's head when the first suggestion arrived. The two differ when the owner writes between the reviewer opening the document and that first suggestion. A merge from `baseNodeId` would then read the owner's new text as something the reviewer deleted.
+
+**3. The owner's current text includes the autosaved draft.** Autosave can store text ahead of the head node (ADR-19). When `markdownHeadNodeId` names the head, the merge uses that text. Accept first records it as its own node, so undoing the accept returns to it. Text without that stamp is not trusted, as in ADR-19.
+
+**4. Changes that overlap or touch are conflicts.** Repeated text can make a change's position ambiguous, so a change also conflicts when it could equally sit inside the other side's change. The same change on both sides is not a conflict. The merged text shows the reviewer's version of a conflict and `conflictHunks` marks its hunks. `acceptBranch` refuses while a conflict exists. `acceptHunks` takes a conflicting hunk only when its index is also in `acceptedConflicts`.
+
+**5. Missing history stops the merge.** `materialize` in `convex/history.ts` throws when an ancestor is missing; it used to rebuild wrong text. `getBranchDiff` then returns `mergeable: false` with the owner's text on both sides, and accepting refuses.
+
+**6. The accept node carries a narrow patch and an explicit writing state.** One node holds one contiguous patch. Mapping ghosts and alternatives through it would drop those between two distant changes, so accept maps them through each change and stores the result on the node. The snapshot is left out when the row would pass Convex's 1 MiB limit.
+
+### Alternatives rejected
+
+- **Merge from `baseNodeId`.** Rejected: see decision 2.
+- **Return the reviewer's text and the merged text in separate fields.** Rejected. Released Mac builds diff `currentMarkdown` against `branchMarkdown` and send hunk indices of that diff, so `branchMarkdown` has to be the merged text.
+- **Treat a conflicting index in `acceptedHunks` as the owner's choice.** Rejected. Released Mac builds select every hunk when the diff opens and cannot show a conflict, so that index does not show a choice.
+- **Resolve touching changes automatically.** Rejected. The order is usually clear but the meaning is not, and the owner is present to choose.
+
+### Consequences
+
+- A released Mac build shows the merged preview and can accept the changes that do not conflict. To take a reviewer's version of a conflict, the owner uses the web.
+- Beyond 1,000 changed tokens on one side, the merge compares lines instead of words, and past 1,000 changed lines it treats the document as one change. Larger rewrites can therefore report more conflicts.
+- Beyond 2,500 changed tokens between the current and the merged text, `conflictHunks` is null for that granularity and a client counts every hunk as a conflict. Without the limit the preview query can outlast Convex's execution limit.
+- The hunks come from a second diff, of the current text against the merged text. A hunk that contains a conflict and a neighbouring change is marked as a conflict as a whole.
+- In heavily repeated text, that second diff can place a change on a different copy of the same words. The words the owner wrote in a conflict still survive when its marked hunks are left out.
+- A rejected or partly accepted suggestion can appear again if the same reviewer keeps writing on top of it.
+
+### References
+
+- [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) · [`07-undo-tree.md`](./07-undo-tree.md) §5.1 · `lib/review/merge.test.ts` · `lib/review/accept-merge.test.ts`

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 // The per-hunk accept feature is SERVER-AUTHORITATIVE: the client (lib/history/diff.ts)
 // renders hunks and sends only hunk INDICES; the server (convex/history.ts) reconstructs
-// the merged markdown from those indices. Convex modules can't import from lib/, so
+// the merged markdown from those indices.
 // `diffRuns` / `groupHunks` / `applyAcceptedHunks` are DUPLICATED in convex/history.ts.
 // If the two copies ever silently diverge — different runs, different hunk grouping, or
 // different merged output — the owner's live document gets the WRONG text merged in.
