@@ -8,11 +8,11 @@ import { resolveCredential } from "./credentials";
 import { aiError, errorCode } from "./errors";
 import {
 	AI_CHAT_MODEL,
-	completedProviderOutcomeIsUnknown,
 	createProvider,
 	flushProvider,
 	ProviderUsageSettlementError,
 	parseProviderUsage,
+	providerOutcomeIsUnknown,
 } from "./provider";
 import {
 	MAX_AI_TEXT_BYTES,
@@ -166,6 +166,8 @@ export async function prepareTransform(
 			documentId: input.documentId,
 			platform: input.platform,
 			traceContent: input.traceContent,
+			traceAllowed: async () =>
+				await ctx.runQuery(internal.ai.runs.traceAllowed, { runId, userId }),
 		});
 	} catch (error) {
 		const failure =
@@ -279,7 +281,7 @@ export async function executePreparedTransform(
 			runId,
 			userId,
 			errorCode: errorCode(failure),
-			outcomeUnknown: completedProviderOutcomeIsUnknown(failure),
+			outcomeUnknown: providerOutcomeIsUnknown(failure),
 		});
 		throw error;
 	} finally {

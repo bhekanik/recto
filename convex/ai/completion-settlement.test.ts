@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { settleCompletedEmbeddings } from "./embed";
 import {
-	completedProviderOutcomeIsUnknown,
 	ProviderUsageSettlementError,
+	providerOutcomeIsUnknown,
 } from "./provider";
 import { settleCompletedTransform } from "./transform";
 
@@ -35,8 +35,8 @@ describe("completed provider call settlement", () => {
 			},
 		});
 		await expect(request).rejects.toBeInstanceOf(ProviderUsageSettlementError);
-		expect(
-			completedProviderOutcomeIsUnknown(new ProviderUsageSettlementError()),
-		).toBe(true);
+		expect(providerOutcomeIsUnknown(new ProviderUsageSettlementError())).toBe(
+			true,
+		);
 	});
 });

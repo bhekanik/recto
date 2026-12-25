@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
@@ -210,6 +211,7 @@ export async function reconcileTransformRun(args: {
 	recovery?: {
 		latest: () => Promise<RecoverableTransformRun | null>;
 		adopt: (requestId: string, activeRequestId: string) => boolean;
+		retrySafeAt: number;
 	};
 	cancel: (requestId: string) => Promise<TransformCancellation>;
 	acknowledge: (requestId: string) => Promise<boolean>;
@@ -230,6 +232,9 @@ export async function reconcileTransformRun(args: {
 				if (!args.isCurrent(requestId)) return { status: "stale" };
 			}
 			remoteRun = activeRun;
+			if (!remoteRun && Date.now() >= args.recovery.retrySafeAt) {
+				return { status: "retry-safe" };
+			}
 		}
 		let resolution = resolveTransformRun(remoteRun);
 		if (remoteRun && resolution.status === "unresolved") {
@@ -341,6 +346,7 @@ export type UnresolvedTransform = {
 	requestId: string;
 	documentId: Id<"documents">;
 	generation: number;
+	retrySafeAt: number;
 	snapshot?: AiTransformSnapshot;
 	controller?: HistoryController;
 	instructionLabel?: string;
@@ -428,6 +434,7 @@ export function useAiTransform(args: {
 						requestId: run.requestId,
 						documentId,
 						generation: unresolvedGenerationRef.current,
+						retrySafeAt: Date.now() + AI_RUN_LIFETIME_MS,
 						partial: "",
 					};
 					setState(unknownOutcome());
@@ -530,6 +537,7 @@ export function useAiTransform(args: {
 					requestId: ticket.requestId,
 					documentId,
 					generation: unresolvedGenerationRef.current,
+					retrySafeAt: Date.now() + AI_RUN_LIFETIME_MS,
 					snapshot: input.snapshot,
 					controller,
 					instructionLabel: input.instructionLabel,
@@ -560,6 +568,7 @@ export function useAiTransform(args: {
 						return;
 					if (failure.requestInProgress) {
 						const captured = unresolvedRef.current;
+						if (captured) captured.retrySafeAt = Date.now();
 						const activeRun = await convex.query(
 							api.ai.runs.latestRecoverable,
 							{ documentId, kind: "transform" },
@@ -582,6 +591,7 @@ export function useAiTransform(args: {
 								requestId: activeRun.requestId,
 								documentId: captured.documentId,
 								generation: unresolvedGenerationRef.current,
+								retrySafeAt: Date.now() + AI_RUN_LIFETIME_MS,
 								partial: "",
 							};
 						}
@@ -770,6 +780,7 @@ export function useAiTransform(args: {
 					requestId,
 				}),
 			recovery: {
+				retrySafeAt: unresolved.retrySafeAt,
 				latest: async () =>
 					await convex.query(api.ai.runs.latestRecoverable, {
 						documentId: unresolved.documentId,
@@ -782,6 +793,7 @@ export function useAiTransform(args: {
 						requestId: activeRequestId,
 						documentId: unresolved.documentId,
 						generation: unresolvedGenerationRef.current,
+						retrySafeAt: Date.now() + AI_RUN_LIFETIME_MS,
 						partial: "",
 					};
 					unresolvedRef.current = unresolved;

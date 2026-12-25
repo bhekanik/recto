@@ -245,14 +245,90 @@ async function runApplicableNow(
 	);
 }
 
-async function assertRunBoundary(
-	ctx: QueryCtx | MutationCtx,
+async function newestAttempt(
+	ctx: MutationCtx,
+	args: Pick<
+		Doc<"aiRuns">,
+		"userId" | "requestId" | "requestHash" | "documentId" | "kind"
+	>,
+): Promise<{ requestId: string; existing: Doc<"aiRuns"> | null }> {
+	let newest: Doc<"aiRuns"> | null = null;
+	for (let attempt = 1; ; attempt += 1) {
+		const requestId =
+			attempt === 1 ? args.requestId : `${args.requestId}#${attempt}`;
+		const run = await ctx.db
+			.query("aiRuns")
+			.withIndex("by_user_request", (q) =>
+				q.eq("userId", args.userId).eq("requestId", requestId),
+			)
+			.unique();
+		if (!run) {
+			return newest &&
+				(newest.status === "reserved" ||
+					!isUnsettledRun(newest) ||
+					mayStillSettle(newest))
+				? { requestId: newest.requestId, existing: newest }
+				: { requestId, existing: null };
+		}
+		if (
+			run.requestHash !== args.requestHash ||
+			run.documentId !== args.documentId ||
+			run.kind !== args.kind
+		) {
+			aiError(
+				"request_conflict",
+				"This request id was already used for different input.",
+			);
+		}
+		if (run.kind !== "embed") return { requestId, existing: run };
+		newest = run;
+	}
+}
+
+async function claimSource(
+	ctx: MutationCtx,
 	args: {
 		userId: string;
 		documentId: Id<"documents">;
+		kind: DurableRunKind;
 		sourceNodeId: string;
-		expectedSourceMarkdown?: string;
 	},
+): Promise<void> {
+	const refuse = () =>
+		aiError(
+			"request_in_progress",
+			"Resolve the earlier AI request before starting another.",
+		);
+	const active = await activeRunRow(ctx, args);
+	if (await recoverableActiveRun(ctx, active, args)) refuse();
+	if (active) await removeUnrecoverableActiveRun(ctx, active);
+	const recent = await ctx.db
+		.query("aiRuns")
+		.withIndex("by_user_document_kind_source_updated", (q) =>
+			q
+				.eq("userId", args.userId)
+				.eq("documentId", args.documentId)
+				.eq("kind", args.kind)
+				.eq("sourceNodeId", args.sourceNodeId),
+		)
+		.order("desc")
+		.take(32);
+	for (const run of recent) {
+		if (
+			isRecoverableRun(run) &&
+			(run.status !== "succeeded" || (await runApplicableNow(ctx, run)))
+		) {
+			refuse();
+		}
+		if (isUnsettledRun(run) && run.acknowledgedAt === undefined) {
+			await markReleased(ctx, run);
+		}
+	}
+}
+
+async function assertWriterPermits(
+	ctx: QueryCtx | MutationCtx,
+	args: { userId: string; documentId: Id<"documents"> },
 ): Promise<Doc<"documents">> {
 	if (await findTombstone(ctx, args.userId)) {
 		aiError("account_deletion_in_progress", "Account deletion is in progress.");
@@ -279,6 +355,19 @@ async function assertRunBoundary(
 			"Accept the current AI consent notice first.",
 		);
 	}
+	return document;
+}
+
+async function assertRunBoundary(
+	ctx: QueryCtx | MutationCtx,
+	args: {
+		userId: string;
+		documentId: Id<"documents">;
+		sourceNodeId: string;
+		expectedSourceMarkdown?: string;
+	},
+): Promise<Doc<"documents">> {
+	const document = await assertWriterPermits(ctx, args);
 	if (document.currentNodeId !== args.sourceNodeId) {
 		aiError(
 			"document_changed",
@@ -319,23 +408,8 @@ export const begin = internalMutation({
 	},
 	handler: async (ctx, args) => {
 		await assertRunBoundary(ctx, args);
-		const existing = await ctx.db
-			.query("aiRuns")
-			.withIndex("by_user_request", (q) =>
-				q.eq("userId", args.userId).eq("requestId", args.requestId),
-			)
-			.unique();
+		const { requestId, existing } = await newestAttempt(ctx, args);
 		if (existing) {
-			if (
-				existing.requestHash !== args.requestHash ||
-				existing.documentId !== args.documentId ||
-				existing.kind !== args.kind
-			) {
-				aiError(
-					"request_conflict",
-					"This request id was already used for different input.",
-				);
-			}
 			const existingUsage = await ctx.db
 				.query("aiUsage")
 				.withIndex("by_run", (q) => q.eq("runId", existing._id))
@@ -365,98 +439,10 @@ export const begin = internalMutation({
 				}
 				return { replay: true as const, run: existing };
 			}
-			if (isDurableRunKind(existing.kind)) {
-				const kind = existing.kind;
-				const active = await activeRunRow(ctx, { ...existing, kind });
-				const activeRun = await recoverableActiveRun(ctx, active, {
-					...existing,
-					kind,
-				});
-				if (activeRun && activeRun._id !== existing._id) {
-					aiError(
-						"request_in_progress",
-						"Resolve the earlier AI request before starting another.",
-					);
-				}
-				if (active && !activeRun) {
-					await removeUnrecoverableActiveRun(ctx, active);
-				}
-			}
-			const retryLimit = await aiRateLimiter.limit(ctx, "aiRequests", {
-				key: args.userId,
-			});
-			if (!retryLimit.ok) {
-				throw new ConvexError({
-					code: "ai_rate_limited",
-					message: "Too many AI requests. Try again shortly.",
-					retryAfter: retryLimit.retryAfter,
-				});
-			}
-			const now = Date.now();
-			await ctx.db.patch(existing._id, {
-				status: "reserved",
-				keySource: undefined,
-				output: undefined,
-				errorCode: undefined,
-				providerStartedAt: undefined,
-				consentAcceptedAt: undefined,
-				completedAt: undefined,
-				acknowledgedAt: undefined,
-				applicable: undefined,
-				langsmithRunId: undefined,
-				sourceMarkdown: isDurableRunKind(existing.kind)
-					? args.expectedSourceMarkdown
-					: undefined,
-				updatedAt: now,
-			});
-			const retried = await ctx.db.get(existing._id);
-			if (!retried) throw new Error("AI run retry disappeared");
-			await reserveActiveRun(ctx, retried);
-			return {
-				replay: false as const,
-				run: retried,
-			};
+			await ctx.db.delete(existing._id);
 		}
-		if (isDurableRunKind(args.kind)) {
-			const kind = args.kind;
-			const active = await activeRunRow(ctx, { ...args, kind });
-			const validActiveRun = await recoverableActiveRun(ctx, active, {
-				...args,
-				kind,
-			});
-			if (active && !validActiveRun) {
-				await removeUnrecoverableActiveRun(ctx, active);
-			}
-			const recent = validActiveRun
-				? []
-				: await ctx.db
-						.query("aiRuns")
-						.withIndex("by_user_document_kind_source_updated", (q) =>
-							q
-								.eq("userId", args.userId)
-								.eq("documentId", args.documentId)
-								.eq("kind", kind)
-								.eq("sourceNodeId", args.sourceNodeId),
-						)
-						.order("desc")
-						.take(32);
-			let recoverable = validActiveRun;
-			for (const run of recent) {
-				if (
-					isRecoverableRun(run) &&
-					(run.status !== "succeeded" || (await runApplicableNow(ctx, run)))
-				) {
-					recoverable = run;
-					break;
-				}
-			}
-			if (recoverable) {
-				aiError(
-					"request_in_progress",
-					"Resolve the earlier AI request before starting another.",
-				);
-			}
-		}
+		const { kind } = args;
+		if (isDurableRunKind(kind)) await claimSource(ctx, { ...args, kind });
 
 		const limited = await aiRateLimiter.limit(ctx, "aiRequests", {
 			key: args.userId,
@@ -472,7 +458,8 @@ export const begin = internalMutation({
 		const { expectedSourceMarkdown, ...runInput } = args;
 		const runId = await ctx.db.insert("aiRuns", {
 			...runInput,
-			sourceMarkdown: isDurableRunKind(args.kind)
+			requestId,
+			sourceMarkdown: isDurableRunKind(kind)
 				? expectedSourceMarkdown
 				: undefined,
 			status: "reserved",
@@ -756,6 +743,21 @@ export const finishError = internalMutation({
 export const getInternal = internalQuery({
 	args: { runId: v.id("aiRuns") },
 	handler: async (ctx, args) => await ctx.db.get(args.runId),
+});
+
+export const traceAllowed = internalQuery({
+	args: { runId: v.id("aiRuns"), userId: v.string() },
+	handler: async (ctx, args) => {
+		const run = await ctx.db.get(args.runId);
+		if (!run || run.userId !== args.userId) return false;
+		try {
+			await assertWriterPermits(ctx, run);
+		} catch (error) {
+			if (error instanceof ConvexError) return false;
+			throw error;
+		}
+		return await runConsentAppliesNow(ctx, run);
+	},
 });
 
 export const sourceForRequest = internalQuery({

@@ -99,11 +99,13 @@ export async function runLabRequest<T>(
 		if (leftover) {
 			if (
 				leftover.status === "reserved" ||
-				leftover.status === "provider_started"
+				leftover.status === "provider_started" ||
+				leftover.status === "outcome_unknown"
 			)
 				return fail(STILL_RUNNING);
-			await deps.acknowledge(leftover.requestId);
+			const cleared = await deps.acknowledge(leftover.requestId);
 			if (!current()) return { status: "stale" };
+			if (!cleared) return fail(STILL_RUNNING);
 		}
 		const sourceHash = await sha256Text(source.markdown);
 		if (!current() || !owner.markSent(ticket)) return { status: "stale" };

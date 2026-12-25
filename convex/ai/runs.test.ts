@@ -120,11 +120,12 @@ async function startRun(
 	t: ReturnType<typeof convexTest>,
 	documentId: Awaited<ReturnType<typeof seedRun>>["documentId"],
 	requestId: string,
+	kind: "transform" | "review" | "lab" | "embed" = "transform",
 ) {
 	return await t.mutation(internal.ai.runs.begin, {
 		userId: USER,
 		requestId,
-		kind: "transform",
+		kind,
 		documentId,
 		sourceNodeId: "source",
 		sourceHash: "a".repeat(64),
@@ -211,20 +212,21 @@ describe("AI runs that never settle", () => {
 			async (ctx) => (await ctx.db.get(runId))?.requestId ?? "",
 		);
 		await ageRun(t, runId, AI_RUN_LIFETIME_MS);
-		await expect(startRun(t, documentId, requestId)).resolves.toMatchObject({
+		const restarted = await startRun(t, documentId, requestId);
+		expect(restarted).toMatchObject({
 			replay: false,
-			run: { _id: runId, status: "reserved" },
+			run: { requestId, status: "reserved" },
 		});
 		await t.mutation(internal.ai.runs.markProviderStarted, {
-			runId,
+			runId: restarted.run._id,
 			userId: USER,
 			keySource: "house",
 			expectedSourceMarkdown: "source",
 		});
-		await ageRun(t, runId, AI_RUN_LIFETIME_MS);
+		await ageRun(t, restarted.run._id, AI_RUN_LIFETIME_MS);
 		await expect(startRun(t, documentId, requestId)).resolves.toMatchObject({
 			replay: true,
-			run: { _id: runId, status: "provider_started" },
+			run: { _id: restarted.run._id, status: "provider_started" },
 		});
 	});
 
@@ -297,6 +299,45 @@ describe("AI runs that never settle", () => {
 		expect(await usageOf(t, runId)).toHaveLength(1);
 	});
 
+	it.each([
+		{ name: "a new request", requestId: "newer" },
+		{ name: "a retried request", requestId: "failed-before" },
+	])("never lands a late result on top of $name when the stopped run holds no active row", async ({
+		requestId,
+	}) => {
+		const t = convexTest(schema, modules);
+		registerRateLimiter(t);
+		const { documentId, runId } = await seedRun(t);
+		await t.run(async (ctx) => {
+			await ctx.db.insert("aiRuns", {
+				userId: USER,
+				requestId: "failed-before",
+				kind: "transform",
+				documentId,
+				sourceNodeId: "source",
+				sourceHash: "a".repeat(64),
+				sourceMarkdown: "source",
+				requestHash: "b".repeat(64),
+				model: "model",
+				status: "failed",
+				createdAt: 1,
+				updatedAt: 1,
+			});
+		});
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS - 60_000);
+		await expect(startRun(t, documentId, requestId)).rejects.toThrow(
+			"earlier AI request",
+		);
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS);
+		await expect(startRun(t, documentId, requestId)).resolves.toMatchObject({
+			replay: false,
+		});
+		await expect(settleRun(t, runId)).resolves.toMatchObject({
+			committed: true,
+			applicable: false,
+		});
+	});
+
 	it("still offers a late result that nothing has replaced", async () => {
 		const t = convexTest(schema, modules);
 		const { documentId, runId } = await seedRun(t);
@@ -310,6 +351,128 @@ describe("AI runs that never settle", () => {
 				kind: "transform",
 			}),
 		).resolves.toMatchObject({ _id: runId, output: "result" });
+	});
+});
+
+describe("a request that another attempt overtook", () => {
+	it.each([
+		"transform",
+		"review",
+		"lab",
+		"embed",
+	] as const)("cannot end the %s attempt that replaced it", async (kind) => {
+		const t = convexTest(schema, modules);
+		registerRateLimiter(t);
+		const { documentId, runId } = await seedRun(t, "reserved");
+		await t.run(async (ctx) => await ctx.db.delete(runId));
+		const writer = t.withIdentity({ subject: USER });
+		const overtaken = await startRun(t, documentId, "same-id", kind);
+		await writer.mutation(api.ai.runs.cancel, { requestId: "same-id" });
+		const live = await startRun(t, documentId, "same-id", kind);
+		expect(live.replay).toBe(false);
+		const failOvertaken = async (errorCode: string) =>
+			await t.mutation(internal.ai.runs.finishError, {
+				runId: overtaken.run._id,
+				userId: USER,
+				errorCode,
+				outcomeUnknown: false,
+			});
+		const start = async (id: typeof runId) =>
+			await t.mutation(internal.ai.runs.markProviderStarted, {
+				runId: id,
+				userId: USER,
+				keySource: "house",
+				expectedSourceMarkdown: "source",
+			});
+
+		await failOvertaken("ai_credential_required");
+		await expect(
+			writer.query(api.ai.runs.get, { requestId: "same-id" }),
+		).resolves.toMatchObject({ status: "reserved" });
+
+		await expect(start(overtaken.run._id)).resolves.toEqual({ started: false });
+		await expect(start(live.run._id)).resolves.toEqual({ started: true });
+		await failOvertaken("request_conflict");
+		await expect(settleRun(t, live.run._id)).resolves.toMatchObject({
+			committed: true,
+			applicable: true,
+		});
+		expect(await usageOf(t, live.run._id)).toHaveLength(1);
+	});
+});
+
+describe("an embedding request that never settles", () => {
+	async function stopEmbedding(
+		t: TestConvex<typeof schema>,
+		status: "provider_started" | "outcome_unknown",
+	) {
+		registerRateLimiter(t);
+		const { documentId, runId } = await seedRun(t);
+		await t.run(async (ctx) => {
+			await ctx.db.patch(runId, {
+				kind: "embed",
+				requestId: "embed-id",
+				status,
+			});
+		});
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS);
+		return { documentId, runId };
+	}
+
+	it.each([
+		"provider_started",
+		"outcome_unknown",
+	] as const)("embeds the text again after a %s attempt, once for all callers", async (status) => {
+		const t = convexTest(schema, modules);
+		const { documentId, runId } = await stopEmbedding(t, status);
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS - 60_000);
+		await expect(
+			startRun(t, documentId, "embed-id", "embed"),
+		).resolves.toMatchObject({ replay: true, run: { _id: runId } });
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS);
+		const stopped = await t.run(async (ctx) => await ctx.db.get(runId));
+
+		const callers = await Promise.all([
+			startRun(t, documentId, "embed-id", "embed"),
+			startRun(t, documentId, "embed-id", "embed"),
+		]);
+		expect(callers.map((begun) => begun.replay).sort()).toEqual([false, true]);
+		expect(callers[0]?.run._id).toBe(callers[1]?.run._id);
+		expect(callers[0]?.run._id).not.toBe(runId);
+		expect(callers[0]?.run.requestId).not.toBe("embed-id");
+		expect(await t.run(async (ctx) => await ctx.db.get(runId))).toEqual(
+			stopped,
+		);
+	});
+
+	it("replays the newest attempt, even after the first one settles late", async () => {
+		const t = convexTest(schema, modules);
+		const { documentId, runId } = await stopEmbedding(t, "provider_started");
+		const second = await startRun(t, documentId, "embed-id", "embed");
+		await t.mutation(internal.ai.runs.markProviderStarted, {
+			runId: second.run._id,
+			userId: USER,
+			keySource: "house",
+			expectedSourceMarkdown: "source",
+		});
+		await ageRun(t, second.run._id, AI_RUN_LIFETIME_MS);
+		const third = await startRun(t, documentId, "embed-id", "embed");
+		await t.mutation(internal.ai.runs.markProviderStarted, {
+			runId: third.run._id,
+			userId: USER,
+			keySource: "house",
+			expectedSourceMarkdown: "source",
+		});
+		expect(new Set([runId, second.run._id, third.run._id]).size).toBe(3);
+		await settleRun(t, third.run._id);
+		await settleRun(t, runId);
+		await expect(
+			startRun(t, documentId, "embed-id", "embed"),
+		).resolves.toMatchObject({
+			replay: true,
+			run: { _id: third.run._id, status: "succeeded", output: "result" },
+		});
+		expect(await usageOf(t, runId)).toHaveLength(1);
 	});
 });
 
@@ -362,7 +525,7 @@ describe("AI run durability", () => {
 				documentId,
 				kind: "transform",
 			}),
-		).resolves.toMatchObject({ _id: runId, status: "reserved" });
+		).resolves.toMatchObject({ _id: retried.run._id, status: "reserved" });
 		await expect(
 			t.mutation(internal.ai.runs.begin, {
 				userId: USER,
@@ -378,7 +541,7 @@ describe("AI run durability", () => {
 		).rejects.toThrow("earlier AI request");
 		await expect(
 			t.mutation(internal.ai.runs.markProviderStarted, {
-				runId,
+				runId: retried.run._id,
 				userId: USER,
 				keySource: "house",
 				expectedSourceMarkdown: "source",
@@ -389,7 +552,10 @@ describe("AI run durability", () => {
 				documentId,
 				kind: "transform",
 			}),
-		).resolves.toMatchObject({ _id: runId, status: "provider_started" });
+		).resolves.toMatchObject({
+			_id: retried.run._id,
+			status: "provider_started",
+		});
 	});
 
 	it.each([
@@ -502,22 +668,14 @@ describe("AI run durability", () => {
 			return await ctx.db.get(runId);
 		});
 		if (!original) throw new Error("missing seeded run");
-		await expect(
-			t.mutation(internal.ai.runs.begin, {
-				userId: USER,
-				requestId: original.requestId,
-				kind: "transform",
-				documentId,
-				sourceNodeId: "source",
-				sourceHash: "a".repeat(64),
-				expectedSourceMarkdown: "source",
-				requestHash: original.requestHash,
-				model: "model",
-			}),
-		).resolves.toMatchObject({ replay: false, run: { status: "reserved" } });
+		const retried = await startRun(t, documentId, original.requestId);
+		expect(retried).toMatchObject({
+			replay: false,
+			run: { status: "reserved" },
+		});
 		await expect(
 			t.run(async (ctx) => await ctx.db.query("aiActiveRuns").unique()),
-		).resolves.toMatchObject({ runId });
+		).resolves.toMatchObject({ runId: retried.run._id });
 	});
 
 	it("uses one active row despite a large acknowledged history", async () => {
@@ -762,28 +920,20 @@ describe("AI run durability", () => {
 			return await ctx.db.get(runId);
 		});
 		if (!original) throw new Error("missing seeded run");
-		await expect(
-			t.mutation(internal.ai.runs.begin, {
-				userId: USER,
-				requestId: original.requestId,
-				kind: "transform",
-				documentId,
-				sourceNodeId: "source",
-				sourceHash: "a".repeat(64),
-				expectedSourceMarkdown: "source",
-				requestHash: original.requestHash,
-				model: "model",
-			}),
-		).resolves.toMatchObject({ replay: false, run: { status: "reserved" } });
+		const retried = await startRun(t, documentId, original.requestId);
+		expect(retried).toMatchObject({
+			replay: false,
+			run: { status: "reserved" },
+		});
 		await expect(
 			t.mutation(internal.ai.runs.markProviderStarted, {
-				runId,
+				runId: retried.run._id,
 				userId: USER,
 				keySource: "house",
 				expectedSourceMarkdown: "source",
 			}),
 		).resolves.toMatchObject({ started: true });
-		await expect(settleRun(t, runId)).resolves.toMatchObject({
+		await expect(settleRun(t, retried.run._id)).resolves.toMatchObject({
 			applicable: true,
 		});
 		const owner = t.withIdentity({ subject: USER });
@@ -793,7 +943,7 @@ describe("AI run durability", () => {
 				kind: "transform",
 			}),
 		).resolves.toMatchObject({
-			_id: runId,
+			_id: retried.run._id,
 			status: "succeeded",
 			consentAcceptedAt: 10,
 		});

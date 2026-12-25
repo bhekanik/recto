@@ -8,12 +8,12 @@ import { resolveCredential } from "./credentials";
 import { aiError, errorCode } from "./errors";
 import {
 	AI_CHAT_MODEL,
-	completedProviderOutcomeIsUnknown,
 	createProvider,
 	flushProvider,
 	type ProviderUsage,
 	ProviderUsageSettlementError,
 	parseProviderUsage,
+	providerOutcomeIsUnknown,
 } from "./provider";
 import {
 	MAX_AI_TEXT_BYTES,
@@ -55,7 +55,7 @@ export type ReviewCompletionClient = {
 export { ProviderUsageSettlementError } from "./provider";
 
 export function reviewOutcomeIsUnknown(error: Error): boolean {
-	return completedProviderOutcomeIsUnknown(error);
+	return providerOutcomeIsUnknown(error);
 }
 
 const MAX_REVIEW_TOKENS = 4_000;
@@ -430,6 +430,8 @@ export const run = action({
 				documentId: args.documentId,
 				platform: args.platform,
 				traceContent: args.traceContent,
+				traceAllowed: async () =>
+					await ctx.runQuery(internal.ai.runs.traceAllowed, { runId, userId }),
 			});
 			const started = await ctx.runMutation(
 				internal.ai.runs.markProviderStarted,

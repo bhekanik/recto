@@ -22,6 +22,7 @@ import type * as ai_limits from "../ai/limits.js";
 import type * as ai_provider from "../ai/provider.js";
 import type * as ai_request from "../ai/request.js";
 import type * as ai_review from "../ai/review.js";
+import type * as ai_runLifetime from "../ai/runLifetime.js";
 import type * as ai_runs from "../ai/runs.js";
 import type * as ai_transform from "../ai/transform.js";
 import type * as blobReferences from "../blobReferences.js";
@@ -65,6 +66,7 @@ declare const fullApi: ApiFromModules<{
   "ai/provider": typeof ai_provider;
   "ai/request": typeof ai_request;
   "ai/review": typeof ai_review;
+  "ai/runLifetime": typeof ai_runLifetime;
   "ai/runs": typeof ai_runs;
   "ai/transform": typeof ai_transform;
   blobReferences: typeof blobReferences;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	canRejectAiCommit,
 	commitTransformAfterAcknowledgement,
@@ -633,6 +633,7 @@ describe("AI transform run recovery", () => {
 		// SAFETY: Tests use inert document ids and never pass them to Convex.
 		documentId: document as UnresolvedTransform["documentId"],
 		generation,
+		retrySafeAt: 0,
 		partial: "",
 	});
 
@@ -841,6 +842,7 @@ describe("AI transform run recovery", () => {
 			requestId: "request-b",
 			query: async () => null,
 			recovery: {
+				retrySafeAt: Number.POSITIVE_INFINITY,
 				latest: async () => attack.run,
 				adopt: (requestId, activeRequestId) => {
 					if (current.requestId !== requestId) return false;
@@ -869,7 +871,14 @@ describe("AI transform run recovery", () => {
 		);
 	});
 
-	it("keeps a missing current ID locked when no recoverable run exists", async () => {
+	it.each([
+		{ name: "locked before", retrySafeAt: 1_000, status: "unresolved" },
+		{ name: "retry-safe from", retrySafeAt: 999, status: "retry-safe" },
+	])("holds a request the server never stored $name the end of its lifetime", async ({
+		retrySafeAt,
+		status,
+	}) => {
+		vi.spyOn(Date, "now").mockReturnValue(999);
 		await expect(
 			reconcileTransformRun({
 				requestId: "request-b",
@@ -877,12 +886,14 @@ describe("AI transform run recovery", () => {
 				recovery: {
 					latest: async () => null,
 					adopt: () => true,
+					retrySafeAt,
 				},
-				cancel: async () => ({ cancelled: true }),
-				acknowledge: async () => true,
+				cancel: async () => ({ cancelled: false, reason: "not_found" }),
+				acknowledge: async () => false,
 				isCurrent: () => true,
 			}),
-		).resolves.toEqual({ status: "unresolved" });
+		).resolves.toEqual({ status });
+		vi.restoreAllMocks();
 	});
 
 	it("does not adopt A after B is replaced while latest recovery is pending", async () => {
@@ -896,6 +907,7 @@ describe("AI transform run recovery", () => {
 			requestId: "request-b",
 			query: async () => null,
 			recovery: {
+				retrySafeAt: Number.POSITIVE_INFINITY,
 				latest: async () => await latest.promise,
 				adopt: (_requestId, activeRequestId) => {
 					adopted.push(activeRequestId);

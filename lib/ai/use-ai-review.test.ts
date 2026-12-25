@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	canStartAiReview,
 	reconcileReviewRun,
@@ -20,6 +20,7 @@ describe("AI review reload gate", () => {
 			requestId: "review-a",
 			documentId: "document-a",
 			generation: 1,
+			retrySafeAt: 0,
 		};
 		expect(reviewRequestMatchesDocument(unresolved, "document-a")).toBe(true);
 		expect(reviewRequestMatchesDocument(unresolved, "document-b")).toBe(false);
@@ -42,7 +43,12 @@ describe("AI review run recovery", () => {
 		requestId: string,
 		documentId: string,
 		generation: number,
-	): UnresolvedReview => ({ requestId, documentId, generation });
+	): UnresolvedReview => ({
+		requestId,
+		documentId,
+		generation,
+		retrySafeAt: 0,
+	});
 
 	it("invalidates A's run result after switching to B", () => {
 		const captured = unresolved("request-a", "document-a", 1);
@@ -237,6 +243,7 @@ describe("AI review run recovery", () => {
 			requestId: "request-b",
 			query: async () => null,
 			recovery: {
+				retrySafeAt: Number.POSITIVE_INFINITY,
 				latest: async () => attack.run,
 				adopt: (requestId, activeRequestId) => {
 					if (current.requestId !== requestId) return false;
@@ -265,7 +272,14 @@ describe("AI review run recovery", () => {
 		);
 	});
 
-	it("keeps a missing review ID locked when latest recovery is empty", async () => {
+	it.each([
+		{ name: "locked before", retrySafeAt: 1_000, status: "unresolved" },
+		{ name: "retry-safe from", retrySafeAt: 999, status: "retry-safe" },
+	])("holds a request the server never stored $name the end of its lifetime", async ({
+		retrySafeAt,
+		status,
+	}) => {
+		vi.spyOn(Date, "now").mockReturnValue(999);
 		await expect(
 			reconcileReviewRun({
 				requestId: "request-b",
@@ -273,12 +287,14 @@ describe("AI review run recovery", () => {
 				recovery: {
 					latest: async () => null,
 					adopt: () => true,
+					retrySafeAt,
 				},
-				cancel: async () => ({ cancelled: true }),
-				acknowledge: async () => true,
+				cancel: async () => ({ cancelled: false, reason: "not_found" }),
+				acknowledge: async () => false,
 				isCurrent: () => true,
 			}),
-		).resolves.toEqual({ status: "unresolved" });
+		).resolves.toEqual({ status });
+		vi.restoreAllMocks();
 	});
 
 	it("does not adopt A after a document switch while recovery is pending", async () => {
@@ -292,6 +308,7 @@ describe("AI review run recovery", () => {
 			requestId: "request-b",
 			query: async () => null,
 			recovery: {
+				retrySafeAt: Number.POSITIVE_INFINITY,
 				latest: async () => await latest.promise,
 				adopt: (_requestId, activeRequestId) => {
 					adopted.push(activeRequestId);

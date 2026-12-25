@@ -46,14 +46,11 @@ export function parseProviderUsage(value: ProviderUsageInput): ProviderUsage {
 }
 
 export function providerOutcomeIsUnknown(error: Error): boolean {
-	const name = error.name;
-	return (
-		name === "AbortError" ||
-		name === "APIConnectionError" ||
-		name === "APIConnectionTimeoutError" ||
-		name === "APIUserAbortError" ||
-		name === "TimeoutError" ||
-		error instanceof TypeError
+	return !(
+		error instanceof OpenAI.APIError &&
+		error.status >= 400 &&
+		error.status < 500 &&
+		error.status !== 408
 	);
 }
 
@@ -62,13 +59,6 @@ export class ProviderUsageSettlementError extends Error {
 		super("A completed provider call could not be recorded.");
 		this.name = "ProviderUsageSettlementError";
 	}
-}
-
-export function completedProviderOutcomeIsUnknown(error: Error): boolean {
-	return (
-		error instanceof ProviderUsageSettlementError ||
-		providerOutcomeIsUnknown(error)
-	);
 }
 
 export type TracedProvider = {
@@ -95,6 +85,7 @@ export async function createProvider(args: {
 	documentId: string;
 	platform: string;
 	traceContent: boolean;
+	traceAllowed: () => Promise<boolean>;
 }): Promise<TracedProvider> {
 	const raw = new OpenAI({
 		apiKey: args.apiKey,
@@ -117,6 +108,13 @@ export async function createProvider(args: {
 	}
 	const tracingClient = new Client({
 		apiKey: process.env.LANGSMITH_API_KEY,
+		manualFlushMode: true,
+		fetchImplementation: (async (input, init) => {
+			if (!(await args.traceAllowed())) {
+				throw new Error("AbortError: The writer no longer permits this trace.");
+			}
+			return await fetch(input, init);
+		}) as typeof fetch,
 	});
 	const langsmithRunId = crypto.randomUUID();
 	const hashedUserId = await crypto.subtle
@@ -142,6 +140,9 @@ export async function createProvider(args: {
 			},
 		}),
 		langsmithRunId,
-		flush: async () => await tracingClient.awaitPendingTraceBatches(),
+		flush: async () => {
+			await new Promise((resolve) => setTimeout(resolve, 1));
+			if (await args.traceAllowed()) await tracingClient.flush();
+		},
 	};
 }

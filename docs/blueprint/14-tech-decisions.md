@@ -1255,33 +1255,43 @@ A review also makes up to eight provider calls. The consent, sharing and deletio
 
 ### Decision
 
-**An unsettled run holds its text for 31 minutes** (`AI_RUN_LIFETIME_MS` in `convex/ai/limits.ts`). The time starts at `providerStartedAt`, or at the reservation if no call started. Convex stops an action after 30 minutes, and every provider call runs inside one action. The other minute is the margin. The SDK timeout is not the limit. It is 10 minutes for each call, it covers only the wait for response headers, and a review makes several calls.
+**An unsettled run holds its text for 31 minutes** (`AI_RUN_LIFETIME_MS` in `convex/ai/runLifetime.ts`). The time starts at `providerStartedAt`, or at the reservation if no call started. Convex stops an action after 30 minutes, and every provider call runs inside one action. The other minute is the margin. The SDK timeout is not the limit. It is 10 minutes for each call, it covers only the wait for response headers, and a review makes several calls.
 
-**Age is checked when a row is read or a run is reserved.** `latestRecoverable` stops returning the old run, and `begin` releases it when the writer starts another. `cancel`, which the web's **Check status** button calls, also releases it. A mutation always reads the current time, so a screen that stays open past the limit needs no reload.
+**Age is checked when a row is read or a run is reserved.** `latestRecoverable` stops returning the old run, and `begin` releases every old run on that text when the writer starts or retries a request. `cancel`, which the web's **Check status** button calls, also releases it. A mutation always reads the current time, so a screen that stays open past the limit needs no reload.
 
 **Release does not settle the run.** A released run keeps its status and gets `acknowledgedAt`, so a late settlement still records its usage and output. The result of a released run is never applicable. It cannot change the draft, add comments or replace a newer run. A `reserved` run becomes `cancelled`, because no provider call started.
 
-**One request id is never billed twice.** Only a run that did not reach the provider can restart under its own id.
+**One request id is never billed twice.** A run can restart under its own id only if the provider did no work: no call started, or the provider refused it with a 4xx status other than 408. After a 408, a 5xx, a lost connection or an error in the stream, the provider may have done the work, so the run becomes `outcome_unknown` and its id is not sent again.
+
+**Each attempt has its own row.** A restart replaces the row. An attempt that was overtaken holds the id of a row that no longer exists, so it cannot start, fail or settle the attempt that replaced it.
+
+**An embedding request gets a new attempt after 31 minutes.** Its id comes from the text, so without a new id the text could never be embedded again. `begin` leaves the old row as it is and adds a row with the id `<id>#2`, then `<id>#3`. The client keeps sending the same id. Calls at the same time share the newest attempt, and a replay returns the newest attempt.
+
+**The web can retry a request that the server never stored.** The server has no row if the request was lost or refused. If the server refused it, the writer can retry at once. If no answer arrived, the writer can retry 31 minutes after the request was sent.
 
 **Each provider call in a review needs permission.** `authorizeNextCall` checks the whole run boundary again: consent, the same acceptance that the run started with, no share, no document or account deletion, and an unchanged draft. A refusal marks the run `failed` with the reason and releases the text. Usage from the earlier calls stays recorded. Transform, Lab and embedding runs make one call, which `markProviderStarted` already guards.
+
+**A trace needs the same permission.** The LangSmith client sends nothing in the background (`manualFlushMode`). Each action sends its trace once, at the end. `traceAllowed` checks consent, sharing and deletion again before every request to LangSmith, retries included. If permission is gone, the trace is dropped.
 
 ### Alternatives rejected
 
 - **A scheduled job that settles old runs.** Every path that a stopped run blocks reads the row first, so the age check is enough.
 - **Release `outcome_unknown` at once.** The provider may still be charging for the first request.
 - **Mark old runs `failed`.** A late settlement would find a closed run and lose its usage.
+- **An attempt number on each row.** Every mutation in the run would need a new argument, and actions that are in flight during a deploy would not send it.
 
 ### Consequences
 
-- A request that has already left for the provider cannot be called back. If the writer withdraws consent during a call, the provider still has that request. Its usage is recorded and its result is not applied.
+- A request that has already left for the provider or for LangSmith cannot be called back. If the writer withdraws consent during a call, the provider still has that request. Its usage is recorded and its result is not applied.
 - A stopped run can hold its text for up to 31 minutes. An edit still releases it sooner.
 - A stopped run still counts against the request rate limit. It has no `aiUsage` row when its cost is unknown, so the usage summary does not include it.
 - If Convex raises its action limit, `CONVEX_ACTION_LIMIT_MS` must follow.
-- Embedding requests use a fixed id for each text. A run that reached the provider and never settled still blocks that id until the text changes.
+- An outage at the provider (5xx) holds the text for up to 31 minutes, because the provider may have done the work.
+- An embedding request that never settled is sent again after 31 minutes without an action from the writer. The first request may also have been billed.
 
 ### References
 
-- [Convex limits: execution time](https://docs.convex.dev/production/state/limits#execution-time-and-scheduling) · [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §8 · `convex/ai/runs.ts` · `convex/ai/review.ts`
+- [Convex limits: execution time](https://docs.convex.dev/production/state/limits#execution-time-and-scheduling) · [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §8 · `convex/ai/runs.ts` · `convex/ai/review.ts` · `convex/ai/provider.ts`
 
 ## ADR-50 — One side panel and three menus
 
