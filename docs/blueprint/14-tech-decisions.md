@@ -34,6 +34,7 @@
 | [ADR-18](#adr-18--shadcn-ui-is-the-component-system-compose-dont-reinvent) | shadcn/ui is the component system; compose, don't reinvent | D13, P3 |
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
+| [ADR-45](#adr-45--the-mac-tells-its-own-text-from-the-servers) | The Mac tells its own text from the server's | D8, D10, D11 |
 
 ---
 
@@ -598,6 +599,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-16 | D8 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`../plan/phase-0-spikes.md`](../plan/phase-0-spikes.md) |
 | ADR-19 | D8, D10 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`03-data-model.md`](./03-data-model.md) |
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
+| ADR-45 | D8, D10, D11 | [`../../apple/Packages/NATIVE_CORE.md`](../../apple/Packages/NATIVE_CORE.md), [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md) |
 
 ---
 
@@ -1127,3 +1129,49 @@ And deleting the Clerk user does not cover it: Clerk's own Sign in with Apple gu
 
 - [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §4.1, §10 · [`03-data-model.md`](./03-data-model.md) §1.2, §3.4–§3.6 · [`10-sync-persistence.md`](./10-sync-persistence.md) §8 · [`11-clipboard-export.md`](./11-clipboard-export.md)
 - [App Store Review Guideline 5.1.1(v)](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) · [Apple TN3194 — Handling account deletions and revoking tokens for Sign in with Apple](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple) · [Clerk Backend API — Delete user](https://clerk.com/docs/reference/backend-api/tag/Users#operation/DeleteUser)
+
+---
+
+## ADR-45 — The Mac tells its own text from the server's
+
+**Status:** Accepted (2026-12-25). Supports **D8**, **D10** and **D11**. Extends the server draft rules of [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) to the native apps.
+
+### Context
+
+The Mac lost text, or stopped following a document, in six ways:
+
+- It stored a web draft in the same column as a draft typed on the Mac. It then committed that text as its own edit, which made a conflict nobody caused.
+- It deleted a document when a library list did not contain it. A list can be older than the document.
+- One failed read ended the library subscription until the next relaunch.
+- A conflict choice cleared words that were still in the draft.
+- A lost reply followed by a web edit looked like a conflict.
+- A node that the server refused as too large blocked every later edit in that document.
+
+Redo could also move into a reviewer's suggestion, because it took the newest child of any origin.
+
+### Decision
+
+1. **A draft records where it came from.** `documents.draftFromServer` marks the server's text. Newer server text replaces it. Close, flush and timers do not commit it. Sign-out does not count it. The first local edit makes the draft local, and the server never replaces a local draft.
+2. **Undo, a jump and a conflict choice commit a server draft first.** These actions replace the text on the screen, so the text becomes a node in the history before it goes.
+3. **Migration v12 marks an existing draft as the server's only with proof.** The row must have no editor write mark, no stored caret, no queued job and no conflict, and the server's stamp must name the local head. Every released build writes the mark with each typed draft. Any other row stays local, because a wrong guess there costs a needless conflict and a wrong guess the other way costs text. A marked row also forgets its last read time, so the next library read fetches the body again.
+4. **Only the document's own query proves a removal.** A list that lacks a document makes the Mac ask for that document. It deletes the row only when the answer is empty.
+5. **A failure stays with its document.** The other documents still update. The Mac retries the failed read with the outbox backoff, reopens a subscription that ended, and releases a queue that a failed read left on hold. All of this stops with the engine.
+6. **A conflict choice commits the draft first.** The Mac waits for the queue, then turns the draft into a node, then resolves. The transaction also checks the draft revision. If text arrives in between, nothing changes and the resolver throws `StoreError.resolutionRaced`, whose message asks the writer to choose again.
+7. **Redo skips suggestions.** It ignores nodes with an origin that starts with `review:` or `ai:review:`, and it does not move at all from a suggestion or from a node below one. `review-accept`, `ai:<label>` and `restore` are the owner's own edits and stay redoable.
+8. **A commit is accepted when the server's head descends from it.** The Mac does not record the new pointer revision in this case, so a queued undo cannot overwrite the web edit.
+9. **A refused node leaves the queue when the document moves on.** Each queued reference to that node becomes its parent, which is where the server still is. The first node after it gets a new parent and a new patch. The refused node stays in the local history. A jump to it commits a copy, because the server has no such node.
+
+### Alternatives rejected
+
+- **Compare texts to find a server draft.** The Mac can type the same words as the web. Text does not say who wrote it.
+- **Mark every existing draft without an editor write mark as the server's.** A caret, a queued job or a conflict on the row is a sign of local work.
+- **Retry a raced conflict choice without asking.** The writer chose between two texts, and one of them has changed.
+- **Move the head to a new node after a refusal.** An open window holds the old head, so its next commit would fail. A new parent for an unsent node changes nothing that another device has seen.
+- **Upload the refused node on its own.** `docNodes.append` cannot make a body smaller.
+
+### Consequences
+
+- A conflict that the old build already recorded still needs a choice.
+- The writer hears about a refused node through `jobUnsendable`, as before. Sign-out does not count a refused node after the document moves on, because its text is history and not the document.
+- The web skips suggestions that are direct children of the current node. The Mac also refuses to redo from a suggestion or below it.
+- [`NATIVE_CORE.md`](../../apple/Packages/NATIVE_CORE.md) holds the details for each package.
