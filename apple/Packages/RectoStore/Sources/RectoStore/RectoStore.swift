@@ -583,6 +583,10 @@ public actor RectoStore {
         throw StoreError.staleGeneration(
           expected: expectedDraftRevision, actual: document.draftRevision)
       }
+      if try Self.keepUneditedServerDraft(db, &document, markdown: markdown, selection: selection) {
+        return document.draftRevision
+      }
+      document.draftFromServer = false
       document.draftMarkdown = (markdown as NSString).isEqual(to: document.markdown) ? nil : markdown
       document.draftSelectionAnchor = selection?.anchor
       document.draftSelectionHead = selection?.head
@@ -611,6 +615,17 @@ public actor RectoStore {
     }
   }
 
+  private static func keepUneditedServerDraft(
+    _ db: Database, _ document: inout DocumentRecord, markdown: String, selection: NodeSelection?
+  ) throws -> Bool {
+    guard document.holdsServerDraft, (document.displayMarkdown as NSString).isEqual(to: markdown)
+    else { return false }
+    document.draftSelectionAnchor = selection?.anchor
+    document.draftSelectionHead = selection?.head
+    try document.update(db)
+    return true
+  }
+
   /// Synchronous write-ahead boundary for AppKit's synchronous text callback.
   ///
   /// `DatabasePool` serializes writes internally. Keeping this one operation
@@ -636,6 +651,10 @@ public actor RectoStore {
         guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId) else {
           throw StoreError.documentNotFound(documentLocalId)
         }
+        if try Self.keepUneditedServerDraft(db, &document, markdown: markdown, selection: selection) {
+          return document.draftRevision
+        }
+        document.draftFromServer = false
         document.draftMarkdown = markdown
         document.draftSelectionAnchor = selection?.anchor
         document.draftSelectionHead = selection?.head
@@ -718,6 +737,7 @@ public actor RectoStore {
         throw StoreError.documentNotFound(documentLocalId)
       }
       guard document.titleMode == .derived,
+        !document.holdsServerDraft,
         document.draftRevision >= expectedDraftRevision,
         (document.displayMarkdown as NSString).isEqual(to: markdown)
       else { return false }
@@ -780,7 +800,7 @@ public actor RectoStore {
     }
   }
 
-  /// Adopt the server's stored body as a pending draft.
+  /// Adopt the server's stored body as a server draft.
   ///
   /// Only ever called when the server stamped that body with the node it belongs
   /// to (`documents.markdownHeadNodeId`) AND that stamp is our head AND the
@@ -801,12 +821,14 @@ public actor RectoStore {
         throw StoreError.documentNotFound(documentLocalId)
       }
       guard document.localHeadNodeId == stampedHeadNodeId,
-        document.draftMarkdown == nil,
+        !document.hasLocalDraft,
         try OutboxJob.filter(Column("documentLocalId") == documentLocalId).fetchCount(db) == 0,
         remoteUpdatedAt > (document.remoteUpdatedAt ?? -1)
       else { return false }
 
       document.draftMarkdown = (markdown as NSString).isEqual(to: document.markdown) ? nil : markdown
+      document.draftFromServer = document.draftMarkdown != nil
+      document.editorIngressRevision = nil
       document.draftSelectionAnchor = nil
       document.draftSelectionHead = nil
       document.wordCount = wordCount
@@ -830,7 +852,7 @@ public actor RectoStore {
   public func deleteRemotelyRemovedDocument(localId: String) throws -> Bool {
     try writer.write { db in
       guard let document = try DocumentRecord.fetchOne(db, key: localId) else { return true }
-      guard document.draftMarkdown == nil,
+      guard !document.hasLocalDraft,
         try OutboxJob.filter(Column("documentLocalId") == localId).fetchCount(db) == 0,
         try !Self.hasUnsyncedOverflow(db, localId: localId)
       else { return false }
@@ -887,6 +909,7 @@ public actor RectoStore {
     wordCount: Int,
     remoteUpdatedAt: Double?,
     remotePointerRevision: Double?,
+    serverDraft: String? = nil,
     now: Double = Date().timeIntervalSince1970 * 1000
   ) throws -> Bool {
     try orderedEditorReceipts.withLock { receipts in
@@ -895,7 +918,7 @@ public actor RectoStore {
           throw StoreError.documentNotFound(documentLocalId)
         }
         guard document.localHeadNodeId == observedLocalHeadNodeId,
-          document.draftMarkdown == nil,
+          !document.hasLocalDraft,
           try OutboxJob.filter(Column("documentLocalId") == documentLocalId).fetchCount(db) == 0
         else { return nil }
         guard
@@ -914,6 +937,13 @@ public actor RectoStore {
         if let remoteUpdatedAt { document.remoteUpdatedAt = remoteUpdatedAt }
         if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
         document.markdown = markdown
+        document.draftMarkdown = serverDraft.flatMap {
+          ($0 as NSString).isEqual(to: markdown) ? nil : $0
+        }
+        document.draftFromServer = document.draftMarkdown != nil
+        document.editorIngressRevision = nil
+        document.draftSelectionAnchor = nil
+        document.draftSelectionHead = nil
         document.wordCount = wordCount
         document.divergedRemoteHeadNodeId = nil
         document.queueBlockedReason = nil
@@ -1236,7 +1266,10 @@ public actor RectoStore {
   public func unsyncedWorkCount() throws -> Int {
     try writer.read { db in
       let jobs = try OutboxJob.fetchCount(db)
-      let drafts = try DocumentRecord.filter(Column("draftMarkdown") != nil).fetchCount(db)
+      let drafts = try DocumentRecord
+        .filter(Column("draftMarkdown") != nil)
+        .filter(Column("draftFromServer") == false || Column("editorIngressRevision") != nil)
+        .fetchCount(db)
       let overflow = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM document_overflow WHERE generation != acknowledgedGeneration OR pending IS NOT NULL OR remoteMarkdown IS NOT NULL") ?? 0
       return jobs + drafts + overflow
     }

@@ -278,7 +278,7 @@ public actor SyncEngine: SyncControlling {
       .first { $0.parentNodeId == nil }?.nodeId
   }
 
-  /// Pull the body and adopt it as a pending draft — but only when the server
+  /// Pull the body and adopt it as a server draft — but only when the server
   /// vouches for which node it belongs to.
   ///
   /// `documents.markdownHeadNodeId` is that stamp. Absent means the provenance is
@@ -311,11 +311,7 @@ public actor SyncEngine: SyncControlling {
       return
     }
 
-    let adopted = try await store.adoptServerDraft(
-      documentLocalId: localId, markdown: remote.markdown, wordCount: Int(remote.wordCount),
-      title: remote.title,
-      stampedHeadNodeId: stamp, remoteUpdatedAt: remote.updatedAt)
-    if adopted { emit(.documentChanged(localId: localId)) }
+    try await adoptServerDraft(localId: localId, remote: remote, stamp: stamp)
     if headMoved {
       try await reconcileHead(localId: localId)
     } else {
@@ -323,6 +319,16 @@ public actor SyncEngine: SyncControlling {
         documentLocalId: localId, document.syncState, remoteHeadNodeId: remote.currentNodeId,
         remoteUpdatedAt: remote.updatedAt, remotePointerRevision: remote.pointerRevision)
     }
+  }
+
+  private func adoptServerDraft(localId: String, remote: RemoteDocument, stamp: String)
+    async throws
+  {
+    let adopted = try await store.adoptServerDraft(
+      documentLocalId: localId, markdown: remote.markdown, wordCount: Int(remote.wordCount),
+      title: remote.title,
+      stampedHeadNodeId: stamp, remoteUpdatedAt: remote.updatedAt)
+    if adopted { emit(.documentChanged(localId: localId)) }
   }
 
   /// Pull a document this device has never seen.
@@ -364,8 +370,8 @@ public actor SyncEngine: SyncControlling {
 
     // The row's `markdown` must be whatever the HEAD materializes to. The
     // server's stored body is only the head's text when it is stamped with the
-    // head; otherwise it belongs to some other branch and is carried as a
-    // pending draft rather than promoted into the head.
+    // head; text ahead of the head is carried as a server draft rather than
+    // promoted into it, and text of another branch is not carried at all.
     // The row's `markdown` must be whatever the HEAD materializes to. If the
     // chain cannot be replayed the document is incomplete, not "close enough" —
     // adopting an unstamped body here is exactly the untrusted promotion this
@@ -382,6 +388,7 @@ public actor SyncEngine: SyncControlling {
       !(remote.markdown as NSString).isEqual(to: materialized)
     {
       document.draftMarkdown = remote.markdown
+      document.draftFromServer = true
     }
     try await store.hydrate(
       document: document, nodes: nodes.map { $0.record(documentLocalId: localId) })
@@ -468,7 +475,7 @@ public actor SyncEngine: SyncControlling {
 
     let hasPendingWork =
       try await !store.pendingJobs(documentLocalId: localId).isEmpty
-      || document.draftMarkdown != nil
+      || document.hasLocalDraft
     let nodesById = indexNodes(try await store.nodes(documentLocalId: localId).map(\.docNode))
 
     // A reconcile must never clear `.failed`. The failure is about the outbox,
@@ -495,6 +502,9 @@ public actor SyncEngine: SyncControlling {
       remotePointerIsNewer: remotePointerIsNewer)
     {
     case .inSync:
+      if let stamp = remote.markdownHeadNodeId, stamp == remote.currentNodeId {
+        try await adoptServerDraft(localId: localId, remote: remote, stamp: stamp)
+      }
       try await store.setQueueBlocked(documentLocalId: localId, reason: nil)
       try await store.setSyncState(
         documentLocalId: localId, await settled(hasPendingWork ? .pending : .synced),
@@ -558,7 +568,8 @@ public actor SyncEngine: SyncControlling {
         markdown: markdown,
         wordCount: Int(remote.wordCount),
         remoteUpdatedAt: remote.updatedAt,
-        remotePointerRevision: remote.pointerRevision)
+        remotePointerRevision: remote.pointerRevision,
+        serverDraft: remote.markdownHeadNodeId == headNodeId ? remote.markdown : nil)
       guard adopted else {
         // The CAS lost: a keystroke landed while the target was materializing.
         // Nothing was adopted, so the ordering signal is still unspent.

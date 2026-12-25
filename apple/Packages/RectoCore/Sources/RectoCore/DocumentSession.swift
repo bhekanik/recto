@@ -241,7 +241,7 @@ public actor DocumentSession {
     let recoveredIngress = document.editorIngressRevision != nil
     let cleanRecoveredIngress = recoveredIngress
       && document.draftMarkdown.map { ($0 as NSString).isEqual(to: markdown) } == true
-    if let draft = document.draftMarkdown, !cleanRecoveredIngress {
+    if document.hasLocalDraft, let draft = document.draftMarkdown, !cleanRecoveredIngress {
       restored.restorePendingDraft(
         markdown: draft, selection: document.draftSelection, now: now())
     }
@@ -262,12 +262,14 @@ public actor DocumentSession {
     if let sync {
       await sync.openDocument(localId: documentLocalId)
       if repairedRecoveredTitle { await sync.requestDrain() }
+      let events = await sync.events
       eventTask = Task { [weak self] in
-        for await event in await sync.events {
+        for await event in events {
           guard let self else { break }
           await self.handle(event)
         }
       }
+      await performHandle(.documentChanged(localId: documentLocalId))
     }
     didCount = true
     publish()
@@ -316,7 +318,7 @@ public actor DocumentSession {
       convexId: document.convexId,
       title: document.title,
       titleMode: document.titleMode,
-      markdown: controller?.draft ?? document.displayMarkdown,
+      markdown: shownMarkdown ?? document.displayMarkdown,
       head: document.localHeadNodeId,
       wordCount: document.wordCount,
       syncState: document.syncState,
@@ -327,9 +329,19 @@ public actor DocumentSession {
           baseNodeId: ConflictResolver.commonAncestor(
             document.localHeadNodeId, $0, in: nodesById))
       },
-      canUndo: head?.parentNodeId != nil || controller?.hasPendingDraft == true,
+      canUndo: head?.parentNodeId != nil || controller?.hasPendingDraft == true
+        || document.holdsServerDraft,
       canRedo: !children(of: document.localHeadNodeId).isEmpty,
       writing: liveWriting)
+  }
+
+  private var shownMarkdown: String? {
+    if let document, document.holdsServerDraft { return document.displayMarkdown }
+    return controller?.draft
+  }
+
+  private func shows(_ markdown: String) -> Bool {
+    document.map { Self.sameText($0.displayMarkdown, markdown) } ?? false
   }
 
   private func removeStateContinuation(_ id: UUID) { stateContinuations[id] = nil }
@@ -489,6 +501,11 @@ public actor DocumentSession {
     // Stage the grouping decision in a copy; the live controller is only
     // replaced once every store write for it has succeeded.
     var staged = controller!
+    if document.holdsServerDraft {
+      guard !Self.sameText(document.displayMarkdown, markdown) else { return }
+      staged.restorePendingDraft(
+        markdown: document.displayMarkdown, selection: nil, now: timestamp)
+    }
     let previousWriting = liveWriting
     let previousWritingMarkdown = liveWritingMarkdown
     let commits = staged.record(
@@ -571,7 +588,7 @@ public actor DocumentSession {
       rootNodeId: document.localHeadNodeId,
       rootMarkdown: markdown,
       depthSinceSnapshot: depthSinceSnapshot(document.localHeadNodeId, nodesById))
-    if restoreDraft, let draft = document.draftMarkdown {
+    if restoreDraft, document.hasLocalDraft, let draft = document.draftMarkdown {
       rebuilt.restorePendingDraft(
         markdown: draft, selection: document.draftSelection, now: now())
     }
@@ -616,7 +633,7 @@ public actor DocumentSession {
     try await withTransition { try await performFlush() }
   }
 
-  private func performFlush() async throws {
+  private func performFlush(claimingServerDraft: Bool = false) async throws {
     idleTask?.cancel()
     idleTask = nil
     draftTask?.cancel()
@@ -625,6 +642,10 @@ public actor DocumentSession {
     // Staged, like every other commit path: the controller only advances once
     // the node is on disk.
     var staged = controller
+    if claimingServerDraft, let document, document.holdsServerDraft {
+      staged?.restorePendingDraft(
+        markdown: document.displayMarkdown, selection: nil, now: now())
+    }
     if let document, let commit = staged?.flush() {
       _ = try await persist(
         commit, base: document.localHeadNodeId,
@@ -730,7 +751,7 @@ public actor DocumentSession {
       liveWritingMarkdown = ""
       return
     }
-    let display = controller.draft
+    let display = shownMarkdown ?? controller.draft
     guard !Self.sameText(display, liveWritingMarkdown) || liveWritingHead != controller.currentNodeId
     else { return }
     let head = writing(at: controller.currentNodeId)
@@ -753,7 +774,7 @@ public actor DocumentSession {
   ) async throws -> Bool {
     try await withTransition {
       try requireWritable()
-      try await performFlush()
+      try await performFlush(claimingServerDraft: shows(expectedMarkdown))
       guard let document, var staged = controller else { throw SessionError.notOpen }
       guard Self.sameText(document.displayMarkdown, expectedMarkdown) else { return false }
       var next = expectedMarkdown
@@ -832,7 +853,7 @@ public actor DocumentSession {
   ) async throws -> Bool {
     try await withTransition {
       try requireWritable()
-      try await performFlush()
+      try await performFlush(claimingServerDraft: shows(expectedMarkdown))
       guard let document, var staged = controller else { throw SessionError.notOpen }
       guard (document.displayMarkdown as NSString).isEqual(to: expectedMarkdown) else { return false }
       let next = (expectedMarkdown as NSString).replacingCharacters(in: range, with: replacement)
@@ -895,7 +916,7 @@ public actor DocumentSession {
   public func undo() async throws -> Bool {
     try await withTransition {
       try requireWritable()
-      try await performFlush()
+      try await performFlush(claimingServerDraft: true)
       guard let document, let parent = nodesById[document.localHeadNodeId]?.parentNodeId,
         nodesById[parent] != nil
       else { return false }
@@ -928,6 +949,7 @@ public actor DocumentSession {
 
   private func performNavigate(to nodeId: String) async throws {
     guard controller != nil, nodesById[nodeId] != nil else { return }
+    if document?.holdsServerDraft == true { try await performFlush(claimingServerDraft: true) }
     isRepositioning = true
     defer { isRepositioning = false }
 

@@ -889,6 +889,74 @@ struct MigrationTests {
     #expect(try await store.document(localId: "doc-1")?.remotePointerRevision == 3)
   }
 
+  @Test(
+    "every schema since v1 upgrades, and only a proven server draft stops being local work",
+    arguments: [
+      Migrations.v1, Migrations.v2, Migrations.v3, Migrations.v4, Migrations.v5, Migrations.v6,
+      Migrations.v7, Migrations.v8, Migrations.v9, Migrations.v10, Migrations.v11,
+    ])
+  func classifiesExistingDrafts(from version: String) async throws {
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+      .appending(path: "recto-server-draft-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appending(path: "recto.sqlite")
+
+    var hasStamp = false
+    var hasIngress = false
+    do {
+      let pool = try RectoStore.openAtSchemaVersion(url: url, target: version)
+      (hasStamp, hasIngress) = try await pool.write { db in
+        let columns = Set(try db.columns(in: "documents").map(\.name))
+        for id in ["web", "typed", "caret", "queued", "conflict"] {
+          try db.execute(
+            sql: """
+              INSERT INTO documents
+                (localId, convexId, title, markdown, draftMarkdown, draftSelectionAnchor,
+                 draftSelectionHead, wordCount, localHeadNodeId, remoteUpdatedAt, syncState,
+                 updatedAt, createdAt)
+              VALUES (?, ?, 't', 'head', 'head and more', ?, ?, 3, 'root', 7, ?, 5, 1)
+              """,
+            arguments: [
+              id, "remote-\(id)", id == "caret" ? 4 : nil, id == "caret" ? 4 : nil,
+              id == "conflict" ? "diverged" : "pending",
+            ])
+        }
+        try db.execute(
+          sql: """
+            INSERT INTO outbox
+              (documentLocalId, kind, clientMutationId, payload, nextAttemptAt, createdAt)
+            VALUES ('queued', 'draftSave', 'QUEUED', '{}', 0, 0)
+            """)
+        if columns.contains("remoteMarkdownHeadNodeId") {
+          try db.execute(sql: "UPDATE documents SET remoteMarkdownHeadNodeId = 'root'")
+        }
+        if columns.contains("editorIngressRevision") {
+          try db.execute(
+            sql: "UPDATE documents SET editorIngressRevision = 1 WHERE localId = 'typed'")
+        }
+        return (
+          columns.contains("remoteMarkdownHeadNodeId"), columns.contains("editorIngressRevision")
+        )
+      }
+      try pool.close()
+    }
+
+    let store = try RectoStore(url: url)
+    for id in ["web", "typed", "caret", "queued", "conflict"] {
+      let document = try #require(try await store.document(localId: id))
+      #expect(document.displayMarkdown == "head and more")
+      if id == "web", hasStamp {
+        #expect(document.holdsServerDraft)
+        #expect(document.syncState == .synced)
+        #expect(document.remoteUpdatedAt == nil, "the next library read fetches the body again")
+      } else if id != "typed" || hasIngress || !hasStamp {
+        #expect(document.hasLocalDraft, "\(id) must stay local work")
+        #expect(document.remoteUpdatedAt == 7)
+      }
+    }
+  }
+
   @Test("a recorded partial v6 schema is repaired without losing local work")
   func repairsPartialV6Schema() async throws {
     let directory = URL(fileURLWithPath: NSTemporaryDirectory())

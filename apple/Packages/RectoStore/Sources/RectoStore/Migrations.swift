@@ -15,6 +15,7 @@ enum Migrations {
   static let v9 = "v9-document-overflow"
   static let v10 = "v10-overflow-moves"
   static let v11 = "v11-node-writing-state"
+  static let v12 = "v12-server-draft"
 
   static func migrator() -> DatabaseMigrator {
     // Deliberately NOT `eraseDatabaseOnSchemaChange`, even in DEBUG: BK
@@ -254,6 +255,25 @@ enum Migrations {
 
     migrator.registerMigration(v11) { db in
       try db.alter(table: "doc_nodes") { t in t.add(column: "writing", .text) }
+    }
+
+    migrator.registerMigration(v12) { db in
+      try db.alter(table: "documents") { t in
+        t.add(column: "draftFromServer", .boolean).notNull().defaults(to: false)
+      }
+      try db.execute(
+        sql: """
+          UPDATE documents
+          SET draftFromServer = 1,
+            remoteUpdatedAt = NULL,
+            syncState = CASE syncState WHEN 'pending' THEN 'synced' ELSE syncState END
+          WHERE draftMarkdown IS NOT NULL
+            AND editorIngressRevision IS NULL
+            AND draftSelectionAnchor IS NULL
+            AND remoteMarkdownHeadNodeId = localHeadNodeId
+            AND syncState <> 'diverged'
+            AND NOT EXISTS (SELECT 1 FROM outbox WHERE documentLocalId = documents.localId)
+          """)
     }
 
     return migrator

@@ -36,8 +36,10 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
   /// Materialized Markdown at `localHead`.
   public var markdown: String
   /// Latest accepted editor text awaiting history promotion or exact remote
-  /// acknowledgement, including a clean revert equal to `localHead`.
+  /// acknowledgement, including a clean revert equal to `localHead`. When
+  /// `holdsServerDraft` is true it is another device's text instead.
   public var draftMarkdown: String?
+  public var draftFromServer: Bool
   public var draftSelectionAnchor: Int?
   public var draftSelectionHead: Int?
   public var wordCount: Int
@@ -88,6 +90,7 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
     titleMode: TitleMode = .manual,
     markdown: String,
     draftMarkdown: String? = nil,
+    draftFromServer: Bool = false,
     draftSelectionAnchor: Int? = nil,
     draftSelectionHead: Int? = nil,
     wordCount: Int,
@@ -113,6 +116,7 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
     self.titleMode = titleMode
     self.markdown = markdown
     self.draftMarkdown = draftMarkdown
+    self.draftFromServer = draftFromServer
     self.draftSelectionAnchor = draftSelectionAnchor
     self.draftSelectionHead = draftSelectionHead
     self.wordCount = wordCount
@@ -136,6 +140,12 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
   /// The text the editor should show: the pending draft when there is one,
   /// otherwise the head.
   public var displayMarkdown: String { draftMarkdown ?? markdown }
+
+  public var holdsServerDraft: Bool {
+    draftMarkdown != nil && draftFromServer && editorIngressRevision == nil
+  }
+
+  public var hasLocalDraft: Bool { draftMarkdown != nil && !holdsServerDraft }
 
   public var draftSelection: NodeSelection? {
     guard let anchor = draftSelectionAnchor, let head = draftSelectionHead else { return nil }
