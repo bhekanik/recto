@@ -33,6 +33,7 @@ import {
 	richEditor,
 } from "@/lib/editor/load";
 import type { MilkdownEditorHandle } from "@/lib/editor/milkdown";
+import { scrollerOf } from "@/lib/editor/scroller";
 import {
 	EDITOR_CHANGE_EVENT,
 	FOCUS_EDITOR_EVENT,
@@ -524,10 +525,10 @@ export function PaneEditor({
 				return;
 			}
 			handle.importCaret({ offset: head, anchor, head });
-			const root = handle.getRootElement();
-			if (root && scrollTop > 0) {
-				const max = Math.max(0, root.scrollHeight - root.clientHeight);
-				root.scrollTop = scrollTop * max;
+			const scroller = scrollerOf(handle.getRootElement());
+			if (scroller && scrollTop > 0) {
+				scroller.scrollTop =
+					scrollTop * (scroller.scrollHeight - scroller.clientHeight);
 			}
 		};
 		restoreFrameRef.current = requestAnimationFrame(restoreWhenShown);
@@ -606,26 +607,24 @@ export function PaneEditor({
 
 	// Capture this pane's cursor/scroll when it loses focus so cross-device resume
 	// can restore a recent caret position (blueprint 09 §4.2 — recent is enough).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: loadedEditors attaches to the editor that just mounted
-	useEffect(() => {
-		if (!documentId || leaf.mode === "preview") return;
-		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-		const root = handle?.getRootElement() ?? null;
-		if (!root) return;
-		const capture = () => {
-			const live = leaf.mode === "rich" ? richRef.current : cmRef.current;
-			if (!live) return;
-			const caret = live.exportCaret();
-			const scrollMax = Math.max(0, root.scrollHeight - root.clientHeight);
-			const scrollTop = scrollMax > 0 ? root.scrollTop / scrollMax : 0;
-			actions.setPaneViewState(leaf.paneId, {
-				selection: { anchor: caret.anchor, head: caret.head },
-				scrollTop: Math.min(1, Math.max(0, scrollTop)),
-			});
-		};
-		root.addEventListener("focusout", capture);
-		return () => root.removeEventListener("focusout", capture);
-	}, [documentId, leaf.mode, leaf.paneId, loadedEditors, actions]);
+	const savePlace = () => {
+		if (leaf.mode === "preview") return;
+		const isRich = leaf.mode === "rich";
+		const isShown = isRich
+			? richRef.current?.getPmView()
+			: cmRef.current?.getCmView();
+		const handle = isRich ? richRef.current : cmRef.current;
+		if (!isShown || !handle) return;
+		const { anchor, head } = handle.exportCaret();
+		const scroller = scrollerOf(handle.getRootElement());
+		const scrollTop = scroller
+			? scroller.scrollTop / (scroller.scrollHeight - scroller.clientHeight)
+			: 0;
+		actions.setPaneViewState(leaf.paneId, {
+			selection: { anchor, head },
+			scrollTop: Math.min(1, Math.max(0, scrollTop)),
+		});
+	};
 
 	const lastModeRef = useRef<Mode | null>(null);
 	const waitingModeRef = useRef<Mode | null>(null);
@@ -903,7 +902,8 @@ export function PaneEditor({
 			{loading ? (
 				<EditorSkeleton />
 			) : (
-				<div className="relative h-full min-h-[30vh]">
+				// biome-ignore lint/a11y/noStaticElementInteractions: only listens for focus leaving the editor
+				<div className="relative h-full min-h-[30vh]" onBlur={savePlace}>
 					<div
 						className={paneClass(leaf.mode === "rich")}
 						inert={leaf.mode !== "rich"}

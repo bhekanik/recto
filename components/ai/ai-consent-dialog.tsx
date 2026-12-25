@@ -22,13 +22,15 @@ export function AiConsentDialog(props: {
 		<AlertDialog open={props.open} onOpenChange={props.onOpenChange}>
 			<AlertDialogContent>
 				<AlertDialogHeader>
-					<AlertDialogTitle>Enable AI features?</AlertDialogTitle>
+					<AlertDialogTitle>Turn on Assist?</AlertDialogTitle>
 					<AlertDialogDescription>
-						Recto sends the selected text or draft to OpenRouter and the model
-						provider for transforms, reviews, and related-passage search. Full
-						inputs and outputs are also sent to LangSmith for tracing and evals.
-						Your saved OpenRouter key is used when configured; otherwise an
-						eligible Recto house key is used. You can turn AI off later.
+						Assist uses AI models to rewrite, review and find related passages.
+						Recto sends the text you select, or your draft, to OpenRouter and
+						the company that runs the model. The full text sent and the full
+						reply also go to LangSmith, where Recto traces problems and tests
+						quality. Assist uses your own OpenRouter key if you saved one.
+						Otherwise it uses Recto’s key, if your account has access to it. You
+						can turn Assist off later.
 					</AlertDialogDescription>
 				</AlertDialogHeader>
 				{props.error && (
@@ -39,7 +41,7 @@ export function AiConsentDialog(props: {
 				<AlertDialogFooter>
 					<AlertDialogCancel disabled={props.busy}>Decline</AlertDialogCancel>
 					<AlertDialogAction disabled={props.busy} onClick={props.onAccept}>
-						{props.busy ? "Enabling…" : "Accept and enable"}
+						{props.busy ? "Turning on…" : "Accept and turn on"}
 					</AlertDialogAction>
 				</AlertDialogFooter>
 			</AlertDialogContent>

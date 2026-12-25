@@ -59,6 +59,7 @@ import type { FormatCommand } from "@/lib/editor/format";
 import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
 import { isImageFile } from "@/lib/editor/image-upload";
 import { CARET_SENTINEL, caretOffsetIn } from "@/lib/editor/markdown-caret";
+import { scrollerOf } from "@/lib/editor/scroller";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
 import type { LintIssue } from "@/lib/lint";
 import {
@@ -175,23 +176,6 @@ function activeRichRange(
 	};
 }
 
-/** Find the nearest vertically-scrollable ancestor of `el` (the editor host). */
-function nearestScroller(el: HTMLElement | null): HTMLElement | null {
-	let node = el?.parentElement ?? null;
-	while (node) {
-		const style = window.getComputedStyle(node);
-		const oy = style.overflowY;
-		if (
-			(oy === "auto" || oy === "scroll" || oy === "overlay") &&
-			node.scrollHeight > node.clientHeight
-		) {
-			return node;
-		}
-		node = node.parentElement;
-	}
-	return null;
-}
-
 /**
  * Center the caret line in its scroll container (typewriter scrolling). Suppressed
  * by the caller when the selection is non-empty (the iA caveat — centering while
@@ -199,7 +183,7 @@ function nearestScroller(el: HTMLElement | null): HTMLElement | null {
  */
 function centerCaret(view: PMEditorView): void {
 	const head = view.state.selection.head;
-	const scroller = nearestScroller(view.dom as HTMLElement);
+	const scroller = scrollerOf(view.dom);
 	if (!scroller) return;
 	let coords: { top: number; bottom: number };
 	try {
