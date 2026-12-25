@@ -9,14 +9,14 @@ import { claimSweep, readSweep, saveSweep } from "./sweepRuns";
 const RETENTION_WINDOW_MS = 30 * 24 * 60 * 60 * 1000; // 30 days — generous backstop
 
 const PRUNE_BATCH_NODES = 64;
-const PRUNE_BATCH_BYTES = 4 * 1024 * 1024;
+const PRUNE_READ_RESERVE = 4 * 1024 * 1024;
 /** A node can hold 512 references and each one costs a query to release. */
 const PRUNE_QUERY_RESERVE = 1100;
 
 type Node = Pick<
 	Doc<"docNodes">,
 	"_id" | "nodeId" | "parentNodeId" | "createdAt"
-> & { bytes: number };
+>;
 
 /**
  * Keep: spine + tagged-chains + protected-chains + recent + ancestors-of-kept
@@ -152,7 +152,8 @@ export const claimDocument = internalMutation({
 });
 
 /**
- * Delete a deepest-first batch of abandoned nodes. Stops, deleting nothing
+ * Delete a deepest-first batch of abandoned nodes, as many as one transaction
+ * can read and delete; the caller sends the rest again. Stops, deleting nothing
  * further, if the head, a version or an open branch now points into it, or if a
  * node has gained a child since the history was read.
  */
@@ -166,7 +167,18 @@ export const prune = internalMutation({
 		const document = await ctx.db.get(args.documentId);
 		if (!document) return stopped;
 		const nodes = [];
-		for (const id of args.ids) nodes.push(await ctx.db.get(id));
+		const before = (await ctx.meta.getTransactionMetrics()).bytesRead.used;
+		for (const id of args.ids) {
+			const { bytesRead } = await ctx.meta.getTransactionMetrics();
+			const deletes = bytesRead.used - before;
+			if (
+				nodes.length > 0 &&
+				bytesRead.remaining - deletes < PRUNE_READ_RESERVE
+			) {
+				break;
+			}
+			nodes.push(await ctx.db.get(id));
+		}
 		const batch = new Set(nodes.flatMap((node) => node?.nodeId ?? []));
 		if (batch.has(document.currentNodeId)) return stopped;
 		const versions = await ctx.db
@@ -193,7 +205,8 @@ export const prune = internalMutation({
 			const metrics = await ctx.meta.getTransactionMetrics();
 			if (
 				handled > 0 &&
-				metrics.databaseQueries.remaining < PRUNE_QUERY_RESERVE
+				(metrics.databaseQueries.remaining < PRUNE_QUERY_RESERVE ||
+					metrics.bytesRead.remaining < PRUNE_READ_RESERVE)
 			) {
 				break;
 			}
@@ -235,10 +248,6 @@ async function pruneDocument(
 				nodeId: node.nodeId,
 				parentNodeId: node.parentNodeId,
 				createdAt: node.createdAt,
-				bytes:
-					node.patch.length +
-					(node.snapshot?.length ?? 0) +
-					(node.writing?.length ?? 0),
 			});
 		}
 		if (result.isDone) break;
@@ -253,13 +262,9 @@ async function pruneDocument(
 	);
 	let start = 0;
 	while (start < doomed.length) {
-		const ids: Id<"docNodes">[] = [];
-		let bytes = 0;
-		for (const node of doomed.slice(start, start + PRUNE_BATCH_NODES)) {
-			bytes += node.bytes;
-			if (ids.length > 0 && bytes > PRUNE_BATCH_BYTES) break;
-			ids.push(node._id);
-		}
+		const ids = doomed
+			.slice(start, start + PRUNE_BATCH_NODES)
+			.map((node) => node._id);
 		const result: { handled: number; stop: boolean } = await ctx.runMutation(
 			internal.retention.prune,
 			{ documentId: document.id, ids },

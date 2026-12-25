@@ -36,6 +36,7 @@ async function sweep(t: TestCtx): Promise<void> {
 
 afterEach(() => {
 	vi.useRealTimers();
+	vi.restoreAllMocks();
 });
 
 /** Insert a docNodes row directly (retention only reads, never validates). */
@@ -371,5 +372,35 @@ describe("plan 014 — retention × review-branch integrity", () => {
 		}
 
 		expect(await listNodeIds(t, documentId)).toHaveLength(4);
+	});
+
+	it("prunes a draft of multi-byte snapshots within the transaction limits", async () => {
+		const t = convexTest({ schema, modules, transactionLimits: true });
+		const owner = t.withIdentity(OWNER);
+		const errors = vi.spyOn(console, "error");
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Multi-byte" },
+		);
+		const text = "漢".repeat(315_000);
+		await t.run(async (ctx) => {
+			await ctx.db.patch(documentId, { markdown: text });
+		});
+		for (let i = 0; i < 14; i += 1) {
+			await insertNode(t, {
+				documentId,
+				nodeId: `dead-${i}`,
+				parentNodeId: i === 0 ? rootNodeId : `dead-${i - 1}`,
+				patch: { from: 0, to: 0, insert: "" },
+				snapshot: text,
+				origin: "owner-device",
+				createdAt: OLD,
+			});
+		}
+
+		await sweep(t);
+
+		expect(errors).not.toHaveBeenCalled();
+		expect(await listNodeIds(t, documentId)).toEqual([rootNodeId]);
 	});
 });
