@@ -1,4 +1,6 @@
+import type { Node } from "@milkdown/prose/model";
 import { TextSelection } from "@milkdown/prose/state";
+import { SerializerState } from "@milkdown/transformer";
 import type { EditorView } from "prosemirror-view";
 import { act, createElement, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -147,6 +149,41 @@ describe("Rich mode keeps the document", () => {
 			if (saved.includes(words)) typeAfter(handle, words, "!");
 		}
 		expect(handle.getCanonicalMarkdown()).toBe(edited);
+	});
+
+	it.each([
+		["Windows line ends", "Para one.\r\n\r\nPara two.\r\n"],
+		["an unused definition", "Para one.\n\n[a]: https://a.example\n"],
+	])("reads a document with %s once for each edit", async (_, saved) => {
+		let passes = 0;
+		const counted =
+			<T>(serialize: (doc: Node) => T) =>
+			(doc: Node) => {
+				passes += 1;
+				return serialize(doc);
+			};
+		const { create, createSegmenter } = SerializerState;
+		vi.spyOn(SerializerState, "create").mockImplementation((...args) =>
+			counted(create(...args)),
+		);
+		vi.spyOn(SerializerState, "createSegmenter").mockImplementation((...args) =>
+			counted(createSegmenter(...args)),
+		);
+		const { handle } = await mount(saved);
+		vi.restoreAllMocks();
+		const passesOf = (read: () => void) => {
+			passes = 0;
+			read();
+			return passes;
+		};
+		const read = () => handle.getCanonicalMarkdown();
+		read();
+		expect(passesOf(read)).toBe(0);
+		typeAfter(handle, "Para one", "!");
+		read();
+		typeAfter(handle, "Para one!", "!");
+		expect(passesOf(read)).toBeLessThanOrEqual(2);
+		expect(passesOf(read)).toBe(0);
 	});
 
 	it.each([
@@ -354,6 +391,18 @@ describe("smart paste in Rich mode", () => {
 			),
 		});
 		expect(handle.getCanonicalMarkdown()).toBe("```\naHead\nboldb\n```\n");
+	});
+
+	it("keeps the indentation of code at the end of the replaced text", async () => {
+		const { handle } = await mount("Start word.\n\n```\n    indented()\n```\n");
+		const { state } = view(handle);
+		view(handle).dispatch(
+			state.tr.setSelection(TextSelection.create(state.doc, 7, 14)),
+		);
+		paste(handle, "<h2>Head</h2>");
+		expect(handle.getCanonicalMarkdown()).toBe(
+			"Start\n\n## Head\n\n```\n    indented()\n```\n",
+		);
 	});
 
 	it("drops a heading into a sentence as a block of its own", async () => {

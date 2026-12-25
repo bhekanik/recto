@@ -48,6 +48,10 @@ export function plainTextOf({ content }: Slice): string {
 	);
 }
 
+function isProse({ isTextblock, type }: Node): boolean {
+	return isTextblock && !type.spec.code;
+}
+
 export function trimSpacesAround(
 	tr: Transaction,
 	from: number,
@@ -56,7 +60,7 @@ export function trimSpacesAround(
 ): Transaction {
 	const $from = tr.doc.resolve(from);
 	const $to = tr.doc.resolve(to);
-	if (openEnd === 0 && $to.parent.isTextblock) {
+	if (openEnd === 0 && isProse($to.parent)) {
 		const after = $to.parent.textBetween(
 			$to.parentOffset,
 			$to.parent.content.size,
@@ -65,7 +69,7 @@ export function trimSpacesAround(
 		);
 		tr.delete(to, to + after.length - after.trimStart().length);
 	}
-	if (openStart === 0 && $from.parent.isTextblock) {
+	if (openStart === 0 && isProse($from.parent)) {
 		const before = $from.parent.textBetween(
 			0,
 			$from.parentOffset,
