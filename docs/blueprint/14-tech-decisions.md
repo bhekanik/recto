@@ -1222,9 +1222,9 @@ The old queries stay, so the Mac app 0.1.8 and open web tabs keep working. `docu
 
 The backfill has two parts. The first copies the list fields of every document and corrects a wrong owner. The second reads `documentOwners` and removes both rows of each document that is gone. Every summary has an owner row, so this finds every leftover. Each step reads at most 64 documents or about 4 MiB, and a step that repeats changes nothing. No body is moved or deleted. Each chain of steps has its own id, and a chain stops when a newer one starts.
 
-**If this backend is rolled back, do this to deploy it again.** The older backend changes documents without changing their summaries, so a finished backfill is no longer true.
+**If this backend is rolled back, do this to deploy it again.** The older backend changes documents without changing their summaries, so the saved progress is no longer true, whether the backfill had finished or not.
 
-1. In the commit you deploy, give `SUMMARY_BACKFILL` in `convex/documentSummaries.ts` a new name, such as `backfillDocumentSummaries2`. The new backend then finds no finished backfill, and `documents.list` reads the documents from its first request.
+1. In the commit you deploy, give `SUMMARY_BACKFILL` in `convex/documentSummaries.ts` a new name, such as `backfillDocumentSummaries2`. The new backend then finds no saved progress, and `documents.list` reads the documents from its first request.
 2. Deploy.
 3. Immediately after the deploy, run `bunx convex run --prod migrations:resumeDocumentSummaries '{"restart":true}'`. If you do not, the hourly cron starts the same backfill.
 4. Run `bunx convex data migrationProgress --prod` until the row with the new name shows `done: true`. The list reads the summaries from then on.
