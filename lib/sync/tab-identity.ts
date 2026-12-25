@@ -83,27 +83,31 @@ export function storageKeys(): string[] {
 }
 
 /**
- * The tabs that may still be open, or null when that cannot be known. A key
- * written while the browser was answering may belong to a tab that opened
- * after its answer, so that tab counts as open too.
+ * What closed tabs left in storage, as key and value, or null when that cannot
+ * be known. Storage is read before the browser is asked which tabs are open, so
+ * an item written since then has another value, or is not listed. Take an item
+ * only while its value is still the one listed here.
  */
-export async function findLiveTabs(): Promise<ReadonlySet<string> | null> {
+export async function findClosedTabItems(): Promise<ReadonlyMap<
+	string,
+	string
+> | null> {
 	const locks = lockManager();
 	if (locks === null) return null;
 	claim ??= claimTab(locks);
 	if (!(await claim)) return null;
 	try {
-		const keysBefore = new Set(storageKeys());
+		const items = storageKeys().map((key) => [key, localStorage.getItem(key)]);
 		const { held = [] } = await locks.query();
-		const newOwners = storageKeys()
-			.filter((key) => !keysBefore.has(key))
-			.map((key) => key.slice(key.lastIndexOf(":") + 1));
-		return new Set([
-			...newOwners,
-			...held.flatMap(({ name }) =>
-				name?.startsWith(LOCK_PREFIX) ? [name.slice(LOCK_PREFIX.length)] : [],
+		const open = new Set(held.map(({ name }) => name));
+		return new Map(
+			items.filter(
+				(item): item is [string, string] =>
+					item[0] != null &&
+					item[1] != null &&
+					!open.has(LOCK_PREFIX + item[0].slice(item[0].lastIndexOf(":") + 1)),
 			),
-		]);
+		);
 	} catch {
 		return null;
 	}

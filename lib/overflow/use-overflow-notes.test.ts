@@ -272,6 +272,46 @@ describe("Overflow notes per document", () => {
 		expect(storage.getItem("recto:overflow:a:two")).toContain("from two");
 	});
 
+	it("leaves the notes of a tab that was reloading while open tabs were counted", async () => {
+		const reloading = await load("two");
+		await reloading.open("a");
+		await reloading.type("before the reload");
+		locks.closeTab("two");
+		const { query } = locks;
+		locks.query = async () => {
+			const seen = await query();
+			const left = storage.getItem("recto:overflow:a:two") ?? "";
+			storage.setItem("recto:overflow:a:two", left.replace("before", "after"));
+			return seen;
+		};
+		const first = await load("one");
+		await first.open("a");
+
+		expect(first.notes.text).toBe("A notes");
+		expect(storage.getItem("recto:overflow:a:two")).toContain(
+			"after the reload",
+		);
+	});
+
+	it("never drops a closed tab's notes while storage refuses every write", async () => {
+		const closed = await load("closed");
+		await closed.open("a");
+		await closed.type("from closed");
+		locks.closeTab("closed");
+		const refuse = vi.spyOn(storage, "setItem").mockImplementation(() => {
+			throw new Error("QuotaExceededError");
+		});
+		const second = await load("two");
+		await second.open("a");
+		expect(second.notes.text).toBe("from closed");
+		expect(storage.getItem("recto:overflow:a:closed")).toContain("from closed");
+
+		refuse.mockRestore();
+		await second.type("from closed, edited");
+		expect(storage.getItem("recto:overflow:a:closed")).toBeNull();
+		expect(storage.getItem("recto:overflow:a:two")).toContain("edited");
+	});
+
 	it("keeps edits to a closed tab's notes when storage has room for one copy", async () => {
 		const closed = await load("closed");
 		await closed.open("a");

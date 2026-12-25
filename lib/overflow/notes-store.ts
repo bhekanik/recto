@@ -2,7 +2,11 @@ import { z } from "zod";
 import type { Id } from "@/convex/_generated/dataModel";
 import { readItem, removeItem, writeItem } from "@/lib/sync/draft-buffer";
 import { classifyRefusal } from "@/lib/sync/refusal";
-import { findLiveTabs, getTabId, storageKeys } from "@/lib/sync/tab-identity";
+import {
+	findClosedTabItems,
+	getTabId,
+	storageKeys,
+} from "@/lib/sync/tab-identity";
 import { MAX_OVERFLOW_BYTES, utf8Bytes } from "./notes";
 
 /** Long enough to batch a burst of typing, short enough to feel saved. */
@@ -143,9 +147,9 @@ function keepRecovery(documentId: Id<"documents">, entry: Entry): void {
 	}
 	const { adopted } = entry;
 	if (!adopted || readItem(adopted.key) !== adopted.raw) return;
-	removeItem(adopted.key);
-	if (writeItem(own, value)) entry.adopted = null;
-	else writeItem(adopted.key, adopted.raw);
+	if (writeItem(adopted.key, value)) {
+		entry.adopted = { key: adopted.key, raw: value, recovery: record };
+	}
 }
 
 function dropRecovery(documentId: Id<"documents">, entry: Entry): void {
@@ -159,7 +163,7 @@ function dropRecovery(documentId: Id<"documents">, entry: Entry): void {
  */
 function findRecoveries(
 	documentId: Id<"documents">,
-	liveTabs: ReadonlySet<string> | null,
+	closedTabItems: ReadonlyMap<string, string> | null,
 ): StoredRecovery[] {
 	const own = slotKey(documentId, getTabId());
 	const shared = RECOVERY_PREFIX + documentId;
@@ -168,7 +172,8 @@ function findRecoveries(
 		.filter((key) => {
 			if (key === own || key === shared) return true;
 			if (!key.startsWith(slotPrefix)) return false;
-			return liveTabs !== null && !liveTabs.has(key.slice(slotPrefix.length));
+			const left = closedTabItems?.get(key);
+			return left !== undefined && readItem(key) === left;
 		})
 		.flatMap((key) => {
 			const raw = readItem(key);
@@ -214,14 +219,14 @@ export function receiveNotes(
 	if (entry.loaded) adoptRemote(entry, remote);
 	if (entry.reviewed) return;
 	entry.reviewed = true;
-	void findLiveTabs().then((liveTabs) => {
+	void findClosedTabItems().then((closedTabItems) => {
 		if (!entry.loaded) {
 			const { markdown, revision } = entry.remote ?? remote;
 			entry.loaded = true;
 			entry.revision = revision;
 			publish(entry, { text: markdown, status: "saved" });
 		}
-		recoverNotes(documentId, entry, liveTabs, save);
+		recoverNotes(documentId, entry, closedTabItems, save);
 	});
 }
 
@@ -238,16 +243,18 @@ function adoptRemote(entry: Entry, remote: ServerNotes): void {
 function recoverNotes(
 	documentId: Id<"documents">,
 	entry: Entry,
-	liveTabs: ReadonlySet<string> | null,
+	closedTabItems: ReadonlyMap<string, string> | null,
 	save: SaveNotes,
 ): void {
 	if (hasLocalWork(entry)) return;
 	const server = { markdown: entry.view.text, revision: entry.revision };
-	const stored = findRecoveries(documentId, liveTabs).find((candidate) => {
-		if (candidate.recovery.markdown !== server.markdown) return true;
-		forget(candidate);
-		return false;
-	});
+	const stored = findRecoveries(documentId, closedTabItems).find(
+		(candidate) => {
+			if (candidate.recovery.markdown !== server.markdown) return true;
+			forget(candidate);
+			return false;
+		},
+	);
 	if (!stored) return;
 	const { recovery } = stored;
 	const current =

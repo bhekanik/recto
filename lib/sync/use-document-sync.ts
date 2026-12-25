@@ -20,7 +20,7 @@ import {
 	saveDraft,
 	takeRecoverableDrafts,
 } from "@/lib/sync/draft-buffer";
-import { canDetectLiveTabs, findLiveTabs } from "@/lib/sync/tab-identity";
+import { canDetectLiveTabs, findClosedTabItems } from "@/lib/sync/tab-identity";
 import { readTextFacts } from "@/lib/sync/text-facts";
 import { toast } from "@/lib/ui/toast";
 
@@ -543,12 +543,12 @@ export function useDocumentSync({
 		let cancelled = false;
 		let interval: number | null = null;
 
-		const recover = (liveTabs: ReadonlySet<string> | null) => {
+		const recover = (closedTabItems: ReadonlyMap<string, string> | null) => {
 			if (cancelled) return;
 			const typedAlready = pendingProjectionRef.current;
 			const { current, kept } = takeRecoverableDrafts(
 				documentId,
-				liveTabs,
+				closedTabItems,
 				typedAlready !== null,
 			);
 			recoveredRef.current = current;
@@ -582,7 +582,7 @@ export function useDocumentSync({
 			}, 50);
 		};
 
-		if (canDetectLiveTabs()) void findLiveTabs().then(recover);
+		if (canDetectLiveTabs()) void findClosedTabItems().then(recover);
 		else recover(null);
 
 		return () => {

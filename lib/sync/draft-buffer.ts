@@ -232,7 +232,7 @@ function reviewLegacyDraft(documentId: string, stored: StoredDraft[]): void {
 
 function findRecoverable(
 	documentId: string,
-	liveTabs: ReadonlySet<string> | null,
+	closedTabItems: ReadonlyMap<string, string> | null,
 ): StoredDraft[] {
 	reviewLegacyDraft(documentId, storedDrafts(documentId));
 	const own = ownKey(documentId);
@@ -246,7 +246,8 @@ function findRecoverable(
 			}
 			const slot = key.slice(slotPrefix.length);
 			if (slot.startsWith(KEPT_SLOT_PREFIX)) return true;
-			return liveTabs !== null && !liveTabs.has(slot);
+			const left = closedTabItems?.get(key);
+			return left !== undefined && readItem(key) === left;
 		})
 		.map(({ key, draft: { asTyped, ...draft } }) => ({
 			key,
@@ -263,14 +264,14 @@ function findRecoverable(
 
 export function takeRecoverableDrafts(
 	documentId: string,
-	liveTabs: ReadonlySet<string> | null,
+	closedTabItems: ReadonlyMap<string, string> | null,
 	hasNewerInput: boolean,
 ): RecoverableDrafts {
 	const own = ownKey(documentId);
 	const legacy = legacyKey(documentId);
 	const keptPrefix = slotKey(documentId, KEPT_SLOT_PREFIX);
 	strandedInOwnSlot.delete(own);
-	const candidates = findRecoverable(documentId, liveTabs);
+	const candidates = findRecoverable(documentId, closedTabItems);
 	const place = ({ key, draft }: StoredDraft, to: string) => {
 		if (key === legacy) {
 			if (writeItem(to, JSON.stringify(draft))) {

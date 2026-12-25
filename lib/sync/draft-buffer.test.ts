@@ -9,18 +9,17 @@ async function openTab(tabId: string) {
 	vi.resetModules();
 	window.sessionStorage.setItem("recto:tab-id", tabId);
 	const buffer = await import("./draft-buffer");
-	const { findLiveTabs, getTabId } = await import("./tab-identity");
-	const claim = findLiveTabs();
+	const { findClosedTabItems, getTabId } = await import("./tab-identity");
+	const claim = findClosedTabItems();
 	await vi.advanceTimersByTimeAsync(1_000);
-	const liveTabs = await claim;
+	await claim;
 	return {
 		...buffer,
 		tabId: getTabId(),
 		recover: async () => {
-			const live = await findLiveTabs();
-			return buffer.takeRecoverableDrafts(DOC_ID, live, false);
+			const left = await findClosedTabItems();
+			return buffer.takeRecoverableDrafts(DOC_ID, left, false);
 		},
-		liveTabs,
 	};
 }
 
@@ -68,6 +67,21 @@ describe("drafts kept per tab", () => {
 		c.clearDraft(DOC_ID);
 		c.releaseKeptDraft(DOC_ID, "from-a");
 		expect(window.localStorage.length).toBe(0);
+	});
+
+	it("leaves the draft of a tab that was reloading while open tabs were counted", async () => {
+		const a = await openTab("a");
+		a.saveDraft(DOC_ID, "Before the reload.", "from-a");
+		const b = await openTab("b");
+		locks.closeTab("a");
+		const { query } = locks;
+		locks.query = async () => {
+			const seen = await query();
+			a.saveDraft(DOC_ID, "After the reload.", "from-a-2");
+			return seen;
+		};
+		expect((await b.recover()).current).toBeNull();
+		expect(a.loadDraft(DOC_ID)?.markdown).toBe("After the reload.");
 	});
 
 	it("gives a duplicated tab a slot of its own", async () => {
