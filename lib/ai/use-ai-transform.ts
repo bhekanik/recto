@@ -232,7 +232,7 @@ export async function reconcileTransformRun(args: {
 			remoteRun = activeRun;
 		}
 		let resolution = resolveTransformRun(remoteRun);
-		if (remoteRun?.status === "reserved") {
+		if (remoteRun && resolution.status === "unresolved") {
 			const cancelled = await args.cancel(requestId);
 			if (!args.isCurrent(requestId)) return { status: "stale" };
 			if (cancelled.cancelled) resolution = { status: "retry-safe" };
@@ -298,7 +298,7 @@ function unknownOutcome(partial = ""): AiTransformState {
 		status: "outcome-unknown",
 		partial,
 		error:
-			"The provider may have processed this request. The result was not applied. Check AI usage before deciding whether to start another.",
+			"The provider may have processed this request. The result was not applied. Check AI usage before deciding whether to start another. If it never finishes, you can start again about half an hour after it began.",
 		awaitingDecision: false,
 	};
 }

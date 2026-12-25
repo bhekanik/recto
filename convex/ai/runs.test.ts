@@ -1,9 +1,10 @@
 import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import { getDocumentSize } from "convex/values";
-import { convexTest } from "convex-test";
+import { convexTest, type TestConvex } from "convex-test";
 import { describe, expect, it } from "vitest";
 import { api, internal } from "../_generated/api";
 import schema from "../schema";
+import { AI_RUN_LIFETIME_MS } from "./limits";
 
 const modules = {
 	"./ai/runs.ts": () => import("./runs"),
@@ -25,6 +26,7 @@ async function seedRun(
 	status: "reserved" | "provider_started" = "provider_started",
 ) {
 	return await t.run(async (ctx) => {
+		const now = Date.now();
 		const documentId = await ctx.db.insert("documents", {
 			userId: USER,
 			title: "Draft",
@@ -61,8 +63,8 @@ async function seedRun(
 			model: "model",
 			status,
 			keySource: status === "provider_started" ? "house" : undefined,
-			createdAt: 1,
-			updatedAt: 1,
+			createdAt: now,
+			updatedAt: now,
 		});
 		return { documentId, runId };
 	});
@@ -113,6 +115,203 @@ async function seedReviewRun(t: ReturnType<typeof convexTest>) {
 	});
 	return seeded;
 }
+
+async function startRun(
+	t: ReturnType<typeof convexTest>,
+	documentId: Awaited<ReturnType<typeof seedRun>>["documentId"],
+	requestId: string,
+) {
+	return await t.mutation(internal.ai.runs.begin, {
+		userId: USER,
+		requestId,
+		kind: "transform",
+		documentId,
+		sourceNodeId: "source",
+		sourceHash: "a".repeat(64),
+		expectedSourceMarkdown: "source",
+		requestHash: "b".repeat(64),
+		model: "model",
+	});
+}
+
+async function ageRun(
+	t: ReturnType<typeof convexTest>,
+	runId: Awaited<ReturnType<typeof seedRun>>["runId"],
+	age: number,
+) {
+	await t.run(async (ctx) => {
+		const run = await ctx.db.get(runId);
+		const at = Date.now() - age;
+		await ctx.db.patch(runId, {
+			updatedAt: at,
+			providerStartedAt: run?.status === "reserved" ? undefined : at,
+		});
+	});
+}
+
+async function usageOf(
+	t: TestConvex<typeof schema>,
+	runId: Awaited<ReturnType<typeof seedRun>>["runId"],
+) {
+	return await t.run(
+		async (ctx) =>
+			await ctx.db
+				.query("aiUsage")
+				.withIndex("by_run", (q) => q.eq("runId", runId))
+				.collect(),
+	);
+}
+
+describe("AI runs that never settle", () => {
+	it.each([
+		"reserved",
+		"provider_started",
+		"outcome_unknown",
+	] as const)("frees the text once a %s run is older than any action", async (status) => {
+		const t = convexTest(schema, modules);
+		registerRateLimiter(t);
+		const { documentId, runId } = await seedRun(t);
+		await t.run(async (ctx) => {
+			await ctx.db.patch(runId, { status });
+			await ctx.db.insert("aiActiveRuns", {
+				userId: USER,
+				documentId,
+				kind: "transform",
+				runId,
+				sourceNodeId: "source",
+				updatedAt: Date.now(),
+			});
+		});
+		const latest = async () =>
+			await t
+				.withIdentity({ subject: USER })
+				.query(api.ai.runs.latestRecoverable, {
+					documentId,
+					kind: "transform",
+				});
+
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS - 60_000);
+		await expect(startRun(t, documentId, "too-soon")).rejects.toThrow(
+			"earlier AI request",
+		);
+		await expect(latest()).resolves.toMatchObject({ _id: runId });
+
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS);
+		await expect(latest()).resolves.toBeNull();
+		const next = await startRun(t, documentId, "after-lifetime");
+		expect(next).toMatchObject({ replay: false, run: { status: "reserved" } });
+		await expect(latest()).resolves.toMatchObject({ _id: next.run._id });
+	});
+
+	it("restarts a stopped request under its own id only if it never reached the provider", async () => {
+		const t = convexTest(schema, modules);
+		registerRateLimiter(t);
+		const { documentId, runId } = await seedRun(t, "reserved");
+		const requestId = await t.run(
+			async (ctx) => (await ctx.db.get(runId))?.requestId ?? "",
+		);
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS);
+		await expect(startRun(t, documentId, requestId)).resolves.toMatchObject({
+			replay: false,
+			run: { _id: runId, status: "reserved" },
+		});
+		await t.mutation(internal.ai.runs.markProviderStarted, {
+			runId,
+			userId: USER,
+			keySource: "house",
+			expectedSourceMarkdown: "source",
+		});
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS);
+		await expect(startRun(t, documentId, requestId)).resolves.toMatchObject({
+			replay: true,
+			run: { _id: runId, status: "provider_started" },
+		});
+	});
+
+	it("bills a late transform but never offers it over the newer run", async () => {
+		const t = convexTest(schema, modules);
+		registerRateLimiter(t);
+		const { documentId, runId } = await seedRun(t, "reserved");
+		await t.run(async (ctx) => await ctx.db.delete(runId));
+		const first = await startRun(t, documentId, "first");
+		await t.mutation(internal.ai.runs.markProviderStarted, {
+			runId: first.run._id,
+			userId: USER,
+			keySource: "house",
+			expectedSourceMarkdown: "source",
+		});
+		await ageRun(t, first.run._id, AI_RUN_LIFETIME_MS);
+		const second = await startRun(t, documentId, "second");
+
+		await expect(settleRun(t, first.run._id)).resolves.toMatchObject({
+			committed: true,
+			applicable: false,
+		});
+		expect((await usageOf(t, first.run._id)).map((r) => r.costMicros)).toEqual([
+			2,
+		]);
+		await expect(
+			t.withIdentity({ subject: USER }).query(api.ai.runs.latestRecoverable, {
+				documentId,
+				kind: "transform",
+			}),
+		).resolves.toMatchObject({ _id: second.run._id });
+	});
+
+	it("writes nothing from a late review the writer already released", async () => {
+		const t = convexTest(schema, modules);
+		const { documentId, runId } = await seedReviewRun(t);
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS);
+		const writer = t.withIdentity({ subject: USER });
+		const requestId = await t.run(
+			async (ctx) => (await ctx.db.get(runId))?.requestId ?? "",
+		);
+		await expect(
+			writer.mutation(api.ai.runs.cancel, { requestId }),
+		).resolves.toEqual({ cancelled: true });
+		await expect(
+			writer.mutation(api.ai.runs.acknowledge, { requestId }),
+		).resolves.toEqual({ acknowledged: true });
+		await expect(
+			t.mutation(internal.review.applyAiReview, {
+				runId,
+				userId: USER,
+				documentId,
+				sourceNodeId: "source",
+				sourceText: "source",
+				comments: [
+					{
+						anchor: { quote: "source", prefix: "", suffix: "", offsetHint: 0 },
+						body: "Too late.",
+					},
+				],
+				commentsTotal: 1,
+				branchMarkdown: "late source",
+				editsApplied: 1,
+				editsTotal: 1,
+			}),
+		).resolves.toMatchObject({ applicable: false, branchId: null });
+		expect(
+			await t.run(async (ctx) => await ctx.db.query("comments").collect()),
+		).toEqual([]);
+		expect(await usageOf(t, runId)).toHaveLength(1);
+	});
+
+	it("still offers a late result that nothing has replaced", async () => {
+		const t = convexTest(schema, modules);
+		const { documentId, runId } = await seedRun(t);
+		await ageRun(t, runId, AI_RUN_LIFETIME_MS);
+		await expect(settleRun(t, runId)).resolves.toMatchObject({
+			applicable: true,
+		});
+		await expect(
+			t.withIdentity({ subject: USER }).query(api.ai.runs.latestRecoverable, {
+				documentId,
+				kind: "transform",
+			}),
+		).resolves.toMatchObject({ _id: runId, output: "result" });
+	});
+});
 
 describe("AI run durability", () => {
 	it.each([
@@ -225,10 +424,10 @@ describe("AI run durability", () => {
 				keySource: activeStatus === "reserved" ? undefined : ("house" as const),
 				output: activeStatus === "succeeded" ? "active output" : undefined,
 				applicable: activeStatus === "succeeded" ? true : undefined,
-				providerStartedAt: activeStatus === "reserved" ? undefined : 1,
+				providerStartedAt: activeStatus === "reserved" ? undefined : Date.now(),
 				consentAcceptedAt: activeStatus === "reserved" ? undefined : 1,
-				createdAt: 1,
-				updatedAt: 4,
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
 			});
 			await ctx.db.insert("aiActiveRuns", {
 				userId: USER,

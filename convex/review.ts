@@ -763,6 +763,7 @@ export const applyAiReview = internalMutation({
 								sourceNode === null
 							? "document_changed"
 							: null;
+		if (run.acknowledgedAt !== undefined) refusalCode ??= "request_conflict";
 		const now = Date.now();
 		const commentRows = args.comments.flatMap((comment) => {
 			const body = comment.body.trim();

@@ -15,7 +15,7 @@ import {
 import { requireOwnedDocument, requireUserId } from "../documents";
 import { AI_CONSENT_VERSION } from "./consent";
 import { aiError } from "./errors";
-import { aiRateLimiter } from "./limits";
+import { AI_RUN_LIFETIME_MS, aiRateLimiter } from "./limits";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
 type QueryCtx = GenericQueryCtx<DataModel>;
@@ -35,14 +35,51 @@ function isDurableRunKind(
 	return kind !== "embed";
 }
 
+function isUnsettledRun(run: Doc<"aiRuns">): boolean {
+	return (
+		run.status === "reserved" ||
+		run.status === "provider_started" ||
+		run.status === "outcome_unknown"
+	);
+}
+
+function mayStillSettle(run: Doc<"aiRuns">): boolean {
+	return (
+		isUnsettledRun(run) &&
+		run.acknowledgedAt === undefined &&
+		Date.now() - (run.providerStartedAt ?? run.updatedAt) < AI_RUN_LIFETIME_MS
+	);
+}
+
 function isRecoverableRun(run: Doc<"aiRuns">): boolean {
 	return (
-		run.acknowledgedAt === undefined &&
-		(run.status === "reserved" ||
-			run.status === "provider_started" ||
-			run.status === "outcome_unknown" ||
-			(run.status === "succeeded" && run.applicable === true))
+		mayStillSettle(run) ||
+		(run.acknowledgedAt === undefined &&
+			run.status === "succeeded" &&
+			run.applicable === true)
 	);
+}
+
+async function markReleased(
+	ctx: MutationCtx,
+	run: Doc<"aiRuns">,
+): Promise<void> {
+	const now = Date.now();
+	await ctx.db.patch(
+		run._id,
+		run.status === "reserved"
+			? { status: "cancelled", completedAt: now, acknowledgedAt: now }
+			: { acknowledgedAt: now },
+	);
+}
+
+async function removeUnrecoverableActiveRun(
+	ctx: MutationCtx,
+	active: Doc<"aiActiveRuns">,
+): Promise<void> {
+	const run = await ctx.db.get(active.runId);
+	if (run && isUnsettledRun(run)) await markReleased(ctx, run);
+	await ctx.db.delete(active._id);
 }
 
 async function activeRunRow(
@@ -305,7 +342,9 @@ export const begin = internalMutation({
 				.first();
 			if (
 				existingUsage ||
-				(existing.status !== "failed" && existing.status !== "cancelled")
+				(existing.status !== "failed" &&
+					existing.status !== "cancelled" &&
+					!(existing.status === "reserved" && !mayStillSettle(existing)))
 			) {
 				if (existing.status === "succeeded") {
 					const applicable =
@@ -339,7 +378,9 @@ export const begin = internalMutation({
 						"Resolve the earlier AI request before starting another.",
 					);
 				}
-				if (active && !activeRun) await ctx.db.delete(active._id);
+				if (active && !activeRun) {
+					await removeUnrecoverableActiveRun(ctx, active);
+				}
 			}
 			const retryLimit = await aiRateLimiter.limit(ctx, "aiRequests", {
 				key: args.userId,
@@ -384,7 +425,7 @@ export const begin = internalMutation({
 				kind,
 			});
 			if (active && !validActiveRun) {
-				await ctx.db.delete(active._id);
+				await removeUnrecoverableActiveRun(ctx, active);
 			}
 			const recent = validActiveRun
 				? []
@@ -599,6 +640,7 @@ export const succeed = internalMutation({
 					.unique(),
 			]);
 		const applicable =
+			run.acknowledgedAt === undefined &&
 			!deletion &&
 			!tombstone &&
 			consentAppliesToRun(run, consent) &&
@@ -761,14 +803,8 @@ export const acknowledge = mutation({
 			)
 			.unique();
 		if (!run) return { acknowledged: false as const };
-		if (
-			run.status === "reserved" ||
-			run.status === "provider_started" ||
-			run.status === "outcome_unknown"
-		) {
-			return { acknowledged: false as const };
-		}
-		await ctx.db.patch(run._id, { acknowledgedAt: Date.now() });
+		if (mayStillSettle(run)) return { acknowledged: false as const };
+		await markReleased(ctx, run);
 		await clearActiveRun(ctx, run);
 		return { acknowledged: true as const };
 	},
@@ -787,7 +823,15 @@ export const cancel = mutation({
 		if (!run)
 			return { cancelled: false as const, reason: "not_found" as const };
 		if (run.status === "provider_started" || run.status === "outcome_unknown") {
-			return { cancelled: false as const, reason: "outcome_unknown" as const };
+			if (mayStillSettle(run)) {
+				return {
+					cancelled: false as const,
+					reason: "outcome_unknown" as const,
+				};
+			}
+			await markReleased(ctx, run);
+			await clearActiveRun(ctx, run);
+			return { cancelled: true as const };
 		}
 		if (run.status !== "reserved") {
 			return { cancelled: false as const, reason: "terminal" as const };

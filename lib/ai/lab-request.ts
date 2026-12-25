@@ -35,7 +35,8 @@ export type LabRequestDeps = {
 	acknowledge: (requestId: string) => Promise<boolean>;
 };
 
-const STILL_RUNNING = "An AI request on this document is still running.";
+const STILL_RUNNING =
+	"The last request on this document has not finished. If it never finishes, you can start again about half an hour after it began.";
 const UNCLAIMED = "The Lab's result could not be claimed. Try again.";
 
 /** The server's refusals, in words the writer can act on (`AIClient.explain`). */

@@ -782,23 +782,47 @@ describe("AI transform run recovery", () => {
 		{
 			name: "reserved",
 			run: { requestId: "request-a", status: "reserved" as const },
+			cancellation: { cancelled: true as const },
 			expected: { status: "retry-safe" as const },
 			expectsAcknowledgement: true,
 		},
 		{
 			name: "provider started",
 			run: { requestId: "request-a", status: "provider_started" as const },
+			cancellation: {
+				cancelled: false as const,
+				reason: "outcome_unknown" as const,
+			},
 			expected: { status: "unresolved" as const },
 			expectsAcknowledgement: false,
 		},
 		{
 			name: "outcome unknown",
 			run: { requestId: "request-a", status: "outcome_unknown" as const },
+			cancellation: {
+				cancelled: false as const,
+				reason: "outcome_unknown" as const,
+			},
 			expected: { status: "unresolved" as const },
 			expectsAcknowledgement: false,
 		},
 		{
+			name: "stopped provider started",
+			run: { requestId: "request-a", status: "provider_started" as const },
+			cancellation: { cancelled: true as const },
+			expected: { status: "retry-safe" as const },
+			expectsAcknowledgement: true,
+		},
+		{
+			name: "stopped outcome unknown",
+			run: { requestId: "request-a", status: "outcome_unknown" as const },
+			cancellation: { cancelled: true as const },
+			expected: { status: "retry-safe" as const },
+			expectsAcknowledgement: true,
+		},
+		{
 			name: "applicable success",
+			cancellation: null,
 			run: {
 				requestId: "request-a",
 				status: "succeeded" as const,
@@ -827,7 +851,8 @@ describe("AI transform run recovery", () => {
 			},
 			cancel: async (requestId) => {
 				cancelled.push(requestId);
-				return { cancelled: true };
+				if (!attack.cancellation) throw new Error("unexpected cancel");
+				return attack.cancellation;
 			},
 			acknowledge: async (requestId) => {
 				acknowledged.push(requestId);
@@ -838,9 +863,7 @@ describe("AI transform run recovery", () => {
 
 		expect(result).toEqual(attack.expected);
 		expect(adopted).toEqual(["request-a"]);
-		expect(cancelled).toEqual(
-			attack.run.status === "reserved" ? ["request-a"] : [],
-		);
+		expect(cancelled).toEqual(attack.cancellation ? ["request-a"] : []);
 		expect(acknowledged).toEqual(
 			attack.expectsAcknowledgement ? ["request-a"] : [],
 		);

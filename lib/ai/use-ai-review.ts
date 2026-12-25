@@ -115,7 +115,7 @@ export async function reconcileReviewRun(args: {
 			remoteRun = activeRun;
 		}
 		let resolution = resolveReviewRun(remoteRun);
-		if (remoteRun?.status === "reserved") {
+		if (remoteRun && resolution.status === "unresolved") {
 			const cancelled = await args.cancel(requestId);
 			if (!args.isCurrent(requestId)) return { status: "stale" };
 			if (cancelled.cancelled) resolution = { status: "retry-safe" };
@@ -142,7 +142,7 @@ export async function reconcileReviewRun(args: {
 }
 
 const UNKNOWN_REVIEW =
-	"The review may have reached the provider. Check its status before starting another.";
+	"The review may have reached the provider. Check its status before starting another. If it never finishes, you can start again about half an hour after it began.";
 
 export function canStartAiReview(
 	recoveryReady: boolean,

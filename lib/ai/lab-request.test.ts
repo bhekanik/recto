@@ -72,7 +72,8 @@ describe("a Lab request", () => {
 		const call = vi.fn();
 		expect(await runLabRequest(running, call)).toEqual({
 			status: "failed",
-			message: "An AI request on this document is still running.",
+			message:
+				"The last request on this document has not finished. If it never finishes, you can start again about half an hour after it began.",
 		});
 		expect(call).not.toHaveBeenCalled();
 
