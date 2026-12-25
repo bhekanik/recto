@@ -6,7 +6,7 @@ import { useDebouncedCallback } from "use-debounce";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
-import { countWords } from "@/lib/markdown";
+import { snapshotText, type TextSnapshot } from "@/lib/editor/text-snapshot";
 import { caretAtOffset } from "@/lib/modes/caret";
 import {
 	type DraftLineage,
@@ -15,6 +15,7 @@ import {
 	type RecoverableDraft,
 } from "@/lib/sync/draft-buffer";
 import { classifyRefusal } from "@/lib/sync/refusal";
+import { readTextFacts } from "@/lib/sync/text-facts";
 import { toast } from "@/lib/ui/toast";
 import { placeDraft } from "./draft-lineage";
 import {
@@ -47,7 +48,7 @@ export type HistoryController = {
 	redo: () => void;
 	navigateTo: (nodeId: string) => void;
 	restoreVersion: (versionNodeId: string) => void;
-	recordChange: (opts?: { structural?: boolean }) => void;
+	recordChange: (opts?: { structural?: boolean; text?: TextSnapshot }) => void;
 	/**
 	 * Commit a programmatic full-document replacement as a NEW child node, with an
 	 * optional origin override (e.g. `"ai:tighten"`). Used by the reversible AI
@@ -190,6 +191,7 @@ type OutboxEntry = {
 				};
 				markdown: string;
 				wordCount: number;
+				title?: string;
 				expectedHeadNodeId: string;
 				clientMutationId: string;
 			};
@@ -313,7 +315,7 @@ export function decideServerPointer(args: {
 
 /**
  * The model-level branching undo tree for one open document (blueprint 07). It
- * observes canonical-markdown changes, groups them into immutable docNodes, and
+ * observes text changes, groups them into immutable docNodes, and
  * navigates the DAG (undo/redo/branch-switch) by re-projecting materialized state
  * into the live editor. Deliberately additive: recordChange is passive and never
  * throws into the edit path.
@@ -339,6 +341,7 @@ export function useDocumentHistory(args: {
 	getBaselineUpdatedAt?: () => number;
 	enabled: boolean;
 	origin: string;
+	deriveTitle?: (markdown: string) => string | undefined;
 	/**
 	 * Called after remote state has been projected into the editor, so the sync
 	 * hook can accept the text as the new baseline instead of flushing it back
@@ -399,6 +402,7 @@ export function useDocumentHistory(args: {
 		getBaselineUpdatedAt,
 		enabled,
 		origin,
+		deriveTitle,
 		onProjection,
 		onProjectionSettled,
 		recoveryReady = true,
@@ -524,7 +528,7 @@ export function useDocumentHistory(args: {
 	// the first keystrokes of a session are dropped: recordChange has nowhere to
 	// put them until the DAG query resolves.
 	const pendingRecordRef = useRef<{
-		markdown: string;
+		text: TextSnapshot;
 		selection: NodeSelection;
 	} | null>(null);
 
@@ -911,7 +915,7 @@ export function useDocumentHistory(args: {
 				documentId,
 				currentNodeId: entry.nodeId,
 				markdown: entry.markdown,
-				wordCount: countWords(entry.markdown),
+				wordCount: readTextFacts(entry.markdown).wordCount,
 				updatedAt: Date.now(),
 				// The revision this move FOLLOWS — what this client's own causal chain
 				// has reached, never what it has merely been shown.
@@ -1053,7 +1057,8 @@ export function useDocumentHistory(args: {
 						...(writing ? { writing } : {}),
 					},
 					markdown: commit.markdown,
-					wordCount: countWords(commit.markdown),
+					wordCount: readTextFacts(commit.markdown).wordCount,
+					title: deriveTitle?.(commit.markdown),
 					expectedHeadNodeId: commit.parentNodeId,
 					// The node's own id: stable, unique per commit, so the server
 					// recognises Convex's own re-delivery as the same attempt.
@@ -1064,6 +1069,7 @@ export function useDocumentHistory(args: {
 		},
 		[
 			debouncedAutoVersion,
+			deriveTitle,
 			documentId,
 			enqueue,
 			origin,
@@ -1265,7 +1271,8 @@ export function useDocumentHistory(args: {
 		}
 
 		const localInput =
-			pending?.markdown ?? (resumed && recovered ? recovered.markdown : null);
+			pending?.text.toCanonical() ??
+			(resumed && recovered ? recovered.markdown : null);
 
 		// Opening is the first thing this device has seen, so there is no earlier
 		// baseline for the server to be newer than.
@@ -1287,7 +1294,7 @@ export function useDocumentHistory(args: {
 			// An OPEN draft on the node, not silent editor text: undo, a version
 			// tag or an AI replacement all flush first, so this text becomes a real
 			// child node instead of being dropped by the navigation.
-			controller.record(shown, pending?.selection ?? null);
+			controller.record(pending?.text ?? shown, pending?.selection ?? null);
 		}
 		// Publish it either way — the pane renders from this, which is the only
 		// way the text reaches a preview-only surface. `serverDerived` decides
@@ -1328,22 +1335,22 @@ export function useDocumentHistory(args: {
 	const navigatingRef = useRef(false);
 
 	const recordChange = useCallback(
-		(opts?: { structural?: boolean }) => {
+		(opts?: { structural?: boolean; text?: TextSnapshot }) => {
 			if (navigatingRef.current) return;
 			editorIdleRef.current = false;
 			markEditorIdle();
 			try {
 				const handle = getHandleRef.current();
 				if (!handle) return;
-				const markdown = handle.getCanonicalMarkdown();
+				const text = opts?.text ?? snapshotText(handle);
 				const caret = handle.exportCaret();
 				const selection = { anchor: caret.anchor, head: caret.head };
 				const controller = controllerRef.current;
 				if (!controller) {
-					pendingRecordRef.current = { markdown, selection };
+					pendingRecordRef.current = { text, selection };
 					return;
 				}
-				controller.record(markdown, selection, opts);
+				controller.record(text, selection, opts);
 			} catch {
 				// History is additive — never disturb the edit path.
 			}

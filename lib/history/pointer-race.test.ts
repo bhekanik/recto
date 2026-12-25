@@ -7,8 +7,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
+import { TextSnapshot } from "@/lib/editor/text-snapshot";
+import { normalizeMarkdown } from "@/lib/markdown";
 import { loadDraft, saveDraft } from "@/lib/sync/draft-buffer";
 import { displaySyncStatus } from "@/lib/sync/sync-indicator";
+import { readTextFacts } from "@/lib/sync/text-facts";
 import type { SyncStatus } from "@/lib/sync/use-document-sync";
 
 import type {
@@ -408,6 +411,26 @@ function fakeHandle(): EditorHandle & {
 	return handle;
 }
 
+function sourceHandle() {
+	let latest = new TextSnapshot("");
+	const handle = Object.assign(fakeHandle(), {
+		serialized: 0,
+		getTextSnapshot() {
+			if (latest.typed !== handle.text) {
+				latest = new TextSnapshot(handle.text, (typed) => {
+					handle.serialized += 1;
+					return normalizeMarkdown(typed);
+				});
+			}
+			return latest;
+		},
+		getCanonicalMarkdown(): string {
+			return handle.getTextSnapshot().toCanonical();
+		},
+	});
+	return handle;
+}
+
 /** What the reactive `documents.get` query is currently reporting. */
 type ServerDoc = {
 	currentNodeId: string;
@@ -417,6 +440,8 @@ type ServerDoc = {
 	/** Undefined models a legacy headless save: markdown of unknown provenance. */
 	markdownHeadNodeId?: string;
 };
+
+const titleOf = (markdown: string) => readTextFacts(markdown).title;
 
 /**
  * Mounts the sync hook and the history hook wired exactly as workspace-context
@@ -473,6 +498,7 @@ function mountStudio(
 			getDraftLineage,
 			getHasPendingDraft,
 			reconcileRemote,
+			deriveTitle: titleOf,
 		});
 		sync = syncHook;
 
@@ -493,6 +519,7 @@ function mountStudio(
 			onDraftConflict: syncHook.reportDraftConflict,
 			enabled: server !== undefined,
 			origin: "test-device",
+			deriveTitle: titleOf,
 			onProjection: (projection) => {
 				// Mirrors workspace-context: publish for the panes, then decide
 				// whether it counts as saved.
@@ -755,11 +782,6 @@ describe("studio sync + history contract", () => {
 		];
 		await drain([
 			{
-				name: NAMES.updateMarkdown,
-				result: OK_SAVE,
-				snapshot: { server: afterCommit, dag: dagAfterCommit },
-			},
-			{
 				name: NAMES.commitEdit,
 				result: {
 					committed: true,
@@ -780,7 +802,7 @@ describe("studio sync + history contract", () => {
 		expect(aiNodeId).not.toBe(typedNodeId);
 		expect(handle.text).toBe(AI);
 
-		// THE RACE: the debounced markdown save bumps updatedAt while
+		// THE RACE: a markdown save bumps updatedAt while
 		// currentNodeId still names the pre-AI node — a stale pointer wearing a
 		// fresh timestamp. The unchanged pointer revision is what exposes it.
 		s.render({
@@ -860,10 +882,6 @@ describe("studio sync + history contract", () => {
 		const clearsBefore = removedKeys.length;
 		await drain([
 			{
-				name: NAMES.updateMarkdown,
-				result: { updatedAt: 5_000, stale: true, headMoved: true },
-			},
-			{
 				name: NAMES.commitEdit,
 				result: {
 					committed: false,
@@ -935,11 +953,6 @@ describe("studio sync + history contract", () => {
 		];
 		await drain([
 			{
-				name: NAMES.updateMarkdown,
-				result: OK_SAVE,
-				snapshot: { server: afterTyping, dag: dagAfterTyping },
-			},
-			{
 				name: NAMES.commitEdit,
 				result: {
 					committed: true,
@@ -1008,21 +1021,7 @@ describe("studio sync + history contract", () => {
 		// assertion below would hold for the wrong reason. The commit is refused:
 		// another device owns the head, and its node is NOT in this client's DAG
 		// yet, so the projection cannot run.
-		const savedHead = s.history.currentNodeId ?? ROOT;
 		await drain([
-			{
-				name: NAMES.updateMarkdown,
-				result: OK_SAVE,
-				snapshot: {
-					server: {
-						currentNodeId: savedHead,
-						markdown: TYPED,
-						updatedAt: 1_500,
-						pointerRevision: 2,
-						markdownHeadNodeId: savedHead,
-					},
-				},
-			},
 			{
 				name: NAMES.commitEdit,
 				result: {
@@ -1690,15 +1689,6 @@ describe("studio sync + history contract", () => {
 
 		s.type(TYPED);
 		await settle(600);
-		await respond(NAMES.updateMarkdown, OK_SAVE, {
-			server: {
-				currentNodeId: ROOT,
-				markdown: TYPED,
-				updatedAt: 1_500,
-				pointerRevision: 1,
-				markdownHeadNodeId: ROOT,
-			},
-		});
 
 		// Accepting an AI transform seeds programmatically — it never reaches the
 		// editor's change handler, so nothing else marks it dirty.
@@ -2231,6 +2221,9 @@ describe("studio sync + history contract", () => {
 		// The autosave stores this text first; the grouping boundary then closes
 		// the same text into a node.
 		s.type(TYPED);
+		s.run(() => {
+			void s.sync.flushSync();
+		});
 		await settle(600);
 		await respond(NAMES.updateMarkdown, {
 			updatedAt: 2_000,
@@ -2766,6 +2759,9 @@ describe("studio sync + history contract", () => {
 		// It executes first and stamps `doc.updatedAt` with a server clock — which
 		// the pointer's own `Date.now()` is then behind.
 		s.type(TYPED);
+		s.run(() => {
+			void s.sync.flushSync();
+		});
 		await settle(600);
 		await respond(
 			NAMES.updateMarkdown,
@@ -2973,6 +2969,9 @@ describe("studio sync + history contract", () => {
 		s.render(AT_ROOT);
 
 		s.type(TYPED);
+		s.run(() => {
+			void s.sync.flushSync();
+		});
 		await settle(600);
 		await settleSavesAhead();
 		// The commit is refused, so the queue is terminal and nothing behind it
@@ -3525,6 +3524,141 @@ describe("unsaved text survives (ADR-41)", () => {
 		s.run(() => s.history.redo());
 		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
 		expect(handle.text).toBe(LOCAL_TEXT);
+		s.unmount();
+	});
+});
+
+describe("typing in a source editor (ADR-46)", () => {
+	const SAVED = "Saved text.\n";
+	const KEYS = " and some more words typed at a steady pace";
+
+	beforeEach(() => {
+		(
+			globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+		).IS_REACT_ACT_ENVIRONMENT = true;
+		mutationCalls.length = 0;
+		dagRows = [rootNode(SAVED)];
+		renderServer = null;
+		installLocalStorage();
+		vi.useFakeTimers();
+	});
+
+	async function open() {
+		const handle = sourceHandle();
+		const s = mountStudio(handle);
+		s.render({ ...AT_ROOT, markdown: SAVED, markdownHeadNodeId: ROOT });
+		await settle();
+		mutationCalls.length = 0;
+		handle.serialized = 0;
+		return { handle, s };
+	}
+
+	function closeGroup() {
+		act(() => {
+			vi.advanceTimersByTime(500);
+		});
+		expect(mutationCalls).toEqual([]);
+	}
+
+	it("serializes once per pause, not per key, and uploads the text once", async () => {
+		const { handle, s } = await open();
+		for (let end = 1; end <= KEYS.length; end++) {
+			s.type(`Saved text.${KEYS.slice(0, end)}`);
+			await settle(80);
+		}
+		expect(handle.serialized).toBe(0);
+
+		await settle();
+		expect(handle.serialized).toBe(1);
+		expect(mutationCalls.map((call) => call.name)).toEqual([NAMES.commitEdit]);
+		const text = `Saved text.${KEYS}\n`;
+		expect(mutationCalls[0]?.args).toMatchObject({
+			markdown: text,
+			title: `Saved text.${KEYS}`,
+			wordCount: 11,
+		});
+		expect(s.sync.wordCount).toBe(11);
+		expect(s.syncStatus).toBe("unsynced");
+
+		const node = mutationCalls[0]?.args.node as HistoryNode;
+		await ackHeadCommit(node.nodeId, text, 2_000, 2, [rootNode(SAVED), node]);
+		await settle();
+		expect(s.syncStatus).toBe("saved");
+		expect(mutationCalls).toHaveLength(1);
+		s.unmount();
+	});
+
+	it("keeps the newest words in storage on every key, past a commit of older ones", async () => {
+		const { s } = await open();
+		for (let end = 1; end <= 80; end++) {
+			const typed = `Saved text. ${"x".repeat(end)}`;
+			s.type(typed);
+			expect(loadDraft(DOC_ID)?.markdown).toBe(typed);
+			await settle(100);
+			expect(loadDraft(DOC_ID)?.markdown).toBe(typed);
+			expect(s.syncStatus).toBe("unsynced");
+		}
+		expect(callsTo(NAMES.commitEdit)).toHaveLength(1);
+		s.unmount();
+	});
+
+	it.each<[string, (history: HistoryController) => void]>([
+		["undo", (history) => history.undo()],
+		["a version tag", (history) => void history.tagVersion("v1")],
+		["an AI accept", (history) => void history.commitProgrammatic(AI)],
+	])("%s commits text that is still waiting to be serialized", async (_name, leave) => {
+		const { s } = await open();
+		s.type("Saved text. Typed");
+		closeGroup();
+		s.run(() => leave(s.history));
+		expect(callsTo(NAMES.commitEdit)[0]?.args.markdown).toBe(
+			"Saved text. Typed\n",
+		);
+		s.unmount();
+	});
+
+	it("closing the document sends text that is still waiting to be serialized", async () => {
+		const { s } = await open();
+		s.type("Saved text. Typed");
+		closeGroup();
+		s.unmount();
+		expect(mutationCalls.map((call) => call.name)).toEqual([
+			NAMES.updateMarkdown,
+		]);
+		expect(mutationCalls[0]?.args.markdown).toBe("Saved text. Typed\n");
+	});
+
+	it("reopens a crash copy as canonical text", async () => {
+		const { s } = await open();
+		s.type("Saved text.\n*  Typed");
+		s.unmount();
+
+		const { handle, s: reopened } = await open();
+		expect(handle.text).toBe("Saved text.\n\n- Typed\n");
+		expect(loadDraft(DOC_ID)?.markdown).toBe("Saved text.\n\n- Typed\n");
+		reopened.unmount();
+	});
+
+	it("keeps the crash copy canonical when the text was read before a repeated change", async () => {
+		const { handle, s } = await open();
+		s.type("Saved text.\n*  Typed");
+		handle.getCanonicalMarkdown();
+		act(() => s.sync.handleEditorChange());
+		s.unmount();
+
+		const { handle: next, s: reopened } = await open();
+		expect(next.text).toBe("Saved text.\n\n- Typed\n");
+		reopened.unmount();
+	});
+
+	it("returns to saved when an edit changes nothing in the saved text", async () => {
+		const { s } = await open();
+		s.type("Saved text.  ");
+		expect(s.syncStatus).toBe("unsynced");
+		await settle();
+		expect(s.syncStatus).toBe("saved");
+		expect(loadDraft(DOC_ID)).toBeNull();
+		expect(mutationCalls).toEqual([]);
 		s.unmount();
 	});
 });

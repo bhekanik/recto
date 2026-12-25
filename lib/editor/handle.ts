@@ -1,5 +1,6 @@
 import type { FlagEditing } from "@/lib/editor/flags";
 import type { FormatCommand } from "@/lib/editor/format";
+import type { TextSnapshot } from "@/lib/editor/text-snapshot";
 import type { CaretPosition } from "@/lib/modes/types";
 
 /** Shared editor surface API for sync and mode switching. */
@@ -12,6 +13,7 @@ export type EditorHandle = {
 	readOnly?: boolean;
 	seed: (markdown: string, opts?: { programmatic?: boolean }) => void;
 	getCanonicalMarkdown: () => string;
+	getTextSnapshot?: () => TextSnapshot;
 	exportCaret: () => CaretPosition;
 	/**
 	 * The caret as a UTF-16 offset into `getCanonicalMarkdown()`, for handing

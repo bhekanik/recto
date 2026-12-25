@@ -1,3 +1,5 @@
+import { TextSnapshot } from "@/lib/editor/text-snapshot";
+
 import { computePatch, encodePatch, SNAPSHOT_EVERY_N } from "./patch";
 import { ulid } from "./ulid";
 
@@ -31,6 +33,8 @@ type RecordOptions = {
 	structural?: boolean;
 };
 
+type ClosedDraft = { text: TextSnapshot; selection: NodeSelection };
+
 /**
  * Model-level grouping engine (blueprint 07 §4). Keystroke-level changes coalesce
  * into one draft node; a node boundary is committed when any of these fire:
@@ -44,7 +48,9 @@ type RecordOptions = {
 export class GroupingController {
 	private parentNodeId: string;
 	private parentMarkdown: string;
-	private draftMarkdown: string;
+	private closed: ClosedDraft[] = [];
+	private closedText: string;
+	private draft: TextSnapshot;
 	private draftSelection: NodeSelection = null;
 	private lastChangeAt = 0;
 	private lastChangeEnd = -1;
@@ -52,6 +58,7 @@ export class GroupingController {
 	private draftStartedAt = -1;
 	private depthSinceSnapshot: number;
 	private idleTimer: ReturnType<typeof setTimeout> | null = null;
+	private commitTimer: ReturnType<typeof setTimeout> | null = null;
 
 	private readonly onCommit: (commit: GroupCommit) => void;
 	private readonly now: () => number;
@@ -70,7 +77,8 @@ export class GroupingController {
 	}) {
 		this.parentNodeId = opts.rootNodeId;
 		this.parentMarkdown = opts.rootMarkdown;
-		this.draftMarkdown = opts.rootMarkdown;
+		this.closedText = opts.rootMarkdown;
+		this.draft = new TextSnapshot(opts.rootMarkdown);
 		this.onCommit = opts.onCommit;
 		this.depthSinceSnapshot = opts.depthSinceSnapshot ?? 0;
 		this.now = opts.now ?? (() => performance.now());
@@ -86,15 +94,21 @@ export class GroupingController {
 	 * to avoid re-projecting remote state over text the writer just produced.
 	 */
 	get hasPendingDraft(): boolean {
-		return this.draftMarkdown !== this.parentMarkdown;
+		return this.closed.length > 0 || this.isDraftOpen;
+	}
+
+	private get isDraftOpen(): boolean {
+		return this.draft.typed !== this.closedText;
 	}
 
 	/** Reposition the controller after a navigation/restore (no commit). */
 	setCurrent(nodeId: string, markdown: string, depthSinceSnapshot = 0): void {
-		this.cancelIdle();
+		this.dispose();
 		this.parentNodeId = nodeId;
 		this.parentMarkdown = markdown;
-		this.draftMarkdown = markdown;
+		this.closed = [];
+		this.closedText = markdown;
+		this.draft = new TextSnapshot(markdown);
 		this.draftSelection = null;
 		this.lastChangeAt = 0;
 		this.lastChangeEnd = -1;
@@ -102,24 +116,25 @@ export class GroupingController {
 		this.depthSinceSnapshot = depthSinceSnapshot;
 	}
 
-	/** Feed a canonical-markdown change from any lens. */
+	/** Feed a change from any lens. */
 	record(
-		markdown: string,
+		change: string | TextSnapshot,
 		selection: NodeSelection,
 		opts: RecordOptions = {},
 	): void {
+		const text = typeof change === "string" ? new TextSnapshot(change) : change;
 		// Selection-only move: update the pending caret, never commit (07 §4.4).
-		if (markdown === this.draftMarkdown) {
+		if (text.typed === this.draft.typed) {
 			this.draftSelection = selection;
 			return;
 		}
 
 		const now = this.now();
-		const incremental = computePatch(this.draftMarkdown, markdown);
+		const incremental = computePatch(this.draft.typed, text.typed);
 		const gap = this.lastChangeAt > 0 ? now - this.lastChangeAt : 0;
 		const adjacencyBreak =
 			this.lastChangeEnd >= 0 &&
-			this.draftMarkdown !== this.parentMarkdown &&
+			this.isDraftOpen &&
 			Math.abs(incremental.from - this.lastChangeEnd) > 1;
 
 		const draftAge = this.draftStartedAt >= 0 ? now - this.draftStartedAt : 0;
@@ -129,27 +144,27 @@ export class GroupingController {
 			draftAge > MAX_GROUP_MS ||
 			Boolean(opts.structural);
 
-		if (boundaryBefore && this.draftMarkdown !== this.parentMarkdown) {
-			this.commitDraft();
-		}
+		if (boundaryBefore) this.closeDraft();
 
-		if (this.draftMarkdown === this.parentMarkdown) this.draftStartedAt = now;
-		this.draftMarkdown = markdown;
+		if (!this.isDraftOpen) this.draftStartedAt = now;
+		this.draft = text;
 		this.draftSelection = selection;
 		this.lastChangeAt = now;
 		this.lastChangeEnd = incremental.from + incremental.insert.length;
 
 		if (opts.structural) {
 			// A structural edit is its own node — commit immediately.
-			this.commitDraft();
+			this.flush();
 		} else if (this.schedule) {
 			this.armIdle();
 		}
 	}
 
-	/** Idle elapsed (called by the armed timer, or by tests). */
+	/** Commit everything pending now, whatever it costs to serialize. */
 	tick(): void {
-		if (this.draftMarkdown !== this.parentMarkdown) this.commitDraft();
+		this.closeDraft();
+		this.cancelCommit();
+		while (this.closed.length > 0) this.commitNextClosed();
 	}
 
 	/** Force-commit any pending draft (mode switch, blur, before navigate/persist). */
@@ -163,26 +178,36 @@ export class GroupingController {
 	 * than the text (writing state). False while a draft is pending: flush first.
 	 */
 	commitUnchanged(selection: NodeSelection = null): boolean {
-		if (this.draftMarkdown !== this.parentMarkdown) return false;
+		if (this.hasPendingDraft) return false;
 		this.cancelIdle();
-		this.draftSelection = selection;
-		this.commitNode();
+		this.commitNode(this.parentMarkdown, selection);
 		return true;
 	}
 
-	private commitDraft(): void {
+	private closeDraft(): void {
 		this.cancelIdle();
-		if (this.draftMarkdown === this.parentMarkdown) return;
-		this.commitNode();
+		if (!this.isDraftOpen) return;
+		this.closed.push({ text: this.draft, selection: this.draftSelection });
+		this.closedText = this.draft.typed;
+		this.lastChangeEnd = -1;
+		this.draftStartedAt = -1;
+		if (this.schedule && !this.draft.isSerialized) this.armCommit();
+		else this.tick();
 	}
 
-	private commitNode(): void {
-		const patch = encodePatch(
-			computePatch(this.parentMarkdown, this.draftMarkdown),
-		);
+	private commitNextClosed(): void {
+		const next = this.closed.shift();
+		if (!next) return;
+		const markdown = next.text.toCanonical();
+		if (markdown === this.parentMarkdown) return;
+		this.commitNode(markdown, next.selection);
+	}
+
+	private commitNode(markdown: string, selection: NodeSelection): void {
+		const patch = encodePatch(computePatch(this.parentMarkdown, markdown));
 		this.depthSinceSnapshot += 1;
 		const takeSnapshot = this.depthSinceSnapshot >= SNAPSHOT_EVERY_N;
-		const snapshot = takeSnapshot ? this.draftMarkdown : undefined;
+		const snapshot = takeSnapshot ? markdown : undefined;
 		if (takeSnapshot) this.depthSinceSnapshot = 0;
 
 		const commit: GroupCommit = {
@@ -190,22 +215,38 @@ export class GroupingController {
 			parentNodeId: this.parentNodeId,
 			patch,
 			snapshot,
-			selection: this.draftSelection,
-			markdown: this.draftMarkdown,
+			selection,
+			markdown,
 		};
 
 		this.parentNodeId = commit.nodeId;
-		this.parentMarkdown = this.draftMarkdown;
-		this.lastChangeEnd = -1;
-		this.draftStartedAt = -1;
+		this.parentMarkdown = markdown;
 		this.onCommit(commit);
+	}
+
+	private armCommit(): void {
+		if (this.commitTimer !== null) return;
+		this.commitTimer = setTimeout(() => {
+			this.commitTimer = null;
+			const next = this.closed[0];
+			if (!next) return;
+			if (next.text.isSerialized) this.commitNextClosed();
+			else next.text.toCanonical();
+			if (this.closed.length > 0) this.armCommit();
+		}, 0);
+	}
+
+	private cancelCommit(): void {
+		if (this.commitTimer === null) return;
+		clearTimeout(this.commitTimer);
+		this.commitTimer = null;
 	}
 
 	private armIdle(): void {
 		this.cancelIdle();
 		this.idleTimer = setTimeout(() => {
 			this.idleTimer = null;
-			this.tick();
+			this.closeDraft();
 		}, GROUP_DELAY_MS);
 	}
 
@@ -218,5 +259,6 @@ export class GroupingController {
 
 	dispose(): void {
 		this.cancelIdle();
+		this.cancelCommit();
 	}
 }

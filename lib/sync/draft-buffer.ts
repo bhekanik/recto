@@ -1,3 +1,5 @@
+import { normalizeMarkdown } from "@/lib/markdown";
+
 import { getTabId } from "./tab-identity";
 
 const DRAFT_PREFIX = "recto:draft:";
@@ -19,6 +21,7 @@ export type DraftLineage = {
 
 export type DraftRecord = Partial<DraftLineage> & {
 	markdown: string;
+	asTyped?: boolean;
 	updatedAt: number;
 	/**
 	 * Identifies the unsaved work this record holds. An acknowledgement may only
@@ -104,10 +107,12 @@ export function saveDraft(
 	projection?: Partial<DraftLineage> & {
 		kind: ProjectionKind;
 		pointerNodeId?: string;
+		asTyped?: boolean;
 	},
 ): boolean {
 	const record: DraftRecord = {
 		markdown,
+		asTyped: projection?.asTyped,
 		updatedAt: Date.now(),
 		projectionId,
 		projectionKind: projection?.kind,
@@ -198,8 +203,16 @@ function findAbandonedDrafts(
 		.sort((a, b) => b.draft.updatedAt - a.draft.updatedAt);
 }
 
-function identified(draft: DraftRecord): RecoverableDraft {
-	return { ...draft, projectionId: draft.projectionId ?? newProjectionId() };
+function identified({
+	asTyped,
+	markdown,
+	...draft
+}: DraftRecord): RecoverableDraft {
+	return {
+		...draft,
+		markdown: asTyped ? normalizeMarkdown(markdown) : markdown,
+		projectionId: draft.projectionId ?? newProjectionId(),
+	};
 }
 
 export function takeRecoverableDrafts(
