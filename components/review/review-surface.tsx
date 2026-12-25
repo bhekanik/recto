@@ -13,7 +13,11 @@ import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { timeFmt } from "@/lib/format";
-import { diffRuns, groupHunks } from "@/lib/history/diff";
+import {
+	diffRuns,
+	groupHunks,
+	withoutUnchangedFrontmatter,
+} from "@/lib/history/diff";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 
 type ReviewBranchRow = {
@@ -283,7 +287,9 @@ function BranchDiff({
 	// live-current). Reuses the pure diffRuns from plan 001.
 	const runs = useMemo(() => {
 		if (!diff) return null;
-		return diffRuns(diff.currentMarkdown, diff.branchMarkdown, granularity);
+		return withoutUnchangedFrontmatter(
+			diffRuns(diff.currentMarkdown, diff.branchMarkdown, granularity),
+		);
 	}, [diff, granularity]);
 
 	const hunks = useMemo(() => (runs ? groupHunks(runs) : []), [runs]);

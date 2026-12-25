@@ -54,11 +54,11 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
 		await page.goto(`${baseURL}/login`);
 		await clerk.signIn({ page, emailAddress: E2E_EMAIL });
 		await page.goto(baseURL);
-		// Signed-in studio landmark: the shell banner's "Sign out" button renders
+		// Signed-in studio landmark: the header's "Account" button renders
 		// in every authenticated state (empty workspace, unbound pane, open doc);
 		// signed-out visits get client-redirected to /login instead.
 		await page
-			.getByRole("button", { name: "Sign out" })
+			.getByRole("button", { name: "Account" })
 			.waitFor({ state: "visible", timeout: 60_000 });
 		await page.context().storageState({ path: AUTH_FILE });
 	} finally {

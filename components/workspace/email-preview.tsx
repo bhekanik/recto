@@ -52,7 +52,7 @@ export function EmailPreview({
 					</div>
 					{/* The email body as a light "window" — exactly how a client renders it. */}
 					<div
-						className="overflow-auto bg-white px-[var(--space-6)] py-[var(--space-5)] text-[15px] leading-[1.65] text-[#1a1a1a] [font-family:'Source_Serif_4',Georgia,'Times_New_Roman',serif]"
+						className="recto-email-body overflow-auto bg-white px-[var(--space-6)] py-[var(--space-5)] text-[15px] leading-[1.65] text-[#1a1a1a] [font-family:'Source_Serif_4',Georgia,'Times_New_Roman',serif]"
 						// biome-ignore lint/security/noDangerouslySetInnerHtml: built from the user's own single-user canonical document via the export pipeline (allowDangerousHtml:false, dialect-only) — same trust model as lib/export (blueprint 11 §6)
 						dangerouslySetInnerHTML={{ __html: bodyHtml }}
 					/>

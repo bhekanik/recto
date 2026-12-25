@@ -37,6 +37,8 @@
 | [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
 | [ADR-42](#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence) | Nightly sweeps run in bounded steps and delete only on complete evidence | — |
 | [ADR-46](#adr-46--typing-costs-one-serialization-per-pause) | Typing costs one serialization per pause | D8, D11, D15 |
+| [ADR-50](#adr-50--one-side-panel-and-three-menus) | One side panel and three menus | P2, P3 |
+| [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
 
 ---
 
@@ -1219,7 +1221,7 @@ Drafts are keyed by document and tab, not by account. Recovery starts only when 
 
 ### Consequences
 
-- `pendingConflict` is set when a draft becomes a branch or opens over other saved text. No component renders it yet; a toast tells the writer.
+- `draftConflict` is set when a draft becomes a branch (`in-history`, with the node that holds the text) or opens over other saved text (`restored`). It stays until `dismissDraftConflict`. No component renders it yet; a toast tells the writer.
 - A draft for a document its owner deleted stays in storage. The client cannot tell it from another account's draft.
 - The draft holds the document's text, not the state of an open alternative.
 - The client cannot tell whose unconfirmed text is saved on a head. If this device saved it, the writer can see a notice about their own earlier text.
@@ -1268,3 +1270,60 @@ In Raw and Vim, each key turned the whole document into canonical Markdown twice
 ### References
 
 - [`10-sync-persistence.md`](./10-sync-persistence.md) §2, §6 · [`07-undo-tree.md`](./07-undo-tree.md) §5
+
+---
+
+## ADR-50 — One side panel and three menus
+
+**Status:** Accepted (2026-12-25).
+
+### Context
+
+Each feature had added its own button and its own panel. With one document open at 1440×900 the app showed 35 controls. Six side tools used different frames; some covered the text or the status bar, and several could be open together. The measured baseline is in [`../quality/scores.md`](../quality/scores.md).
+
+### Decision
+
+- Outline, Notes, Overflow, Comments, History and Assist are tabs of one **side panel** (`components/side-panel.tsx`). One is open at a time, the draft stays editable, and nothing is covered on a desktop.
+- The top bar holds the document name, the command palette, three menus (**share and export**, **view options**, **account**) and the side panel button. Settings live in view options.
+- The formatting toolbar is **off by default** and can be switched on in view options. Selecting text still shows the contextual toolbar.
+- With more than one pane, every pane has the same slim header with a close button. A single pane has none.
+- When access to an open document ends, it closes in every pane and a message says so (`withoutLostDocuments` in `lib/workspace/operations.ts`).
+
+### Alternatives rejected
+
+- **Remove features to reach a calm screen.** Rejected — the features are used; their placement was the problem.
+- **Let several side tools stay open.** Rejected — it brings back the narrow text column and the question of which panel owns the space.
+- **Keep the formatting toolbar on.** Rejected as a default — it is a row of controls that the slash menu, Markdown shortcuts and selection toolbar already cover.
+
+### Consequences
+
+- A new side tool is a new tab. A new setting is a row in view options. Neither adds a control to the bar.
+- `e2e/quality/measure.mjs` counts the controls at rest and checks every side tool for the shared frame, so a change that breaks this lowers the score.
+- The Mac app keeps its own layout.
+
+---
+
+## ADR-51 — Commands are named for what the writer gets
+
+**Status:** Accepted (2026-12-25).
+
+### Context
+
+42 of 106 commands used internal words: toggle, mode, lint, Lab, visualizer, checkpoint, pane, preheader. A plain search such as "shorten" or "word count" found nothing, or put the wrong command first.
+
+### Decision
+
+- A label says what the writer gets: "Write in Markdown", "Save a version…", "Open side by side". A command that opens a question ends in "…". A setting is named for the thing it controls and shows whether it is on.
+- The old names stay as search aliases, so nobody has to relearn them.
+- Labels name the job, not the technology behind it. **Assist** covers the model-backed tools; the consent dialog still says what is sent and to whom.
+- Search ranks the start of a label first, then aliases, then the section name (`lib/keyboard/palette-search.ts`).
+
+### Alternatives rejected
+
+- **Fuzzy matching.** Rejected — it matched scattered letters and put unrelated commands above the right one.
+- **Rename the code as well.** Rejected — action ids and settings keys are stored and shared with the Mac app; only the words on screen change.
+
+### Consequences
+
+- The Mac app still uses the old names. See [`../issues/mac-app-command-names.md`](../issues/mac-app-command-names.md).
+- The blueprint keeps the architecture terms (pane, mode, checkpoint).

@@ -12,32 +12,26 @@ export function EmptyState({ onCreate, pending }: EmptyStateProps) {
 				className="text-[length:var(--text-display)] leading-[var(--leading-display)] text-[var(--color-ink-secondary)] text-balance"
 				style={{ fontFamily: "var(--font-reading)" }}
 			>
-				Start writing.
+				A clear page.
 			</h2>
 			<p className="mt-[var(--space-4)] max-w-sm text-[length:var(--text-ui)] leading-[var(--leading-body)] text-[var(--color-ink-tertiary)] text-balance">
-				Create your first document. Everything syncs when you pause typing.
+				Recto saves as you write, and keeps every version.
 			</p>
 			<Button
+				autoFocus
 				onClick={onCreate}
 				disabled={pending}
 				size="lg"
 				className="mt-[var(--space-8)]"
 			>
-				{pending ? "Creating…" : "Create document"}
+				{pending ? "Opening…" : "Start writing"}
 			</Button>
-			<div
-				className="mt-[var(--space-8)] flex flex-wrap items-center justify-center gap-x-[var(--space-5)] gap-y-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
+			<p
+				className="mt-[var(--space-3)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
 				aria-hidden="true"
 			>
-				<span className="inline-flex items-center gap-[var(--space-2)]">
-					<kbd className="recto-kbd">Enter</kbd>
-					Create a new document
-				</span>
-				<span className="inline-flex items-center gap-[var(--space-2)]">
-					<kbd className="recto-kbd">⌘ K</kbd>
-					Open the command palette
-				</span>
-			</div>
+				or press <kbd className="recto-kbd">Enter</kbd>
+			</p>
 		</div>
 	);
 }

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { EMAIL_FIELDS_EVENT } from "@/lib/events";
 import type { DocumentMeta } from "@/lib/markdown";
 
 type AutoFieldProps = {
@@ -11,6 +12,7 @@ type AutoFieldProps = {
 	placeholder: string;
 	ariaLabel: string;
 	className: string;
+	emailSubject?: boolean;
 };
 
 /** Single-logical-line field that grows with wrapped content (no scrollbar). */
@@ -21,6 +23,7 @@ function AutoField({
 	placeholder,
 	ariaLabel,
 	className,
+	emailSubject,
 }: AutoFieldProps) {
 	const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -36,6 +39,7 @@ function AutoField({
 		<textarea
 			ref={ref}
 			rows={1}
+			data-email-subject={emailSubject || undefined}
 			value={value}
 			placeholder={placeholder}
 			aria-label={ariaLabel}
@@ -68,8 +72,26 @@ export function DocumentHeader({
 	onChange,
 	onEnterBody,
 }: DocumentHeaderProps) {
+	const rootRef = useRef<HTMLDivElement>(null);
+	const [emailAsked, setEmailAsked] = useState(false);
+	const showEmail =
+		emailAsked || meta.subject.trim() !== "" || meta.preview.trim() !== "";
+
+	useEffect(() => {
+		const onAsk = () => {
+			const root = rootRef.current;
+			if (!root?.closest("[data-pane-id][data-active]")) return;
+			setEmailAsked(true);
+			requestAnimationFrame(() =>
+				root.querySelector<HTMLElement>("[data-email-subject]")?.focus(),
+			);
+		};
+		window.addEventListener(EMAIL_FIELDS_EVENT, onAsk);
+		return () => window.removeEventListener(EMAIL_FIELDS_EVENT, onAsk);
+	}, []);
+
 	return (
-		<div className="recto-doc-header" data-doc-header>
+		<div ref={rootRef} className="recto-doc-header" data-doc-header>
 			<AutoField
 				value={meta.title}
 				onChange={(title) => onChange({ ...meta, title })}
@@ -86,22 +108,27 @@ export function DocumentHeader({
 				ariaLabel="Document subtitle"
 				className="recto-doc-subtitle"
 			/>
-			<AutoField
-				value={meta.subject}
-				onChange={(subject) => onChange({ ...meta, subject })}
-				onEnter={onEnterBody}
-				placeholder="Subject line (for email)"
-				ariaLabel="Newsletter subject line"
-				className="recto-doc-meta-field"
-			/>
-			<AutoField
-				value={meta.preview}
-				onChange={(preview) => onChange({ ...meta, preview })}
-				onEnter={onEnterBody}
-				placeholder="Preview text (inbox preheader)"
-				ariaLabel="Newsletter preview text"
-				className="recto-doc-meta-field"
-			/>
+			{showEmail && (
+				<>
+					<AutoField
+						value={meta.subject}
+						onChange={(subject) => onChange({ ...meta, subject })}
+						onEnter={onEnterBody}
+						placeholder="Email subject"
+						ariaLabel="Email subject line"
+						emailSubject
+						className="recto-doc-meta-field"
+					/>
+					<AutoField
+						value={meta.preview}
+						onChange={(preview) => onChange({ ...meta, preview })}
+						onEnter={onEnterBody}
+						placeholder="Text shown after the subject in an inbox"
+						ariaLabel="Email preview text"
+						className="recto-doc-meta-field"
+					/>
+				</>
+			)}
 			<hr className="recto-doc-divider" />
 		</div>
 	);

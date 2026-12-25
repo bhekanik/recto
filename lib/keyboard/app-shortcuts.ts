@@ -474,7 +474,7 @@ export function createAppShortcutHandler(
 		if (isMac && event.metaKey && !event.shiftKey && event.key === "\\") {
 			event.preventDefault();
 			event.stopPropagation();
-			onAction({ type: "split-pane", direction: "vertical" });
+			onAction({ type: "split-pane", direction: "horizontal" });
 			return;
 		}
 		if (
@@ -486,13 +486,13 @@ export function createAppShortcutHandler(
 		) {
 			event.preventDefault();
 			event.stopPropagation();
-			onAction({ type: "split-pane", direction: "vertical" });
+			onAction({ type: "split-pane", direction: "horizontal" });
 			return;
 		}
 		if (isMac && event.metaKey && event.shiftKey && event.key === "\\") {
 			event.preventDefault();
 			event.stopPropagation();
-			onAction({ type: "split-pane", direction: "horizontal" });
+			onAction({ type: "split-pane", direction: "vertical" });
 			return;
 		}
 		if (
@@ -504,7 +504,7 @@ export function createAppShortcutHandler(
 		) {
 			event.preventDefault();
 			event.stopPropagation();
-			onAction({ type: "split-pane", direction: "horizontal" });
+			onAction({ type: "split-pane", direction: "vertical" });
 			return;
 		}
 

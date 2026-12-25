@@ -17,6 +17,7 @@ import type {
 	PaneSplit,
 	PaneTree,
 	PaneViewState,
+	WorkspaceState,
 } from "./types";
 import { DEFAULT_VIEW_STATE, MAX_OPEN_PANES } from "./types";
 
@@ -284,6 +285,25 @@ export function reconcileDanglingDocs(
 			viewState: { ...DEFAULT_VIEW_STATE },
 		};
 	}) as PaneTree;
+}
+
+/**
+ * Empty the panes whose document the writer has seen and can no longer open: it
+ * was deleted elsewhere, or its share was revoked. An id never seen stays, because
+ * it may only be on its way. Returns the same workspace when nothing was lost.
+ */
+export function withoutLostDocuments(
+	workspace: WorkspaceState,
+	known: ReadonlySet<string>,
+	valid: ReadonlySet<string>,
+): WorkspaceState {
+	const open = openDocumentIdsFromTree(workspace.paneTree);
+	const kept = open.filter((id) => valid.has(id) || !known.has(id));
+	if (kept.length === open.length) return workspace;
+	return {
+		...workspace,
+		paneTree: reconcileDanglingDocs(workspace.paneTree, new Set(kept)),
+	};
 }
 
 /** Parse persisted paneTree JSON safely. */
