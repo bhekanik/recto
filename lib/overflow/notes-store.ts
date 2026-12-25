@@ -3,6 +3,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { classifyRefusal } from "@/lib/sync/refusal";
 import {
 	claimItems,
+	dropItem,
 	ownSlot,
 	readItem,
 	releaseItem,
@@ -139,7 +140,9 @@ function forget({ key, raw }: StoredRecovery): void {
 }
 
 function releaseAdopted(entry: Entry): void {
-	if (entry.adopted) forget(entry.adopted);
+	if (!entry.adopted) return;
+	forget(entry.adopted);
+	dropItem(entry.adopted.key);
 	entry.adopted = null;
 }
 
@@ -231,6 +234,10 @@ export function receiveNotes(
 	entry.reviewed = true;
 	const claim = claimItems(slotPrefix(documentId), sharedKey(documentId));
 	void claim.then((claimedItems) => {
+		if (entry.listeners.size === 0) {
+			for (const key of claimedItems?.keys() ?? []) releaseItem(key);
+			return;
+		}
 		if (!entry.loaded) {
 			const { markdown, revision } = entry.remote ?? remote;
 			entry.loaded = true;
@@ -365,10 +372,7 @@ export async function flushNotes(
 			}
 			publish(entry, {
 				status: "error",
-				error:
-					cause instanceof Error
-						? refusal.message
-						: "The notes could not be saved.",
+				error: refusal.message,
 			});
 			return false;
 		}

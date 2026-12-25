@@ -181,7 +181,10 @@ function holdClosedTabItem(
 	owner: string,
 ): Promise<boolean> {
 	return holdItem(key, async (run) => {
-		await locks.request(LOCK_PREFIX + owner, { ifAvailable: true }, (tab) => {
+		// Shared, so that looking for one item of a closed tab does not make the
+		// tab look open to a look for its next item.
+		const probe = { mode: "shared", ifAvailable: true } as const;
+		await locks.request(LOCK_PREFIX + owner, probe, (tab) => {
 			if (tab === null) return;
 			return new Promise<void>((resolve, reject) => {
 				locks
@@ -203,9 +206,14 @@ export function releaseItem(key: string): void {
 	if (hold.uses === 0) dropItem(key);
 }
 
-function dropItem(key: string): void {
+/** Stop holding an item, however many claims in this tab still count on it. */
+export function dropItem(key: string): void {
 	itemHolds.get(key)?.letGo();
 	itemHolds.delete(key);
+}
+
+export function holdsItem(key: string): boolean {
+	return itemHolds.has(key);
 }
 
 async function holdStoredItem(

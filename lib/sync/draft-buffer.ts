@@ -2,6 +2,8 @@ import { normalizeMarkdown } from "@/lib/markdown";
 
 import {
 	claimItems,
+	dropItem,
+	holdsItem,
 	KEPT_SLOT_PREFIX,
 	ownSlot,
 	readItem,
@@ -17,8 +19,8 @@ const LEGACY_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 
 const strandedInOwnSlot = new Map<string, RecoverableDraft>();
 
-/** The closed tab's key that holds this tab's draft when its own has no room. */
-const adoptedInPlace = new Map<string, string>();
+/** The key that still holds this tab's draft when its own slot has no room. */
+const adoptedInPlace = new Map<string, { key: string; projectionId: string }>();
 
 /**
  * What a unit of unsaved work IS. The three are not interchangeable: matching
@@ -82,6 +84,19 @@ function legacyKey(documentId: string): string {
 	return DRAFT_PREFIX + documentId;
 }
 
+/**
+ * Give up a key whose draft is stored elsewhere or no longer needed. The key
+ * from before each tab had its own slot stays for a while, marked as handled.
+ */
+function leaveKey(documentId: string, key: string, projectionId: string): void {
+	if (key !== legacyKey(documentId)) {
+		removeItem(key);
+		return;
+	}
+	markLegacyHandled(documentId, projectionId);
+	if (isLegacyHandled(documentId, projectionId)) dropItem(key);
+}
+
 function markLegacyHandled(documentId: string, projectionId: string): void {
 	writeItem(LEGACY_HANDLED_PREFIX + documentId, projectionId);
 }
@@ -126,40 +141,47 @@ export function saveDraft(
 	const stranded = strandedInOwnSlot.get(own);
 	if (stranded && !keepDraftAside(documentId, stranded)) return false;
 	const value = JSON.stringify(record);
-	const adopted = adoptedInPlace.get(own);
+	const adopted = adoptedInPlace.get(own)?.key;
 	if (!writeItem(own, value)) {
-		return adopted !== undefined && writeItem(adopted, value);
+		if (adopted === undefined || adopted === legacyKey(documentId))
+			return false;
+		return writeItem(adopted, value);
 	}
-	dropAdopted(own);
+	dropAdopted(documentId, own);
 	return true;
 }
 
-function dropAdopted(own: string): void {
+function dropAdopted(documentId: string, own: string): void {
 	const adopted = adoptedInPlace.get(own);
 	if (adopted === undefined) return;
 	adoptedInPlace.delete(own);
-	removeItem(adopted);
+	leaveKey(documentId, adopted.key, adopted.projectionId);
 }
 
 /** Read this tab's stored draft if present. */
 export function loadDraft(documentId: string): DraftRecord | null {
 	const own = ownKey(documentId);
 	if (strandedInOwnSlot.has(own)) return null;
-	return readDraft(adoptedInPlace.get(own) ?? own);
+	return readDraft(adoptedInPlace.get(own)?.key ?? own);
 }
 
 /** Clear this tab's draft after successful sync. */
 export function clearDraft(documentId: string): void {
 	const own = ownKey(documentId);
-	dropAdopted(own);
+	dropAdopted(documentId, own);
 	if (!strandedInOwnSlot.has(own)) removeItem(own);
 }
 
-function moveDraft(from: string, to: string, draft: RecoverableDraft): boolean {
+function moveDraft(
+	documentId: string,
+	from: string,
+	to: string,
+	draft: RecoverableDraft,
+): boolean {
 	const value = JSON.stringify(draft);
 	if (from === to) return writeItem(to, value);
 	if (!writeItem(to, value)) return false;
-	removeItem(from);
+	leaveKey(documentId, from, draft.projectionId);
 	return true;
 }
 
@@ -168,13 +190,14 @@ export function keepDraftAside(
 	draft: RecoverableDraft,
 ): boolean {
 	const own = ownKey(documentId);
+	const aside = keptKey(documentId, draft.projectionId);
 	const adopted = adoptedInPlace.get(own);
 	if (adopted !== undefined) {
 		adoptedInPlace.delete(own);
-		moveDraft(adopted, keptKey(documentId, draft.projectionId), draft);
+		moveDraft(documentId, adopted.key, aside, draft);
 		return true;
 	}
-	const kept = moveDraft(own, keptKey(documentId, draft.projectionId), draft);
+	const kept = moveDraft(documentId, own, aside, draft);
 	if (kept) strandedInOwnSlot.delete(own);
 	else strandedInOwnSlot.set(own, draft);
 	return kept;
@@ -188,11 +211,16 @@ export function releaseKeptDraft(
 	if (strandedInOwnSlot.get(own)?.projectionId === projectionId) {
 		strandedInOwnSlot.delete(own);
 	}
-	const legacy = legacyKey(documentId);
+	const ours = new Set([
+		own,
+		legacyKey(documentId),
+		keptKey(documentId, projectionId),
+	]);
 	for (const { key, draft } of storedDrafts(documentId)) {
 		if (draft.projectionId !== projectionId) continue;
-		if (key === legacy) markLegacyHandled(documentId, projectionId);
-		else removeItem(key);
+		if (ours.has(key) || holdsItem(key)) {
+			leaveKey(documentId, key, projectionId);
+		}
 	}
 }
 
@@ -249,9 +277,10 @@ function findRecoverable(
 	const slotPrefix = slotKey(documentId, "");
 	return storedDrafts(documentId)
 		.filter(({ key, draft }) => {
-			if (key === own || key === adoptedInPlace.get(own)) return true;
+			if (key === own || key === adoptedInPlace.get(own)?.key) return true;
 			if (key === legacy) {
-				return !isLegacyHandled(documentId, draft.projectionId);
+				if (isLegacyHandled(documentId, draft.projectionId)) return false;
+				return claimedItems === null || isStillClaimed(claimedItems, key);
 			}
 			const slot = key.slice(slotPrefix.length);
 			if (slot.startsWith(KEPT_SLOT_PREFIX)) return true;
@@ -276,20 +305,12 @@ export function takeRecoverableDrafts(
 	hasNewerInput: boolean,
 ): RecoverableDrafts {
 	const own = ownKey(documentId);
-	const legacy = legacyKey(documentId);
 	const keptPrefix = slotKey(documentId, KEPT_SLOT_PREFIX);
 	strandedInOwnSlot.delete(own);
 	const candidates = findRecoverable(documentId, claimedItems);
 	const place = ({ key, draft }: StoredDraft, to: string) => {
-		if (key === legacy) {
-			if (writeItem(to, JSON.stringify(draft))) {
-				markLegacyHandled(documentId, draft.projectionId);
-			}
-		} else if (key === own && to !== own) {
-			keepDraftAside(documentId, draft);
-		} else {
-			moveDraft(key, to, draft);
-		}
+		if (key === own && to !== own) keepDraftAside(documentId, draft);
+		else moveDraft(documentId, key, to, draft);
 	};
 	const currentEntry = hasNewerInput
 		? undefined
@@ -299,7 +320,7 @@ export function takeRecoverableDrafts(
 		if (entry === currentEntry) continue;
 		const { key, draft } = entry;
 		if (draft.projectionId === currentEntry?.draft.projectionId) {
-			if (key !== legacy) removeItem(key);
+			leaveKey(documentId, key, draft.projectionId);
 			continue;
 		}
 		place(entry, keptKey(documentId, draft.projectionId));
@@ -307,10 +328,10 @@ export function takeRecoverableDrafts(
 	}
 	adoptedInPlace.delete(own);
 	if (currentEntry) {
-		place(currentEntry, own);
-		const { key } = currentEntry;
-		if (key !== own && key !== legacy && readItem(key) !== null) {
-			adoptedInPlace.set(own, key);
+		const { key, draft } = currentEntry;
+		if (key === own) place(currentEntry, own);
+		else if (!moveDraft(documentId, key, own, draft)) {
+			adoptedInPlace.set(own, { key, projectionId: draft.projectionId });
 		}
 	}
 	const taken = new Set(candidates.map(({ key }) => key));
@@ -324,7 +345,7 @@ export function takeRecoverableDrafts(
 export function claimDrafts(
 	documentId: string,
 ): Promise<ReadonlyMap<string, string> | null> {
-	return claimItems(slotKey(documentId, ""));
+	return claimItems(slotKey(documentId, ""), legacyKey(documentId));
 }
 
 /** A fresh identity for a unit of unsaved work (S2). */

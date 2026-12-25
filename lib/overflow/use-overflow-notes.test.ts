@@ -6,6 +6,9 @@ import { fakeLocks } from "@/lib/sync/fake-locks";
 import { createMemoryStorage } from "@/lib/sync/memory-storage";
 import type { OverflowNotes } from "./use-overflow-notes";
 
+const A = "a" as Id<"documents">;
+const B = "b" as Id<"documents">;
+
 type Save = {
 	documentId: string;
 	markdown: string;
@@ -215,6 +218,20 @@ describe("Overflow notes per document", () => {
 		expect(sent.map((request) => request.args.markdown)).toEqual(next);
 	});
 
+	it("never shows Convex's own error text", async () => {
+		const view = await load();
+		await view.open("a");
+		await view.type("kept");
+		await wait(600);
+		const raw = "[CONVEX M(overflow:save)] [Request ID: 1a2b] Server Error";
+		await act(async () => sent.shift()?.fail(new Error(raw)));
+		expect(view.notes).toMatchObject({
+			status: "error",
+			error: "That didn't go through. Try again in a moment.",
+			text: "kept",
+		});
+	});
+
 	it("sends newer text at once when the unanswered save before it is refused", async () => {
 		const view = await load();
 		await view.open("a");
@@ -295,6 +312,61 @@ describe("Overflow notes per document", () => {
 		await second.type("edited again");
 		expect(storage.getItem(key)).toBeNull();
 		expect(storage.getItem("recto:overflow:a:two")).toContain("edited again");
+	});
+
+	it("recovers the notes and the draft that one closed tab left", async () => {
+		const left = { markdown: "from closed", revision: 3, updatedAt: 1 };
+		for (const kind of ["draft", "overflow"]) {
+			storage.setItem(`recto:${kind}:a:closed`, JSON.stringify(left));
+		}
+		await load("one");
+		const { claimDrafts } = await import("@/lib/sync/draft-buffer");
+		const store = await import("./notes-store");
+		store.subscribeNotes(A, () => {});
+		const drafts = claimDrafts(A);
+		store.receiveNotes(A, { markdown: "server", revision: 4 }, save as never);
+		await wait(0);
+		expect([...((await drafts)?.keys() ?? [])]).toEqual([
+			"recto:draft:a:closed",
+		]);
+		expect(store.notesView(A).text).toBe("from closed");
+	});
+
+	it("leaves a closed tab's notes for others when the document closes first", async () => {
+		storage.setItem(
+			"recto:overflow:b:closed",
+			JSON.stringify({ markdown: "from closed", revision: 0 }),
+		);
+		await load("one");
+		const store = await import("./notes-store");
+		const close = store.subscribeNotes(B, () => {});
+		store.receiveNotes(B, { markdown: "B notes", revision: 1 }, save as never);
+		close();
+		await wait(0);
+		const second = await load("two");
+		await second.open("b");
+		expect(second.notes).toMatchObject({
+			text: "from closed",
+			status: "conflict",
+		});
+	});
+
+	it("lets go of adopted notes that an older version of the app wrote again", async () => {
+		const key = "recto:overflow:a";
+		storage.setItem(key, JSON.stringify({ markdown: "old", revision: 1 }));
+		const setItem = storage.setItem;
+		const full = vi.spyOn(storage, "setItem").mockImplementation(() => {
+			throw new Error("full");
+		});
+		const first = await load("one");
+		await first.open("a");
+		expect(first.notes.text).toBe("old");
+		full.mockRestore();
+		setItem(key, JSON.stringify({ markdown: "newer", revision: 1 }));
+		await first.type("mine");
+		const second = await load("two");
+		await second.open("a");
+		expect(second.notes.text).toBe("newer");
 	});
 
 	it("offers the second closed tab's notes to another tab", async () => {

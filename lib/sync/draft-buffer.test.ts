@@ -175,6 +175,23 @@ describe("drafts kept per tab", () => {
 		});
 	});
 
+	it("recovers the drafts of two documents that one closed tab had open", async () => {
+		const closed = await openTab("closed");
+		closed.saveDraft(DOC_ID, "In the first pane.", "first");
+		closed.saveDraft("doc2", "In the second pane.", "second");
+		locks.closeTab("closed");
+
+		const a = await openTab("a");
+		const both = [DOC_ID, "doc2"].map(async (id) => {
+			const claimed = await a.claimDrafts(id);
+			return a.takeRecoverableDrafts(id, claimed, false).current?.markdown;
+		});
+		expect(await Promise.all(both)).toEqual([
+			"In the first pane.",
+			"In the second pane.",
+		]);
+	});
+
 	it("gives a duplicated tab a slot of its own", async () => {
 		const a = await openTab("a");
 		a.saveDraft(DOC_ID, "Tab A's sentence.", "from-a");
@@ -241,6 +258,58 @@ describe("drafts kept per tab", () => {
 			vi.advanceTimersByTime(WEEK_MS);
 			expect(await b.recover()).toEqual({ current: null, kept: [] });
 			expect(window.localStorage.length).toBe(0);
+		});
+
+		describe("that storage has no room to copy", () => {
+			let hasRoomFor: (key: string) => boolean;
+
+			beforeEach(() => {
+				saveFromOldVersion("Old format.", "old");
+				const setItem = window.localStorage.setItem;
+				window.localStorage.setItem = (key, value) => {
+					if (!hasRoomFor(key)) throw new DOMException("full");
+					setItem(key, value);
+				};
+			});
+
+			it("goes to one tab, which can set it aside and save new text", async () => {
+				hasRoomFor = () => false;
+				const a = await openTab("a");
+				const b = await openTab("b");
+				const { current } = await a.recover();
+				expect(current?.markdown).toBe("Old format.");
+				expect(await b.recover()).toEqual({ current: null, kept: [] });
+
+				expect(current && a.keepDraftAside(DOC_ID, current)).toBe(true);
+				hasRoomFor = (key) => key.endsWith(":a");
+				expect(a.saveDraft(DOC_ID, "New.", "new")).toBe(true);
+				expect(window.localStorage.getItem(LEGACY_KEY)).toContain(
+					"Old format.",
+				);
+			});
+
+			it("is not offered again once its text is saved", async () => {
+				hasRoomFor = () => false;
+				const a = await openTab("a");
+				await a.recover();
+				hasRoomFor = () => true;
+				a.clearDraft(DOC_ID);
+				const b = await openTab("b");
+				expect(await b.recover()).toEqual({ current: null, kept: [] });
+				await vi.advanceTimersByTimeAsync(0);
+				expect(locks.isHeld(`recto:item:${LEGACY_KEY}`)).toBe(false);
+			});
+
+			it("stays with the tab that copied it when the note about that fails", async () => {
+				hasRoomFor = (key) => key.endsWith(":a");
+				const a = await openTab("a");
+				await a.recover();
+				const b = await openTab("b");
+				const claimed = await b.claimDrafts(DOC_ID);
+				expect(b.takeRecoverableDrafts(DOC_ID, claimed, true).kept).toEqual([]);
+				b.releaseKeptDraft(DOC_ID, "old");
+				expect(a.loadDraft(DOC_ID)?.markdown).toBe("Old format.");
+			});
 		});
 	});
 
