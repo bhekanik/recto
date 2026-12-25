@@ -18,6 +18,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { BridgeSession } from "@/lib/bridge/coordinator";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { snapshotText } from "@/lib/editor/text-snapshot";
+import type { DraftConflict } from "@/lib/history/draft-lineage";
 import { getDeviceOrigin } from "@/lib/history/origin";
 import {
 	type BlockedWrite,
@@ -44,7 +45,9 @@ type PaneChange = { handle?: EditorHandle | null };
 export type DocumentSyncState = {
 	wordCount: number;
 	syncStatus: SyncStatus;
-	pendingConflict: boolean;
+	/** Unsent text that the server had passed, until the writer dismisses it. */
+	draftConflict: DraftConflict | null;
+	dismissDraftConflict: () => void;
 	/** Null until the history hook has decided what this document shows. */
 	markdown: string | null;
 	/**
@@ -348,7 +351,8 @@ function OwnerSyncHost({
 	stateRef.current = {
 		wordCount: sync.wordCount,
 		syncStatus: sync.syncStatus,
-		pendingConflict: sync.pendingConflict,
+		draftConflict: sync.draftConflict,
+		dismissDraftConflict: sync.dismissDraftConflict,
 		markdown: projectedMarkdown,
 		projectionGeneration,
 		hasPendingWrites: history.hasPendingWrites,
@@ -373,7 +377,7 @@ function OwnerSyncHost({
 		documentId,
 		sync.wordCount,
 		sync.syncStatus,
-		sync.pendingConflict,
+		sync.draftConflict,
 		history.hasPendingWrites,
 		history.blockedWrite,
 		// The PROJECTION, not documents.markdown: a change that only moves what
@@ -497,7 +501,8 @@ function ReviewerSyncHost({
 		// Reviewer suggestions are append-only; there is no owner-save lifecycle to
 		// surface, so show a settled status rather than the autosave states.
 		syncStatus: "saved",
-		pendingConflict: false,
+		draftConflict: null,
+		dismissDraftConflict: noopResolveBlocked,
 		markdown: shared?.markdown ?? "",
 		projectionGeneration: "reviewer",
 		hasPendingWrites: false,
@@ -581,7 +586,7 @@ export function WorkspaceProvider({
 				!prev ||
 				prev.wordCount !== state.wordCount ||
 				prev.syncStatus !== state.syncStatus ||
-				prev.pendingConflict !== state.pendingConflict ||
+				prev.draftConflict !== state.draftConflict ||
 				prev.markdown !== state.markdown ||
 				// An undo can republish identical text; without this the panes never
 				// learn that their mode snapshot has been superseded.
