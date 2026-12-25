@@ -512,6 +512,16 @@ export const purgeData = internalMutation({
 				// Rows keyed straight to the user.
 				(n) =>
 					ctx.db
+						.query("documentSummaries")
+						.withIndex("by_user_updated", (q) => q.eq("userId", args.userId))
+						.take(n),
+				(n) =>
+					ctx.db
+						.query("documentOwners")
+						.withIndex("by_user", (q) => q.eq("userId", args.userId))
+						.take(n),
+				(n) =>
+					ctx.db
 						.query("writingStats")
 						.withIndex("by_user", (q) => q.eq("userId", args.userId))
 						.take(n),

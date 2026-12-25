@@ -57,4 +57,11 @@ crons.daily(
 	{},
 );
 
+crons.interval(
+	"document summary backfill",
+	{ hours: 1 },
+	internal.migrations.resumeDocumentSummaries,
+	{},
+);
+
 export default crons;

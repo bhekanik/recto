@@ -65,6 +65,8 @@ owning plan is the contract:
 | `blobRefs`, `blobRefSources` | Permanent, counted storage-reference index, updated in the same transaction as every document/history write. | ADR-21 |
 | `legacyUploadGrants`, `legacyUploadCutovers` | One-hour capabilities for pre-deploy upload callers, plus the one-time wait for signed URLs issued by the previous backend. | ADR-21 |
 | `migrationProgress` | Persisted cursors for bounded one-shot backfills. | ADR-21 |
+| `documentSummaries` | One row per document with the fields `documents.list` returns, and no body. Updated in the same transaction as the document. | ADR-44 |
+| `documentOwners` | `documentId → userId`. It never changes, so a history read that checks it does not run again on each save. | ADR-44 |
 
 ### 1.2 Changes made for the native apps (ADR-21)
 
@@ -163,8 +165,9 @@ export default defineSchema({
 | Table | Index | Fields | Used by |
 |-------|-------|--------|---------|
 | `documents` | `by_user` | `["userId"]` | scope all of a user's documents |
-| `documents` | `by_user_updated` | `["userId", "updatedAt"]` | document list ordered by recency |
-| `docNodes` | `by_document` | `["documentId"]` | load/replay a document's DAG; `listSince`; pruning |
+| `documents` | `by_user_updated` | `["userId", "updatedAt"]` | document list until the summary backfill ends |
+| `documentSummaries` | `by_user_updated` | `["userId", "updatedAt"]` | document list ordered by recency |
+| `docNodes` | `by_document` | `["documentId"]` | load/replay a document's DAG; `listRange`; `listSince`; pruning |
 | `docNodes` | `by_document_node` | `["documentId", "nodeId"]` | resolve a single node for materialization/restore |
 | `versions` | `by_document` | `["documentId"]` | list tags for a document |
 | `workspaces` | `by_user` | `["userId"]` | the single workspace row per user |
@@ -185,8 +188,8 @@ documents.list(): Array<{
   wordCount: number;
   updatedAt: number;
 }>;
-// Uses by_user_updated, descending. Returns list metadata only — NOT the markdown body —
-// so the switcher stays cheap and well under the read ceiling.
+// Reads documentSummaries by_user_updated, descending, so no markdown body is read (ADR-44).
+// Until the summary backfill ends it reads the documents rows, bodies included.
 
 // query
 documents.get(args: { documentId: Id<"documents"> }): {
@@ -248,12 +251,25 @@ docNodes.append(args: {
 // nodes are NEVER updated — append-only (D8).
 
 // query
+docNodes.listRange(args: {
+  documentId: Id<"documents">;
+  after: number;             // exclusive position (_creationTime)
+  through: number | null;    // inclusive position; null means "and everything later"
+}): { nodes: Node[]; next: number | null };
+// One bounded page in the order the server stored the nodes. `next` is where the page
+// stopped, or null when it reached `through`. A settled page holds up to 1,000 nodes or
+// about 2 MiB, an open one 64 nodes or about 32 KiB (ADR-44).
+
+// query
+docNodes.newestPosition(args: { documentId: Id<"documents"> }): number;
+// The position of the newest node, or 0. Splits settled history from the open range.
+
+// query — for the Mac app 0.1.8 and web tabs opened before ADR-44
 docNodes.listSince(args: {
   documentId: Id<"documents">;
-  sinceCreatedAt?: number;   // for incremental hydration; omit for full DAG
-}): Array<Doc<"docNodes">>;
-// Uses by_document. Returns nodes for client-side DAG reconstruction. With sinceCreatedAt
-// it returns only newer nodes so idle devices can union-merge incrementally.
+  sinceCreatedAt?: number;
+}): Node[];
+// Reads the whole history, then filters. Fails past 8,192 nodes or 16 MiB.
 
 // query
 docNodes.getSnapshotAt(args: {
@@ -496,7 +512,7 @@ From <https://docs.convex.dev/production/state/limits>:
 | Limit | Value (approx.) | Recto's mitigation |
 |-------|-----------------|--------------------|
 | Max size of a single document/value | **~1 MiB** | `documents.markdown` is one article's Markdown — comfortably small; book-length manuscripts are out of scope (README §5). History is **never** an embedded array on the document; each state is its own `docNodes` row. |
-| Max data scanned/written per transaction | **~16 MiB** | We never read or rewrite the whole DAG in one mutation. `append` writes one row. `listSince` reads incrementally. `remove` cascades in **batches** sized to stay well under the ceiling. |
+| Max data scanned/written per transaction | **~16 MiB** | We never read or rewrite the whole DAG in one mutation. `append` writes one row. `listRange` reads one bounded page. `remove` cascades in **batches** sized to stay well under the ceiling. |
 | Function execution time | **~1 second** | Hot-path mutations (`updateMarkdown`, `docNodes.append`, `workspace.save`) touch one or two rows. Materialization is bounded by the snapshot cadence (§4.3). Heavy sweeps (retention §6) run as scheduled/batched jobs, not inside an interactive write. |
 | Max array length / object nesting in a value | bounded | `workspaces.paneTree` and `perPaneViewState` are JSON **strings**, not nested validated objects, so deep recursion never hits the nesting limit. |
 
@@ -529,7 +545,7 @@ A node is **eligible for pruning** only when it is a **deep, abandoned branch** 
 - **Always query by index.** Every read path above maps to an index in §2.2. There are no full-table scans on any user-facing path.
 - **Document list is metadata-only.** `documents.list` returns title/wordCount/updatedAt via `by_user_updated`, ordered by recency without a post-fetch sort, and **omits `markdown`** so the switcher payload stays tiny.
 - **Body loaded on demand.** `documents.get` returns the full `markdown` only for the document(s) actually open in a pane.
-- **History loaded lazily and incrementally.** `docNodes.listSince` powers initial DAG hydration and incremental cross-device merge (pass `sinceCreatedAt` to fetch only new nodes). The undo visualizer reads from the already-hydrated client DAG, not by re-querying per node.
+- **History loaded in bounded ranges.** The web client subscribes to `docNodes.listRange` pages, so a save re-sends only the open range (ADR-44). The undo visualizer reads from the already-hydrated client DAG, not by re-querying per node.
 - **Single-state views go server-side.** `docNodes.getSnapshotAt` materializes one historical state without shipping the DAG — used by version preview/restore and undo-jump.
 - **Workspace is one row.** `workspace.get` hits `by_user` for the single row; saves are debounced upserts.
 

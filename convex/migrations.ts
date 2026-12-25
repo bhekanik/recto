@@ -1,9 +1,11 @@
 import type { GenericMutationCtx } from "convex/server";
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { DataModel } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
 import { claimBlob } from "./accountPurge";
 import { syncBlobReferences } from "./blobReferences";
+import { SUMMARY_BACKFILL, syncDocumentSummary } from "./documentSummaries";
 import { storageFileTokens } from "./storageTokens";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
@@ -31,6 +33,9 @@ const REFERENCE_SCAN_BYTES = 4 * 1024 * 1024;
 // Convex's 16,000-document transaction ceiling even in the worst case.
 const REFERENCE_SCAN_ROWS = 4;
 const TITLE_MODE_BATCH = 64;
+const SUMMARY_BATCH = 64;
+const SUMMARY_SCAN_BYTES = 4 * 1024 * 1024;
+const SUMMARY_STALLED_MS = 10 * 60 * 1000;
 const WALK_BYTES_RESERVE = 1024 * 1024;
 const WALK_QUERY_RESERVE = 16;
 
@@ -349,4 +354,56 @@ export const backfillBlobOwners = internalMutation({
 export const cleanupBlobRefs = internalMutation({
 	args: {},
 	handler: async () => ({ deleted: 0, done: true }),
+});
+
+export const backfillDocumentSummaries = internalMutation({
+	args: { limit: v.optional(v.number()) },
+	handler: async (ctx, args) => {
+		const limit = clampLimit(args.limit, SUMMARY_BATCH);
+		const result = await ctx.db.query("documents").paginate({
+			numItems: limit,
+			cursor: await readPageCursor(ctx, SUMMARY_BACKFILL),
+			maximumRowsRead: limit,
+			maximumBytesRead: SUMMARY_SCAN_BYTES,
+		});
+		for (const document of result.page) {
+			await syncDocumentSummary(ctx, document);
+		}
+		await writeCursor(
+			ctx,
+			SUMMARY_BACKFILL,
+			result.continueCursor,
+			result.isDone,
+		);
+		if (!result.isDone) {
+			await ctx.scheduler.runAfter(
+				0,
+				internal.migrations.backfillDocumentSummaries,
+				{ limit },
+			);
+		}
+		return { scanned: result.page.length, done: result.isDone };
+	},
+});
+
+export const resumeDocumentSummaries = internalMutation({
+	args: { restart: v.optional(v.boolean()) },
+	handler: async (ctx, args) => {
+		const progress = await ctx.db
+			.query("migrationProgress")
+			.withIndex("by_name", (q) => q.eq("name", SUMMARY_BACKFILL))
+			.unique();
+		if (progress?.done && !args.restart) return;
+		if (args.restart) await writeCursor(ctx, SUMMARY_BACKFILL, 0, false);
+		const running =
+			progress &&
+			!progress.done &&
+			Date.now() - progress.updatedAt < SUMMARY_STALLED_MS;
+		if (running) return;
+		await ctx.scheduler.runAfter(
+			0,
+			internal.migrations.backfillDocumentSummaries,
+			{},
+		);
+	},
 });

@@ -373,6 +373,9 @@ async function storageIds(t: ReturnType<typeof convexTest>) {
 async function countAll(t: ReturnType<typeof convexTest>) {
 	return await t.run(async (ctx) => ({
 		documents: (await ctx.db.query("documents").collect()).length,
+		documentSummaries: (await ctx.db.query("documentSummaries").collect())
+			.length,
+		documentOwners: (await ctx.db.query("documentOwners").collect()).length,
 		docNodes: (await ctx.db.query("docNodes").collect()).length,
 		versions: (await ctx.db.query("versions").collect()).length,
 		documentShares: (await ctx.db.query("documentShares").collect()).length,
@@ -427,11 +430,14 @@ describe("accountPurge.purgeData", () => {
 	it("removes every row keyed to the user and nothing keyed to anyone else", async () => {
 		const t = convexTest(schema, modules);
 		const { otherDocumentId } = await seed(t);
+		await runMigration(t, internal.migrations.backfillDocumentSummaries);
 
 		await purgeToCompletion(t, OWNER.subject, OWNER.email);
 
 		const counts = await countAll(t);
 		expect(counts.documents).toBe(2); // the other user's two
+		expect(counts.documentSummaries).toBe(2);
+		expect(counts.documentOwners).toBe(2);
 		expect(counts.versions).toBe(0);
 		expect(counts.documentShares).toBe(0);
 		expect(counts.docChunks).toBe(0);

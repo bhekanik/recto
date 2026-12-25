@@ -1,5 +1,6 @@
 import type { GenericMutationCtx } from "convex/server";
 import type { DataModel } from "./_generated/dataModel";
+import { syncDocumentSummaryById } from "./documentSummaries";
 import { extractStorageTokens } from "./storageTokens";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
@@ -76,6 +77,7 @@ export async function syncBlobReferences(
 			q.eq("source", source).eq("sourceId", sourceId),
 		)
 		.unique();
+	if (source === "document") await syncDocumentSummaryById(ctx, sourceId);
 	const previous = new Set(row?.tokens ?? []);
 	const wanted = new Set(next);
 
