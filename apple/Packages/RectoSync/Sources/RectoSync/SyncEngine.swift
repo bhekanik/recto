@@ -925,7 +925,14 @@ public actor SyncEngine: SyncControlling {
       return false
     }
     guard isCurrent(generation) else { return false }
-    guard let job, let jobId = job.id else { return false }
+    guard let job, let jobId = job.id else {
+      do {
+        return try await skipRefusedText(localId: localId, generation: generation)
+      } catch {
+        storeFailed(error, while: "skipping refused text in \(localId)")
+        return false
+      }
+    }
 
     guard let document else {
       // The row is gone: a queued delete already did its work and anything else
@@ -987,8 +994,73 @@ public actor SyncEngine: SyncControlling {
     } catch {
       guard isCurrent(generation) else { return false }
       await handleSendFailure(job: job, jobId: jobId, error: error)
-      return false
+      return (error as? ServerRefusal)?.code == .tooLarge
     }
+  }
+
+  private func skipRefusedText(localId: String, generation: Int) async throws -> Bool {
+    let queued = try await store.pendingJobs(documentLocalId: localId)
+    guard let refused = queued.first,
+      refused.kind == .commitEdit || refused.kind == .appendNode,
+      refused.lastError?.hasPrefix("\(ServerRefusal.Code.tooLarge.rawValue):") == true,
+      let document = try await store.document(localId: localId)
+    else { return false }
+    let refusal = try OutboxPayload.decode(refused.payload)
+    guard let refusedId = refusal.nodeId, let parentId = refusal.parentNodeId,
+      document.localHeadNodeId != refusedId
+    else { return false }
+
+    let parentText = try await store.materializedMarkdown(
+      documentLocalId: localId, nodeId: parentId)
+    var records = Dictionary(
+      uniqueKeysWithValues: try await store.nodes(documentLocalId: localId).map { ($0.nodeId, $0) })
+    let nodesById = records.mapValues(\.docNode)
+    var queue: [OutboxJob] = []
+    var reparented: [DocNodeRecord] = []
+    for var job in queued.dropFirst() {
+      guard var payload = try? OutboxPayload.decode(job.payload) else {
+        queue.append(job)
+        continue
+      }
+      switch job.kind {
+      case .commitEdit, .appendNode:
+        guard payload.parentNodeId == refusedId, let nodeId = payload.nodeId,
+          let text = payload.markdown, var record = records[nodeId]
+        else { break }
+        let patch = computePatch(parentText, text)
+        let writing = try materializeWriting(nodeId, nodesById)
+        let derived = try materializeWriting(parentId, nodesById)
+          .mapped(through: patch, into: JSString(text))
+        payload.parentNodeId = parentId
+        payload.patch = patch.encoded
+        if writing != derived { payload.writing = writing.encoded }
+        if job.kind == .commitEdit { job.baseHeadNodeId = parentId }
+        record.parentNodeId = parentId
+        record.patch = patch.encoded
+        record.writing = payload.writing
+        records[nodeId] = record
+        reparented.append(record)
+      case .pointerMove where payload.nodeId == refusedId:
+        payload.nodeId = parentId
+        payload.markdown = parentText
+        payload.title = nil
+        job.baseHeadNodeId = parentId
+      case .draftSave where job.baseHeadNodeId == refusedId:
+        continue
+      default:
+        break
+      }
+      job.payload = payload.encoded
+      queue.append(job)
+    }
+
+    guard isCurrent(generation),
+      try await store.skipRefusedNode(
+        documentLocalId: localId, refusedNodeId: refusedId, observedQueue: queued, queue: queue,
+        reparented: reparented)
+    else { return false }
+    emit(.documentChanged(localId: localId))
+    return true
   }
 
   /// Park a job that can never succeed.

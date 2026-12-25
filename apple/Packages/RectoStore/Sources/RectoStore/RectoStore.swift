@@ -1505,6 +1505,30 @@ public actor RectoStore {
     }
   }
 
+  public func skipRefusedNode(
+    documentLocalId: String, refusedNodeId: String, observedQueue: [OutboxJob],
+    queue: [OutboxJob], reparented: [DocNodeRecord]
+  ) throws -> Bool {
+    try writer.write { db in
+      guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId),
+        document.localHeadNodeId != refusedNodeId,
+        try OutboxJob.filter(Column("documentLocalId") == documentLocalId)
+          .order(Column("id")).fetchAll(db) == observedQueue
+      else { return false }
+      let kept = Set(queue.map(\.id))
+      for job in observedQueue where !kept.contains(job.id) { _ = try job.delete(db) }
+      for job in queue { try job.update(db) }
+      for node in reparented {
+        try node.update(db, columns: ["parentNodeId", "patch", "writing"])
+      }
+      if document.syncState == .failed {
+        document.syncState = .pending
+        try document.update(db, columns: ["syncState"])
+      }
+      return true
+    }
+  }
+
   public func completeJob(id: Int64) throws {
     _ = try writer.write { db in try OutboxJob.deleteOne(db, key: id) }
   }

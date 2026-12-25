@@ -968,6 +968,10 @@ public actor DocumentSession {
 
     let markdown = try await store.materializedMarkdown(
       documentLocalId: documentLocalId, nodeId: nodeId)
+    if try await isOnlyInLocalHistory(nodeId) {
+      try await commitCopy(of: nodeId, markdown: markdown, base: base)
+      return
+    }
     let words = countWords(markdown)
     let title = derivedTitle(for: markdown)
     let timestamp = now()
@@ -995,6 +999,31 @@ public actor DocumentSession {
     controller?.setCurrent(
       nodeId: nodeId, markdown: markdown,
       depthSinceSnapshot: depthSinceSnapshot(nodeId, nodesById))
+    try await reload()
+    publish()
+    await sync?.requestDrain()
+  }
+
+  private func isOnlyInLocalHistory(_ nodeId: String) async throws -> Bool {
+    guard let node = try await store.node(documentLocalId: documentLocalId, nodeId: nodeId),
+      !node.synced, node.parentNodeId != nil
+    else { return false }
+    return try await !store.pendingJobs(documentLocalId: documentLocalId).contains { job in
+      (job.kind == .commitEdit || job.kind == .appendNode)
+        && (try? OutboxPayload.decode(job.payload))?.nodeId == nodeId
+    }
+  }
+
+  private func commitCopy(of nodeId: String, markdown: String, base: String) async throws {
+    guard nodeId != base, let document, var staged = controller else { return }
+    let state = writing(at: nodeId)
+    let commits = staged.record(
+      markdown: markdown, selection: nodesById[nodeId]?.selection, structural: true, now: now())
+    for commit in commits {
+      _ = try await persist(
+        commit, base: base, expectedDraftRevision: document.draftRevision, live: state, at: now())
+    }
+    controller = staged
     try await reload()
     publish()
     await sync?.requestDrain()
