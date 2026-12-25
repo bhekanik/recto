@@ -1,5 +1,13 @@
 import { z } from "zod";
 import type { Id } from "@/convex/_generated/dataModel";
+import {
+	readItem,
+	removeItem,
+	storageKeys,
+	writeItem,
+} from "@/lib/sync/draft-buffer";
+import { classifyRefusal } from "@/lib/sync/refusal";
+import { findLiveTabs, getTabId } from "@/lib/sync/tab-identity";
 import { MAX_OVERFLOW_BYTES, utf8Bytes } from "./notes";
 
 /** Long enough to batch a burst of typing, short enough to feel saved. */
@@ -38,17 +46,20 @@ const recoverySchema = z.object({
 	revision: z.number(),
 	/** Text of a save that had not been answered when this was written. */
 	sent: z.string().optional(),
+	updatedAt: z.number().default(0),
 });
 
 type Recovery = z.infer<typeof recoverySchema>;
 
-const tooLargeSchema = z.object({
-	data: z.object({ code: z.literal("too_large") }),
-});
+type StoredRecovery = { key: string; raw: string; recovery: Recovery };
 
 type Entry = {
 	view: NotesView;
 	loaded: boolean;
+	/** Whether this opening has looked for a copy that a closed tab left. */
+	reviewed: boolean;
+	/** A copy taken from another slot, until this tab's own slot holds it. */
+	adopted: StoredRecovery | null;
 	revision: number;
 	remote: ServerNotes | null;
 	dirty: boolean;
@@ -81,6 +92,8 @@ function entryFor(documentId: Id<"documents">): Entry {
 		entry = {
 			view: LOADING_NOTES,
 			loaded: false,
+			reviewed: false,
+			adopted: null,
 			revision: 0,
 			remote: null,
 			dirty: false,
@@ -99,44 +112,80 @@ function publish(entry: Entry, change: Partial<NotesView>): void {
 	for (const listener of entry.listeners) listener();
 }
 
-function readRecovery(documentId: Id<"documents">): Recovery | null {
+function slotKey(documentId: Id<"documents">, tabId: string): string {
+	return `${RECOVERY_PREFIX}${documentId}:${tabId}`;
+}
+
+function parseRecovery(raw: string): Recovery | null {
 	try {
-		const raw = window.localStorage.getItem(RECOVERY_PREFIX + documentId);
-		if (!raw) return null;
-		const parsed = recoverySchema.safeParse(JSON.parse(raw));
-		return parsed.success ? parsed.data : null;
+		return recoverySchema.parse(JSON.parse(raw));
 	} catch {
 		return null;
 	}
 }
 
-function keepRecovery(documentId: Id<"documents">, entry: Entry): void {
-	try {
-		const record: Recovery = {
-			markdown: entry.view.text,
-			revision: entry.revision,
-			sent: entry.pending?.markdown,
-		};
-		window.localStorage.setItem(
-			RECOVERY_PREFIX + documentId,
-			JSON.stringify(record),
-		);
-	} catch {}
+function forget({ key, raw }: StoredRecovery): void {
+	if (readItem(key) === raw) removeItem(key);
 }
 
-/** Drop the copy of `markdown`, leaving a different one another tab wrote. */
-function dropRecovery(documentId: Id<"documents">, markdown: string): void {
-	try {
-		if (readRecovery(documentId)?.markdown !== markdown) return;
-		window.localStorage.removeItem(RECOVERY_PREFIX + documentId);
-	} catch {}
+function releaseAdopted(entry: Entry): void {
+	if (entry.adopted) forget(entry.adopted);
+	entry.adopted = null;
+}
+
+function keepRecovery(documentId: Id<"documents">, entry: Entry): void {
+	const record: Recovery = {
+		markdown: entry.view.text,
+		revision: entry.revision,
+		sent: entry.pending?.markdown,
+		updatedAt: Date.now(),
+	};
+	if (writeItem(slotKey(documentId, getTabId()), JSON.stringify(record))) {
+		releaseAdopted(entry);
+	}
+}
+
+function dropRecovery(documentId: Id<"documents">, entry: Entry): void {
+	removeItem(slotKey(documentId, getTabId()));
+	releaseAdopted(entry);
+}
+
+/**
+ * The copies this tab may take: its own, then those no open tab owns, newest
+ * first. A key without a tab id was written before each tab had its own slot.
+ */
+function findRecoveries(
+	documentId: Id<"documents">,
+	liveTabs: ReadonlySet<string> | null,
+): StoredRecovery[] {
+	const own = slotKey(documentId, getTabId());
+	const shared = RECOVERY_PREFIX + documentId;
+	const slotPrefix = slotKey(documentId, "");
+	return storageKeys()
+		.filter((key) => {
+			if (key === own || key === shared) return true;
+			if (!key.startsWith(slotPrefix)) return false;
+			return liveTabs !== null && !liveTabs.has(key.slice(slotPrefix.length));
+		})
+		.flatMap((key) => {
+			const raw = readItem(key);
+			const recovery = raw === null ? null : parseRecovery(raw);
+			return raw !== null && recovery ? [{ key, raw, recovery }] : [];
+		})
+		.sort((a, b) => {
+			if (a.key === own) return -1;
+			if (b.key === own) return 1;
+			return b.recovery.updatedAt - a.recovery.updatedAt;
+		});
 }
 
 export function subscribeNotes(
 	documentId: Id<"documents">,
 	listener: () => void,
 ): () => void {
-	const { listeners } = entryFor(documentId);
+	const entry = entryFor(documentId);
+	const { listeners } = entry;
+	if (listeners.size === 0) entry.reviewed = false;
 	listeners.add(listener);
 	return () => {
 		listeners.delete(listener);
@@ -148,8 +197,9 @@ export function notesView(documentId: Id<"documents">): NotesView {
 }
 
 /**
- * The server's copy. The first one is weighed against a recovery copy; later
- * ones are adopted only while nothing local is unsaved (D11).
+ * The server's copy, adopted only while nothing local is unsaved (D11). The
+ * first one after each opening is also weighed against a recovery copy, once
+ * it is known which tabs are still open.
  */
 export function receiveNotes(
 	documentId: Id<"documents">,
@@ -158,37 +208,58 @@ export function receiveNotes(
 ): void {
 	const entry = entryFor(documentId);
 	entry.remote = remote;
-	if (entry.loaded) {
-		if (entry.dirty || entry.pending || entry.view.conflict) return;
-		if (remote.revision <= entry.revision) return;
-		entry.revision = remote.revision;
-		publish(entry, { text: remote.markdown, status: "saved" });
-		return;
-	}
-	entry.loaded = true;
-	const recovery = readRecovery(documentId);
-	if (!recovery || recovery.markdown === remote.markdown) {
-		if (recovery) dropRecovery(documentId, recovery.markdown);
-		entry.revision = remote.revision;
-		publish(entry, { text: remote.markdown, status: "saved" });
-		return;
-	}
+	if (entry.loaded) adoptRemote(entry, remote);
+	if (entry.reviewed) return;
+	entry.reviewed = true;
+	void findLiveTabs().then((liveTabs) => {
+		if (!entry.loaded) {
+			const { markdown, revision } = entry.remote ?? remote;
+			entry.loaded = true;
+			entry.revision = revision;
+			publish(entry, { text: markdown, status: "saved" });
+		}
+		recoverNotes(documentId, entry, liveTabs, save);
+	});
+}
+
+function hasLocalWork(entry: Entry): boolean {
+	return entry.dirty || entry.pending !== null || entry.view.conflict !== null;
+}
+
+function adoptRemote(entry: Entry, remote: ServerNotes): void {
+	if (hasLocalWork(entry) || remote.revision <= entry.revision) return;
+	entry.revision = remote.revision;
+	publish(entry, { text: remote.markdown, status: "saved" });
+}
+
+function recoverNotes(
+	documentId: Id<"documents">,
+	entry: Entry,
+	liveTabs: ReadonlySet<string> | null,
+	save: SaveNotes,
+): void {
+	if (hasLocalWork(entry)) return;
+	const server = { markdown: entry.view.text, revision: entry.revision };
+	const stored = findRecoveries(documentId, liveTabs).find((candidate) => {
+		if (candidate.recovery.markdown !== server.markdown) return true;
+		forget(candidate);
+		return false;
+	});
+	if (!stored) return;
+	const { recovery } = stored;
+	const current =
+		recovery.revision === server.revision || recovery.sent === server.markdown;
 	entry.dirty = true;
-	if (
-		recovery.revision === remote.revision ||
-		recovery.sent === remote.markdown
-	) {
-		entry.revision = remote.revision;
-		publish(entry, { text: recovery.markdown, status: "unsaved" });
-		void flushNotes(documentId, save);
-		return;
-	}
-	entry.revision = recovery.revision;
+	entry.adopted =
+		stored.key === slotKey(documentId, getTabId()) ? null : stored;
+	if (!current) entry.revision = recovery.revision;
 	publish(entry, {
 		text: recovery.markdown,
-		status: "conflict",
-		conflict: { markdown: remote.markdown, revision: remote.revision },
+		status: current ? "unsaved" : "conflict",
+		conflict: current ? null : server,
 	});
+	keepRecovery(documentId, entry);
+	if (current) void flushNotes(documentId, save);
 }
 
 function edit(documentId: Id<"documents">, entry: Entry, text: string): void {
@@ -246,7 +317,7 @@ export async function flushNotes(
 		try {
 			const result = await save({ documentId, ...pending });
 			entry.pending = null;
-			if (!result.saved) {
+			if (!result.saved && result.markdown !== pending.markdown) {
 				keepRecovery(documentId, entry);
 				publish(entry, {
 					status: "conflict",
@@ -257,19 +328,20 @@ export async function flushNotes(
 			entry.revision = result.revision;
 			entry.dirty = entry.view.text !== pending.markdown;
 			if (entry.dirty) keepRecovery(documentId, entry);
-			else dropRecovery(documentId, pending.markdown);
+			else dropRecovery(documentId, entry);
 			publish(entry, {
 				status: entry.dirty ? "unsaved" : "saved",
 				error: null,
 			});
 			return true;
 		} catch (cause) {
-			if (tooLargeSchema.safeParse(cause).success) entry.pending = null;
+			const refusal = classifyRefusal(cause);
+			if (refusal.terminal) entry.pending = null;
 			publish(entry, {
 				status: "error",
 				error:
 					cause instanceof Error
-						? cause.message
+						? refusal.message
 						: "The notes could not be saved.",
 			});
 			return false;
@@ -282,7 +354,7 @@ export async function flushNotes(
 	} finally {
 		entry.inFlight = null;
 	}
-	if (saved && pending.markdown !== markdown) {
+	if (entry.pending !== pending && pending.markdown !== markdown) {
 		return await flushNotes(documentId, save);
 	}
 	return saved;
@@ -306,7 +378,7 @@ export async function resolveNotes(
 	save: SaveNotes,
 ): Promise<void> {
 	const entry = entryFor(documentId);
-	const { conflict, text } = entry.view;
+	const { conflict } = entry.view;
 	if (!conflict) return;
 	entry.revision = conflict.revision;
 	if (keepMine) {
@@ -321,7 +393,7 @@ export async function resolveNotes(
 		remote && remote.revision > conflict.revision ? remote : conflict;
 	entry.revision = other.revision;
 	entry.dirty = false;
-	dropRecovery(documentId, text);
+	dropRecovery(documentId, entry);
 	publish(entry, {
 		conflict: null,
 		text: other.markdown,

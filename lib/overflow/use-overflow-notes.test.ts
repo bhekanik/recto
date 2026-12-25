@@ -1,8 +1,9 @@
-import { ConvexError } from "convex/values";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Id } from "@/convex/_generated/dataModel";
+import { fakeLocks } from "@/lib/sync/fake-locks";
+import { createMemoryStorage } from "@/lib/sync/memory-storage";
 import type { OverflowNotes } from "./use-overflow-notes";
 
 type Save = {
@@ -56,8 +57,9 @@ vi.mock("convex/react", () => ({
 	useMutation: () => save,
 }));
 
-async function load() {
+async function load(tabId = "tab") {
 	vi.resetModules();
+	window.sessionStorage.setItem("recto:tab-id", tabId);
 	const { useOverflowNotes } = await import("./use-overflow-notes");
 	let api: OverflowNotes | undefined;
 	const root = createRoot(document.createElement("div"));
@@ -76,13 +78,13 @@ async function load() {
 	};
 }
 
-const stored = new Map<string, string>();
-/** happy-dom in this project's vitest config exposes no `window.localStorage`. */
-const storage = {
-	getItem: (key: string) => stored.get(key) ?? null,
-	setItem: (key: string, value: string) => void stored.set(key, value),
-	removeItem: (key: string) => void stored.delete(key),
-};
+let storage: Storage;
+let locks: ReturnType<typeof fakeLocks>;
+
+async function refusal(code: string): Promise<Error> {
+	const { ConvexError } = await import("convex/values");
+	return new ConvexError({ code, message: "Not saved." });
+}
 
 const wait = (ms: number) =>
 	act(async () => {
@@ -100,11 +102,11 @@ beforeEach(() => {
 		globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 	).IS_REACT_ACT_ENVIRONMENT = true;
 	vi.useFakeTimers();
-	stored.clear();
-	Object.defineProperty(window, "localStorage", {
-		value: storage,
-		configurable: true,
-	});
+	storage = createMemoryStorage();
+	locks = fakeLocks();
+	vi.stubGlobal("localStorage", storage);
+	vi.stubGlobal("navigator", { locks });
+	window.sessionStorage.clear();
 	sent.length = 0;
 	throwOnSave = null;
 	server.a = { markdown: "A notes", revision: 3 };
@@ -112,6 +114,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.unstubAllGlobals();
 	vi.useRealTimers();
 	vi.restoreAllMocks();
 });
@@ -142,6 +145,7 @@ describe("Overflow notes per document", () => {
 		const first = await load();
 		await first.open("a");
 		await first.type("A notes plus a paragraph");
+		locks.closeTab("tab");
 
 		const second = await load();
 		await second.open("a");
@@ -151,7 +155,7 @@ describe("Overflow notes per document", () => {
 			markdown: "A notes plus a paragraph",
 			revision: 4,
 		});
-		expect(stored.size).toBe(0);
+		expect(storage.length).toBe(0);
 	});
 
 	it("keeps both copies when the server moved on before the reload", async () => {
@@ -160,6 +164,7 @@ describe("Overflow notes per document", () => {
 		await first.type("mine");
 		server.a = { markdown: "theirs", revision: 4 };
 		sent.length = 0;
+		locks.closeTab("tab");
 
 		const second = await load();
 		await second.open("a");
@@ -169,7 +174,7 @@ describe("Overflow notes per document", () => {
 		expect(second.notes.conflict?.markdown).toBe("theirs");
 	});
 
-	it("sends an unanswered save again before newer text, but not a refused one", async () => {
+	it("sends an unanswered save again before newer text", async () => {
 		const view = await load();
 		await view.open("a");
 		await view.type("first");
@@ -190,16 +195,104 @@ describe("Overflow notes per document", () => {
 		await reply();
 		expect(view.notes.status).toBe("saved");
 		expect(server.a).toMatchObject({ markdown: "third", revision: 6 });
+	});
 
-		await view.type("too long");
+	it.each([
+		["too_large", ["corrected"]],
+		["invalid_argument", ["corrected"]],
+		["not_found", ["corrected"]],
+		["unauthenticated", ["refused"]],
+	])("after a %s refusal sends %j", async (code, next) => {
+		const view = await load();
+		await view.open("a");
+		await view.type("refused");
 		await wait(600);
-		const refused = sent.shift();
-		await act(async () =>
-			refused?.fail(new ConvexError({ code: "too_large", message: "Full" })),
+		const cause = await refusal(code);
+		await act(async () => sent.shift()?.fail(cause));
+		expect(view.notes.error).toBe("Not saved.");
+		await view.type("corrected");
+		await wait(600);
+		expect(sent.map((request) => request.args.markdown)).toEqual(next);
+	});
+
+	it("sends newer text at once when the unanswered save before it is refused", async () => {
+		const view = await load();
+		await view.open("a");
+		await view.type("first");
+		await wait(600);
+		await act(async () => sent.shift()?.fail(new Error("reply lost")));
+		await view.type("second");
+		await wait(600);
+		const cause = await refusal("too_large");
+		await act(async () => sent.shift()?.fail(cause));
+		expect(sent.map((request) => request.args.markdown)).toEqual(["second"]);
+	});
+
+	it("leaves the unsaved notes of a tab that is still open alone", async () => {
+		const first = await load("one");
+		await first.open("a");
+		await first.type("from one");
+		const second = await load("two");
+		await second.open("a");
+		expect(second.notes.text).toBe("A notes");
+		await second.type("from two");
+		await act(async () => void second.notes.flush());
+		await reply();
+		expect(second.notes.status).toBe("saved");
+		locks.closeTab("one");
+		sent.length = 0;
+
+		const third = await load("three");
+		await third.open("a");
+
+		expect(third.notes.text).toBe("from one");
+		expect(third.notes.conflict?.markdown).toBe("from two");
+	});
+
+	it("offers a closed tab's notes when a draft is opened again", async () => {
+		const first = await load("one");
+		await first.open("a");
+		await first.open("b");
+		const second = await load("two");
+		await second.open("a");
+		await second.type("from two");
+		sent.length = 0;
+		locks.closeTab("two");
+
+		await first.open("a");
+		await reply();
+
+		expect(server.a?.markdown).toBe("from two");
+		expect(storage.length).toBe(0);
+	});
+
+	it("reads a copy kept before each tab had its own", async () => {
+		storage.setItem(
+			"recto:overflow:a",
+			JSON.stringify({ markdown: "kept earlier", revision: 3 }),
 		);
-		await view.type("short");
+		const view = await load();
+		await view.open("a");
+		await reply();
+		expect(server.a?.markdown).toBe("kept earlier");
+		expect(storage.length).toBe(0);
+	});
+
+	it("counts a conflict with the writer's own text as saved", async () => {
+		const view = await load();
+		await view.open("a");
+		await view.type("same words");
 		await wait(600);
-		expect(sent.map((request) => request.args.markdown)).toEqual(["short"]);
+		server.a = { markdown: "same words", revision: 4 };
+		await reply();
+		expect(view.notes.status).toBe("saved");
+		await view.type("same words, more");
+		await wait(600);
+		await reply();
+		expect(server.a).toMatchObject({
+			markdown: "same words, more",
+			revision: 5,
+		});
 	});
 
 	it("saves again after a save that threw at once", async () => {

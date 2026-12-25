@@ -55,7 +55,7 @@ type RecoverableDrafts = {
 
 type StoredDraft = { key: string; draft: RecoverableDraft };
 
-function readItem(key: string): string | null {
+export function readItem(key: string): string | null {
 	try {
 		return localStorage.getItem(key);
 	} catch {
@@ -63,7 +63,7 @@ function readItem(key: string): string | null {
 	}
 }
 
-function writeItem(key: string, value: string): boolean {
+export function writeItem(key: string, value: string): boolean {
 	try {
 		localStorage.setItem(key, value);
 		return true;
@@ -72,7 +72,7 @@ function writeItem(key: string, value: string): boolean {
 	}
 }
 
-function removeItem(key: string): void {
+export function removeItem(key: string): void {
 	try {
 		localStorage.removeItem(key);
 	} catch {
@@ -195,7 +195,7 @@ export function releaseKeptDraft(
 	}
 }
 
-function storageKeys(): string[] {
+export function storageKeys(): string[] {
 	try {
 		return Array.from({ length: localStorage.length }, (_, index) =>
 			localStorage.key(index),
