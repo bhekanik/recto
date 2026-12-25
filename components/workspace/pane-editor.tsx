@@ -4,11 +4,13 @@ import { useAuth } from "@clerk/nextjs";
 import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { DraftConflictNotice } from "@/components/sync/draft-conflict-notice";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DocumentHeader } from "@/components/workspace/document-header";
 import { EmptyPaneBound } from "@/components/workspace/empty-pane";
 import { PaneShell } from "@/components/workspace/pane-shell";
 import { api } from "@/convex/_generated/api";
+import type { Id } from "@/convex/_generated/dataModel";
 import {
 	CodeMirrorEditor,
 	type CodeMirrorEditorHandle,
@@ -31,6 +33,7 @@ import {
 	type LintCountDetail,
 	SWITCH_MODE_EVENT,
 } from "@/lib/events";
+import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import { useProseLint } from "@/lib/lint/use-prose-lint";
 import {
 	type DocumentMeta,
@@ -74,12 +77,18 @@ const CONVEX_SITE_URL = (
 	)
 ).replace(/\/$/, "");
 
+export type CompareDraft = (
+	documentId: Id<"documents">,
+	nodeId: string,
+) => void;
+
 type PaneEditorProps = {
 	leaf: PaneLeaf;
 	isActive: boolean;
 	onFocus: () => void;
 	onOpenSwitcher: () => void;
 	onCreate: () => void;
+	onCompareDraft: CompareDraft;
 	/** Whether this pane can be closed (more than one pane open). */
 	canClose: boolean;
 	onClose: () => void;
@@ -101,6 +110,7 @@ export function PaneEditor({
 	onFocus,
 	onOpenSwitcher,
 	onCreate,
+	onCompareDraft,
 	canClose,
 	onClose,
 }: PaneEditorProps) {
@@ -689,6 +699,21 @@ export function PaneEditor({
 			onFocus={onFocus}
 			canClose={canClose}
 			onClose={onClose}
+			notice={
+				<DraftConflictNotice
+					conflict={sync?.draftConflict ?? null}
+					onCompare={(nodeId) => {
+						if (!documentId) return;
+						onFocus();
+						onCompareDraft(documentId, nodeId);
+					}}
+					onDismiss={() => {
+						sync?.dismissDraftConflict();
+						onFocus();
+						dispatchFocusEditor();
+					}}
+				/>
+			}
 		>
 			{loading ? (
 				<Skeleton className="m-[var(--space-4)] min-h-[30vh] rounded-[var(--radius-lg)]" />

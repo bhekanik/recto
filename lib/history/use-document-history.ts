@@ -152,7 +152,7 @@ export type DiscardSummary = {
  */
 export type BlockedWrite = {
 	kind: "commit" | "pointer";
-	/** The server's own message, shown to the writer verbatim. */
+	/** Shown to the writer only when `code` is `too_large`. */
 	message: string;
 	terminal: boolean;
 	/** The server's refusal code, when it classified the failure. */
@@ -1252,12 +1252,6 @@ export function useDocumentHistory(args: {
 				: null;
 		if (conflict) {
 			onDraftConflict?.(conflict);
-			toast(
-				conflict.kind === "restored"
-					? "Restored your unsaved text. Undo to see the saved version."
-					: "This document changed since you last typed here. Your earlier text is in History.",
-				"info",
-			);
 		}
 
 		// Hydrate where the writer left off, which for a replayed move is its
