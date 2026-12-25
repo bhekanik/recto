@@ -23,6 +23,7 @@ import {
 	materialize,
 	unionMerge,
 } from "./materialize";
+import { isSuggestionOrigin } from "./origin";
 
 export type HistoryNode = DocNode & {
 	createdAt: number;
@@ -249,6 +250,19 @@ export function trustedServerDraft(args: {
 	if (serverMarkdown === materialized) return null;
 	if (!isNewerThanBaseline) return null;
 	return serverMarkdown;
+}
+
+function redoTarget(nodeId: string, nodes: HistoryNode[]): string | null {
+	const suggestions = new Set(
+		nodes
+			.filter((node) => isSuggestionOrigin(node.origin))
+			.map((node) => node.nodeId),
+	);
+	return (
+		childrenByParent(nodes)
+			.get(nodeId)
+			?.findLast((child) => !suggestions.has(child)) ?? null
+	);
 }
 
 /** What to do with a `documents.currentNodeId` value the client just observed. */
@@ -1299,10 +1313,8 @@ export function useDocumentHistory(args: {
 	const redo = useCallback(() => {
 		const id = currentNodeIdRef.current;
 		if (!id) return;
-		const children = childrenByParent(nodes).get(id);
-		if (!children || children.length === 0) return;
 		// Vim behaviour: the most recently created child by default.
-		const target = children[children.length - 1];
+		const target = redoTarget(id, nodes);
 		if (target) navigateTo(target);
 	}, [navigateTo, nodes]);
 
@@ -1561,8 +1573,7 @@ export function useDocumentHistory(args: {
 
 	const canRedo = useMemo(() => {
 		if (!currentNodeId) return false;
-		const children = childrenByParent(nodes).get(currentNodeId);
-		return Boolean(children && children.length > 0);
+		return redoTarget(currentNodeId, nodes) !== null;
 	}, [currentNodeId, nodes]);
 
 	/**

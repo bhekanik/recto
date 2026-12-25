@@ -3246,3 +3246,57 @@ describe("studio sync + history contract", () => {
 		s.unmount();
 	});
 });
+
+describe("unsaved text survives (ADR-41)", () => {
+	const SERVER_CLOCK_AHEAD = 9_000_000_000_000;
+
+	beforeEach(() => {
+		(
+			globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+		).IS_REACT_ACT_ENVIRONMENT = true;
+		mutationCalls.length = 0;
+		dagRows = [rootNode()];
+		renderServer = null;
+		installLocalStorage();
+		vi.useFakeTimers();
+	});
+
+	function serverAt(node: HistoryNode, markdown: string): ServerDoc {
+		return {
+			currentNodeId: node.nodeId,
+			markdown,
+			updatedAt: SERVER_CLOCK_AHEAD,
+			pointerRevision: 2,
+			markdownHeadNodeId: node.nodeId,
+		};
+	}
+
+	it("SEC-1: redo returns to the owner's edit, never into a suggestion", async () => {
+		const suggestion = (nodeId: string, origin: string): HistoryNode => ({
+			...remoteNode(),
+			nodeId,
+			origin,
+			createdAt: SERVER_CLOCK_AHEAD,
+		});
+		dagRows = [
+			rootNode(),
+			localNode(),
+			suggestion("reviewer", "review:someone"),
+			suggestion("ai-review", "ai:review:some-model"),
+			{ ...suggestion("reply", "review:someone"), parentNodeId: LOCAL_NODE },
+		];
+		const handle = fakeHandle();
+		const s = mountStudio(handle);
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+		expect(s.history.canRedo).toBe(false);
+		s.run(() => s.history.redo());
+		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
+
+		s.run(() => s.history.undo());
+		expect(s.history.canRedo).toBe(true);
+		s.run(() => s.history.redo());
+		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
+		expect(handle.text).toBe(LOCAL_TEXT);
+		s.unmount();
+	});
+});
