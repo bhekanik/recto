@@ -37,7 +37,13 @@ import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react";
 import type { Parser } from "@milkdown/transformer";
 import { $prose, callCommand, getMarkdown, replaceAll } from "@milkdown/utils";
 import type { EditorView as PMEditorView } from "prosemirror-view";
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import {
+	forwardRef,
+	useEffect,
+	useImperativeHandle,
+	useLayoutEffect,
+	useRef,
+} from "react";
 
 import type { BridgeSession } from "@/lib/bridge/coordinator";
 
@@ -272,6 +278,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		const onChangeRef = useRef(onChange);
 		const bridgeSessionRef = useRef(bridgeSession);
 		const programmaticRef = useRef(false);
+		const unreportedEditRef = useRef(false);
 		const parserRef = useRef<Parser | null>(null);
 		// Milkdown renders BODY only; the YAML frontmatter (title/subtitle + any
 		// unknown keys) is held here and re-attached on getCanonicalMarkdown so the
@@ -469,8 +476,29 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				.use($prose(() => writingPlugin(labPluginKey, setLabMeta)))
 				// Writing flags: `<!--flag: note-->` drawn as a flag glyph.
 				.use($prose(() => flagPlugin()))
+				.use(
+					$prose(
+						() =>
+							new Plugin({
+								state: {
+									init: () => null,
+									apply: (tr) => {
+										if (
+											tr.docChanged &&
+											!programmaticRef.current &&
+											tr.getMeta("addToHistory") !== false
+										) {
+											unreportedEditRef.current = true;
+										}
+										return null;
+									},
+								},
+							}),
+					),
+				)
 				.config((ctx) => {
 					ctx.get(listenerCtx).markdownUpdated((_ctx, md, prevMd) => {
+						unreportedEditRef.current = false;
 						if (programmaticRef.current) return;
 						if (md !== prevMd) {
 							// The bus carries full canonical (body + this pane's frontmatter).
@@ -504,6 +532,19 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				// editor still mounting — the plugin reads live refs on its first render
 			}
 		}, [typewriter, focusDim, focusDimScope, focusBlur]);
+
+		useLayoutEffect(() => {
+			const reportLastEdit = () => {
+				if (!unreportedEditRef.current) return;
+				unreportedEditRef.current = false;
+				onChangeRef.current?.();
+			};
+			window.addEventListener("pagehide", reportLastEdit);
+			return () => {
+				window.removeEventListener("pagehide", reportLastEdit);
+				reportLastEdit();
+			};
+		}, []);
 
 		useImperativeHandle(ref, () => ({
 			seed(markdown: string, opts?: { programmatic?: boolean }) {
