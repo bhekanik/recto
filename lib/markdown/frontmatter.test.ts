@@ -111,6 +111,38 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 		).toBe(typed.replace("title: T", "title: New"));
 	});
 
+	it("starts a body of spaces on its own line", () => {
+		expect(composeFrontmatter(EMPTY_META, "   ", "---\n---")).toBe(
+			"---\n---\n\n   ",
+		);
+	});
+
+	it.each([
+		["a value that holds itself", "a: &a\n  self: *a\ntitle: Old\n"],
+		["a list that holds itself", "title: Old\nsubject: &s\n  - *s\n"],
+		[
+			"a title with the keys of an object",
+			"title: Old\npreview:\n  toString: 1\n",
+		],
+	])("edits a header with %s", (_, yaml) => {
+		const { meta, body, frontmatter } = splitFrontmatter(
+			`---\n${yaml}---\n\nBody.\n`,
+		);
+		expect(
+			composeFrontmatter({ ...meta, title: "New" }, body, frontmatter),
+		).toBe(`---\n${yaml.replace("Old", "New")}---\n\nBody.\n`);
+	});
+
+	it("keeps the old Mac line ends of a header", () => {
+		const saved = "---\r# mine\rtitle: Old\r---\r\rBody.\r";
+		const { meta, body, frontmatter } = splitFrontmatter(saved);
+		expect(body).toBe("Body.\r");
+		expect(composeFrontmatter(meta, body, frontmatter)).toBe(saved);
+		expect(
+			composeFrontmatter({ ...meta, title: "New" }, body, frontmatter),
+		).toBe(saved.replace("Old", "New"));
+	});
+
 	it("shows a block that is not a YAML mapping as body text", () => {
 		const scene = "---\n\nAn opening scene.\n\n---\n\nChapter two.\n";
 		expect(splitFrontmatter(scene)).toEqual({
@@ -159,9 +191,12 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 		);
 	});
 
-	it("replaces a block value whole, with the lines that start with #", () => {
+	it.each([
+		"|",
+		"| # why",
+	])("replaces a block value whole, with the lines that start with #: %s", (start) => {
 		const { meta, body, frontmatter } = splitFrontmatter(
-			"---\n# mine\ntitle: |\n  Old\n  # part of it\n---\n\nBody.\n",
+			`---\n# mine\ntitle: ${start}\n  Old\n  # part of it\n---\n\nBody.\n`,
 		);
 		expect(
 			composeFrontmatter({ ...meta, title: "New" }, body, frontmatter),

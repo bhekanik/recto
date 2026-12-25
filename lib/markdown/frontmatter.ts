@@ -41,12 +41,14 @@ function toStringField(
 			activeArrays.delete(value);
 		}
 	}
-	return String(value);
+	return typeof value === "object"
+		? Object.prototype.toString.call(value)
+		: String(value);
 }
 
 const META_KEYS = ["title", "subtitle", "subject", "preview"] as const;
 
-const BLOCK = /^(\uFEFF?---[^\S\n]*\n)([\s\S]*\n)?(---\s*)$/;
+const BLOCK = /^(\uFEFF?---[^\S\r\n]*(?:\r\n?|\n))([\s\S]*[\r\n])?(---\s*)$/;
 
 type YamlMap = Record<string, unknown>;
 
@@ -83,7 +85,7 @@ export function splitFrontmatter(markdown: string): SplitDocument {
 		: undefined;
 	const values = first?.type === "yaml" ? parseYaml(first.value) : null;
 	const end = values ? bom + (first?.position?.end.offset ?? 0) : 0;
-	const blankLines = /^(?:[^\S\n]*\n)*/.exec(markdown.slice(end));
+	const blankLines = /^(?:[^\S\r\n]*(?:\r\n?|\n))*/.exec(markdown.slice(end));
 	const bodyStart = end + (blankLines?.[0].length ?? 0);
 	return {
 		meta: metaFrom(values ?? {}),
@@ -101,11 +103,11 @@ function setYamlKey(
 	const entry = value.trim()
 		? dump({ [key]: value }, { lineWidth: -1 }).replaceAll("\n", eol)
 		: "";
-	const lines = yaml.match(/[^\n]*\n/g) ?? [];
+	const lines = yaml.match(/[^\r\n]*(?:\r\n?|\n)/g) ?? [];
 	const isKey = new RegExp(`^(['"]?)${key}\\1\\s*:`);
 	const start = lines.findIndex((line) => isKey.test(line));
 	if (start < 0) return key === "title" ? entry + yaml : yaml + entry;
-	const isBlockScalar = /:\s*[|>][-+\d]*\s*(#.*)?$/.test(lines[start] ?? "");
+	const isBlockScalar = /:\s*[|>][-+\d]*\s*(#.*)?\s*$/.test(lines[start] ?? "");
 	const belongsToKey = isBlockScalar ? /\S/ : /^\s*[^\s#]/;
 	let end = start + 1;
 	for (let i = end; /^\s/.test(lines[i] ?? ""); i++) {
@@ -115,7 +117,7 @@ function setYamlKey(
 }
 
 function sameYaml(a: YamlMap | null, b: YamlMap): boolean {
-	const text = (map: YamlMap) => dump(map, { noRefs: true, sortKeys: true });
+	const text = (map: YamlMap) => dump(map, { sortKeys: true });
 	return a !== null && text(a) === text(b);
 }
 
@@ -130,7 +132,7 @@ export function composeFrontmatter(
 	body: string,
 	frontmatter = "",
 ): string {
-	const eol = /\r\n/.test(frontmatter || body) ? "\r\n" : "\n";
+	const eol = /\r\n?|\n/.exec(frontmatter || body)?.[0] ?? "\n";
 	const [, open = `---${eol}`, yaml = "", close = `---${eol}${eol}`] =
 		BLOCK.exec(frontmatter) ?? [];
 	const values = parseYaml(yaml) ?? {};
@@ -138,7 +140,7 @@ export function composeFrontmatter(
 	const changed = META_KEYS.filter((key) => meta[key] !== before[key]);
 
 	const isClosed =
-		!body.trim() || frontmatter === "" || /\n$/.test(frontmatter);
+		/^([\r\n]\s*)?$/.test(body) || /(^|[\r\n])$/.test(frontmatter);
 	const beforeBody = isClosed ? "" : eol + eol;
 
 	if (changed.length === 0) return `${frontmatter}${beforeBody}${body}`;
@@ -151,7 +153,7 @@ export function composeFrontmatter(
 		else delete wanted[key];
 	}
 	if (!sameYaml(parseYaml(next), wanted)) {
-		next = dump(wanted, { lineWidth: -1, noRefs: true }).replaceAll("\n", eol);
+		next = dump(wanted, { lineWidth: -1 }).replaceAll("\n", eol);
 	}
 	if (!next.trim() || next.trim() === "{}") return body;
 	return `${open}${next}${body ? close + beforeBody : `---${eol}`}${body}`;
