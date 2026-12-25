@@ -155,6 +155,21 @@ describe("drafts kept per tab", () => {
 			expect(window.localStorage.length).toBe(0);
 		});
 
+		it("keeps one id from recovery to the server's answer, even without a stored one", async () => {
+			window.localStorage.setItem = setItem;
+			window.localStorage.setItem(
+				CLOSED_KEY,
+				JSON.stringify({ markdown: "Undated.", updatedAt: 7 }),
+			);
+			window.localStorage.setItem = () => {
+				throw new DOMException("full", "QuotaExceededError");
+			};
+			const a = await openTab("a");
+			const { current } = await a.recover();
+			expect(current?.markdown).toBe("Undated.");
+			expect(a.loadDraft(DOC_ID)?.projectionId).toBe(current?.projectionId);
+		});
+
 		it("stays when the writer sets it aside, until the server has it", async () => {
 			const a = await openTab("a");
 			const { current } = await a.recover();

@@ -162,7 +162,8 @@ function dropAdopted(documentId: string, own: string): void {
 export function loadDraft(documentId: string): DraftRecord | null {
 	const own = ownKey(documentId);
 	if (strandedInOwnSlot.has(own)) return null;
-	return readDraft(adoptedInPlace.get(own)?.key ?? own);
+	const draft = readDraft(adoptedInPlace.get(own)?.key ?? own);
+	return draft && { ...draft, projectionId: projectionIdOf(draft) };
 }
 
 /** Clear this tab's draft after successful sync. */
