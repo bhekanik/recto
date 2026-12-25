@@ -30,6 +30,7 @@ public actor InMemoryTransport: RectoTransport {
     public var updatedAt: Double
     public var lastCommit:
       (clientMutationId: String, headNodeId: String, updatedAt: Double, pointerRevision: Double)?
+    public var lastPointerMove: (clientMutationId: String, response: UpdateCurrentNodeResponse)?
   }
 
   public enum Fault: Sendable, Equatable {
@@ -401,10 +402,16 @@ public actor InMemoryTransport: RectoTransport {
 
   public func updateCurrentNodeId(
     documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
-    updatedAt: Double, expectedPointerRevision: Double?, title: String? = nil
+    updatedAt: Double, expectedPointerRevision: Double?, title: String? = nil,
+    clientMutationId: String? = nil
   ) async throws -> UpdateCurrentNodeResponse {
     try applyPreFault()
     guard var document = documents[documentId] else { throw TransportFault.documentNotFound }
+    if let clientMutationId, let last = document.lastPointerMove,
+      last.clientMutationId == clientMutationId
+    {
+      return last.response
+    }
     // The server validates the pointer target (`Unknown currentNodeId`). A fake
     // that accepts anything lets a test pass against a state the deployment
     // cannot produce.
@@ -432,15 +439,19 @@ public actor InMemoryTransport: RectoTransport {
     document.pointerRevision = pointerRevision
     document.markdownHeadNodeId = currentNodeId
     if document.titleMode == .derived, let title { document.title = title }
+    let response = UpdateCurrentNodeResponse(
+      applied: true, currentNodeId: currentNodeId, updatedAt: now,
+      pointerRevision: pointerRevision)
+    if let clientMutationId {
+      document.lastPointerMove = (clientMutationId, response)
+    }
     documents[documentId] = document
     if faults.first == .dropAcknowledgement {
       _ = takeFault()
       throw TransportFault.offline
     }
     notifyDocumentSubscribers()
-    return UpdateCurrentNodeResponse(
-      applied: true, currentNodeId: currentNodeId, updatedAt: now,
-      pointerRevision: pointerRevision)
+    return response
   }
 
   public func updateMarkdown(

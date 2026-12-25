@@ -198,6 +198,10 @@ advanced — would be told `diverged` instead of getting its original answer.
   the node we sent, an earlier attempt landed and its reply was lost. The job
   completes and the document reconciles. The pointer revision is not recorded,
   so a queued undo cannot overwrite the edit we have not seen.
+- **A repeated pointer move gets its first answer.** The move carries the job's
+  `clientMutationId`, and the server keeps the last one it applied
+  (`documents.lastPointerMove`). The position alone proves nothing: another
+  device can make the same undo.
 - **Job kinds.** `commitEdit` sends node + head together; `appendNode` sends the
   node ALONE through `docNodes.append` — what a commit becomes when its branch
   loses a divergence, so the text is preserved without contesting the pointer.

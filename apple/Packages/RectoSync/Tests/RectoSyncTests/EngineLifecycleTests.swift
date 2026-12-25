@@ -139,6 +139,7 @@ struct EngineLifecycleTests {
     try await context.store.completeJob(id: try #require(queue.first?.id))
     await context.engine.start()
     try await waitFor("the library") { await transport.liveSubscriptionCount == 1 }
+    await context.engine.drainNow()
     try await context.enqueue(.rename, OutboxPayload(title: "sent by an old retry"))
     try await Task.sleep(for: .milliseconds(1_500))
     #expect(try await context.store.pendingJobCount() == 1)

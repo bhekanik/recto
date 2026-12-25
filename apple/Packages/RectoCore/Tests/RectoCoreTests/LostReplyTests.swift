@@ -78,4 +78,36 @@ struct LostReplyTests {
     #expect(local.localHeadNodeId == chosen)
     #expect(local.syncState == .synced)
   }
+
+  @Test("does not claim the same undo made on the web")
+  func webUndoIsNotOurs() async throws {
+    let server = InMemoryTransport()
+    let seeded = await server.seedDocument(title: "web-undo")
+    let one = try await server.commitFromOtherClient(
+      documentId: seeded.documentId, parentNodeId: seeded.rootNodeId, markdown: "one")
+    _ = try await server.commitFromOtherClient(
+      documentId: seeded.documentId, parentNodeId: one, markdown: "two")
+    let mac = try Harness(directory: Harness.makeDirectory(), transport: server, origin: "mac")
+    try await mac.sync.mirrorLibrary(await server.summaries())
+    let localId = try #require(try await mac.store.documents().first?.localId)
+    let session = DocumentSession(
+      documentLocalId: localId, store: mac.store, sync: mac.sync, origin: "mac",
+      schedulesTimers: false)
+    try await session.open()
+    #expect(try await session.undo())
+    #expect(try await session.redo())
+
+    let revision = try #require(await server.documents[seeded.documentId]?.pointerRevision)
+    let web = try await server.updateCurrentNodeId(
+      documentId: seeded.documentId, currentNodeId: one, markdown: "one", wordCount: 1,
+      updatedAt: 0, expectedPointerRevision: revision)
+    #expect(web.applied)
+    _ = try await server.updateMarkdown(
+      documentId: seeded.documentId, markdown: "one, and a web draft", wordCount: 5,
+      expectedUpdatedAt: try #require(web.updatedAt), expectedHeadNodeId: one, title: nil)
+
+    await mac.sync.drainNow()
+    #expect(await server.documents[seeded.documentId]?.currentNodeId == one)
+    #expect(await server.documents[seeded.documentId]?.markdown == "one, and a web draft")
+  }
 }

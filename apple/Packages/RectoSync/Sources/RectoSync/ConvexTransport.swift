@@ -18,7 +18,8 @@ public protocol RectoTransport: Actor {
   /// captured its timestamp.
   func updateCurrentNodeId(
     documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
-    updatedAt: Double, expectedPointerRevision: Double?, title: String?
+    updatedAt: Double, expectedPointerRevision: Double?, title: String?,
+    clientMutationId: String?
   ) async throws -> UpdateCurrentNodeResponse
   func updateMarkdown(
     documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
@@ -288,7 +289,8 @@ public actor ConvexTransport: RectoTransport {
 
   public func updateCurrentNodeId(
     documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
-    updatedAt: Double, expectedPointerRevision: Double?, title: String? = nil
+    updatedAt: Double, expectedPointerRevision: Double?, title: String? = nil,
+    clientMutationId: String? = nil
   ) async throws -> UpdateCurrentNodeResponse {
     var args: [String: ConvexEncodable?] = [
       "documentId": documentId,
@@ -301,6 +303,7 @@ public actor ConvexTransport: RectoTransport {
     // an absent revision is what puts the server back on the wall-clock rule.
     if let expectedPointerRevision { args["expectedPointerRevision"] = expectedPointerRevision }
     if let title { args["title"] = title }
+    if let clientMutationId { args["clientMutationId"] = clientMutationId }
     do {
       return try await client.mutation(ConvexFunction.documentsUpdateCurrentNodeId, with: args)
     } catch {

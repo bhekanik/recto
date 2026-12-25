@@ -146,6 +146,7 @@ public actor SyncEngine: SyncControlling {
   }
 
   private func beginDirectCall() async -> Int? {
+    guard !isStopped else { return nil }
     let generation = lifecycle
     while isQuiescing { await waitForSignal() }
     guard isCurrent(generation), !isStopped else { return nil }
@@ -826,9 +827,10 @@ public actor SyncEngine: SyncControlling {
   /// running drain instead of starting another, and waits for a login or a stop
   /// to end first. Does nothing on a stopped engine. Used by the tests.
   public func drainNow() async {
-    drainRequested = true
-    while isQuiescing { await waitForSignal() }
     guard !isStopped else { return }
+    let generation = lifecycle
+    while isQuiescing { await waitForSignal() }
+    guard isCurrent(generation), !isStopped else { return }
     drainRequested = true
     await ensureDrainTask().value
   }
@@ -1349,7 +1351,6 @@ public actor SyncEngine: SyncControlling {
       guard let convexId = document.convexId, let nodeId = payload.nodeId else { return .completed }
       // The EVENT time, not now(): a retry of an old offline undo must not win
       // the server's last-write-wins check against a newer pointer move.
-      let expectedRevision = document.remotePointerRevision ?? 0
       let response = try await transport.updateCurrentNodeId(
         documentId: convexId, currentNodeId: nodeId,
         markdown: payload.markdown ?? "",
@@ -1359,14 +1360,13 @@ public actor SyncEngine: SyncControlling {
         // jobs in this document's FIFO queue legitimately bump the revision, and
         // sending the enqueue-time value would make our own commit reject our
         // own undo.
-        expectedPointerRevision: expectedRevision,
-        title: payload.title)
+        expectedPointerRevision: document.remotePointerRevision ?? 0,
+        title: payload.title,
+        // An earlier send can land and lose its reply. The server knows the move
+        // by this id and gives the same answer again.
+        clientMutationId: job.clientMutationId)
       try requireCurrent(generation)
-      // An earlier send of this move can land and lose its reply. The server
-      // then refuses the replay, one revision on and already at this node.
-      let hasLanded =
-        response.currentNodeId == nodeId && response.pointerRevision == expectedRevision + 1
-      guard response.applied || hasLanded else {
+      guard response.applied else {
         // Deliberately do NOT record the response's revision here. `reconcileHead`
         // compares the freshly fetched revision against the one still on the
         // row; storing it first turns "newer" into "equal" and a remote undo

@@ -46,6 +46,17 @@ export default defineSchema({
 				pointerRevision: v.optional(v.number()),
 			}),
 		),
+		// The most recent pointer move that carried a clientMutationId, for the
+		// same reason: a move that landed and lost its answer must not look like
+		// another device's move.
+		lastPointerMove: v.optional(
+			v.object({
+				clientMutationId: v.string(),
+				currentNodeId: v.string(),
+				updatedAt: v.number(),
+				pointerRevision: v.number(),
+			}),
+		),
 		// Client-chosen idempotency key for creation. An offline client mints the
 		// document locally and only later reaches `documents.create`; without a key
 		// a retried create makes a second document holding the same text. Optional:
