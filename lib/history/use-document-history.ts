@@ -679,9 +679,10 @@ export function useDocumentHistory(args: {
 				});
 			}
 			const move = localMoveRef.current;
-			if (move?.token !== token) return;
-			if (appliedRevision === null) localMoveRef.current = null;
-			else move.appliedRevision = appliedRevision;
+			if (move?.token === token) {
+				if (appliedRevision === null) localMoveRef.current = null;
+				else move.appliedRevision = appliedRevision;
+			}
 			setReconcileTick((tick) => tick + 1);
 		},
 		[],
@@ -951,7 +952,10 @@ export function useDocumentHistory(args: {
 						// Only now is the queue known to be superseded. Clearing it
 						// before the write would drop a remote head this move never
 						// managed to overwrite.
-						pendingRemotePointerRef.current = null;
+						const queued = pendingRemotePointerRef.current;
+						if (queued && queued.revision <= result.pointerRevision) {
+							pendingRemotePointerRef.current = null;
+						}
 						settleLocalMove(
 							entry.moveToken,
 							result.pointerRevision,

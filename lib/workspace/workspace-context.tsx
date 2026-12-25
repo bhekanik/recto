@@ -483,7 +483,7 @@ function ReviewerSyncHost({
 	const recordHistory = history.recordChange;
 	const handleEditorChange = useCallback(
 		(change?: PaneChange) => {
-			if (canSuggest) recordHistory({ structural: change?.structural });
+			if (canSuggest) recordHistory(change);
 		},
 		[canSuggest, recordHistory],
 	);
