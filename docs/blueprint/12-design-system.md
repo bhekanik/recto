@@ -86,7 +86,7 @@ Contrast is a hard constraint, not a preference (P6, §8). Ink levels are tuned 
 | `--color-ink-primary` on `--color-bg-surface` | ≥ 7:1 (WCAG AAA body) | Body prose is read for long stretches; it gets the strongest contrast. |
 | `--color-ink-secondary` on `--color-bg-surface` | ≥ 4.5:1 (WCAG AA) | Secondary text remains comfortably legible. |
 | `--color-ink-tertiary` on `--color-bg-surface` | ≥ 4.5:1 (WCAG AA) | Even the muted tier clears AA for normal text; "muted" never means "below threshold." |
-| Semantic colors as text/icon on their layer | ≥ 4.5:1 | Status must be legible, not just present. |
+| Semantic, accent and comment colors as text/icon on their layer | ≥ 4.5:1 | Status must be legible, not just present. Comment quotes are text in the comment color. |
 | `--color-focus-ring` against adjacent surfaces | ≥ 3:1 (WCAG non-text) | Focus indication must clear the non-text contrast minimum. |
 
 These are measured, not assumed: OKLCH lightness is perceptually uniform but is not a WCAG contrast ratio. `packages/design-tokens/tokens.test.ts` asserts every row above with `culori`, on the **raw** ratio (rounding first would let 4.496 pass a 4.5 floor), so a token change that breaks a ratio fails the build. Two things make the assertions bind:
@@ -350,6 +350,9 @@ Each component lists its **intent** and its **states**. Components consume the t
 - **Intent:** Confirm consequential actions (dialogs) and report transient outcomes (toasts) — e.g. export complete ([`../plan/phase-5-polish-and-export.md`](../plan/phase-5-polish-and-export.md)), restore confirmation.
 - **States (dialog):** closed · open · confirming · destructive (uses `--color-danger` only on the destructive action). **States (toast):** entering · visible · auto-dismissing · dismissed.
 - **Treatment:** dialogs on `--color-bg-overlay` over a low-alpha scrim, centered, `--radius-lg`; toasts on `--color-bg-raised` anchored bottom-trailing above the status bar; semantic color only when the toast reports success/warning/error (§2.4).
+- **Recovery:** an action that removes someone's access or work asks first and states what really happens on the server. A failed action keeps its dialog open, says what is still true and lets the writer try again. Error toasts stay for 10 seconds and can be dismissed; other toasts leave after 3.
+- **Sharing:** Recto sends no email. After adding a person, the dialog says so and offers the document link to copy.
+- **Whole-page failures:** a page that doesn't exist and a page that crashes both use `components/recovery-page.tsx`. It says what happened in plain words and always offers "Open your documents".
 
 ### 6.11 Empty states
 

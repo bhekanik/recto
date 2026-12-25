@@ -73,7 +73,7 @@ public extension Color {
 	/// oklch(0.7 0.09 330) (dark) · oklch(0.5 0.13 330) (light)
 	static let rectoLintWeasel = Color("RectoLintWeasel", bundle: .module)
 
-	/// oklch(0.82 0.09 195) (dark) · oklch(0.54 0.09 195) (light)
+	/// oklch(0.82 0.09 195) (dark) · oklch(0.5 0.085 195) (light)
 	static let rectoComment = Color("RectoComment", bundle: .module)
 
 	/// oklch(0.82 0.09 195 / 0.16) (dark) · oklch(0.54 0.09 195 / 0.14) (light)

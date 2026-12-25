@@ -142,7 +142,7 @@
 	--color-lint-readability: oklch(0.51 0.11 70);
 	--color-lint-adverb: oklch(0.52 0.12 250);
 	--color-lint-weasel: oklch(0.5 0.13 330);
-	--color-comment: oklch(0.54 0.09 195);
+	--color-comment: oklch(0.5 0.085 195);
 	--color-comment-wash: oklch(0.54 0.09 195 / 0.14);
 	--color-comment-wash-strong: oklch(0.54 0.09 195 / 0.24);
 	--color-selection: oklch(0.52 0.15 288 / 0.18);

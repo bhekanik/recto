@@ -1,20 +1,40 @@
 "use client";
 
 import { useMutation, useQuery } from "convex/react";
-import { Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Check, Copy, UserMinus } from "lucide-react";
+import { type FormEvent, type RefObject, useRef, useState } from "react";
 
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { webDocumentURL } from "@/lib/handoff/document-link";
+import { cn } from "@/lib/utils";
 
 type GranteeRole = "commenter" | "suggester";
 
 const ROLE_OPTIONS: { value: GranteeRole; label: string; hint: string }[] = [
-	{ value: "commenter", label: "Comment", hint: "Leave comments only" },
-	{ value: "suggester", label: "Suggest", hint: "Comment + tracked changes" },
+	{ value: "commenter", label: "Comment", hint: "Can add comments" },
+	{
+		value: "suggester",
+		label: "Suggest",
+		hint: "Can comment and suggest edits",
+	},
 ];
+
+type Removal = { shareId: Id<"documentShares">; email: string };
 
 type ShareDialogProps = {
 	documentId: Id<"documents"> | null;
@@ -23,223 +43,330 @@ type ShareDialogProps = {
 	onOpenChange: (open: boolean) => void;
 };
 
-/**
- * Manage-sharing modal (plan 010, Phase A): invite by email + role, list current
- * shares, revoke. Modeled on the rename modal in document-switcher.tsx; all
- * writes go through the owner-only Convex mutations. While a document is shared
- * its AI features are disabled (the cross-cutting no-AI-on-shared rule) — surfaced
- * here so the owner understands the trade-off.
- */
 export function ShareDialog({
 	documentId,
 	title,
 	open,
 	onOpenChange,
 }: ShareDialogProps) {
-	const shares = useQuery(
-		api.review.listShares,
-		open && documentId ? { documentId } : "skip",
-	);
-	const addShare = useMutation(api.review.addShare);
-	const revokeShare = useMutation(api.review.revokeShare);
+	const emailRef = useRef<HTMLInputElement>(null);
+	const [removal, setRemoval] = useState<Removal | null>(null);
+	const [confirming, setConfirming] = useState(false);
 
+	if (!documentId) return null;
+
+	return (
+		<>
+			<Dialog open={open} onOpenChange={onOpenChange}>
+				<DialogContent
+					initialFocus={emailRef}
+					className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md"
+				>
+					<div className="pr-[var(--space-6)]">
+						<DialogTitle className="leading-snug text-balance">
+							Share “{title}”
+						</DialogTitle>
+						<p className="mt-[var(--space-2)] text-pretty text-[var(--color-ink-secondary)]">
+							Add someone’s email, then send them the link. They sign in with
+							that address to open it.
+						</p>
+					</div>
+					<ShareForm documentId={documentId} emailRef={emailRef} />
+					<PeopleWithAccess
+						documentId={documentId}
+						onRemove={(next) => {
+							setRemoval(next);
+							setConfirming(true);
+						}}
+					/>
+				</DialogContent>
+			</Dialog>
+			<RemoveAccessDialog
+				key={removal?.shareId}
+				target={removal}
+				open={open && confirming}
+				onClose={() => setConfirming(false)}
+			/>
+		</>
+	);
+}
+
+type ShareFormProps = {
+	documentId: Id<"documents">;
+	emailRef: RefObject<HTMLInputElement | null>;
+};
+
+function ShareForm({ documentId, emailRef }: ShareFormProps) {
+	const addShare = useMutation(api.review.addShare);
 	const [email, setEmail] = useState("");
 	const [role, setRole] = useState<GranteeRole>("suggester");
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [sharedWith, setSharedWith] = useState<string | null>(null);
+	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
+		"idle",
+	);
+	const link = webDocumentURL(window.location.origin, documentId);
 
-	const close = useCallback(() => onOpenChange(false), [onOpenChange]);
-
-	// Reset transient state whenever the dialog is (re)opened for a document.
-	useEffect(() => {
-		if (open) {
-			setEmail("");
-			setRole("suggester");
-			setError(null);
-		}
-	}, [open]);
-
-	useEffect(() => {
-		if (!open) return;
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
-				event.preventDefault();
-				close();
-			}
-		};
-		window.addEventListener("keydown", onKeyDown, true);
-		return () => window.removeEventListener("keydown", onKeyDown, true);
-	}, [open, close]);
-
-	const handleInvite = useCallback(async () => {
-		if (!documentId) return;
+	const handleShare = async (event: FormEvent) => {
+		event.preventDefault();
+		if (pending) return;
 		const trimmed = email.trim();
-		if (!trimmed) {
-			setError("Enter an email address to invite.");
+		if (!trimmed || !emailRef.current?.checkValidity()) {
+			setError("Enter a full email address, such as name@example.com.");
+			emailRef.current?.focus();
 			return;
 		}
 		setPending(true);
 		setError(null);
+		setSharedWith(null);
 		try {
 			await addShare({ documentId, email: trimmed, role });
 			setEmail("");
-		} catch (err) {
-			setError((err as Error).message);
+			setSharedWith(trimmed);
+			setCopyState("idle");
+		} catch {
+			setError(
+				`${trimmed} was not added. Check that it isn’t your own address and that you’re online, then try again.`,
+			);
 		} finally {
 			setPending(false);
 		}
-	}, [addShare, documentId, email, role]);
+	};
 
-	const handleRevoke = useCallback(
-		async (shareId: Id<"documentShares">) => {
-			setPending(true);
-			try {
-				await revokeShare({ shareId });
-			} finally {
-				setPending(false);
-			}
-		},
-		[revokeShare],
-	);
-
-	if (!open || !documentId) return null;
+	const handleCopy = async () => {
+		try {
+			await navigator.clipboard.writeText(link);
+			setCopyState("copied");
+		} catch {
+			setCopyState("failed");
+		}
+	};
 
 	return (
-		<div
-			className="recto-scrim fixed inset-0 z-[110] flex items-center justify-center p-[var(--space-4)]"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="recto-share-title"
+		<form
+			noValidate
+			onSubmit={(event) => void handleShare(event)}
+			className="flex flex-col gap-[var(--space-3)]"
 		>
-			<button
-				type="button"
-				className="absolute inset-0"
-				aria-label="Close sharing dialog"
-				onClick={close}
-			/>
-			<div className="recto-panel relative z-10 w-full max-w-md p-[var(--space-5)]">
-				<h2
-					id="recto-share-title"
-					className="text-[length:var(--text-ui)] font-[var(--font-reading)] text-[var(--color-ink-primary)]"
-				>
-					Share “{title}”
-				</h2>
-				<p className="mt-[var(--space-1)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-					Invite someone by email. They get access once they sign in with that
-					address. AI features are turned off for a shared document.
-				</p>
-
-				<div className="mt-[var(--space-4)] flex flex-col gap-[var(--space-3)]">
-					<Input
-						type="email"
-						placeholder="name@example.com"
-						value={email}
-						onChange={(event) => setEmail(event.target.value)}
-						onKeyDown={(event) => {
-							if (event.key === "Enter") {
-								event.preventDefault();
-								void handleInvite();
-							}
-						}}
-						autoFocus
-					/>
-
-					<fieldset className="flex gap-[var(--space-2)] border-0 p-0">
-						<legend className="sr-only">Access level</legend>
-						{ROLE_OPTIONS.map((option) => {
-							const selected = role === option.value;
-							return (
-								<label
-									key={option.value}
-									className={`flex-1 cursor-pointer rounded-[var(--radius-md)] border px-[var(--space-3)] py-[var(--space-2)] text-left transition-colors duration-[var(--motion-fast)] ${
-										selected
-											? "border-[var(--color-accent)] bg-[var(--color-accent-wash)]"
-											: "border-[var(--color-line)] hover:bg-[var(--color-bg-hover)]"
-									}`}
-								>
-									<input
-										type="radio"
-										name="share-role"
-										value={option.value}
-										checked={selected}
-										onChange={() => setRole(option.value)}
-										className="sr-only"
-									/>
-									<span className="block text-[length:var(--text-ui-sm)] text-[var(--color-ink-primary)]">
-										{option.label}
-									</span>
-									<span className="block text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-										{option.hint}
-									</span>
-								</label>
-							);
-						})}
-					</fieldset>
-
-					<div className="flex justify-end">
-						<Button disabled={pending} onClick={() => void handleInvite()}>
-							Invite
-						</Button>
-					</div>
-
-					{error && (
-						<p className="text-[length:var(--text-ui-sm)] text-[var(--color-danger)]">
-							{error}
-						</p>
-					)}
-				</div>
-
-				<div className="mt-[var(--space-5)]">
-					<h3 className="text-[length:var(--text-ui-sm)] font-medium uppercase tracking-[0.08em] text-[var(--color-ink-tertiary)]">
-						People with access
-					</h3>
-					<ul className="mt-[var(--space-2)] flex flex-col gap-[var(--space-1)]">
-						{shares === undefined && (
-							<li className="px-[var(--space-1)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-								Loading…
-							</li>
-						)}
-						{shares && shares.length === 0 && (
-							<li className="px-[var(--space-1)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-								Not shared with anyone yet.
-							</li>
-						)}
-						{shares?.map((share) => (
-							<li
-								key={share._id}
-								className="flex items-center gap-[var(--space-2)] rounded-[var(--radius-sm)] px-[var(--space-2)] py-[var(--space-1)] hover:bg-[var(--color-bg-hover)]"
-							>
-								<div className="min-w-0 flex-1">
-									<span className="block truncate text-[length:var(--text-ui-sm)] text-[var(--color-ink-primary)]">
-										{share.granteeEmail}
-									</span>
-									<span className="block text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-										{share.role === "suggester" ? "Suggest" : "Comment"}
-										{share.granteeUserId ? " · active" : " · invited"}
-									</span>
-								</div>
-								<Button
-									type="button"
-									variant="ghost"
-									size="sm"
-									disabled={pending}
-									className="size-7 px-0 text-[var(--color-ink-tertiary)] hover:text-[var(--color-danger)]"
-									onClick={() => void handleRevoke(share._id)}
-									aria-label={`Revoke access for ${share.granteeEmail}`}
-								>
-									<Trash2 aria-hidden className="size-3.5" />
-								</Button>
-							</li>
-						))}
-					</ul>
-				</div>
-
-				<div className="mt-[var(--space-5)] flex justify-end">
-					<Button variant="ghost" onClick={close}>
-						Done
-					</Button>
-				</div>
+			<div className="flex flex-col gap-[var(--space-2)]">
+				<Label htmlFor="share-email">Email</Label>
+				<Input
+					ref={emailRef}
+					id="share-email"
+					type="email"
+					autoComplete="off"
+					placeholder="name@example.com"
+					value={email}
+					aria-invalid={error !== null}
+					aria-describedby={error ? "share-error" : undefined}
+					onChange={(event) => setEmail(event.target.value)}
+				/>
+				{error && (
+					<p
+						id="share-error"
+						role="alert"
+						className="text-[var(--color-danger)]"
+					>
+						{error}
+					</p>
+				)}
 			</div>
-		</div>
+
+			<fieldset className="grid grid-cols-2 gap-[var(--space-2)]">
+				<legend className="sr-only">What they can do</legend>
+				{ROLE_OPTIONS.map((option) => {
+					const selected = role === option.value;
+					return (
+						<label
+							key={option.value}
+							className={cn(
+								"cursor-pointer rounded-[var(--radius-md)] border px-[var(--space-3)] py-[var(--space-2)] transition-colors duration-[var(--motion-fast)] has-focus-visible:ring-3 has-focus-visible:ring-ring/50",
+								selected
+									? "border-[var(--color-accent)] bg-[var(--color-accent-wash)]"
+									: "border-[var(--color-line)] hover:bg-[var(--color-bg-hover)]",
+							)}
+						>
+							<input
+								type="radio"
+								name="share-role"
+								value={option.value}
+								checked={selected}
+								onChange={() => setRole(option.value)}
+								className="sr-only"
+							/>
+							<span className="block font-medium text-[var(--color-ink-primary)]">
+								{option.label}
+							</span>
+							<span className="block text-[var(--color-ink-secondary)]">
+								{option.hint}
+							</span>
+						</label>
+					);
+				})}
+			</fieldset>
+
+			<p className="text-pretty text-[var(--color-ink-secondary)]">
+				AI features are off while a document is shared.
+			</p>
+
+			<div className="flex items-center justify-end gap-[var(--space-2)]">
+				<Button
+					type="button"
+					variant="outline"
+					onClick={() => void handleCopy()}
+				>
+					{copyState === "copied" ? (
+						<Check aria-hidden />
+					) : (
+						<Copy aria-hidden />
+					)}
+					{copyState === "copied" ? "Link copied" : "Copy link"}
+				</Button>
+				<Button type="submit" disabled={pending}>
+					{pending ? "Sharing…" : "Share"}
+				</Button>
+			</div>
+			<div role="status" className="empty:hidden">
+				{sharedWith && (
+					<p className="text-pretty text-[var(--color-ink-primary)]">
+						{sharedWith} now has access. Recto doesn’t send an email, so copy
+						the link and send it to them.
+					</p>
+				)}
+				{copyState === "failed" && (
+					<p className="break-all text-[var(--color-ink-primary)] select-all">
+						{link}
+					</p>
+				)}
+			</div>
+		</form>
+	);
+}
+
+type PeopleWithAccessProps = {
+	documentId: Id<"documents">;
+	onRemove: (removal: Removal) => void;
+};
+
+function PeopleWithAccess({ documentId, onRemove }: PeopleWithAccessProps) {
+	const shares = useQuery(api.review.listShares, { documentId });
+
+	return (
+		<section aria-labelledby="share-people">
+			<h3
+				id="share-people"
+				className="font-medium text-[var(--color-ink-primary)]"
+			>
+				People with access
+			</h3>
+			{shares === undefined ? (
+				<p className="mt-[var(--space-2)] text-[var(--color-ink-secondary)]">
+					Loading…
+				</p>
+			) : shares.length === 0 ? (
+				<p className="mt-[var(--space-2)] text-[var(--color-ink-secondary)]">
+					Only you can see this document.
+				</p>
+			) : (
+				<ul className="mt-[var(--space-1)] flex flex-col">
+					{shares.map((share) => (
+						<li
+							key={share._id}
+							className="flex items-center gap-[var(--space-3)] py-[var(--space-2)]"
+						>
+							<div className="min-w-0 flex-1">
+								<span className="block truncate text-[var(--color-ink-primary)]">
+									{share.granteeEmail}
+								</span>
+								<span className="block text-[var(--color-ink-secondary)]">
+									{share.role === "suggester"
+										? "Can suggest edits"
+										: "Can comment"}
+								</span>
+							</div>
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								aria-label={`Remove ${share.granteeEmail}`}
+								onClick={() =>
+									onRemove({ shareId: share._id, email: share.granteeEmail })
+								}
+							>
+								<UserMinus aria-hidden />
+								Remove
+							</Button>
+						</li>
+					))}
+				</ul>
+			)}
+		</section>
+	);
+}
+
+type RemoveAccessDialogProps = {
+	target: Removal | null;
+	open: boolean;
+	onClose: () => void;
+};
+
+function RemoveAccessDialog({
+	target,
+	open,
+	onClose,
+}: RemoveAccessDialogProps) {
+	const revokeShare = useMutation(api.review.revokeShare);
+	const [pending, setPending] = useState(false);
+	const [failed, setFailed] = useState(false);
+
+	const handleRemove = async () => {
+		if (!target || pending) return;
+		setPending(true);
+		setFailed(false);
+		try {
+			await revokeShare({ shareId: target.shareId });
+			onClose();
+		} catch {
+			setFailed(true);
+		} finally {
+			setPending(false);
+		}
+	};
+
+	return (
+		<AlertDialog
+			open={open}
+			onOpenChange={(next) => {
+				if (!next && !pending) onClose();
+			}}
+		>
+			<AlertDialogContent>
+				<AlertDialogHeader>
+					<AlertDialogTitle>Remove access?</AlertDialogTitle>
+					<AlertDialogDescription className="break-words">
+						{target?.email} loses access to this document now. The comments and
+						suggestions they already made stay here.
+					</AlertDialogDescription>
+				</AlertDialogHeader>
+				{failed && (
+					<p role="alert" className="text-sm text-[var(--color-danger)]">
+						They still have access. Check that you’re online, then try again.
+					</p>
+				)}
+				<AlertDialogFooter>
+					<AlertDialogCancel variant="ghost" disabled={pending}>
+						Cancel
+					</AlertDialogCancel>
+					<AlertDialogAction
+						variant="destructive"
+						disabled={pending}
+						onClick={() => void handleRemove()}
+					>
+						{pending ? "Removing…" : "Remove access"}
+					</AlertDialogAction>
+				</AlertDialogFooter>
+			</AlertDialogContent>
+		</AlertDialog>
 	);
 }
