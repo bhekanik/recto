@@ -1,8 +1,12 @@
 import {
 	codeBlockSchema,
 	commonmark,
+	linkAttr,
+	linkSchema,
 	remarkMarker,
 } from "@milkdown/preset-commonmark";
+
+import { isLiveLink } from "./outside-content";
 
 const codeBlockWithMeta = codeBlockSchema.extendSchema((previous) => (ctx) => {
 	const schema = previous(ctx);
@@ -33,7 +37,20 @@ const codeBlockWithMeta = codeBlockSchema.extendSchema((previous) => (ctx) => {
 	};
 });
 
+const linkWithSafeHref = linkSchema.extendSchema((previous) => (ctx) => ({
+	...previous(ctx),
+	toDOM: (mark) => [
+		"a",
+		{
+			...ctx.get(linkAttr.key)(mark),
+			...mark.attrs,
+			href: isLiveLink(mark.attrs.href) ? mark.attrs.href : null,
+		},
+	],
+}));
+
 export const canonicalCommonmark = [
 	...commonmark.filter((plugin) => !remarkMarker.includes(plugin)),
 	...codeBlockWithMeta,
+	...linkWithSafeHref,
 ];

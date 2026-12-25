@@ -28,12 +28,15 @@ import {
 	wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
 import { gfm, toggleStrikethroughCommand } from "@milkdown/preset-gfm";
+import { Slice } from "@milkdown/prose/model";
 import {
 	Plugin,
 	PluginKey,
 	type EditorState as PMEditorState,
+	Selection,
 	TextSelection,
 } from "@milkdown/prose/state";
+import { dropPoint } from "@milkdown/prose/transform";
 import { Decoration, DecorationSet } from "@milkdown/prose/view";
 import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react";
 import type { Parser } from "@milkdown/transformer";
@@ -73,6 +76,7 @@ import { caretSectionRange } from "./caret-section";
 import { canonicalCommonmark } from "./commonmark";
 import { flagPlugin, milkdownFlagEditing } from "./flags";
 import { lintPlugin, setLintMeta } from "./lint-plugin";
+import { withoutUnsafeContent } from "./outside-content";
 import { replaceMarkdownSelection } from "./replace-selection";
 import { SelectionToolbarView } from "./selection-toolbar-view";
 import { SlashMenuView } from "./slash-menu-view";
@@ -265,7 +269,7 @@ type InnerProps = {
 	focusDim?: boolean;
 	focusDimScope?: FocusScope;
 	focusBlur?: boolean;
-	/** Smart paste — convert pasted rich HTML into canonical Markdown (plan 007). */
+	/** Smart paste — convert pasted or dropped rich HTML into canonical Markdown (plan 007). */
 	smartPaste?: boolean;
 	/** Upload a pasted/dropped image and resolve to a servable URL + alt (plan 008). */
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
@@ -386,15 +390,18 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 						...options,
 						...CANONICAL_STRINGIFY,
 					}));
-					// Smart paste: re-enter pasted rich HTML through the canonical
-					// HTML→Markdown converter, then the Milkdown parser — NOT
+					// Smart paste: re-enter pasted or dropped rich HTML through the
+					// canonical HTML→Markdown converter, then the Milkdown parser — NOT
 					// ProseMirror's own clipboard DOM parser. That keeps the lossless
 					// canonical invariant. Off (or no text/html) returns false and
-					// Milkdown's default commonmark/gfm clipboard parse runs instead.
+					// Milkdown's default commonmark/gfm clipboard parse runs instead,
+					// after transformPasted has made its result safe.
 					// editorViewOptionsCtx takes Partial<Omit<DirectEditorProps,
 					// "state">>, so handlePaste sits at the top level (it is an
 					// EditorProps hook), not under an `editorProps` key.
 					ctx.set(editorViewOptionsCtx, {
+						transformPasted: (slice, view) =>
+							view.dragging ? slice : withoutUnsafeContent(slice),
 						handlePaste: (view, event) => {
 							// Image branch (plan 008) — runs BEFORE the smart-paste text/html
 							// path so a pasted image is never treated as text. An image item
@@ -421,7 +428,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 							const html = event.clipboardData?.getData("text/html");
 							if (!html) return false; // no rich content — default paste
 							const md = markdownFromHtml(html);
-							if (!md.trim()) return false;
+							if (!md.trim()) {
+								const text = event.clipboardData?.getData("text/plain");
+								if (text) view.pasteText(text);
+								return true;
+							}
 							const parser = parserRef.current;
 							if (!parser) return false;
 							const doc = parser(md);
@@ -436,21 +447,43 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 						},
 						handleDrop: (view, event) => {
 							// Drag-dropped image (plan 008) → Convex storage, inserted at the
-							// drop coordinates (falls back to the caret). Non-image drops fall
-							// through to ProseMirror's default handling.
+							// drop coordinates (falls back to the caret). HTML from outside
+							// takes the smart-paste route. The editor's own drags, and drops
+							// into code, fall through to ProseMirror's default handling.
 							const uploader = onUploadImageRef.current;
 							const files = event.dataTransfer?.files;
 							const file = files
 								? [...files].find((f) => isImageFile(f))
 								: undefined;
-							if (!file || !uploader) return false;
-							event.preventDefault();
 							const dropPos = view.posAtCoords({
 								left: event.clientX,
 								top: event.clientY,
 							});
 							const pos = dropPos?.pos ?? view.state.selection.head;
-							insertUploadedImage(getViewRef.current, uploader, file, pos);
+							if (file && uploader) {
+								event.preventDefault();
+								insertUploadedImage(getViewRef.current, uploader, file, pos);
+								return true;
+							}
+							const { doc } = view.state;
+							if (
+								view.dragging ||
+								!smartPasteRef.current ||
+								doc.resolve(pos).parent.type.spec.code
+							)
+								return false;
+							const html = event.dataTransfer?.getData("text/html");
+							if (!html) return false;
+							const md = markdownFromHtml(html);
+							if (!md.trim()) return true;
+							const dropped = parserRef.current?.(md);
+							if (!dropped) return false;
+							const slice = Slice.maxOpen(dropped.content, false);
+							const at = dropPoint(doc, pos, slice) ?? pos;
+							const tr = view.state.tr.replaceRange(at, at, slice);
+							const end = tr.doc.resolve(tr.mapping.map(at));
+							view.focus();
+							view.dispatch(tr.setSelection(Selection.near(end, -1)));
 							return true;
 						},
 					});
@@ -855,7 +888,7 @@ type MilkdownEditorProps = {
 	focusDimScope?: FocusScope;
 	/** Focus blur — every block but the caret's blurred by distance. */
 	focusBlur?: boolean;
-	/** Smart paste — convert pasted rich HTML into canonical Markdown (plan 007). */
+	/** Smart paste — convert pasted or dropped rich HTML into canonical Markdown (plan 007). */
 	smartPaste?: boolean;
 	/** Upload a pasted/dropped image and resolve to a servable URL + alt (plan 008). */
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;

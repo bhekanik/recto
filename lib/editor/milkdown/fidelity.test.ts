@@ -1,3 +1,4 @@
+import { TextSelection } from "@milkdown/prose/state";
 import type { EditorView } from "prosemirror-view";
 import { act, createElement, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -30,12 +31,13 @@ const wait = (ms: number) =>
 		await new Promise((resolve) => setTimeout(resolve, ms));
 	});
 
-async function mount(saved?: string, onChange = vi.fn()) {
+async function mount(saved?: string, smartPaste = true) {
+	const onChange = vi.fn();
 	const host = document.body.appendChild(document.createElement("div"));
 	const ref = createRef<MilkdownEditorHandle>();
 	root = createRoot(host);
 	act(() => {
-		root?.render(createElement(MilkdownEditor, { ref, onChange }));
+		root?.render(createElement(MilkdownEditor, { ref, onChange, smartPaste }));
 	});
 	const handle = ref.current;
 	if (!handle) throw new Error("no handle");
@@ -160,16 +162,38 @@ describe("Rich mode keeps the document", () => {
 	});
 });
 
-function paste(handle: MilkdownEditorHandle, html: string) {
-	const event = new Event("paste", { bubbles: true, cancelable: true });
-	Object.assign(event, {
-		clipboardData: {
-			items: [],
-			getData: (type: string) => (type === "text/html" ? html : ""),
-		},
-	});
-	view(handle).dom.dispatchEvent(event);
+function transfer(html: string, text = "") {
+	return {
+		items: [],
+		files: [],
+		clearData: () => {},
+		setData: () => {},
+		getData: (type: string) =>
+			({ "text/html": html, "text/plain": text })[type] ?? "",
+	};
 }
+
+function send(
+	handle: MilkdownEditorHandle,
+	type: string,
+	data: Partial<
+		Record<"clipboardData" | "dataTransfer", ReturnType<typeof transfer>>
+	>,
+) {
+	const event = new Event(type, { bubbles: true, cancelable: true });
+	view(handle).dom.dispatchEvent(Object.assign(event, data));
+}
+
+function paste(handle: MilkdownEditorHandle, html: string, text?: string) {
+	send(handle, "paste", { clipboardData: transfer(html, text) });
+}
+
+function pointAt(handle: MilkdownEditorHandle, pos: number) {
+	view(handle).posAtCoords = () => ({ pos, inside: 0, affinity: 0 });
+}
+
+const HOSTILE =
+	'<b>new</b> <a href="javascript:alert(1)">words</a><span data-type="html" data-value="&lt;script&gt;alert(1)&lt;/script&gt;"></span>';
 
 describe("smart paste in Rich mode", () => {
 	it("keeps the formatting of pasted HTML and none of its code", async () => {
@@ -186,5 +210,69 @@ describe("smart paste in Rich mode", () => {
 		const { dom } = view(handle);
 		expect(dom.querySelector("script, [onerror]")).toBeNull();
 		expect(dom.innerHTML).not.toContain("javascript:");
+	});
+
+	it("drops outside HTML where it lands, without its code", async () => {
+		const { handle } = await mount("Edit here.\n");
+		pointAt(handle, 6);
+		send(handle, "drop", { dataTransfer: transfer(HOSTILE) });
+		expect(handle.getCanonicalMarkdown()).toBe("Edit **new** [words]()here.\n");
+	});
+
+	it("moves its own text unchanged on a drag", async () => {
+		const { handle } = await mount(
+			"One <!--flag: note--> [two](javascript:x)\n\nLast.\n",
+		);
+		const { state } = view(handle);
+		const first = state.doc.firstChild;
+		if (!first) throw new Error("no paragraph");
+		view(handle).dispatch(
+			state.tr.setSelection(
+				TextSelection.create(state.doc, 1, first.nodeSize - 1),
+			),
+		);
+		pointAt(handle, 2);
+		send(handle, "dragstart", { dataTransfer: transfer("") });
+		pointAt(handle, state.doc.content.size - 1);
+		send(handle, "drop", { dataTransfer: transfer("<p>One two</p>") });
+		expect(handle.getCanonicalMarkdown()).toMatch(
+			/Last\.One <!--flag: note--> \[two\]\(javascript:x\)\n$/,
+		);
+		expect(handle.getCanonicalMarkdown().match(/One/g)).toHaveLength(1);
+	});
+
+	it("keeps formatting but no code when smart paste is off", async () => {
+		const { handle } = await mount("Edit here.\n", false);
+		paste(handle, HOSTILE);
+		expect(handle.getCanonicalMarkdown()).toBe(
+			"Edit here.**new** words\\<script>alert(1)\\</script>\n",
+		);
+		expect(view(handle).dom.querySelector('[data-type="html"]')).toBeNull();
+	});
+
+	it("falls back to plain text when nothing safe is left", async () => {
+		const { handle } = await mount("Edit here.\n");
+		const empty = HOSTILE.slice(HOSTILE.indexOf("<span"));
+		paste(handle, empty);
+		expect(handle.getCanonicalMarkdown()).toBe("Edit here.\n");
+		paste(handle, empty, " Plain.");
+		expect(handle.getCanonicalMarkdown()).toBe("Edit here. Plain.\n");
+	});
+});
+
+describe("links in Rich mode", () => {
+	it("makes only links an export allows live, and keeps the Markdown", async () => {
+		const saved =
+			"[a](javascript:x) [b](ftp://a.example) [c](irc://a.example) [d](/doc/x)\n";
+		const { handle } = await mount(saved);
+		const links = [...view(handle).dom.querySelectorAll("a")];
+		expect(links.map((link) => link.getAttribute("href"))).toEqual([
+			null,
+			null,
+			"irc://a.example",
+			"/doc/x",
+		]);
+		typeAfter(handle, "d", "!");
+		expect(handle.getCanonicalMarkdown()).toBe(saved.replace("x)\n", "x)!\n"));
 	});
 });

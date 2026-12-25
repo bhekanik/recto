@@ -349,7 +349,8 @@ Decision:
 - **HTML is sanitized only at preview render time**, never in the stored document. The preview path (**D5**) is MDAST → `remark-rehype` (with `allowDangerousHtml` so the raw HTML reaches rehype) → **`rehype-sanitize`** → `rehype-stringify`. Sanitization happens on the HAST, so dangerous tags/attributes (`<script>`, `on*=`, `javascript:` URLs, etc.) are removed **from the rendered view only**. The Markdown source keeps the author's bytes.
 - **Rationale:** stripping HTML at the source would be lossy (violates D7's contract); sanitizing at the source would also be lossy and surprising (the author's text would change under them). Sanitizing only at render keeps the document honest *and* the preview safe. This matches the stack table in blueprint `README.md` §6 (`remark-rehype`, `rehype-sanitize`, `rehype-stringify`).
 - **The one exception that is content, not HTML structure:** `<br>` inside a table cell (§4.1) is the sanctioned in-cell break representation and is allowed through sanitization.
-- **The rich editor does not author arbitrary HTML** (§7). Raw HTML enters only via the raw/Vim editors or paste; it is preserved and only ever sanitized at preview.
+- **The rich editor does not author arbitrary HTML** (§7). Raw HTML enters only via the raw/Vim editors, where it is preserved and only ever sanitized at preview. HTML pasted or dropped into Rich mode brings in no `html` nodes and no link that an export would refuse (`lib/export/sanitize.ts`), whether smart paste is on or off. Text dragged inside the editor moves unchanged.
+- **Rich mode shows an unsafe link without its `href`.** It uses the same protocol list as the exports. The link stays in the Markdown.
 
 ### 4.7 Blockquotes (nesting)
 
