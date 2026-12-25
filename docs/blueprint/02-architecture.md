@@ -234,6 +234,8 @@ A canonical model is destroyed (its editor instances torn down and the in-memory
 
 Before destruction, the standard guarantee holds: a final debounced flush is forced so no pending edits are lost (§8). Reference-count the model by the number of panes bound to it; tear down at zero.
 
+The workspace also drops its copy of the document's text and undo tree, but only when nothing depends on it. It keeps a closed document while it has words that are neither saved nor in the draft buffer, a write the server refused, or a conflict the writer has not seen. It checks again each time the open documents change.
+
 ---
 
 ## 7. Proposed module / package layout

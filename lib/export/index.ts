@@ -8,10 +8,4 @@ export {
 	exportDocxFile,
 	generateDocxBlob,
 } from "./docx";
-export {
-	type EmailInboxModel,
-	emailInboxModel,
-	generateEmailHtml,
-} from "./email";
 export { exportHtmlFile, exportMarkdownFile, safeFilename } from "./file";
-export { generateExportHtml } from "./html";

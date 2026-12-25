@@ -71,6 +71,7 @@ vi.mock("@/lib/workspace/workspace-context", async () => {
 });
 
 const { PaneEditor } = await import("./pane-editor");
+await (await import("@/lib/editor/load")).loadEditors();
 const { EDITOR_CHANGE_EVENT, SWITCH_MODE_EVENT } = await import("@/lib/events");
 
 let root: Root;

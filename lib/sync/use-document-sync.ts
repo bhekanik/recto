@@ -109,6 +109,7 @@ type UseDocumentSyncResult = {
 	/** The unsaved work on screen, or null when everything is acknowledged. */
 	getPendingProjectionId: () => string | null;
 	getIsBackedUp: () => boolean;
+	hasUnstoredWork: () => boolean;
 	/** Report a recovered draft the history hook has put on screen (unsaved). */
 	adoptRecoveredDraft: (markdown: string, projectionId: string) => void;
 	/** A local transition is on screen but the server has not taken it yet. */
@@ -689,6 +690,13 @@ export function useDocumentSync({
 		const pending = pendingProjectionRef.current;
 		return pending === null || pending.id === lastStoredIdRef.current;
 	}, []);
+	const hasUnstoredWork = useCallback(
+		() =>
+			!getIsBackedUp() ||
+			(pendingProjectionRef.current === null &&
+				pendingTextRef.current !== null),
+		[getIsBackedUp],
+	);
 
 	/**
 	 * The history hook has projected a recovered local draft. It is UNSAVED — the
@@ -850,5 +858,6 @@ export function useDocumentSync({
 		settleLocalProjection,
 		getPendingProjectionId,
 		getIsBackedUp,
+		hasUnstoredWork,
 	};
 }

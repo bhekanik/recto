@@ -37,6 +37,7 @@
 | [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
 | [ADR-43](#adr-43--rich-mode-keeps-the-text-it-was-given) | Rich mode keeps the text it was given | D1, D2, D11 |
 | [ADR-46](#adr-46--typing-costs-one-serialization-per-pause) | Typing costs one serialization per pause | D8, D11, D15 |
+| [ADR-47](#adr-47--the-editors-load-after-the-studio) | The editors load after the studio | D3, D4, D5, D11 |
 
 ---
 
@@ -604,6 +605,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-41 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-43 | D1, D2, D11 | [`06-markdown-dialect.md`](./06-markdown-dialect.md), [`10-sync-persistence.md`](./10-sync-persistence.md) |
 | ADR-46 | D8, D11, D15 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
+| ADR-47 | D3, D4, D5, D11 | [`02-architecture.md`](./02-architecture.md), [`04-editor-modes.md`](./04-editor-modes.md) |
 
 ---
 
@@ -1280,8 +1282,40 @@ In Raw and Vim, each key turned the whole document into canonical Markdown twice
 - A node leaves out its snapshot when the patch and the snapshot together would not fit in one row. A later node takes the snapshot. A single patch over the limit is still refused, as before: the text stays in the crash copy and the document shows as not synced.
 - Rich mode still serializes when it reports a change. Sync and history now share that result.
 - `updateMarkdown` can still send text beside a commit in one case: an edit that changes nothing in the canonical text, such as a space at the end of a line, arrives while a commit is in flight. That save is safe, because the server refuses one that names a head it does not have.
-- The outline, the flags list and the hidden preview still parse the whole document after each commit. A key that lands on that work can wait for it.
+- The outline and the flags list still parse the whole document after each commit. A key that lands on that work can wait for it.
 
 ### References
 
 - [`10-sync-persistence.md`](./10-sync-persistence.md) §2, §6 · [`07-undo-tree.md`](./07-undo-tree.md) §5
+
+---
+
+## ADR-47 — The editors load after the studio
+
+**Status:** Accepted (2026-12-25). Extends **ADR-46**.
+
+### Context
+
+The studio page loaded both editors, the preview, the HTML export and the prose linter before a writer could do anything. That was 919 KB of compressed JavaScript. A writer needs one editor to start.
+
+### Decision
+
+1. **The page loads one editor first.** `lib/editor/load.ts` holds the Rich editor, the source editor (Raw and Vim) and the preview, each behind an `import()`. A pane loads the one its mode needs. The others load when the browser is idle, so a later mode switch, paste or export also works offline.
+2. **A mode switch waits for its view.** Until the code is there, the writer stays in the current editor and every key goes there. The switch then takes the newest text. Find waits in the same way.
+3. **A failed load can always be tried again.** `lazyModule` (`lib/loading/lazy-module.ts`) forgets a failed import. A failed switch leaves the writer where they were and says so. A failed first load shows a message with a button, never an empty editor.
+4. **An editor module is imported only through `lib/editor/load.ts`.** One static import, even of a small helper in the same file, puts the whole editor back into the page. Use `import type` for types.
+5. **The lint worker says when it has started.** If it does not within 10 s, the main thread checks the text, in short parts and only when idle. Webpack resolves the worker's packages with the `worker` condition, because their browser builds need a `document`.
+
+### Alternatives rejected
+
+- **Split Vim or paste conversion out of the editors.** Rejected: neither is in the first load any more. Each split would add a state in which the editor is open but a key or a paste has to wait.
+- **Load the YAML parser on demand.** Rejected: every reader of a document splits off its frontmatter synchronously.
+
+### Consequences
+
+- The first load of the studio is 447 KB of compressed JavaScript. The editor follows.
+- The preview renders when the writer opens it, not while they type.
+
+### References
+
+- [`04-editor-modes.md`](./04-editor-modes.md) §6.2 · [`02-architecture.md`](./02-architecture.md) §6.3

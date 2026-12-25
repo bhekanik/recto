@@ -1,4 +1,3 @@
-export { analyze } from "./analyze";
 export {
 	ALL_CATEGORIES,
 	type LintCategory,
