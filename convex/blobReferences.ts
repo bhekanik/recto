@@ -1,5 +1,7 @@
 import type { GenericMutationCtx } from "convex/server";
+import { ConvexError } from "convex/values";
 import type { DataModel } from "./_generated/dataModel";
+import type { RefusalCode } from "./refusalCodes";
 import { extractStorageTokens } from "./storageTokens";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
@@ -17,7 +19,8 @@ export const TOO_MANY_BLOB_REFERENCES_MESSAGE =
 
 function capped(tokens: ReadonlySet<string>): string[] {
 	if (tokens.size > MAX_BLOB_REFERENCES_PER_SOURCE) {
-		throw new Error(TOO_MANY_BLOB_REFERENCES_MESSAGE);
+		const code: RefusalCode = "too_large";
+		throw new ConvexError({ code, message: TOO_MANY_BLOB_REFERENCES_MESSAGE });
 	}
 	return [...tokens].sort();
 }

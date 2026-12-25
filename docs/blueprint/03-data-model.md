@@ -249,6 +249,7 @@ docNodes.append(args: {
 // exists (re-sent after a retry or cross-device union-merge), it is a no-op. Existing
 // nodes are NEVER updated — append-only (D8).
 // A new node whose patch + snapshot exceed 950,000 bytes is refused with `too_large`.
+// One whose patch cannot be parsed is refused with `invalid_argument`; an empty patch needs a snapshot.
 
 // query
 docNodes.listSince(args: {

@@ -5,6 +5,7 @@ import { syncBlobReferences } from "./blobReferences";
 import {
 	requireNodeFits,
 	requireOwnedDocument,
+	requirePatch,
 	requireWritingFits,
 } from "./documents";
 import { indexNode } from "./nodeReferences";
@@ -58,6 +59,7 @@ export const append = mutation({
 			.unique();
 		if (existing) return { nodeId: args.nodeId, duplicate: true };
 		requireNodeFits(args.patch, args.snapshot);
+		requirePatch(args.patch, args.snapshot);
 
 		const nodeRowId = await ctx.db.insert("docNodes", {
 			documentId: args.documentId,

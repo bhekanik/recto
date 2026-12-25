@@ -13,6 +13,7 @@ import {
 	MAX_MARKDOWN_LENGTH,
 	requireDocumentTextFits,
 	requireOwnedDocument,
+	requirePatch,
 	requireUserId,
 	utf8Length,
 } from "./documents";
@@ -487,6 +488,7 @@ export const reviewerAppend = mutation({
 				.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
 				.collect();
 			const parentMarkdown = materialize(parent.nodeId, rows.map(toServerNode));
+			requirePatch(args.patch);
 			nodeText = applyPatch(parentMarkdown, args.patch);
 
 			// Inserted below, once the branch it belongs to is known — the node

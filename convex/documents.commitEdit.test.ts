@@ -2,12 +2,8 @@ import { ConvexError } from "convex/values";
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
 import { api } from "./_generated/api";
-import {
-	MARKDOWN_TOO_LARGE_MESSAGE,
-	MAX_MARKDOWN_LENGTH,
-	type RefusalCode,
-	TERMINAL_REFUSAL_CODES,
-} from "./documents";
+import { MARKDOWN_TOO_LARGE_MESSAGE, MAX_MARKDOWN_LENGTH } from "./documents";
+import { type RefusalCode, TERMINAL_REFUSAL_CODES } from "./refusalCodes";
 import schema from "./schema";
 
 // Explicit module map for convex-test (mirrors convex/writingStats.test.ts).
@@ -699,6 +695,38 @@ describe("documents.commitEdit", () => {
 					owner.mutation(api.documents.commitEdit, {
 						...validCommit,
 						node: { ...validCommit.node, nodeId: "" },
+					}),
+			},
+			{
+				label: "commitEdit malformed patch",
+				code: "invalid_argument",
+				message: "Malformed patch",
+				run: () =>
+					owner.mutation(api.documents.commitEdit, {
+						...validCommit,
+						node: { ...validCommit.node, patch: "not json" },
+					}),
+			},
+			{
+				label: "append malformed patch",
+				code: "invalid_argument",
+				message: "Malformed patch",
+				run: () =>
+					owner.mutation(api.docNodes.append, {
+						documentId,
+						...validCommit.node,
+						patch: JSON.stringify({ from: 2, to: 1, insert: "" }),
+					}),
+			},
+			{
+				label: "append without a patch or a snapshot",
+				code: "invalid_argument",
+				message: "Malformed patch",
+				run: () =>
+					owner.mutation(api.docNodes.append, {
+						documentId,
+						...validCommit.node,
+						patch: "",
 					}),
 			},
 			{

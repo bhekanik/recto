@@ -5,7 +5,9 @@ import { internalQuery, mutation, query } from "./_generated/server";
 import { assertNotDeleting } from "./accountGuard";
 import { removeBlobReferences, syncBlobReferences } from "./blobReferences";
 import { startDocumentCleanup } from "./documentCleanup";
+import { parsePatch } from "./history";
 import { indexNode } from "./nodeReferences";
+import type { RefusalCode } from "./refusalCodes";
 
 type QueryCtx = GenericQueryCtx<import("./_generated/dataModel").DataModel>;
 type MutationCtx = GenericMutationCtx<
@@ -44,33 +46,6 @@ function nextDocumentUpdatedAt(previous: number): number {
  */
 const MAX_ID_LENGTH = 64;
 
-/**
- * Refusal codes for errors the server decides deterministically. Clients use
- * the code (not the message) to tell "retrying the same call can never
- * succeed" apart from transient rejections such as an exhausted OCC retry,
- * which Convex surfaces as plain errors and which are safe to retry.
- */
-export type RefusalCode =
-	| "invalid_argument"
-	| "unauthenticated"
-	| "not_found"
-	| "unknown_node"
-	| "too_large"
-	| "parent_mismatch";
-
-/**
- * Codes a client may treat as terminal (retrying the identical call can never
- * succeed). `unauthenticated` is deliberately absent: a 60-second Clerk token
- * can expire between queued jobs, so an outbox re-authenticates and retries.
- */
-export const TERMINAL_REFUSAL_CODES: ReadonlySet<RefusalCode> = new Set([
-	"invalid_argument",
-	"not_found",
-	"unknown_node",
-	"too_large",
-	"parent_mismatch",
-]);
-
 export function refuse(code: RefusalCode, message: string): never {
 	throw new ConvexError({ code, message });
 }
@@ -96,6 +71,13 @@ export function requireDocumentTextFits(
 export function requireNodeFits(patch: string, snapshot = ""): void {
 	if (utf8Length(patch) + utf8Length(snapshot) > MAX_MARKDOWN_LENGTH) {
 		refuse("too_large", MARKDOWN_TOO_LARGE_MESSAGE);
+	}
+}
+
+export function requirePatch(patch: string, snapshot?: string): void {
+	if (patch === "" && snapshot !== undefined) return;
+	if (!parsePatch(patch, Number.MAX_SAFE_INTEGER)) {
+		refuse("invalid_argument", "Malformed patch");
 	}
 }
 
@@ -507,6 +489,7 @@ export const commitEdit = mutation({
 			)
 			.unique();
 		if (!existing) {
+			requirePatch(args.node.patch);
 			const node = { documentId: args.documentId, ...args.node };
 			const nodeRowId = await ctx.db.insert("docNodes", node);
 			await indexNode(ctx, doc.userId, nodeRowId, node, args.markdown);

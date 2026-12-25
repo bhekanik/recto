@@ -38,6 +38,7 @@ import type * as markHistory from "../markHistory.js";
 import type * as migrations from "../migrations.js";
 import type * as nodeReferences from "../nodeReferences.js";
 import type * as overflow from "../overflow.js";
+import type * as refusalCodes from "../refusalCodes.js";
 import type * as retention from "../retention.js";
 import type * as review from "../review.js";
 import type * as settings from "../settings.js";
@@ -84,6 +85,7 @@ declare const fullApi: ApiFromModules<{
   migrations: typeof migrations;
   nodeReferences: typeof nodeReferences;
   overflow: typeof overflow;
+  refusalCodes: typeof refusalCodes;
   retention: typeof retention;
   review: typeof review;
   settings: typeof settings;
