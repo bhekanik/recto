@@ -74,7 +74,6 @@ type UseDocumentSyncArgs = {
 	getDraftLineage?: () => DraftLineage | null;
 	/** Local keystrokes the undo tree has not captured yet (history hook). */
 	getHasPendingDraft?: () => boolean;
-	/** Whether a node the server confirmed holds this text. */
 	getIsCommitted?: (markdown: string) => boolean;
 	/**
 	 * Ask the history hook to project the server's undo-tree state into the
@@ -109,7 +108,6 @@ type UseDocumentSyncResult = {
 	reportDraftConflict: () => void;
 	/** The unsaved work on screen, or null when everything is acknowledged. */
 	getPendingProjectionId: () => string | null;
-	/** Whether this browser's storage holds the unsaved work on screen. */
 	getIsBackedUp: () => boolean;
 	/** Report a recovered draft the history hook has put on screen (unsaved). */
 	adoptRecoveredDraft: (markdown: string, projectionId: string) => void;
@@ -326,11 +324,6 @@ export function useDocumentSync({
 		[documentId],
 	);
 
-	/**
-	 * Retire a text draft the server now holds in `documents.markdown`. That
-	 * field is replaced by the next write from any device, so the draft is kept
-	 * until a confirmed node holds its text too.
-	 */
 	const retireDraft = useCallback(
 		(projectionId: string, markdown: string) => {
 			const pending = pendingProjectionRef.current;
@@ -482,7 +475,7 @@ export function useDocumentSync({
 		const pending = pendingProjectionRef.current;
 		if (
 			pending?.kind === "commit" &&
-			pending.markdown === getEditorHandleRef.current()?.getCanonicalMarkdown()
+			pending.markdown === pendingTextRef.current?.toCanonical()
 		) {
 			return;
 		}

@@ -120,7 +120,6 @@ export type HistoryController = {
 
 export type DocumentHistory = HistoryController & {
 	getDraftLineage: () => DraftLineage | null;
-	/** Whether the current node holds `markdown` and the server confirmed it. */
 	isCommitted: (markdown: string) => boolean;
 };
 
@@ -393,7 +392,6 @@ export function useDocumentHistory(args: {
 	onDraftConflict?: () => void;
 	/** Unsaved local work the server has not answered yet (S2/S3). */
 	getPendingProjectionId?: () => string | null;
-	/** Whether this browser's storage holds the unsaved work on screen. */
 	getIsBackedUp?: () => boolean;
 }): DocumentHistory {
 	const {
@@ -1927,8 +1925,6 @@ export function useDocumentHistory(args: {
 			pendingRemotePointerRef.current = null;
 			return;
 		}
-		// A commit an earlier host of this document sent has only now landed. It
-		// is this writer's own older work, so the head goes back to where they are.
 		const currentId = currentNodeIdRef.current;
 		if (
 			currentId !== null &&
@@ -2002,9 +1998,6 @@ export function useDocumentHistory(args: {
 			// published a recovery id through a host that no longer exists, and
 			// sent a commit for a document the writer had already closed — which a
 			// reopened host then had to reconcile against.
-			//
-			// Unless storage could not keep the text. Then this queue is its only
-			// copy, so the last draft joins it and it is sent to the end.
 			const isBackedUp = getIsBackedUpRef.current?.() ?? true;
 			if (!isBackedUp) controllerRef.current?.flush();
 			controllerRef.current?.dispose();

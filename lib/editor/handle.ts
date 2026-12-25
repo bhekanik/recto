@@ -11,10 +11,6 @@ export type EditorHandle = {
 	 * reconciliation) must defer rather than believe they seeded it.
 	 */
 	readOnly?: boolean;
-	/**
-	 * Report an edit the surface has not reported yet, now. Rich reports on a
-	 * 200ms delay; anything that reads or replaces the text calls this first.
-	 */
 	reportLastEdit?: () => void;
 	seed: (markdown: string, opts?: { programmatic?: boolean }) => void;
 	getCanonicalMarkdown: () => string;
