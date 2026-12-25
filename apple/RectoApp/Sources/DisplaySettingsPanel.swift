@@ -73,13 +73,13 @@ struct DisplaySettingsPanel: View {
                 .buttonStyle(.borderless)
             }
             section("Writing aids") {
-                toggle("Spellcheck", isOn: $settings.spellcheck, command: "toggle-spellcheck")
+                toggle("Spelling check", isOn: $settings.spellcheck, command: "toggle-spellcheck")
                 toggle(lintLabel, isOn: $settings.lint, command: "toggle-lint")
                 toggle("Typewriter scrolling", isOn: $settings.typewriter, command: "toggle-typewriter")
-                toggle("Focus blur", isOn: $settings.focusBlur, command: "toggle-focus-blur")
-                toggle("Focus dimming", isOn: $settings.focusDim, command: "toggle-focus-dim")
+                toggle("Blur other text", isOn: $settings.focusBlur, command: "toggle-focus-blur")
+                toggle("Dim other text", isOn: $settings.focusDim, command: "toggle-focus-dim")
                 if settings.focusDim {
-                    Picker("Dim around the", selection: $settings.focusDimScope) {
+                    Picker("Keep bright", selection: $settings.focusDimScope) {
                         Text("Sentence").tag(FocusDimScope.sentence)
                         Text("Paragraph").tag(FocusDimScope.paragraph)
                     }
@@ -89,7 +89,7 @@ struct DisplaySettingsPanel: View {
             }
             section("Page") {
                 toggle("Page sheet", isOn: $settings.showsSheet, command: "toggle-sheet")
-                toggle("Quiet chrome while typing", isOn: $settings.quietChrome, command: "toggle-quiet-chrome")
+                toggle("Fade the bars while typing", isOn: $settings.quietChrome, command: "toggle-quiet-chrome")
                 toggle("Compact status bar", isOn: $settings.compactStatusBar, command: "toggle-compact-status")
             }
         }
@@ -99,8 +99,8 @@ struct DisplaySettingsPanel: View {
     }
 
     private var lintLabel: String {
-        guard settings.lint, let count = lint?.count, count > 0 else { return "Prose linter" }
-        return "Prose linter · \(count.formatted())"
+        guard settings.lint, let count = lint?.count, count > 0 else { return "Style check" }
+        return "Style check · \(count.formatted())"
     }
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {

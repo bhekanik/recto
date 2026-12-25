@@ -71,7 +71,7 @@ final class CommandPaletteController {
     /// that hosts it when the key window is a popover, or over the library when
     /// the key window has no editor at all (Settings). A second ⌘K while it is
     /// up leaves it up, like the web.
-    /// - Parameter query: Opens already filtered, e.g. "Export as" for the web's
+    /// - Parameter query: Opens already filtered, e.g. "Export" for the web's
     ///   ⌃⇧E, which offers the export commands.
     func open(over keyWindow: NSWindow? = NSApp.keyWindow, library: PaletteLibrary, query: String = "") {
         guard !isOpen, let window = editors.surfaceWindow(for: keyWindow) else { return }
@@ -108,8 +108,7 @@ final class CommandPaletteController {
                 id: "heading-\(heading.index)",
                 kind: .heading(heading),
                 label: heading.text.isEmpty ? "(untitled heading)" : heading.text,
-                detail: .text("H\(heading.depth)"),
-                searchValue: "heading \(heading.text) h\(heading.depth)"
+                detail: .text("H\(heading.depth)")
             )
         }
         let model = PaletteModel(
@@ -235,7 +234,9 @@ final class CommandPaletteController {
                editor.map({ !$0.currentPresentation().isEditable }) ?? true {
                 actions.removeAll()
             }
-            var items = actions.map(PaletteItem.init(action:))
+            var items = actions.map {
+                PaletteItem(action: $0, isOn: CommandRegistry.isOn($0.id, settings: settings, editor: editor))
+            }
             if section == .documents {
                 if !library.canOpenInWeb {
                     items.removeAll { $0.id == "open-in-web" }
@@ -246,8 +247,7 @@ final class CommandPaletteController {
                             id: "document-\(document.localId)",
                             kind: .document(localId: document.localId),
                             label: document.title,
-                            detail: .text("\(document.wordCount.formatted()) w"),
-                            searchValue: "document \(document.title)"
+                            detail: .text("\(document.wordCount.formatted()) w")
                         )
                     }
                 }

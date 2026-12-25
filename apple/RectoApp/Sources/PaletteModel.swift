@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import RectoCoreJS
 
@@ -21,20 +22,21 @@ struct PaletteItem: Identifiable, Equatable, Sendable {
     let kind: Kind
     let label: String
     let detail: Detail?
-    /// What the query is matched against — cmdk's `value`: label, aliases and
-    /// section for an action, "document" and the title for a document.
-    let searchValue: String
+    var aliases: [String] = []
+    var section: String?
 }
 
 extension PaletteItem {
-    init(action: CommandAction) {
+    init(action: CommandAction, isOn: Bool? = nil) {
+        let shortcut = CommandRegistry.shortcut(for: action.id)
+        let state = action.toggle == nil ? isOn : nil
         self.init(
             id: action.id,
             kind: .action(action.id),
-            label: action.label,
-            detail: CommandRegistry.shortcut(for: action.id).isEmpty
-                ? nil : .shortcut(CommandRegistry.shortcut(for: action.id)),
-            searchValue: ([action.label] + action.aliases + [action.section.rawValue]).joined(separator: " ")
+            label: action.title(isOn: isOn),
+            detail: shortcut.isEmpty ? state.map { .text($0 ? "On" : "Off") } : .shortcut(shortcut),
+            aliases: [action.label] + action.aliases,
+            section: action.section.rawValue
         )
     }
 }
@@ -45,9 +47,8 @@ struct PaletteSection: Equatable, Sendable {
 }
 
 /// The palette's state, without any of its window: the query, what it leaves
-/// visible, and which row is selected. Matching is cmdk's default — a
-/// case-insensitive substring of the item's value — and the selection wraps
-/// like cmdk's `loop`.
+/// visible, and which row is selected. A query ranks every item into one list
+/// as the web does (`lib/keyboard/palette-search.ts`), and the selection wraps.
 @MainActor
 @Observable
 final class PaletteModel {
@@ -111,11 +112,59 @@ final class PaletteModel {
     }
 
     static func filter(_ sections: [PaletteSection], query: String) -> [PaletteSection] {
-        let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !needle.isEmpty else { return sections }
-        return sections.compactMap { section in
-            let items = section.items.filter { $0.searchValue.lowercased().contains(needle) }
-            return items.isEmpty ? nil : PaletteSection(title: section.title, items: items)
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return sections }
+        let items = PaletteSearch.rank(sections.flatMap(\.items), query: query)
+        return items.isEmpty ? [] : [PaletteSection(title: "Results", items: items)]
+    }
+}
+
+enum PaletteSearch {
+    private static let labelStart = 10.0
+    private static let labelWord = 8.0
+    private static let aliasWord = 5.0
+    private static let sectionWord = 2.0
+    private static let documentPenalty = 1.0
+    private static let wholePhrase = 6.0
+    private static let limit = 40
+
+    static func rank(_ items: [PaletteItem], query: String) -> [PaletteItem] {
+        let terms = words(query)
+        var matches: [(index: Int, score: Double)] = []
+        for (index, item) in items.enumerated() {
+            let score = score(item, terms: terms)
+            if score > 0 { matches.append((index, score)) }
         }
+        matches.sort { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }
+        return matches.prefix(limit).map { items[$0.index] }
+    }
+
+    private static func score(_ item: PaletteItem, terms: [String]) -> Double {
+        guard !terms.isEmpty else { return 0 }
+        let label = words(item.label)
+        let aliases = item.aliases.map(words)
+        let section = item.section.map(words) ?? []
+        var total = 0.0
+        for term in terms {
+            if let index = label.firstIndex(where: { $0.hasPrefix(term) }) {
+                total += index == 0 ? labelStart : labelWord
+            } else if aliases.contains(where: { $0.contains { $0.hasPrefix(term) } }) {
+                total += aliasWord
+            } else if section.contains(where: { $0.hasPrefix(term) }) {
+                total += sectionWord
+            } else {
+                return 0
+            }
+        }
+        let phrase = terms.joined(separator: " ")
+        let exact = " \(label.joined(separator: " "))".contains(" \(phrase)") || aliases.contains(terms)
+        let isDocument = if case .document = item.kind { true } else { false }
+        return total / Double(terms.count) + (exact ? wholePhrase : 0) - (isDocument ? documentPenalty : 0)
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.lowercased().decomposedStringWithCompatibilityMapping.unicodeScalars
+            .filter { !CharacterSet.nonBaseCharacters.contains($0) }
+            .split { !CharacterSet.alphanumerics.contains($0) }
+            .map { String(String.UnicodeScalarView($0)) }
     }
 }

@@ -41,11 +41,11 @@ struct AlternativesPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Alternatives").font(.system(size: 13, weight: .medium))
+                Text("Other wordings").font(.system(size: 13, weight: .medium))
                 Spacer()
                 Button { finish(keeping: false) } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain).focusable(false)
-                    .help("Close alternatives").accessibilityLabel("Close alternatives")
+                    .help("Close other wordings").accessibilityLabel("Close other wordings")
             }
             .foregroundStyle(Color(nsColor: theme.ink2))
             .padding(.horizontal, 12).frame(height: 36)
@@ -99,7 +99,7 @@ struct AlternativesPanel: View {
                 Button {
                     suggest(group?.range ?? range, currentScope)
                 } label: {
-                    Label("Suggest with AI", systemImage: "text.badge.plus")
+                    Label("Suggest wordings", systemImage: "text.badge.plus")
                 }
                 .disabled(isSuggesting || targets.ranges[currentScope] == nil || model.preview != nil)
                 .padding(.horizontal, 12).padding(.top, 8)
@@ -128,7 +128,7 @@ struct AlternativesPanel: View {
                 .font(.system(size: candidate.author == .ai ? 7 : 5))
                 .foregroundStyle(Color(nsColor: isShown ? theme.accent : theme.ink3))
                 .frame(width: 12)
-                .accessibilityLabel(candidate.author == .ai ? "Suggested by AI" : "Your wording")
+                .accessibilityLabel(candidate.author == .ai ? "Suggested wording" : "Your wording")
             Text(candidate.text)
                 .font(.system(size: 13, weight: isShown ? .medium : .regular))
                 .foregroundStyle(Color(nsColor: isShown ? theme.ink : theme.ink2))

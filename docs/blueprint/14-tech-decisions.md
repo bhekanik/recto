@@ -1293,5 +1293,5 @@ Each feature had added its own button and its own panel. With one document open 
 
 ### Consequences
 
-- The Mac app still uses the old names. See [`../issues/mac-app-command-names.md`](../issues/mac-app-command-names.md).
+- The Mac app uses the same names and the same search ranking (`PaletteSearch` in `apple/RectoApp/Sources/PaletteModel.swift`).
 - The blueprint keeps the architecture terms (pane, mode, checkpoint).

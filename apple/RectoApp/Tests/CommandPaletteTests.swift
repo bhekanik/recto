@@ -17,12 +17,12 @@ struct CommandRegistryTests {
     private static let expected: [(String, CommandSection, String, String)] = [
         ("new-document", .documents, "New document", "⌘N"),
         ("open-in-web", .documents, "Open in web app", ""),
-        ("mode-rich", .modes, "Switch to Rich text", "⌃⇧R"),
-        ("mode-raw", .modes, "Switch to Raw Markdown", "⌃⇧M"),
-        ("mode-vim", .modes, "Switch to Vim", "⌃⇧V"),
-        ("mode-preview", .modes, "Switch to Preview", "⌃⇧P"),
-        ("cycle-next", .modes, "Cycle mode forward", "⌃⇧]"),
-        ("cycle-prev", .modes, "Cycle mode backward", "⌃⇧["),
+        ("mode-rich", .modes, "Write in rich text", "⌃⇧R"),
+        ("mode-raw", .modes, "Write in Markdown", "⌃⇧M"),
+        ("mode-vim", .modes, "Write in Vim", "⌃⇧V"),
+        ("mode-preview", .modes, "Preview", "⌃⇧P"),
+        ("cycle-next", .modes, "Next writing view", "⌃⇧]"),
+        ("cycle-prev", .modes, "Previous writing view", "⌃⇧["),
         ("format-bold", .format, "Bold", "⌘B"),
         ("format-italic", .format, "Italic", "⌘I"),
         ("format-strike", .format, "Strikethrough", "⌥⌘X"),
@@ -35,78 +35,78 @@ struct CommandRegistryTests {
         ("format-bulletList", .format, "Bullet list", "⌥⌘8"),
         ("format-orderedList", .format, "Numbered list", "⌥⌘7"),
         ("format-codeBlock", .format, "Code block", ""),
-        ("split-v", .panes, "Split pane — vertical", "⌘\\"),
-        ("split-h", .panes, "Split pane — horizontal", "⌘⇧\\"),
-        ("close-pane", .panes, "Close pane", "⌃⇧W"),
-        ("focus-next", .panes, "Focus next pane", "⌃⇧→"),
-        ("focus-prev", .panes, "Focus previous pane", "⌃⇧←"),
+        ("split-v", .panes, "Open side by side", "⌘\\"),
+        ("split-h", .panes, "Open one above the other", "⌘⇧\\"),
+        ("close-pane", .panes, "Close this side", "⌃⇧W"),
+        ("focus-next", .panes, "Go to the next side", "⌃⇧→"),
+        ("focus-prev", .panes, "Go to the previous side", "⌃⇧←"),
         ("go-to-heading", .navigate, "Go to heading…", "⌃⇧O"),
-        ("toggle-outline", .navigate, "Toggle outline panel", ""),
-        ("checkpoint", .history, "Create version / checkpoint", "⌘S"),
-        ("undo-tree", .history, "Open undo-tree visualizer", "⌃⇧U"),
-        ("version-history", .history, "Open version history", "⌃⇧H"),
+        ("toggle-outline", .navigate, "Outline", ""),
+        ("checkpoint", .history, "Save a version…", "⌘S"),
+        ("undo-tree", .history, "Show all edits", "⌃⇧U"),
+        ("version-history", .history, "Show version history", "⌃⇧H"),
         ("undo", .history, "Undo", "⌘Z"),
         ("redo", .history, "Redo", "⌘⇧Z"),
-        ("manage-sharing", .review, "Manage sharing…", ""),
+        ("manage-sharing", .review, "Share document…", ""),
         ("review-surface", .review, "Review suggestions…", ""),
-        ("toggle-comments", .review, "Toggle comments panel", ""),
-        ("add-comment", .review, "Add comment on selection", ""),
+        ("toggle-comments", .review, "Comments", ""),
+        ("add-comment", .review, "Comment on selection", ""),
         ("add-flag", .review, "Flag this spot…", "⌘⇧X"),
-        ("toggle-overflow", .review, "Toggle Overflow", ""),
-        ("stash-in-overflow", .review, "Stash selection in Overflow", "⌃⇧X"),
-        ("ghost", .review, "Ghost or revive", "⌃/"),
-        ("alternatives", .review, "Alternatives for selection", "⌃⇧A"),
-        ("toggle-notes", .review, "Toggle notes panel", "⌃⇧N"),
-        ("toggle-notes-pin", .review, "Pin notes panel open", ""),
-        ("ai-alternatives", .ai, "AI alternatives for selection", "⌃⇧G"),
-        ("lab-opening", .ai, "Lab: improve the opening", ""),
-        ("lab-clarity", .ai, "Lab: find confusing passages", ""),
-        ("lab-voice", .ai, "Lab: check voice and phrasing", ""),
-        ("lab-trim-10", .ai, "Lab: slight trim", ""),
-        ("lab-trim-20", .ai, "Lab: tighten more", ""),
-        ("lab-trim-30", .ai, "Lab: even sharper", ""),
-        ("lab-trim-50", .ai, "Lab: cut in half", ""),
-        ("ai-transform", .ai, "Transform selection with AI…", "⌃⇧I"),
-        ("ai-critique", .ai, "AI review (comments)…", "⌃⇧J"),
-        ("ai-related", .ai, "Related passages from past drafts…", "⌃⇧K"),
-        ("ai-reindex", .ai, "Re-index this draft for search", ""),
-        ("toggle-ai", .ai, "Toggle AI features", ""),
-        ("toggle-transform-mode", .ai, "Toggle AI transform mode (pending/replace)", ""),
+        ("toggle-overflow", .review, "Overflow", ""),
+        ("stash-in-overflow", .review, "Move selection to Overflow", "⌃⇧X"),
+        ("ghost", .review, "Leave selection out, or put it back", "⌃/"),
+        ("alternatives", .review, "Try other wordings", "⌃⇧A"),
+        ("toggle-notes", .review, "Notes", "⌃⇧N"),
+        ("toggle-notes-pin", .review, "Keep notes open", ""),
+        ("ai-alternatives", .ai, "Suggest wordings", "⌃⇧G"),
+        ("lab-opening", .ai, "Review the opening", ""),
+        ("lab-clarity", .ai, "Find confusing passages", ""),
+        ("lab-voice", .ai, "Check voice and phrasing", ""),
+        ("lab-trim-10", .ai, "Shorten by a tenth", ""),
+        ("lab-trim-20", .ai, "Shorten by a fifth", ""),
+        ("lab-trim-30", .ai, "Shorten by a third", ""),
+        ("lab-trim-50", .ai, "Shorten by half", ""),
+        ("ai-transform", .ai, "Rewrite selection…", "⌃⇧I"),
+        ("ai-critique", .ai, "Review the whole draft", "⌃⇧J"),
+        ("ai-related", .ai, "Find related passages", "⌃⇧K"),
+        ("ai-reindex", .ai, "Refresh related passages", ""),
+        ("toggle-ai", .ai, "Assist", ""),
+        ("toggle-transform-mode", .ai, "Ask before a rewrite is kept", ""),
         ("copy-rich", .copyExport, "Copy as rich text", "⌘⇧C"),
         ("copy-markdown", .copyExport, "Copy as Markdown", "⌘⌥C"),
-        ("export-md", .copyExport, "Export as .md", "⌃⇧E"),
-        ("export-html", .copyExport, "Export as rich text (.html)", "⌃⇧E"),
-        ("export-docx", .copyExport, "Export as Word (.docx)", "⌃⇧E"),
-        ("find-replace", .view, "Find & replace", "⌘F"),
-        ("toggle-status", .view, "Toggle word count / status bar", "⌃⇧S"),
-        ("toggle-focus", .view, "Toggle zen mode", "⌃⇧F"),
-        ("toggle-font", .view, "Toggle body font (sans / serif)", ""),
-        ("zoom-in", .view, "Increase text size", ""),
-        ("zoom-out", .view, "Decrease text size", ""),
+        ("export-md", .copyExport, "Export Markdown (.md)", "⌃⇧E"),
+        ("export-html", .copyExport, "Export web page (.html)", "⌃⇧E"),
+        ("export-docx", .copyExport, "Export Word document (.docx)", "⌃⇧E"),
+        ("find-replace", .view, "Find and replace…", "⌘F"),
+        ("toggle-status", .view, "Status bar", "⌃⇧S"),
+        ("toggle-focus", .view, "Full-screen writing", "⌃⇧F"),
+        ("toggle-font", .view, "Serif typeface", ""),
+        ("zoom-in", .view, "Make text larger", ""),
+        ("zoom-out", .view, "Make text smaller", ""),
         ("zoom-reset", .view, "Reset text size", ""),
-        ("toggle-spellcheck", .view, "Toggle spellcheck", "⌘;"),
-        ("toggle-lint-passive", .view, "Lint: toggle passive voice", ""),
-        ("toggle-lint-readability", .view, "Lint: toggle readability", ""),
-        ("toggle-lint-adverb", .view, "Lint: toggle adverbs", ""),
-        ("toggle-lint-weasel", .view, "Lint: toggle weasel words", ""),
-        ("toggle-smart-paste", .view, "Toggle smart paste (HTML → Markdown)", ""),
-        ("toggle-toolbar", .view, "Toggle formatting toolbar", ""),
-        ("toggle-typewriter", .view, "Toggle typewriter scrolling", "⌃⇧T"),
-        ("toggle-focus-dim", .view, "Toggle focus dimming", "⌃⇧D"),
-        ("toggle-focus-blur", .view, "Toggle focus blur", "⌃⇧B"),
-        ("toggle-quiet-chrome", .view, "Toggle quiet chrome while typing", ""),
-        ("cycle-dim-scope", .view, "Focus scope: sentence / paragraph", ""),
-        ("toggle-email-preview", .view, "Toggle email/inbox preview", ""),
-        ("set-goal", .view, "Set word goal…", ""),
-        ("toggle-goal-style", .view, "Toggle goal display (ring / bar)", ""),
-        ("toggle-goal-scope", .view, "Toggle goal scope (document / daily)", ""),
-        ("appearance-system", .theme, "Appearance: Match system", ""),
-        ("appearance-light", .theme, "Appearance: Light (Paper)", ""),
-        ("appearance-dark", .theme, "Appearance: Dark", ""),
-        ("theme-twilight", .theme, "Theme: Twilight", ""),
-        ("theme-aurora", .theme, "Theme: Aurora", ""),
-        ("theme-dawn", .theme, "Theme: Dawn", ""),
-        ("theme-moonlit", .theme, "Theme: Moonlit", ""),
+        ("toggle-spellcheck", .view, "Spelling check", "⌘;"),
+        ("toggle-lint-passive", .view, "Style check: passive voice", ""),
+        ("toggle-lint-readability", .view, "Style check: hard sentences", ""),
+        ("toggle-lint-adverb", .view, "Style check: adverbs", ""),
+        ("toggle-lint-weasel", .view, "Style check: vague words", ""),
+        ("toggle-smart-paste", .view, "Tidy pasted text", ""),
+        ("toggle-toolbar", .view, "Formatting toolbar", ""),
+        ("toggle-typewriter", .view, "Typewriter scrolling", "⌃⇧T"),
+        ("toggle-focus-dim", .view, "Dim other text", "⌃⇧D"),
+        ("toggle-focus-blur", .view, "Blur other text", "⌃⇧B"),
+        ("toggle-quiet-chrome", .view, "Fade the bars while typing", ""),
+        ("cycle-dim-scope", .view, "Dimming keeps the paragraph", ""),
+        ("toggle-email-preview", .view, "Email preview", ""),
+        ("set-goal", .view, "Set a word goal…", ""),
+        ("toggle-goal-style", .view, "Goal as a bar", ""),
+        ("toggle-goal-scope", .view, "Goal for the day", ""),
+        ("appearance-system", .theme, "Match system appearance", ""),
+        ("appearance-light", .theme, "Use light appearance", ""),
+        ("appearance-dark", .theme, "Use dark appearance", ""),
+        ("theme-twilight", .theme, "Use Twilight colours", ""),
+        ("theme-aurora", .theme, "Use Aurora colours", ""),
+        ("theme-dawn", .theme, "Use Dawn colours", ""),
+        ("theme-moonlit", .theme, "Use Moonlit colours", ""),
     ]
 
     @Test("the registry is exactly the expected native subset, in the web's order")
@@ -118,27 +118,11 @@ struct CommandRegistryTests {
         }
     }
 
-    @Test("aliases are the web's")
-    func aliases() {
-        #expect(CommandRegistry.action("mode-raw")?.aliases == ["markdown", "source", "raw"])
-        #expect(CommandRegistry.action("mode-vim")?.aliases == ["modal"])
-        #expect(CommandRegistry.action("find-replace")?.aliases == ["search", "replace", "regex", "find"])
-        #expect(CommandRegistry.action("appearance-dark")?.aliases == ["dark", "night", "twilight"])
-        #expect(CommandRegistry.action("undo")?.aliases == [])
-        #expect(CommandRegistry.action("open-in-web")?.aliases == ["browser", "website"])
-        #expect(CommandRegistry.action("go-to-heading")?.aliases == ["outline", "jump", "heading", "section", "toc"])
-        #expect(CommandRegistry.action("toggle-outline")?.aliases == ["outline", "table of contents", "toc", "sidebar"])
-        #expect(CommandRegistry.action("copy-rich")?.aliases == ["html", "clipboard"])
-        #expect(CommandRegistry.action("export-md")?.aliases == ["download markdown"])
-        #expect(CommandRegistry.action("export-html")?.aliases == ["download html"])
-        #expect(CommandRegistry.action("export-docx")?.aliases == ["download docx", "word"])
-    }
-
     @Test("sections follow SECTION_ORDER and ids are unique")
     func orderAndUniqueness() {
         #expect(CommandSection.allCases.map(\.rawValue) == [
-            "Documents", "Modes", "Format", "Panes", "Navigate", "History", "Review", "AI", "Copy/Export", "View",
-            "Theme",
+            "Documents", "Writing view", "Format", "Side by side", "Find your way", "History", "Notes and review", "Assist",
+            "Copy and export", "Display", "Colours",
         ])
         let order = CommandRegistry.allActions.map { CommandSection.allCases.firstIndex(of: $0.section)! }
         #expect(order == order.sorted())
@@ -154,18 +138,18 @@ struct PaletteModelTests {
         var closed = 0
     }
 
-    private func item(_ id: String, _ label: String, value: String? = nil) -> PaletteItem {
-        PaletteItem(id: id, kind: .action(id), label: label, detail: nil, searchValue: value ?? label)
+    private func item(_ id: String, _ label: String, _ aliases: String..., section: String) -> PaletteItem {
+        PaletteItem(id: id, kind: .action(id), label: label, detail: nil, aliases: aliases, section: section)
     }
 
     private func sections() -> [PaletteSection] {
         [
-            PaletteSection(title: "Documents", items: [item("new", "New document", value: "New document create add Documents")]),
+            PaletteSection(title: "Documents", items: [item("new", "New document", "create", "add", section: "Documents")]),
             PaletteSection(title: "Modes", items: [
-                item("rich", "Switch to Rich text", value: "Switch to Rich text wysiwyg rich Modes"),
-                item("raw", "Switch to Raw Markdown", value: "Switch to Raw Markdown markdown source raw Modes"),
+                item("rich", "Switch to Rich text", "wysiwyg", "rich", section: "Modes"),
+                item("raw", "Switch to Raw Markdown", "markdown", "source", "raw", section: "Modes"),
             ]),
-            PaletteSection(title: "View", items: [item("find", "Find & replace", value: "Find & replace search replace regex find View")]),
+            PaletteSection(title: "View", items: [item("find", "Find & replace", "search", "regex", section: "View")]),
         ]
     }
 
@@ -182,18 +166,30 @@ struct PaletteModelTests {
         #expect(model.visibleItems.count == 4)
     }
 
-    @Test("matching is a case-insensitive substring over label, aliases and section")
-    func substringMatch() {
+    @Test("a search ranks names over aliases over sections, in one list")
+    func ranking() {
         let model = model(Log())
         model.query = "WYSI"
         #expect(model.visibleItems.map(\.id) == ["rich"])
         model.query = "modes"
         #expect(model.visibleItems.map(\.id) == ["rich", "raw"], "the section name matches too")
-        #expect(model.visibleSections.map(\.title) == ["Modes"])
-        model.query = "regex"
-        #expect(model.visibleItems.map(\.id) == ["find"])
         model.query = "r"
-        #expect(model.visibleSections.map(\.title) == ["Documents", "Modes", "View"], "section order survives filtering")
+        #expect(model.visibleItems.map(\.id) == ["rich", "raw", "find"])
+        model.query = "find zebra"
+        #expect(!model.hasMatches, "every word must match")
+        #expect(model.visibleSections.isEmpty)
+    }
+
+    @Test("plain words find the command in the first three, as on the web", arguments: [
+        ("dark mode", "appearance-dark"), ("save version", "checkpoint"), ("share", "manage-sharing"),
+        ("font", "toggle-font"), ("spelling", "toggle-spellcheck"), ("bigger text", "zoom-in"),
+        ("table of contents", "toggle-outline"), ("split", "split-v"), ("word goal", "set-goal"),
+        ("passive voice", "toggle-lint-passive"), ("export word", "export-docx"), ("zen", "toggle-focus"),
+        ("outline", "toggle-outline"), ("shorten", "lab-trim-10"),
+    ])
+    func plainWords(_ query: String, _ id: String) {
+        let items = CommandRegistry.allActions.map { PaletteItem(action: $0, isOn: false) }
+        #expect(PaletteSearch.rank(items, query: query).prefix(3).map(\.id).contains(id))
     }
 
     @Test("no match leaves an empty list and no selection")
@@ -288,12 +284,11 @@ struct CommandPaletteControllerTests {
         ])
         let documents = CommandPaletteController.sections(settings: settings(), library: library).first
         #expect(documents?.items.map(\.label) == [
-            "New document", "Go to document list", "Search documents", "Toggle sidebar", "Settings…", "Sign out",
+            "New document", "Go to document list", "Search documents", "Show or hide the document list", "Settings…", "Sign out",
             "Notes", "Draft",
         ])
         #expect(documents?.items[6].kind == .document(localId: "a"))
         #expect(documents?.items[6].detail == .text("1,234 w"))
-        #expect(documents?.items[6].searchValue == "document Notes")
     }
 
     @Test("Open in web app appears in Documents only when the handoff is available")
@@ -376,7 +371,7 @@ struct CommandPaletteControllerTests {
     @Test("sections come in SECTION_ORDER and empty ones are skipped")
     func sectionOrder() {
         let titles = CommandPaletteController.sections(settings: settings(), library: PaletteLibrary()).map(\.title)
-        #expect(titles == ["Documents", "Modes", "Navigate", "History", "AI", "Copy/Export", "View", "Theme"])
+        #expect(titles == ["Documents", "Writing view", "Find your way", "History", "Assist", "Copy and export", "Display", "Colours"])
     }
 
     @Test("the dark palette hides while the appearance resolves to light")
@@ -680,7 +675,7 @@ struct CommandPaletteControllerTests {
         let editor = EditorHostController(settings: settings())
         func copyExportIds() -> [String]? {
             CommandPaletteController.sections(settings: settings(), library: PaletteLibrary(), editor: editor)
-                .first { $0.title == "Copy/Export" }?.items.map(\.id)
+                .first { $0.title == CommandSection.copyExport.rawValue }?.items.map(\.id)
         }
         #expect(copyExportIds()?.contains("export-docx") == false, "a file document is local")
         editor.cloud = CloudDocumentContext(api: UnusedAPI(), convexId: nil)
@@ -689,7 +684,7 @@ struct CommandPaletteControllerTests {
         #expect(copyExportIds()?.contains("export-docx") == true)
         #expect(
             copyExportIds() == ["copy-rich", "copy-markdown", "export-md", "export-html", "export-docx"],
-            "the web's Copy/Export order")
+            "the web's copy and export order")
     }
 
     @Test("go-to-heading reopens the palette listing only headings, and a chosen heading moves the caret")
