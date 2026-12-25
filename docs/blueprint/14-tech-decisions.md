@@ -1214,8 +1214,12 @@ The pane also decided that a seed had landed by comparing text. Those texts neve
 1. **Rich keeps the seeded text for every top-level block the writer did not edit.** This is Milkdown's `preserveSourceCtx` (7.25). An edited block is written with `CANONICAL_STRINGIFY`. `remarkMarker` is left out of the preset, because it would write typed emphasis as `*` instead of the canonical `_`.
 2. **A document that arrives canonical stays canonical. One that does not keeps its own form.** Earlier versions saved `*` lists. Opening one of those writes nothing, and an edit changes only the block it is in. Raw mode shows the canonical form, but a view switch without an edit gives back the saved text.
 3. **`splitFrontmatter` returns the frontmatter bytes and the body bytes, and the two together are the input.** A header edit rewrites only the lines of that field. A `---` block that is not a YAML mapping is body text, so Rich shows it.
-4. **The editor holds a seed until it can show it. The pane seeds a document once.** After that, only `useDocumentSync` and the history hook replace the text of the active pane. A pane that is not active takes each later projection once. No rule compares text.
-5. **A programmatic seed is not an edit.** It carries `addToHistory: false`, so the change listener does not report it.
+4. **The editor holds a seed until it can show it. The pane seeds a document once.** After that, one pane is the document's primary pane: the active pane, or the first open pane when the active pane shows something else. Only `useDocumentSync` and the history hook replace its text, focused or not. A second pane takes a new projection only while the primary pane shows that same text, so an older commit never lands. When the writer moves to another pane of the document, the last words are recorded first and that pane then shows them.
+5. **Rich reports its own edits.** A plugin reports an edit after 200 ms, or before anything reads or replaces the text. It replaces Milkdown's listener, which could deliver old text after a seed and missed text typed again after an undo. A programmatic seed carries `addToHistory: false` and is not reported.
+6. **A paste or a drop from outside is reported at once, as its own undo step.** The typing before it is a separate step.
+7. **What the page hides stays, even when every block was edited.** Link definitions that no block used, and Windows line ends, are written back.
+8. **The writer's Raw text wins.** A switch from Raw gives back the saved text only when nothing was typed in Raw. A header edited in Raw also reaches the Rich pane beside it.
+9. **An image loads only from a safe address:** `http`, `https`, a relative address, a `blob:` of the app or a raster `data:` URL. Others stay in the Markdown of a saved document, but the page gets no `src`. Pasted and dropped content loses them.
 
 ### Alternatives rejected
 
@@ -1226,15 +1230,17 @@ The pane also decided that a seed had landed by comparing text. Those texts neve
 ### Consequences
 
 - **A reference link in an edited paragraph becomes an inline link.** Its definition goes when no other block uses it. The words and the target are kept. Reference links in other paragraphs do not change.
+- A definition that was in use goes with its last reference. A definition that was never in use stays.
 - Inside an edited block, layout becomes canonical: table padding, two-space line breaks and character references such as `&copy;`.
 - Editing one item of a `*` list rewrites that whole list with `-`, because a list is one block.
 - Preview and the exports still leave out an opening `---` block that is not a YAML mapping, although Rich shows it.
+- With smart paste off, ProseMirror inserts a pasted block itself. A block pasted into the middle of a sentence can then leave `&#x20;` before the rest of the sentence.
 - The first read after an edit also normalises the document. The result is cached, so later reads of the same text cost nothing.
 
 ### References
 
 - [`06-markdown-dialect.md`](./06-markdown-dialect.md) §4.3, §5 · [`10-sync-persistence.md`](./10-sync-persistence.md) §3
-- `lib/editor/milkdown/fidelity.test.ts` · `components/workspace/pane-editor.test.tsx` · `lib/markdown/frontmatter.test.ts`
+- `lib/editor/milkdown/fidelity.test.ts` · `lib/editor/two-panes.test.ts` · `components/workspace/pane-editor.test.tsx` · `lib/markdown/frontmatter.test.ts`
 - [Milkdown releases](https://github.com/Milkdown/milkdown/releases)
 
 ---
@@ -1269,7 +1275,7 @@ In Raw and Vim, each key turned the whole document into canonical Markdown twice
 
 - The word count changes at a pause, or about every 5 s of unbroken typing. It no longer changes on every key.
 - A node leaves out its snapshot when the patch and the snapshot together would not fit in one row. A later node takes the snapshot. A single patch over the limit is still refused, as before: the text stays in the crash copy and the document shows as not synced.
-- Rich mode still serializes when Milkdown reports a change. Sync and history now share that result.
+- Rich mode still serializes when it reports a change. Sync and history now share that result.
 - `updateMarkdown` can still send text beside a commit in one case: an edit that changes nothing in the canonical text, such as a space at the end of a line, arrives while a commit is in flight. That save is safe, because the server refuses one that names a head it does not have.
 - The outline, the flags list and the hidden preview still parse the whole document after each commit. A key that lands on that work can wait for it.
 
