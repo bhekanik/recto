@@ -29,7 +29,7 @@ function clerkAppearance(resolved: "light" | "dark") {
 			colorBackground: c["bg-surface"],
 			colorForeground: c["ink-primary"],
 			colorMutedForeground: c["ink-tertiary"],
-			colorInput: c["bg-raised"],
+			colorInput: c[resolved === "dark" ? "bg-raised" : "bg-surface"],
 			colorInputForeground: c["ink-primary"],
 			colorNeutral: c["ink-primary"],
 			colorDanger: c.danger,
