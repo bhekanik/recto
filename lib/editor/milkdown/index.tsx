@@ -319,7 +319,6 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				.config((ctx) => {
 					ctx.set(rootCtx, root);
 					ctx.set(defaultValueCtx, "");
-					parserRef.current = ctx.get(parserCtx);
 					// Smart paste: re-enter pasted rich HTML through the canonical
 					// HTML→Markdown converter, then the Milkdown parser — NOT
 					// ProseMirror's own clipboard DOM parser. That keeps the lossless
@@ -484,6 +483,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 
 			editor.create().then((created) => {
 				editorRef.current = created;
+				parserRef.current = created.ctx.get(parserCtx);
 			});
 
 			return editor;
