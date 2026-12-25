@@ -9,6 +9,7 @@ struct CommentsPanel: View {
     let jump: (NSRange) -> Void
     let close: () -> Void
     @State private var replies: [String: String] = [:]
+    @State private var deletion: RemoteComment?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,7 +32,7 @@ struct CommentsPanel: View {
                         ForEach(comments.threads) { thread in
                             threadView(thread).id(thread.id)
                         }
-                        if comments.threads.isEmpty, comments.draft == nil {
+                        if comments.hasLoaded, comments.threads.isEmpty, comments.draft == nil {
                             Text("No comments yet. Select text and add a comment.")
                                 .font(.system(size: 12))
                                 .foregroundStyle(Color(nsColor: theme.ink3))
@@ -51,6 +52,18 @@ struct CommentsPanel: View {
             get: { comments.errorMessage != nil }, set: { if !$0 { comments.errorMessage = nil } }
         )) {} message: {
             Text(comments.errorMessage ?? "")
+        }
+        .confirmationDialog(
+            "Delete this comment?",
+            isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
+            titleVisibility: .visible,
+            presenting: deletion
+        ) { comment in
+            Button("Delete", role: .destructive) { Task { await comments.remove(comment) } }
+        } message: { comment in
+            Text(comment.threadParentId == nil
+                ? "Its replies are deleted too. You can’t undo this."
+                : "You can’t undo this.")
         }
     }
 
@@ -99,7 +112,7 @@ struct CommentsPanel: View {
             } else {
                 HStack(spacing: 4) {
                     quote(root.anchor.quote)
-                    Text("anchor lost").font(.system(size: 10)).foregroundStyle(Color(nsColor: theme.ink3))
+                    Text("No longer in the text").font(.system(size: 10)).foregroundStyle(Color(nsColor: theme.ink3))
                 }
             }
             commentBody(root, isRoot: true)
@@ -117,7 +130,6 @@ struct CommentsPanel: View {
         .background(
             Color(nsColor: root.id == comments.focusedId ? theme.accent.withAlphaComponent(0.12) : theme.raised),
             in: RoundedRectangle(cornerRadius: 6))
-        .opacity(root.resolved ? 0.6 : 1)
     }
 
     private func sendReply(_ root: RemoteComment) {
@@ -130,6 +142,9 @@ struct CommentsPanel: View {
             HStack(spacing: 6) {
                 Text(comment.authorName).font(.system(size: 11, weight: .medium)).foregroundStyle(Color(nsColor: theme.ink2))
                 Text(HistoryPanel.time(comment.createdAt)).font(.system(size: 10)).foregroundStyle(Color(nsColor: theme.ink3))
+                if isRoot, comment.resolved {
+                    Text("Resolved").font(.system(size: 10)).foregroundStyle(Color(nsColor: theme.ink3))
+                }
                 Spacer()
                 if isRoot {
                     Button { Task { await comments.setResolved(comment, !comment.resolved) } } label: {
@@ -139,7 +154,7 @@ struct CommentsPanel: View {
                     .help(comment.resolved ? "Unresolve" : "Resolve")
                     .accessibilityLabel(comment.resolved ? "Unresolve" : "Resolve")
                 }
-                Button { Task { await comments.remove(comment) } } label: { Image(systemName: "trash") }
+                Button { deletion = comment } label: { Image(systemName: "trash") }
                     .buttonStyle(.plain)
                     .help("Delete")
                     .accessibilityLabel("Delete comment")

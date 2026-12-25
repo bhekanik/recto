@@ -352,7 +352,10 @@ private struct StudioCommands: Commands {
                 openWindow(id: "cloud-library")
                 model.request(.focusSearch)
             },
-            signOut: { [model] in Task { await model.signOut() } }
+            signOut: { [model] in
+                openWindow(id: "cloud-library")
+                model.isConfirmingSignOut = true
+            }
         )
     }
 }
