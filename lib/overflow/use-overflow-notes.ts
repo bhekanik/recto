@@ -1,27 +1,21 @@
 "use client";
 
 import { useMutation, useQuery } from "convex/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { MAX_OVERFLOW_BYTES, utf8Bytes } from "./notes";
+import {
+	editNotes,
+	flushNotes,
+	LOADING_NOTES,
+	notesView,
+	receiveNotes,
+	replaceNotes,
+	resolveNotes,
+	subscribeNotes,
+} from "./notes-store";
 
-/** Long enough to batch a burst of typing, short enough to feel saved. */
-const SAVE_DELAY_MS = 500;
-
-export type OverflowStatus =
-	| "loading"
-	| "saved"
-	| "unsaved"
-	| "saving"
-	| "error"
-	| "conflict";
-
-type PendingSave = {
-	clientMutationId: string;
-	markdown: string;
-	expectedRevision: number;
-};
+export type { OverflowStatus } from "./notes-store";
 
 /**
  * A document's Overflow notes, edited locally and saved with the server's
@@ -31,176 +25,65 @@ type PendingSave = {
  * remote change never replaces what the writer is typing. A conflict keeps
  * both copies until the writer picks one. A failed save keeps its request id,
  * so a retry after a lost reply is the same request and the server replays it.
+ * Unsaved text is also kept in local storage until the server acknowledges it,
+ * and switching document or closing saves at once.
  */
 export function useOverflowNotes(documentId: Id<"documents"> | null) {
 	const remote = useQuery(
 		api.overflow.get,
 		documentId ? { documentId } : "skip",
 	);
-	const saveMutation = useMutation(api.overflow.save);
+	const save = useMutation(api.overflow.save);
 
-	const [text, setTextState] = useState("");
-	const [status, setStatus] = useState<OverflowStatus>("loading");
-	const [error, setError] = useState<string | null>(null);
-	const [conflict, setConflict] = useState<{
-		markdown: string;
-		revision: number;
-	} | null>(null);
-
-	const textRef = useRef("");
-	const revisionRef = useRef(0);
-	const dirtyRef = useRef(false);
-	const pendingRef = useRef<PendingSave | null>(null);
-	const inFlightRef = useRef<Promise<boolean> | null>(null);
-	const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const hydratedFor = useRef<Id<"documents"> | null>(null);
-
-	// A new document starts over.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: documentId is the trigger; the body resets refs and state for the new document
-	useEffect(() => {
-		hydratedFor.current = null;
-		dirtyRef.current = false;
-		pendingRef.current = null;
-		setConflict(null);
-		setStatus("loading");
-	}, [documentId]);
+	const subscribe = useCallback(
+		(listener: () => void) =>
+			documentId ? subscribeNotes(documentId, listener) : () => {},
+		[documentId],
+	);
+	const read = () => (documentId ? notesView(documentId) : LOADING_NOTES);
+	const view = useSyncExternalStore(subscribe, read, () => LOADING_NOTES);
 
 	useEffect(() => {
-		if (!remote || !documentId) return;
-		const fresh = hydratedFor.current !== documentId;
-		const idleAndBehind =
-			!dirtyRef.current &&
-			!pendingRef.current &&
-			remote.revision > revisionRef.current;
-		if (!fresh && !idleAndBehind) return;
-		hydratedFor.current = documentId;
-		textRef.current = remote.markdown;
-		revisionRef.current = remote.revision;
-		setTextState(remote.markdown);
-		setStatus("saved");
-	}, [remote, documentId]);
+		if (remote && documentId) receiveNotes(documentId, remote, save);
+	}, [remote, documentId, save]);
 
-	const flush = useCallback(async (): Promise<boolean> => {
-		if (timerRef.current) {
-			clearTimeout(timerRef.current);
-			timerRef.current = null;
-		}
-		if (!documentId) return false;
-		if (inFlightRef.current) await inFlightRef.current;
-		if (!dirtyRef.current && !pendingRef.current) return true;
-		const markdown = textRef.current;
-		if (utf8Bytes(markdown) > MAX_OVERFLOW_BYTES) {
-			setStatus("error");
-			setError("Overflow can hold up to 64 KiB of notes.");
-			return false;
-		}
-		// Reuse the pending request only when it still describes this text.
-		const pending =
-			pendingRef.current?.markdown === markdown
-				? pendingRef.current
-				: {
-						clientMutationId: crypto.randomUUID(),
-						markdown,
-						expectedRevision: revisionRef.current,
-					};
-		pendingRef.current = pending;
-		setStatus("saving");
-		const attempt = (async () => {
-			try {
-				const result = await saveMutation({ documentId, ...pending });
-				pendingRef.current = null;
-				if (result.saved) {
-					revisionRef.current = result.revision;
-					if (textRef.current === pending.markdown) {
-						dirtyRef.current = false;
-						setStatus("saved");
-					} else {
-						setStatus("unsaved");
-					}
-					setError(null);
-					return true;
-				}
-				setConflict({ markdown: result.markdown, revision: result.revision });
-				setStatus("conflict");
-				return false;
-			} catch (cause) {
-				setStatus("error");
-				setError(
-					cause instanceof Error
-						? cause.message
-						: "The notes could not be saved.",
-				);
-				return false;
-			} finally {
-				inFlightRef.current = null;
-			}
-		})();
-		inFlightRef.current = attempt;
-		return await attempt;
-	}, [documentId, saveMutation]);
+	useEffect(() => {
+		if (!documentId) return;
+		return () => {
+			void flushNotes(documentId, save);
+		};
+	}, [documentId, save]);
 
+	const flush = useCallback(
+		async () => (documentId ? await flushNotes(documentId, save) : false),
+		[documentId, save],
+	);
 	const setText = useCallback(
 		(next: string) => {
-			textRef.current = next;
-			dirtyRef.current = true;
-			setTextState(next);
-			setStatus((current) => (current === "conflict" ? current : "unsaved"));
-			if (timerRef.current) clearTimeout(timerRef.current);
-			timerRef.current = setTimeout(() => {
-				if (!conflict) void flush();
-			}, SAVE_DELAY_MS);
+			if (documentId) editNotes(documentId, next, save);
 		},
-		[flush, conflict],
+		[documentId, save],
 	);
-
-	/** Replace the notes and save now; true once the server has them. */
 	const replaceAndSave = useCallback(
-		async (next: string): Promise<boolean> => {
-			if (conflict) return false;
-			textRef.current = next;
-			dirtyRef.current = true;
-			setTextState(next);
-			return await flush();
-		},
-		[flush, conflict],
+		async (next: string) =>
+			documentId ? await replaceNotes(documentId, next, save) : false,
+		[documentId, save],
 	);
-
 	const resolve = useCallback(
 		async (keepMine: boolean) => {
-			if (!conflict) return;
-			revisionRef.current = conflict.revision;
-			setConflict(null);
-			if (keepMine) {
-				dirtyRef.current = true;
-				await flush();
-			} else {
-				textRef.current = conflict.markdown;
-				dirtyRef.current = false;
-				setTextState(conflict.markdown);
-				setStatus("saved");
-			}
+			if (documentId) await resolveNotes(documentId, keepMine, save);
 		},
-		[conflict, flush],
-	);
-
-	useEffect(
-		() => () => {
-			if (timerRef.current) clearTimeout(timerRef.current);
-		},
-		[],
+		[documentId, save],
 	);
 
 	return {
-		text,
-		status,
-		error,
-		conflict,
+		...view,
 		setText,
 		flush,
 		replaceAndSave,
 		resolve,
 		/** The text as the latest edit left it, for actions outside React's render. */
-		currentText: () => textRef.current,
+		currentText: () => (documentId ? notesView(documentId).text : ""),
 	};
 }
 
