@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import {
 	AlertDialog,
@@ -44,6 +44,7 @@ function TextDialog({
 }) {
 	const [value, setValue] = useState(question.initial);
 	const id = useId();
+	const inputRef = useRef<HTMLInputElement>(null);
 	return (
 		<Dialog
 			open
@@ -55,6 +56,7 @@ function TextDialog({
 				overlayClassName="z-[110]"
 				className="z-[111] border border-[var(--color-line)]"
 				showCloseButton={false}
+				initialFocus={inputRef}
 			>
 				<form
 					className="grid gap-[var(--space-4)]"
@@ -69,7 +71,7 @@ function TextDialog({
 						<Label htmlFor={id}>{question.label}</Label>
 						<Input
 							id={id}
-							autoFocus
+							ref={inputRef}
 							value={value}
 							onFocus={(event) => event.target.select()}
 							onChange={(event) => setValue(event.target.value)}

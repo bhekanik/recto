@@ -4,6 +4,7 @@ import { Command } from "cmdk";
 import { useQuery } from "convex/react";
 import { Columns2, FilePlus, Pencil, Share, Trash2 } from "lucide-react";
 import {
+	type RefObject,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -53,6 +54,7 @@ export function DocumentSwitcher({
 }: DocumentSwitcherProps) {
 	const [shareTarget, setShareTarget] = useState<Row | null>(null);
 	const pickedRef = useRef(false);
+	const inputRef = useRef<HTMLInputElement>(null);
 	useEffect(() => {
 		if (open) pickedRef.current = false;
 	}, [open]);
@@ -62,10 +64,12 @@ export function DocumentSwitcher({
 				<DialogContent
 					aria-label="Document switcher"
 					showCloseButton={false}
+					initialFocus={inputRef}
 					finalFocus={() => !pickedRef.current}
 					className="recto-panel top-[min(18vh,7rem)] block translate-y-0 overflow-hidden p-0 ring-0 sm:max-w-lg"
 				>
 					<SwitcherBody
+						inputRef={inputRef}
 						canSplit={canSplit}
 						documentActions={documentActions}
 						onLeave={(picked) => {
@@ -91,12 +95,14 @@ export function DocumentSwitcher({
 }
 
 function SwitcherBody({
+	inputRef,
 	canSplit,
 	documentActions,
 	onLeave,
 	onReturn,
 	onShare,
 }: {
+	inputRef: RefObject<HTMLInputElement | null>;
 	canSplit: boolean;
 	documentActions: DocumentSwitcherProps["documentActions"];
 	onLeave: (picked: boolean) => void;
@@ -210,7 +216,7 @@ function SwitcherBody({
 		>
 			<div className="border-b border-[var(--color-line)] px-[var(--space-4)]">
 				<Command.Input
-					autoFocus
+					ref={inputRef}
 					value={query}
 					onValueChange={setQuery}
 					placeholder="Search documents…"

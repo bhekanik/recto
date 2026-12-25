@@ -1,7 +1,7 @@
 "use client";
 
 import { Command } from "cmdk";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import type { Id } from "@/convex/_generated/dataModel";
@@ -64,14 +64,20 @@ const GROUP =
 
 export function CommandPalette(props: CommandPaletteProps) {
 	const { open, onOpenChange, scope, initialQuery } = props;
+	const inputRef = useRef<HTMLInputElement>(null);
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent
 				aria-label="Command palette"
 				showCloseButton={false}
+				initialFocus={inputRef}
 				className="recto-panel top-[min(18vh,7rem)] block translate-y-0 overflow-hidden p-0 ring-0 sm:max-w-lg"
 			>
-				<PaletteBody key={`${scope}:${initialQuery}`} {...props} />
+				<PaletteBody
+					key={`${scope}:${initialQuery}`}
+					{...props}
+					inputRef={inputRef}
+				/>
 			</DialogContent>
 		</Dialog>
 	);
@@ -88,7 +94,8 @@ function PaletteBody({
 	onRunAction,
 	onOpenDocument,
 	onJumpToHeading,
-}: CommandPaletteProps) {
+	inputRef,
+}: CommandPaletteProps & { inputRef: RefObject<HTMLInputElement | null> }) {
 	const [query, setQuery] = useState(initialQuery);
 	const [selected, setSelected] = useState("");
 	const listRef = useRef<HTMLDivElement>(null);
@@ -188,7 +195,7 @@ function PaletteBody({
 		>
 			<div className="border-b border-[var(--color-line)] px-[var(--space-4)]">
 				<Command.Input
-					autoFocus
+					ref={inputRef}
 					value={query}
 					onValueChange={setQuery}
 					placeholder={

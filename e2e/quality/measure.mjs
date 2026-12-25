@@ -860,6 +860,41 @@ async function journeys() {
 			() => page.errors.length === 0 || { ok: false, note: page.errors[0] },
 		],
 		[
+			"Closing a window returns you to where you were",
+			async () => {
+				const focus = () =>
+					page.evaluate((s) => {
+						const at = document.activeElement;
+						return at?.closest(s)
+							? "text"
+							: (at?.getAttribute("aria-label") ?? at?.tagName);
+					}, EDITOR);
+				const wrong = [];
+				const expectFocus = async (label, wanted) => {
+					await page.keyboard.press("Escape");
+					await wait(400);
+					const at = await focus();
+					if (at !== wanted) wrong.push(`${label}: ${at}`);
+				};
+				await editor(page).first().click();
+				await page.keyboard.press("Meta+k");
+				await wait(300);
+				await expectFocus("palette", "text");
+				await editor(page).first().click();
+				await page.keyboard.press("Meta+p");
+				await wait(300);
+				await expectFocus("documents", "text");
+				await editor(page).first().click();
+				await page.keyboard.press("Meta+s");
+				await wait(300);
+				await expectFocus("question", "text");
+				await page.getByRole("button", { name: "Command palette" }).click();
+				await wait(300);
+				await expectFocus("palette button", "Command palette");
+				return wrong.length === 0 || { ok: false, note: wrong.join(", ") };
+			},
+		],
+		[
 			"Switch views the moment you stop typing",
 			async () => {
 				const lost = [];

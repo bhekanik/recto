@@ -3,7 +3,7 @@
 Ten dimensions, ten points each. The overall score is their mean, capped at 9 while any dimension is below 8.
 `e2e/quality/measure.mjs` computes every number from the running app. Nobody awards points by hand.
 
-The targets were set on 2026-12-25, before any fix, against `b7fccdf`. Two checks were added after round 2, because the script gave 10 to builds that had two known faults: "The style check marks a very wordy draft" (dimension 5) and "Switch views the moment you stop typing" (dimension 10).
+The targets were set on 2026-12-25, before any fix, against `b7fccdf`. Two checks were added after round 2, because the script gave 10 to builds that had two known faults: "The style check marks a very wordy draft" (dimension 5) and "Switch views the moment you stop typing" (dimension 10). "Closing a window returns you to where you were" (dimension 10) was added after round 5, when a review found that fault.
 
 | # | Dimension | What the script measures | 10/10 means |
 |---|---|---|---|
