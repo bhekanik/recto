@@ -12,6 +12,7 @@ export default defineConfig({
 		include: [
 			"spikes/**/*.test.ts",
 			"lib/**/*.test.ts",
+			"lib/**/*.test.tsx",
 			"convex/**/*.test.ts",
 			"packages/**/*.test.ts",
 			"components/**/*.test.tsx",
