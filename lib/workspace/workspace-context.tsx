@@ -16,6 +16,8 @@ import {
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { BridgeSession } from "@/lib/bridge/coordinator";
+import type { EditorHandle } from "@/lib/editor/handle";
+import { snapshotText } from "@/lib/editor/text-snapshot";
 import { getDeviceOrigin } from "@/lib/history/origin";
 import {
 	type BlockedWrite,
@@ -23,9 +25,9 @@ import {
 	type HistoryController,
 	useDocumentHistory,
 } from "@/lib/history/use-document-history";
-import { deriveTitleFromMarkdown } from "@/lib/markdown";
 import { useReviewerHistory } from "@/lib/review/use-reviewer-history";
 import { newProjectionId, type ProjectionKind } from "@/lib/sync/draft-buffer";
+import { readTextFacts } from "@/lib/sync/text-facts";
 import { type SyncStatus, useDocumentSync } from "@/lib/sync/use-document-sync";
 import { DocumentModelRegistry } from "./document-registry";
 import { openDocumentIdsFromTree } from "./queries";
@@ -36,6 +38,8 @@ import {
 	useWorkspacePersistence,
 	type WorkspaceActions,
 } from "./use-workspace-persistence";
+
+type PaneChange = { handle?: EditorHandle | null };
 
 export type DocumentSyncState = {
 	wordCount: number;
@@ -56,8 +60,8 @@ export type DocumentSyncState = {
 	retryBlockedWrite: () => void;
 	/** Discard the stuck write and everything behind it, keeping the text. */
 	resolveBlockedWrite: () => void;
-	handleEditorChange: () => void;
-	flushMarkdown: (markdown: string) => Promise<void>;
+	handleEditorChange: (change?: PaneChange) => void;
+	flushMarkdown: () => Promise<void>;
 	recordHistory: (opts?: { structural?: boolean }) => void;
 	flushHistory: () => void;
 };
@@ -142,6 +146,10 @@ function DocumentSyncHost(props: SyncHostProps) {
 	return <OwnerSyncHost {...props} />;
 }
 
+function deriveTitle(markdown: string): string {
+	return readTextFacts(markdown).title;
+}
+
 function OwnerSyncHost({
 	documentId,
 	activePaneId,
@@ -178,6 +186,10 @@ function OwnerSyncHost({
 		() => historyApiRef.current?.hasPendingDraft() ?? false,
 		[],
 	);
+	const getIsCommitted = useCallback(
+		(markdown: string) => historyApiRef.current?.isCommitted(markdown) ?? false,
+		[],
+	);
 	const reconcileRemote = useCallback(
 		() => historyApiRef.current?.reconcileRemote() ?? false,
 		[],
@@ -189,11 +201,12 @@ function OwnerSyncHost({
 		serverMarkdown: document?.markdown,
 		serverUpdatedAt: document?.updatedAt,
 		enabled,
-		deriveTitle: deriveTitleFromMarkdown,
+		deriveTitle,
 		isManualTitle: document?.titleMode !== "derived",
 		getCurrentHeadNodeId,
 		getDraftLineage,
 		getHasPendingDraft,
+		getIsCommitted,
 		reconcileRemote,
 	});
 
@@ -284,9 +297,11 @@ function OwnerSyncHost({
 		getBaselineUpdatedAt: sync.getBaselineUpdatedAt,
 		enabled,
 		origin: getDeviceOrigin(),
+		deriveTitle,
 		onProjection,
 		onProjectionSettled: settleLocalProjection,
 		getPendingProjectionId: sync.getPendingProjectionId,
+		getIsBackedUp: sync.getIsBackedUp,
 		recoveryReady: sync.recoveryReady,
 		getRecoveredDraft: sync.getRecoveredDraft,
 		getKeptDrafts: sync.getKeptDrafts,
@@ -308,10 +323,16 @@ function OwnerSyncHost({
 	// One change handler feeds both the autosave and the undo-tree grouping.
 	const syncChange = sync.handleEditorChange;
 	const recordHistory = history.recordChange;
-	const handleEditorChange = useCallback(() => {
-		syncChange();
-		recordHistory();
-	}, [syncChange, recordHistory]);
+	const handleEditorChange = useCallback(
+		(change?: PaneChange) => {
+			const handle = change?.handle ?? getEditorHandle();
+			if (!handle) return;
+			const text = snapshotText(handle);
+			syncChange(text);
+			recordHistory({ text });
+		},
+		[getEditorHandle, syncChange, recordHistory],
+	);
 
 	useEffect(() => {
 		if (document) {
@@ -460,9 +481,12 @@ function ReviewerSyncHost({
 	// Only a `suggester` records edits onto a branch; a `commenter` is read-only
 	// (its keystrokes are dropped, never appended — the editor stays a viewer).
 	const recordHistory = history.recordChange;
-	const handleEditorChange = useCallback(() => {
-		if (canSuggest) recordHistory();
-	}, [canSuggest, recordHistory]);
+	const handleEditorChange = useCallback(
+		(change?: PaneChange) => {
+			if (canSuggest) recordHistory(change);
+		},
+		[canSuggest, recordHistory],
+	);
 	const noopRecord = useCallback(() => {}, []);
 	const noopFlush = useCallback(() => {}, []);
 	const noopResolveBlocked = useCallback(() => {}, []);

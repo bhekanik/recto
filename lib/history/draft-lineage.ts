@@ -32,23 +32,28 @@ export function placeDraft(args: {
 	draft: DraftRecord;
 	headNodeId: string;
 	nodesById: Map<string, DocNode>;
+	headHasOtherText?: boolean;
 }): DraftPlacement {
-	const { draft, headNodeId, nodesById } = args;
-	const headUnmoved = draft.serverHeadNodeIds?.includes(headNodeId) ?? false;
+	const { draft, headNodeId, nodesById, headHasOtherText = false } = args;
+	const { baseNodeIds = [], serverHeadNodeIds = [] } = draft;
+	const headUnmoved = serverHeadNodeIds.includes(headNodeId);
 
 	if (draft.projectionKind === "pointer" && draft.pointerNodeId) {
-		if (draft.pointerNodeId === headNodeId) {
+		const isAtTarget = draft.pointerNodeId === headNodeId;
+		const mayStillMove = serverHeadNodeIds.some((id) => !nodesById.has(id));
+		if (isAtTarget && (headHasOtherText || !mayStillMove)) {
 			return { kind: "landed", superseded: false };
 		}
 		if (nodesById.has(draft.pointerNodeId)) {
-			return draft.serverHeadNodeIds === undefined || headUnmoved
+			return headUnmoved && !headHasOtherText
 				? { kind: "replay", nodeId: draft.pointerNodeId }
 				: { kind: "landed", superseded: true };
 		}
 	}
 
 	const spine = [...ancestorChain(headNodeId, nodesById)].reverse();
-	const baseNodeId = draft.baseNodeIds?.find((id) => nodesById.has(id));
+	const baseIndex = baseNodeIds.findIndex((id) => nodesById.has(id));
+	const baseNodeId = baseNodeIds[baseIndex];
 	if (baseNodeId === undefined) {
 		return pathHoldsText(spine, draft.markdown, nodesById)
 			? { kind: "landed", superseded: false }
@@ -60,7 +65,13 @@ export function placeDraft(args: {
 	if (baseText === draft.markdown) {
 		return { kind: "landed", superseded: baseDepth === -1 };
 	}
-	if (baseNodeId === headNodeId || headUnmoved) {
+	const baseLandedSince = baseIndex < baseNodeIds.length - 1;
+	const wasUndoneElsewhere =
+		baseLandedSince && !serverHeadNodeIds.slice(1).includes(headNodeId);
+	if (
+		baseNodeId === headNodeId ||
+		(headUnmoved && !wasUndoneElsewhere && !headHasOtherText)
+	) {
 		return { kind: "resume", nodeId: baseNodeId, baseKnown: true };
 	}
 	if (

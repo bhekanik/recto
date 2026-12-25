@@ -1,25 +1,36 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 
+import { Button } from "@/components/ui/button";
 import type { ToastDetail } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
+
+const TOAST_MS = 3000;
+const ERROR_TOAST_MS = 10_000;
 
 /** Transient toasts, announced via a polite live region (blueprint 12 §8). */
 export function Toaster() {
 	const [toasts, setToasts] = useState<ToastDetail[]>([]);
 
+	const dismiss = useCallback(
+		(id: string) => setToasts((prev) => prev.filter((t) => t.id !== id)),
+		[],
+	);
+
 	useEffect(() => {
 		const onToast = (event: Event) => {
 			const detail = (event as CustomEvent<ToastDetail>).detail;
 			setToasts((prev) => [...prev, detail]);
-			window.setTimeout(() => {
-				setToasts((prev) => prev.filter((t) => t.id !== detail.id));
-			}, 3000);
+			window.setTimeout(
+				() => dismiss(detail.id),
+				detail.kind === "error" ? ERROR_TOAST_MS : TOAST_MS,
+			);
 		};
 		window.addEventListener("recto:toast", onToast);
 		return () => window.removeEventListener("recto:toast", onToast);
-	}, []);
+	}, [dismiss]);
 
 	const renderToast = (t: ToastDetail) => (
 		<div
@@ -40,6 +51,16 @@ export function Toaster() {
 				/>
 			)}
 			{t.message}
+			{t.kind === "error" && (
+				<Button
+					variant="ghost"
+					size="icon-xs"
+					aria-label="Dismiss"
+					onClick={() => dismiss(t.id)}
+				>
+					<X aria-hidden />
+				</Button>
+			)}
 		</div>
 	);
 

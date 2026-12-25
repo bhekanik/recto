@@ -185,7 +185,7 @@ A single keystroke flows as follows. Steps in `[brackets]` are conditional. This
         origin-guarded + throttled + cursor-preserving        → (./05-lossless-bridge.md)
         │
         ▼
- (4) word count + undo-node candidate recomputed locally (D15, D8)
+ (4) undo-node candidate grouped locally (D8); word count at the next pause (D15)
         │
         ▼   (debounced — NOT every keystroke; off the hot path; D11)
  (5) debounced Convex mutation fires:

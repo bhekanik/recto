@@ -6,7 +6,8 @@ import { useDebouncedCallback } from "use-debounce";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
-import { countWords } from "@/lib/markdown";
+import { snapshotText, type TextSnapshot } from "@/lib/editor/text-snapshot";
+import { normalizeMarkdown } from "@/lib/markdown";
 import { caretAtOffset } from "@/lib/modes/caret";
 import {
 	type DraftLineage,
@@ -15,6 +16,7 @@ import {
 	type RecoverableDraft,
 } from "@/lib/sync/draft-buffer";
 import { classifyRefusal } from "@/lib/sync/refusal";
+import { readTextFacts } from "@/lib/sync/text-facts";
 import { toast } from "@/lib/ui/toast";
 import { placeDraft } from "./draft-lineage";
 import {
@@ -48,7 +50,7 @@ export type HistoryController = {
 	redo: () => void;
 	navigateTo: (nodeId: string) => void;
 	restoreVersion: (versionNodeId: string) => void;
-	recordChange: (opts?: { structural?: boolean }) => void;
+	recordChange: (opts?: { structural?: boolean; text?: TextSnapshot }) => void;
 	/**
 	 * Commit a programmatic full-document replacement as a NEW child node, with an
 	 * optional origin override (e.g. `"ai:tighten"`). Used by the reversible AI
@@ -119,6 +121,7 @@ export type HistoryController = {
 
 export type DocumentHistory = HistoryController & {
 	getDraftLineage: () => DraftLineage | null;
+	isCommitted: (markdown: string) => boolean;
 };
 
 const AUTO_VERSION_MS = 120_000; // tag an auto version ~2min after activity settles
@@ -191,6 +194,7 @@ type OutboxEntry = {
 				};
 				markdown: string;
 				wordCount: number;
+				title?: string;
 				expectedHeadNodeId: string;
 				clientMutationId: string;
 			};
@@ -314,7 +318,7 @@ export function decideServerPointer(args: {
 
 /**
  * The model-level branching undo tree for one open document (blueprint 07). It
- * observes canonical-markdown changes, groups them into immutable docNodes, and
+ * observes text changes, groups them into immutable docNodes, and
  * navigates the DAG (undo/redo/branch-switch) by re-projecting materialized state
  * into the live editor. Deliberately additive: recordChange is passive and never
  * throws into the edit path.
@@ -340,6 +344,7 @@ export function useDocumentHistory(args: {
 	getBaselineUpdatedAt?: () => number;
 	enabled: boolean;
 	origin: string;
+	deriveTitle?: (markdown: string) => string | undefined;
 	/**
 	 * Called after remote state has been projected into the editor, so the sync
 	 * hook can accept the text as the new baseline instead of flushing it back
@@ -388,6 +393,7 @@ export function useDocumentHistory(args: {
 	onDraftConflict?: () => void;
 	/** Unsaved local work the server has not answered yet (S2/S3). */
 	getPendingProjectionId?: () => string | null;
+	getIsBackedUp?: () => boolean;
 }): DocumentHistory {
 	const {
 		documentId,
@@ -400,6 +406,7 @@ export function useDocumentHistory(args: {
 		getBaselineUpdatedAt,
 		enabled,
 		origin,
+		deriveTitle,
 		onProjection,
 		onProjectionSettled,
 		recoveryReady = true,
@@ -409,6 +416,7 @@ export function useDocumentHistory(args: {
 		onKeptDraftSettled,
 		onDraftConflict,
 		getPendingProjectionId,
+		getIsBackedUp,
 	} = args;
 
 	const dagRows = useHistoryNodes(enabled ? documentId : null);
@@ -475,13 +483,19 @@ export function useDocumentHistory(args: {
 	// queued pointer move compares against — see the pointer send in pumpOutbox.
 	const confirmedPointerRevisionRef = useRef(0);
 	const confirmedHeadNodeIdRef = useRef<string | null>(null);
+	const unansweredNodeIdsRef = useRef(new Set<string>());
+	const earlierHostNodeIdsRef = useRef(new Set<string>());
+	const earlierHostCommitIdsRef = useRef(new Set<string>());
 	const confirmHead = useCallback((revision: number, nodeId: string) => {
+		earlierHostNodeIdsRef.current.delete(nodeId);
+		earlierHostCommitIdsRef.current.delete(nodeId);
 		if (revision < confirmedPointerRevisionRef.current) return;
+		if (revision > confirmedPointerRevisionRef.current) {
+			earlierHostNodeIdsRef.current = new Set(earlierHostCommitIdsRef.current);
+		}
 		confirmedPointerRevisionRef.current = revision;
 		confirmedHeadNodeIdRef.current = nodeId;
 	}, []);
-	const unansweredNodeIdsRef = useRef(new Set<string>());
-	const earlierHostNodeIdsRef = useRef(new Set<string>());
 	const [restoringCount, setRestoringCount] = useState(0);
 	// Armed only by an explicit Retry that the server asked us to delay
 	// (`retryAfter`). Never an automatic retry loop.
@@ -514,6 +528,8 @@ export function useDocumentHistory(args: {
 	onProjectionRef.current = onProjection;
 	const onProjectionSettledRef = useRef(onProjectionSettled);
 	onProjectionSettledRef.current = onProjectionSettled;
+	const getIsBackedUpRef = useRef(getIsBackedUp);
+	getIsBackedUpRef.current = getIsBackedUp;
 	// Bumped whenever something happens that could unblock a queued adoption
 	// (a local move settles, the editor blurs). The reconciliation lives in an
 	// effect, so it needs a state dependency to re-run on.
@@ -522,7 +538,7 @@ export function useDocumentHistory(args: {
 	// the first keystrokes of a session are dropped: recordChange has nowhere to
 	// put them until the DAG query resolves.
 	const pendingRecordRef = useRef<{
-		markdown: string;
+		text: TextSnapshot;
 		selection: NodeSelection;
 	} | null>(null);
 
@@ -553,6 +569,7 @@ export function useDocumentHistory(args: {
 		confirmedHeadNodeIdRef.current = null;
 		unansweredNodeIdsRef.current.clear();
 		earlierHostNodeIdsRef.current.clear();
+		earlierHostCommitIdsRef.current.clear();
 		setRestoringCount(0);
 		if (retryTimerRef.current !== null) {
 			window.clearTimeout(retryTimerRef.current);
@@ -658,9 +675,10 @@ export function useDocumentHistory(args: {
 				});
 			}
 			const move = localMoveRef.current;
-			if (move?.token !== token) return;
-			if (appliedRevision === null) localMoveRef.current = null;
-			else move.appliedRevision = appliedRevision;
+			if (move?.token === token) {
+				if (appliedRevision === null) localMoveRef.current = null;
+				else move.appliedRevision = appliedRevision;
+			}
 			setReconcileTick((tick) => tick + 1);
 		},
 		[],
@@ -909,7 +927,7 @@ export function useDocumentHistory(args: {
 				documentId,
 				currentNodeId: entry.nodeId,
 				markdown: entry.markdown,
-				wordCount: countWords(entry.markdown),
+				wordCount: readTextFacts(entry.markdown).wordCount,
 				updatedAt: Date.now(),
 				// The revision this move FOLLOWS — what this client's own causal chain
 				// has reached, never what it has merely been shown.
@@ -925,21 +943,21 @@ export function useDocumentHistory(args: {
 			})
 				.then((result) => {
 					if (!onAnswered()) return;
-					if (result.applied) {
+					if (result.applied || result.currentNodeId === entry.nodeId) {
 						confirmHead(result.pointerRevision, result.currentNodeId);
 						// Only now is the queue known to be superseded. Clearing it
 						// before the write would drop a remote head this move never
 						// managed to overwrite.
-						pendingRemotePointerRef.current = null;
+						const queued = pendingRemotePointerRef.current;
+						if (queued && queued.revision <= result.pointerRevision) {
+							pendingRemotePointerRef.current = null;
+						}
 						settleLocalMove(
 							entry.moveToken,
 							result.pointerRevision,
-							result.updatedAt,
+							result.applied ? result.updatedAt : 0,
 						);
-					} else if (
-						result.currentNodeId !== entry.nodeId &&
-						earlierHostNodeIdsRef.current.has(result.currentNodeId)
-					) {
+					} else if (earlierHostNodeIdsRef.current.has(result.currentNodeId)) {
 						moveHeadPastEarlierHost(
 							entry,
 							entry.nodeId,
@@ -1051,7 +1069,8 @@ export function useDocumentHistory(args: {
 						...(writing ? { writing } : {}),
 					},
 					markdown: commit.markdown,
-					wordCount: countWords(commit.markdown),
+					wordCount: readTextFacts(commit.markdown).wordCount,
+					title: deriveTitle?.(commit.markdown),
 					expectedHeadNodeId: commit.parentNodeId,
 					// The node's own id: stable, unique per commit, so the server
 					// recognises Convex's own re-delivery as the same attempt.
@@ -1062,6 +1081,7 @@ export function useDocumentHistory(args: {
 		},
 		[
 			debouncedAutoVersion,
+			deriveTitle,
 			documentId,
 			enqueue,
 			origin,
@@ -1105,6 +1125,8 @@ export function useDocumentHistory(args: {
 						setRestoringCount((count) => count - 1);
 					})
 					.catch(() => {
+						setLocalNodes((prev) => prev.filter((n) => n.nodeId !== nodeId));
+						setRestoringCount((count) => count - 1);
 						toast(
 							"Couldn't save some recovered text. It is still kept in this browser.",
 							"error",
@@ -1165,18 +1187,36 @@ export function useDocumentHistory(args: {
 
 		// Local input outranks anything from the server: keystrokes that landed
 		// before the DAG resolved, or a draft recovered from storage.
+		getHandleRef.current()?.reportLastEdit?.();
 		const pending = pendingRecordRef.current;
 		pendingRecordRef.current = null;
 		const recovered = getRecoveredDraft?.() ?? null;
+		// Opening is the first thing this device has seen, so there is no earlier
+		// baseline for the server to be newer than.
+		const savedDraft = map.has(serverCurrentNodeId)
+			? trustedServerDraft({
+					headNodeId: serverCurrentNodeId,
+					materialized: materialize(serverCurrentNodeId, map),
+					serverMarkdown,
+					serverMarkdownHeadNodeId,
+					isNewerThanBaseline: true,
+				})
+			: null;
 		const placement = recovered
 			? placeDraft({
 					draft: recovered,
 					headNodeId: serverCurrentNodeId,
 					nodesById: map,
+					headHasOtherText:
+						savedDraft !== null && savedDraft !== recovered.markdown,
 				})
 			: null;
-		earlierHostNodeIdsRef.current = new Set(
-			recovered?.serverHeadNodeIds?.slice(1),
+		const earlierHostNodeIds = (recovered?.serverHeadNodeIds ?? [])
+			.slice(1)
+			.filter((nodeId) => nodeId !== serverCurrentNodeId);
+		earlierHostNodeIdsRef.current = new Set(earlierHostNodeIds);
+		earlierHostCommitIdsRef.current = new Set(
+			earlierHostNodeIds.filter((nodeId) => !map.has(nodeId)),
 		);
 
 		// A pointer move the server never confirmed, restored from storage.
@@ -1193,10 +1233,16 @@ export function useDocumentHistory(args: {
 		if (placement?.kind === "branch") keepRecoveredDraft?.();
 		const restoredBranches = restoreKeptDrafts(serverCurrentNodeId, map);
 		const superseded = placement?.kind === "landed" && placement.superseded;
-		if (restoredBranches || superseded || resumed?.baseKnown === false) {
+		const localInput =
+			pending?.text.toCanonical() ??
+			(resumed && recovered ? recovered.markdown : null);
+		const coversSavedDraft =
+			savedDraft !== null && localInput !== null && localInput !== savedDraft;
+		const coversSavedText = coversSavedDraft || resumed?.baseKnown === false;
+		if (restoredBranches || superseded || coversSavedText) {
 			onDraftConflict?.();
 			toast(
-				resumed?.baseKnown === false
+				coversSavedText
 					? "Restored your unsaved text. Undo to see the saved version."
 					: "This document changed since you last typed here. Your earlier text is in History.",
 				"info",
@@ -1262,30 +1308,17 @@ export function useDocumentHistory(args: {
 			});
 		}
 
-		const localInput =
-			pending?.markdown ?? (resumed && recovered ? recovered.markdown : null);
-
-		// Opening is the first thing this device has seen, so there is no earlier
-		// baseline for the server to be newer than.
-		const serverDraft = trustedServerDraft({
-			headNodeId,
-			materialized: rootMarkdown,
-			serverMarkdown,
-			serverMarkdownHeadNodeId,
-			isNewerThanBaseline: true,
-		});
-
-		if (resumed && serverDraft !== null && serverDraft !== localInput) {
-			controller.record(serverDraft, null, { structural: true });
+		if (coversSavedDraft) {
+			controller.commitAs(`autosave-${serverUpdatedAt ?? 0}`, savedDraft);
 		}
 
-		const shown = localInput ?? serverDraft ?? rootMarkdown;
+		const shown = localInput ?? savedDraft ?? rootMarkdown;
 		if (editorText !== shown) handle?.seed(shown, { programmatic: true });
-		if (shown !== rootMarkdown) {
+		if (shown !== controller.currentMarkdown) {
 			// An OPEN draft on the node, not silent editor text: undo, a version
 			// tag or an AI replacement all flush first, so this text becomes a real
 			// child node instead of being dropped by the navigation.
-			controller.record(shown, pending?.selection ?? null);
+			controller.record(pending?.text ?? shown, pending?.selection ?? null);
 		}
 		// Publish it either way — the pane renders from this, which is the only
 		// way the text reaches a preview-only surface. `serverDerived` decides
@@ -1321,27 +1354,22 @@ export function useDocumentHistory(args: {
 		startLocalMove,
 	]);
 
-	// Suppress grouping while a navigation re-projects state into the editor, so
-	// undo/redo/branch-switch never grow the tree (they are pointer moves).
-	const navigatingRef = useRef(false);
-
 	const recordChange = useCallback(
-		(opts?: { structural?: boolean }) => {
-			if (navigatingRef.current) return;
+		(opts?: { structural?: boolean; text?: TextSnapshot }) => {
 			editorIdleRef.current = false;
 			markEditorIdle();
 			try {
 				const handle = getHandleRef.current();
 				if (!handle) return;
-				const markdown = handle.getCanonicalMarkdown();
+				const text = opts?.text ?? snapshotText(handle);
 				const caret = handle.exportCaret();
 				const selection = { anchor: caret.anchor, head: caret.head };
 				const controller = controllerRef.current;
 				if (!controller) {
-					pendingRecordRef.current = { markdown, selection };
+					pendingRecordRef.current = { text, selection };
 					return;
 				}
-				controller.record(markdown, selection, opts);
+				controller.record(text, selection, opts);
 			} catch {
 				// History is additive — never disturb the edit path.
 			}
@@ -1350,6 +1378,7 @@ export function useDocumentHistory(args: {
 	);
 
 	const flush = useCallback(() => {
+		getHandleRef.current()?.reportLastEdit?.();
 		controllerRef.current?.flush();
 	}, []);
 
@@ -1360,7 +1389,7 @@ export function useDocumentHistory(args: {
 			const map = nodesById;
 			if (!map.has(nodeId)) return;
 			// Commit any pending draft so we branch from a real node, not mid-edit.
-			controller?.flush();
+			flush();
 
 			let markdown: string;
 			try {
@@ -1369,7 +1398,6 @@ export function useDocumentHistory(args: {
 				return;
 			}
 
-			navigatingRef.current = true;
 			const handle = getHandleRef.current();
 			handle?.seed(markdown, { programmatic: true });
 			const node = map.get(nodeId);
@@ -1382,10 +1410,6 @@ export function useDocumentHistory(args: {
 			}
 			controller?.setCurrent(nodeId, markdown);
 			setPointer(nodeId);
-			// Release the guard after the async re-seed cascade (idle-rehydrate, etc.).
-			window.setTimeout(() => {
-				navigatingRef.current = false;
-			}, 200);
 			const projectionId = newProjectionId();
 			const moveToken = startLocalMove(nodeId, markdown, projectionId);
 			// A navigation changes no text, so a later content match cannot prove
@@ -1408,6 +1432,7 @@ export function useDocumentHistory(args: {
 		[
 			documentId,
 			enqueue,
+			flush,
 			nodesById,
 			publishProjection,
 			setPointer,
@@ -1420,12 +1445,12 @@ export function useDocumentHistory(args: {
 		// Flush FIRST: an open draft (typed text, or a draft rescued from another
 		// device) becomes a node here, and that node is what we undo from. Reading
 		// the pointer before the flush would step back one level too far.
-		controllerRef.current?.flush();
+		flush();
 		const map = nodesByIdRef.current;
 		const node = map.get(currentNodeIdRef.current ?? "");
 		const parent = node?.parentNodeId;
 		if (parent && map.has(parent)) navigateTo(parent);
-	}, [navigateTo]);
+	}, [flush, navigateTo]);
 
 	const redo = useCallback(() => {
 		const id = currentNodeIdRef.current;
@@ -1438,7 +1463,7 @@ export function useDocumentHistory(args: {
 	const tagVersion = useCallback(
 		async (label: string, kind: "auto" | "manual" = "manual") => {
 			if (!documentId) return;
-			controllerRef.current?.flush();
+			flush();
 			// Re-read after the flush: it may have just turned an open draft into
 			// the node the writer actually means to tag.
 			const id = currentNodeIdRef.current;
@@ -1454,7 +1479,7 @@ export function useDocumentHistory(args: {
 				versionKind: kind,
 			});
 		},
-		[documentId, enqueue],
+		[documentId, enqueue, flush],
 	);
 
 	// Additive restore (D9): fork forward — seed the version's materialized state
@@ -1470,13 +1495,13 @@ export function useDocumentHistory(args: {
 			} catch {
 				return;
 			}
-			controller.flush();
+			flush();
 			const handle = getHandleRef.current();
 			handle?.seed(markdown, { programmatic: true });
 			controller.record(markdown, null, { structural: true });
 			controller.flush();
 		},
-		[nodesById],
+		[flush, nodesById],
 	);
 
 	// Commit a programmatic full-document replacement as a child node (plan 009 —
@@ -1493,7 +1518,7 @@ export function useDocumentHistory(args: {
 			// node tagged as an ordinary device edit — and, because `before` was
 			// read ahead of the flush, an AI result identical to the current text
 			// still looked like it had committed something.
-			controller.flush();
+			flush();
 			const before = controller.currentNodeId;
 			if (opts?.origin) originOverrideRef.current = opts.origin;
 			const handle = getHandleRef.current();
@@ -1505,14 +1530,14 @@ export function useDocumentHistory(args: {
 			if (after === before) originOverrideRef.current = null;
 			return after === before ? null : after;
 		},
-		[],
+		[flush],
 	);
 
 	const commitWriting = useCallback(
 		(writing: string, markdown?: string): string | null => {
 			const controller = controllerRef.current;
 			if (!controller) return null;
-			controller.flush();
+			flush();
 			const before = controller.currentNodeId;
 			writingOverrideRef.current = writing;
 			const handle = getHandleRef.current();
@@ -1528,7 +1553,7 @@ export function useDocumentHistory(args: {
 			if (after === before) writingOverrideRef.current = null;
 			return after === before ? null : after;
 		},
-		[],
+		[flush],
 	);
 
 	/**
@@ -1560,6 +1585,7 @@ export function useDocumentHistory(args: {
 			baseNodeIds,
 			serverHeadNodeIds: [
 				confirmedHead,
+				...earlierHostNodeIdsRef.current,
 				...unansweredNodeIdsRef.current,
 				...outboxRef.current.flatMap((entry) =>
 					entry.kind === "pointer" ? [entry.nodeId] : [],
@@ -1571,6 +1597,18 @@ export function useDocumentHistory(args: {
 		() => controllerRef.current?.hasPendingDraft ?? false,
 		[],
 	);
+	const isCommitted = useCallback((markdown: string) => {
+		const controller = controllerRef.current;
+		if (!controller || controller.hasPendingDraft) return false;
+		if (unansweredNodeIdsRef.current.has(controller.currentNodeId)) {
+			return false;
+		}
+		const committed = controller.currentMarkdown;
+		return (
+			committed === markdown ||
+			normalizeMarkdown(committed) === normalizeMarkdown(markdown)
+		);
+	}, []);
 
 	/**
 	 * The writer's way out of a refused write. Everything queued goes — the
@@ -1789,6 +1827,7 @@ export function useDocumentHistory(args: {
 
 		// Never re-project over text the tree has not captured: those keystrokes
 		// exist nowhere else yet.
+		getHandleRef.current()?.reportLastEdit?.();
 		if (controllerRef.current?.hasPendingDraft) return false;
 		// Nor over work the server has not answered. Once a draft closes into a
 		// node, hasPendingDraft goes quiet while that node may still be stuck
@@ -1807,7 +1846,6 @@ export function useDocumentHistory(args: {
 		// projection conditional on it, or a preview pane would sit on stale text
 		// forever waiting for an editor it does not have.
 		const handle = getHandleRef.current();
-		navigatingRef.current = true;
 		if (handle && !handle.readOnly) {
 			const caretBefore = handle.exportCaret().head;
 			handle.seed(editorText, { programmatic: true });
@@ -1830,9 +1868,6 @@ export function useDocumentHistory(args: {
 		// next move it makes genuinely follows this revision. Same rule as above —
 		// only a queued remote move is a pointer fact.
 		if (queued) confirmHead(queued.revision, queued.nodeId);
-		window.setTimeout(() => {
-			navigatingRef.current = false;
-		}, 200);
 
 		// The sync hook must accept what is ON SCREEN as the new baseline, or it
 		// will flush the projected text back as though the writer had typed it —
@@ -1892,6 +1927,32 @@ export function useDocumentHistory(args: {
 			pendingRemotePointerRef.current = null;
 			return;
 		}
+		const currentId = currentNodeIdRef.current;
+		if (
+			currentId !== null &&
+			currentId !== serverCurrentNodeId &&
+			earlierHostCommitIdsRef.current.has(serverCurrentNodeId)
+		) {
+			confirmHead(serverPointerRevision, serverCurrentNodeId);
+			pendingRemotePointerRef.current = null;
+			const markdown = materialize(currentId, nodesByIdRef.current);
+			const projectionId = newProjectionId();
+			const moveToken = startLocalMove(currentId, markdown, projectionId);
+			if (!hasPendingDraft() && getPendingProjectionId?.() == null) {
+				publishProjection(markdown, "local", 0, projectionId, {
+					kind: "pointer",
+					pointerNodeId: currentId,
+				});
+			}
+			enqueue({
+				kind: "pointer",
+				moveToken,
+				projectionId,
+				nodeId: currentId,
+				markdown,
+			});
+			return;
+		}
 		// Queue EVERY observation, including one naming the head we are already on:
 		// a newer revision pointing back at our own head is how a queued pointer
 		// that has since been superseded gets cleared. Filtering those out left
@@ -1904,10 +1965,16 @@ export function useDocumentHistory(args: {
 	}, [
 		serverCurrentNodeId,
 		serverPointerRevision,
+		confirmHead,
+		enqueue,
+		getPendingProjectionId,
+		hasPendingDraft,
 		nodesById,
+		publishProjection,
 		queueRemotePointer,
 		reconcileRemote,
 		reconcileTick,
+		startLocalMove,
 	]);
 
 	// A projection deferred for want of a writable editor (preview-only pane) has
@@ -1933,15 +2000,19 @@ export function useDocumentHistory(args: {
 			// published a recovery id through a host that no longer exists, and
 			// sent a commit for a document the writer had already closed — which a
 			// reopened host then had to reconcile against.
+			const isBackedUp = getIsBackedUpRef.current?.() ?? true;
+			if (!isBackedUp) controllerRef.current?.flush();
 			controllerRef.current?.dispose();
 			controllerRef.current = null;
 
-			outboxRef.current = [];
-			outboxActiveRef.current = null;
-			inFlightRef.current.clear();
-			if (retryTimerRef.current !== null) {
-				window.clearTimeout(retryTimerRef.current);
-				retryTimerRef.current = null;
+			if (isBackedUp) {
+				outboxRef.current = [];
+				outboxActiveRef.current = null;
+				inFlightRef.current.clear();
+				if (retryTimerRef.current !== null) {
+					window.clearTimeout(retryTimerRef.current);
+					retryTimerRef.current = null;
+				}
 			}
 			// Every other hook-owned timer, so nothing survives to touch state or
 			// storage behind us.
@@ -1987,6 +2058,7 @@ export function useDocumentHistory(args: {
 		materializeAt,
 		getHeadNodeId,
 		getDraftLineage,
+		isCommitted,
 		hasPendingWrites: pendingWriteCount + restoringCount > 0,
 		blockedWrite,
 		retryBlockedWrite,

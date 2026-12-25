@@ -231,7 +231,7 @@ documents.remove(args: { documentId: Id<"documents"> }): void;
 // Batched to respect the per-transaction write ceiling (§5).
 ```
 
-> `documents.updateMarkdown` is deliberately separate from undo-node creation. Saving the live text and appending a history node are different rhythms (§4, [`10-sync-persistence.md`](./10-sync-persistence.md)): every debounced idle saves the markdown; only meaningful edit groups append a `docNodes` row.
+> `documents.updateMarkdown` is deliberately separate from undo-node creation. Saving the live text and appending a history node are different rhythms (§4, [`10-sync-persistence.md`](./10-sync-persistence.md)): only meaningful edit groups append a `docNodes` row, and `documents.commitEdit` saves the markdown with it. `updateMarkdown` covers text that history has not captured ([ADR-46](./14-tech-decisions.md#adr-46--typing-costs-one-serialization-per-pause)).
 
 ### 3.2 `docNodes.*` (append-only)
 
