@@ -1191,10 +1191,12 @@ public actor DocumentSession {
           title: title,
           rebasedJob: job, now: timestamp)
       } else {
+        let path = overflowPath(from: document.localHeadNodeId, to: remoteHead)
         try await store.resolveKeepingRemote(
           documentLocalId: documentLocalId, expecting: expectation, draft: draft,
           markdown: remoteMarkdown, wordCount: remoteWords,
-          title: derivedTitle(for: remoteMarkdown), now: now())
+          title: derivedTitle(for: remoteMarkdown),
+          overflowLeaving: path.leaving, overflowEntering: path.entering, now: now())
       }
     } catch {
       await sync?.endExclusiveQueue(localId: documentLocalId)

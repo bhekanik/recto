@@ -1132,6 +1132,8 @@ public actor RectoStore {
     markdown: String,
     wordCount: Int,
     title: String? = nil,
+    overflowLeaving: [String] = [],
+    overflowEntering: [String] = [],
     now: Double = Date().timeIntervalSince1970 * 1000
   ) throws {
     try orderedEditorReceipts.withLock { receipts in
@@ -1154,6 +1156,9 @@ public actor RectoStore {
         node.materialized = markdown
         node.materializedAt = now
         try node.update(db)
+        try Self.shiftOverflowMoves(
+          db, documentLocalId: documentLocalId, leaving: overflowLeaving, entering: overflowEntering,
+          onlyAdding: true)
 
         document.localHeadNodeId = remoteHeadNodeId
         document.markdown = markdown

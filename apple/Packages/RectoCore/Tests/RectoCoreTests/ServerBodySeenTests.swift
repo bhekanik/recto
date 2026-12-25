@@ -63,10 +63,11 @@ struct ServerBodySeenTests {
       documentId: seeded.documentId, parentNodeId: one, markdown: "two")
     let mac = try Harness(directory: Harness.makeDirectory(), transport: server, origin: "mac")
     try await mac.sync.mirrorLibrary(await server.summaries())
+    let opened = Date().timeIntervalSince1970 * 1000
     let localId = try #require(try await mac.store.documents().first?.localId)
     let session = DocumentSession(
       documentLocalId: localId, store: mac.store, sync: mac.sync, origin: "mac",
-      schedulesTimers: false)
+      now: { opened }, schedulesTimers: false)
     try await session.open()
     return Context(
       server: server, mac: mac, session: session, documentId: seeded.documentId,

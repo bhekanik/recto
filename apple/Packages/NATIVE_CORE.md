@@ -317,6 +317,8 @@ If an older build left the document on the other branch with the divergence open
 the next check ends it the same way and keeps a draft typed there. "Keep local"
 with equal heads and no typed text also keeps the remote branch. A `diverged`
 answer that arrives after the choice does not open the divergence again.
+"Keep remote" may add moved text back to Overflow, but never removes any: the
+remote branch may never have held it.
 
 Both resolvers take a `ResolutionExpectation` — expected local head, expected
 draft revision, expected divergent remote head, expected remote pointer revision

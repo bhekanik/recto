@@ -44,9 +44,10 @@ struct Round3Tests {
     let harness = try Harness(directory: directory, transport: InMemoryTransport())
     let localId = try await harness.createLocalDocument()
 
+    let opened = Date().timeIntervalSince1970 * 1000
     let session = DocumentSession(
       documentLocalId: localId, store: harness.store, sync: nil, origin: "mac",
-      schedulesTimers: false)
+      now: { opened }, schedulesTimers: false)
     try await session.open()
     try await session.applyLocalChange(markdown: "first", selection: nil)
     let stale = try #require(try await harness.store.document(localId: localId)).draftRevision
