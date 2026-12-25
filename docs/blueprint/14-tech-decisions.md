@@ -1261,7 +1261,7 @@ A review also makes up to eight provider calls. The consent, sharing and deletio
 
 **Release does not settle the run.** A released run keeps its status and gets `acknowledgedAt`, so a late settlement still records its usage and output. The result of a released run is never applicable. It cannot change the draft, add comments or replace a newer run. A `reserved` run becomes `cancelled`, because no provider call started.
 
-**One request id is never billed twice.** A run can restart under its own id only if the provider did no work: no call started, or the provider refused it with a 4xx status other than 408. After a 408, a 5xx, a lost connection or an error in the stream, the provider may have done the work, so the run becomes `outcome_unknown` and its id is not sent again.
+**One request id is never billed twice.** A run can restart under its own id only if the provider did no work: no call started, or the provider refused it with a 500, 502, 503 or a 4xx status other than 408. OpenRouter sends an error status only if no model accepted the request ([errors and debugging](https://openrouter.ai/docs/api_reference/errors-and-debugging)). After a timeout (408, 504), any other 5xx, a lost connection or an error in the stream, the provider may have done the work, so the run becomes `outcome_unknown` and its id is not sent again.
 
 **Each attempt has its own row.** A restart replaces the row. An attempt that was overtaken holds the id of a row that no longer exists, so it cannot start, fail or settle the attempt that replaced it.
 
@@ -1271,7 +1271,7 @@ A review also makes up to eight provider calls. The consent, sharing and deletio
 
 **Each provider call in a review needs permission.** `authorizeNextCall` checks the whole run boundary again: consent, the same acceptance that the run started with, no share, no document or account deletion, and an unchanged draft. A refusal marks the run `failed` with the reason and releases the text. Usage from the earlier calls stays recorded. Transform, Lab and embedding runs make one call, which `markProviderStarted` already guards.
 
-**A trace needs the same permission.** The LangSmith client sends nothing in the background (`manualFlushMode`). Each action sends its trace once, at the end. `traceAllowed` checks consent, sharing and deletion again before every request to LangSmith, retries included. If permission is gone, the trace is dropped.
+**A trace needs the same permission.** The LangSmith client sends nothing in the background (`manualFlushMode`). Each action sends its trace once, at the end. `traceAllowed` checks consent, sharing and deletion again before every request to LangSmith, retries included. If permission is gone, the trace is dropped. The whole send stops after ten seconds, so an outage at LangSmith does not hold the action.
 
 ### Alternatives rejected
 
@@ -1286,7 +1286,7 @@ A review also makes up to eight provider calls. The consent, sharing and deletio
 - A stopped run can hold its text for up to 31 minutes. An edit still releases it sooner.
 - A stopped run still counts against the request rate limit. It has no `aiUsage` row when its cost is unknown, so the usage summary does not include it.
 - If Convex raises its action limit, `CONVEX_ACTION_LIMIT_MS` must follow.
-- An outage at the provider (5xx) holds the text for up to 31 minutes, because the provider may have done the work.
+- A timeout at the provider (408, 504) or at the CDN in front of it holds the text for up to 31 minutes, because the provider may have done the work.
 - An embedding request that never settled is sent again after 31 minutes without an action from the writer. The first request may also have been billed.
 
 ### References

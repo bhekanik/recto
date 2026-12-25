@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	createProvider,
 	flushProvider,
 	parseProviderUsage,
 	providerOutcomeIsUnknown,
+	TRACE_LIMIT_MS,
 } from "@/convex/ai/provider";
 
 describe("OpenRouter usage", () => {
@@ -66,7 +67,7 @@ describe("whether the provider may have done the work", () => {
 		Response.json({ error: { message: "Refused" } }, { status });
 
 	it.each([
-		400, 401, 402, 404, 429,
+		400, 401, 402, 404, 429, 500, 502, 503,
 	])("is no after a %i refusal", async (status) => {
 		expect(providerOutcomeIsUnknown(await failureFrom(answer(status)))).toBe(
 			false,
@@ -75,8 +76,8 @@ describe("whether the provider may have done the work", () => {
 
 	it.each([
 		["a 408 answer", answer(408)],
-		["a 500 answer", answer(500)],
-		["a 502 answer", answer(502)],
+		["a 504 answer", answer(504)],
+		["a 524 answer", answer(524)],
 		[
 			"a lost connection",
 			async () => {
@@ -96,5 +97,63 @@ describe("whether the provider may have done the work", () => {
 		() => Promise<Response>,
 	][])("is unknown after %s", async (_name, respond) => {
 		expect(providerOutcomeIsUnknown(await failureFrom(respond))).toBe(true);
+	});
+});
+
+describe("a trace while LangSmith is down", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+	});
+
+	it("holds the action for ten seconds at most and then sends nothing", async () => {
+		vi.stubEnv("LANGSMITH_TRACING", "true");
+		vi.stubEnv("LANGSMITH_API_KEY", "test-key");
+		let traceRequests = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: string | URL) => {
+				if (String(input).startsWith("https://openrouter.ai/")) {
+					return Response.json({
+						choices: [{ index: 0, message: { content: "Done" } }],
+					});
+				}
+				traceRequests += 1;
+				return new Response("down", { status: 503 });
+			}),
+		);
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		const provider = await createProvider({
+			apiKey: "test-key",
+			userId: "user",
+			kind: "transform",
+			keySource: "house",
+			documentId: "document",
+			platform: "test",
+			traceContent: true,
+			traceAllowed: async () => true,
+		});
+		await provider.client.chat.completions.create({
+			model: "model",
+			messages: [],
+		});
+		let released = false;
+		const flushed = flushProvider(provider).then(() => {
+			released = true;
+		});
+
+		await vi.advanceTimersByTimeAsync(TRACE_LIMIT_MS + 10);
+		expect(released).toBe(true);
+		await flushed;
+		expect(traceRequests).toBeGreaterThan(0);
+
+		const sent = traceRequests;
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		expect(traceRequests).toBe(sent);
 	});
 });

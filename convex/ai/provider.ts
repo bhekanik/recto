@@ -7,6 +7,7 @@ export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 export const AI_CHAT_MODEL = "z-ai/glm-5.2";
 export const AI_EMBEDDING_MODEL = "openai/text-embedding-3-small";
 export const AI_EMBEDDING_DIM = 1536;
+export const TRACE_LIMIT_MS = 10_000;
 
 export type ProviderUsage = {
 	promptTokens: number;
@@ -45,13 +46,14 @@ export function parseProviderUsage(value: ProviderUsageInput): ProviderUsage {
 	};
 }
 
+const PROVIDER_REFUSAL_STATUSES = new Set([500, 502, 503]);
+
 export function providerOutcomeIsUnknown(error: Error): boolean {
-	return !(
-		error instanceof OpenAI.APIError &&
-		error.status >= 400 &&
-		error.status < 500 &&
-		error.status !== 408
-	);
+	if (!(error instanceof OpenAI.APIError)) return true;
+	const refused =
+		PROVIDER_REFUSAL_STATUSES.has(error.status) ||
+		(error.status >= 400 && error.status < 500 && error.status !== 408);
+	return !refused;
 }
 
 export class ProviderUsageSettlementError extends Error {
@@ -106,10 +108,15 @@ export async function createProvider(args: {
 			flush: async () => {},
 		};
 	}
+	let traceExpired = false;
 	const tracingClient = new Client({
 		apiKey: process.env.LANGSMITH_API_KEY,
 		manualFlushMode: true,
+		timeout_ms: 5_000,
 		fetchImplementation: (async (input, init) => {
+			if (traceExpired) {
+				throw new Error("AbortError: The trace took too long.");
+			}
 			if (!(await args.traceAllowed())) {
 				throw new Error("AbortError: The writer no longer permits this trace.");
 			}
@@ -142,7 +149,21 @@ export async function createProvider(args: {
 		langsmithRunId,
 		flush: async () => {
 			await new Promise((resolve) => setTimeout(resolve, 1));
-			if (await args.traceAllowed()) await tracingClient.flush();
+			if (!(await args.traceAllowed())) return;
+			let limit: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await Promise.race([
+					tracingClient.flush(),
+					new Promise<void>((_resolve, reject) => {
+						limit = setTimeout(() => {
+							traceExpired = true;
+							reject(new Error("The trace took too long."));
+						}, TRACE_LIMIT_MS);
+					}),
+				]);
+			} finally {
+				clearTimeout(limit);
+			}
 		},
 	};
 }
