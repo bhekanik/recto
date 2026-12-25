@@ -12,12 +12,20 @@ public enum StoreError: Error, Equatable, Sendable {
   case rootSnapshotMismatch(String)
   /// A scheduled write arrived with a draft revision the document has moved past.
   case staleGeneration(expected: Int, actual: Int)
-  /// A resolution's expectations no longer hold — the divergence moved under it.
+  /// A resolution's expectations no longer hold — the divergence or the text
+  /// typed here moved under it.
   case resolutionRaced(String)
   /// The row still holds work that exists nowhere else.
   case hasLocalWork(String)
   /// An auth transition has exclusive ownership of the local mirror.
   case localMutationsFrozen
+}
+
+extension StoreError: LocalizedError {
+  public var errorDescription: String? {
+    guard case .resolutionRaced = self else { return nil }
+    return "This document changed while you were choosing. Compare the versions and choose again."
+  }
 }
 
 /// A synchronous boundary around Store mutations that originate in product UI.
@@ -967,14 +975,16 @@ public actor RectoStore {
   /// saw. Every field here is compared inside the transaction.
   public struct ResolutionExpectation: Sendable, Equatable {
     public var localHeadNodeId: String
+    public var draftRevision: Int
     public var divergedRemoteHeadNodeId: String
     public var remotePointerRevision: Double?
 
     public init(
-      localHeadNodeId: String, divergedRemoteHeadNodeId: String,
+      localHeadNodeId: String, draftRevision: Int, divergedRemoteHeadNodeId: String,
       remotePointerRevision: Double?
     ) {
       self.localHeadNodeId = localHeadNodeId
+      self.draftRevision = draftRevision
       self.divergedRemoteHeadNodeId = divergedRemoteHeadNodeId
       self.remotePointerRevision = remotePointerRevision
     }
@@ -984,6 +994,7 @@ public actor RectoStore {
     _ db: Database, _ document: DocumentRecord, _ expected: ResolutionExpectation
   ) throws {
     guard document.localHeadNodeId == expected.localHeadNodeId,
+      document.draftRevision == expected.draftRevision,
       document.divergedRemoteHeadNodeId == expected.divergedRemoteHeadNodeId,
       document.remotePointerRevision == expected.remotePointerRevision
     else {

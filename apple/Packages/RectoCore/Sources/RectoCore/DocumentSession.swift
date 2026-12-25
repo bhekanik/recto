@@ -1050,26 +1050,30 @@ public actor DocumentSession {
     // The divergence is written by the sync engine on its own actor; the session
     // hears about it through an event that may not have arrived yet.
     try await reload()
-    guard let document, let remoteHead = document.divergedRemoteHeadNodeId,
+    guard let chosen = document, let remoteHead = chosen.divergedRemoteHeadNodeId,
       nodesById[remoteHead] != nil
     else { return }
-
-    // Everything the choice was made against. Materializing suspends, and
-    // another client can advance to a different head in that window; applying
-    // the stale choice would adopt the wrong branch AND clear a divergence the
-    // user never saw.
-    let expectation = RectoStore.ResolutionExpectation(
-      localHeadNodeId: document.localHeadNodeId,
-      divergedRemoteHeadNodeId: remoteHead,
-      remotePointerRevision: document.remotePointerRevision)
-
-    let remoteMarkdown = try await store.materializedMarkdown(
-      documentLocalId: documentLocalId, nodeId: remoteHead)
-    let remoteWords = countWords(remoteMarkdown)
 
     // Hold the queue so the transaction cannot rewrite a row that is in flight.
     let shouldRelease = await sync?.beginExclusiveQueue(localId: documentLocalId) ?? false
     do {
+      try await rebuildControllerFromStore()
+      try await performFlush(claimingServerDraft: true)
+      guard let document else { throw StoreError.documentNotFound(documentLocalId) }
+
+      // Everything the choice was made against. Materializing suspends, and
+      // another client can advance to a different head in that window; applying
+      // the stale choice would adopt the wrong branch AND clear a divergence the
+      // user never saw.
+      let expectation = RectoStore.ResolutionExpectation(
+        localHeadNodeId: document.localHeadNodeId,
+        draftRevision: document.draftRevision,
+        divergedRemoteHeadNodeId: remoteHead,
+        remotePointerRevision: chosen.remotePointerRevision)
+      let remoteMarkdown = try await store.materializedMarkdown(
+        documentLocalId: documentLocalId, nodeId: remoteHead)
+      let remoteWords = countWords(remoteMarkdown)
+
       if keepingLocal {
         let localMarkdown = try await store.materializedMarkdown(
           documentLocalId: documentLocalId, nodeId: document.localHeadNodeId)
@@ -1107,7 +1111,14 @@ public actor DocumentSession {
       }
     } catch {
       await sync?.endExclusiveQueue(localId: documentLocalId, release: shouldRelease)
-      throw error
+      try? await rebuildControllerFromStore()
+      publish()
+      switch error {
+      case StoreError.staleGeneration, StoreError.headMoved:
+        throw StoreError.resolutionRaced(documentLocalId)
+      default:
+        throw error
+      }
     }
     await sync?.endExclusiveQueue(localId: documentLocalId, release: shouldRelease)
 

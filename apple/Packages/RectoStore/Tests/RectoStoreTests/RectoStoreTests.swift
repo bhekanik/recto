@@ -665,7 +665,8 @@ struct StoreTransactionTests {
     try await store.resolveKeepingRemote(
       documentLocalId: "doc-1",
       expecting: .init(
-        localHeadNodeId: "root", divergedRemoteHeadNodeId: "remote", remotePointerRevision: nil),
+        localHeadNodeId: "root", draftRevision: 0, divergedRemoteHeadNodeId: "remote",
+        remotePointerRevision: nil),
       markdown: "theirs", wordCount: 1)
 
     let queued = try await store.pendingJobs(documentLocalId: "doc-1")

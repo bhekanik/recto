@@ -190,7 +190,8 @@ struct Round3Tests {
       try await mac.store.resolveKeepingRemote(
         documentLocalId: localId,
         expecting: .init(
-          localHeadNodeId: document.localHeadNodeId, divergedRemoteHeadNodeId: theirs,
+          localHeadNodeId: document.localHeadNodeId, draftRevision: document.draftRevision,
+          divergedRemoteHeadNodeId: theirs,
           remotePointerRevision: (document.remotePointerRevision ?? 0) + 99),
         markdown: "R1", wordCount: 1)
     }
@@ -224,7 +225,7 @@ struct Round3Tests {
     try await session.resolveDivergenceKeepingLocal()
 
     let queued = try await mac.store.pendingJobs(documentLocalId: localId)
-    // Old commits demoted to node-only uploads, drafts dropped, and the rebased
+    // Old commits demoted to node-only uploads, the draft committed, and the rebased
     // commit last — anything else replays against the discarded base.
     #expect(queued.first?.kind == .appendNode)
     #expect(queued.last?.kind == .commitEdit)
@@ -233,7 +234,8 @@ struct Round3Tests {
 
     await mac.sync.releaseDocument(localId: localId)
     await mac.sync.drainNow()
-    #expect(try await server.getDocument(documentId: seeded.documentId)?.markdown == "ours two")
+    #expect(
+      try await server.getDocument(documentId: seeded.documentId)?.markdown == "ours two draft")
   }
 
   // MARK: - 11. Malformed work is parked, not sent
