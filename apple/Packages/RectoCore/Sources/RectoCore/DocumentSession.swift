@@ -940,7 +940,8 @@ public actor DocumentSession {
       {
         try await rebuildControllerFromStore()
       }
-      while true {
+      for _ in 0..<Self.maxMoveAttempts {
+        guard !Task.isCancelled else { return false }
         do {
           return try await move()
         } catch let error as StoreError {
@@ -950,13 +951,21 @@ public actor DocumentSession {
           }
           try await rebuildControllerFromStore()
           publish()
-          if let document, document.hasLocalDraft {
-            scheduleIdleCommit(generation: document.draftRevision)
+          if document?.hasLocalDraft == true {
+            armIdleCommitForDraft()
             return false
           }
         }
       }
+      return false
     }
+  }
+
+  private static let maxMoveAttempts = 5
+
+  private func armIdleCommitForDraft() {
+    guard let document, document.hasLocalDraft else { return }
+    scheduleIdleCommit(generation: document.draftRevision)
   }
 
   private func performNavigate(to nodeId: String) async throws {
@@ -1107,8 +1116,15 @@ public actor DocumentSession {
       if document.holdsServerDraft {
         staged.restorePendingDraft(markdown: document.displayMarkdown, selection: nil, now: now())
       }
+      if liveWritingHead == staged.currentNodeId {
+        advanceLiveWriting(to: staged.draft)
+      } else {
+        syncLiveWriting()
+      }
       let pending = staged.flush()
-      let draft = try pending.map { try stage($0, at: now()).draft }
+      let stagedDraft = try pending.map { try stage($0, at: now()) }
+      let draft = stagedDraft?.draft
+      let localWriting = stagedDraft?.writing ?? writing(at: document.localHeadNodeId)
 
       // Everything the choice was made against. Materializing suspends, and
       // another client can advance to a different head in that window; applying
@@ -1132,10 +1148,16 @@ public actor DocumentSession {
         let timestamp = now()
         let nodeId = ulid()
         let patch = computePatch(remoteMarkdown, localMarkdown)
+        let writing = try nodeWriting(
+          for: GroupCommit(
+            nodeId: nodeId, parentNodeId: remoteHead, patch: patch.encoded, snapshot: nil,
+            selection: nil, markdown: localMarkdown),
+          live: localWriting
+        ).explicit?.encoded
         let node = DocNodeRecord(
           documentLocalId: documentLocalId, nodeId: nodeId, parentNodeId: remoteHead,
           patch: patch.encoded, snapshot: nil, selection: nil, origin: origin,
-          createdAt: timestamp)
+          createdAt: timestamp, writing: writing)
         let words = countWords(localMarkdown)
         let title = derivedTitle(for: localMarkdown)
         let job = OutboxJob(
@@ -1145,7 +1167,7 @@ public actor DocumentSession {
             title: title, nodeId: nodeId,
             parentNodeId: remoteHead, patch: patch.encoded, snapshot: nil,
             selection: nil, origin: origin, createdAt: timestamp, markdown: localMarkdown,
-            wordCount: words
+            wordCount: words, writing: writing
           ).encoded,
           createdAt: timestamp)
 
@@ -1165,6 +1187,7 @@ public actor DocumentSession {
       await sync?.endExclusiveQueue(localId: documentLocalId)
       try? await rebuildControllerFromStore()
       publish()
+      armIdleCommitForDraft()
       throw error
     }
     await sync?.endExclusiveQueue(localId: documentLocalId)
@@ -1172,6 +1195,7 @@ public actor DocumentSession {
     draftTask?.cancel()
     try await rebuildControllerFromStore()
     publish()
+    armIdleCommitForDraft()
     await sync?.requestDrain()
   }
 

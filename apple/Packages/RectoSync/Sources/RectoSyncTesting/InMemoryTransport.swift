@@ -55,6 +55,8 @@ public actor InMemoryTransport: RectoTransport {
   public private(set) var commitAttempts: [String] = []
   public private(set) var createAttempts: [String] = []
   public private(set) var loginCount = 0
+  public private(set) var callsDuringLogin = 0
+  private var loginsInFlight = 0
 
   private var faults: [Fault] = []
   private var documentIdsByUuid: [String: String] = [:]
@@ -145,7 +147,12 @@ public actor InMemoryTransport: RectoTransport {
 
   private func recordCancelledBodyRead() { cancelledBodyReads += 1 }
 
+  private func noteCall() {
+    if loginsInFlight > 0 { callsDuringLogin += 1 }
+  }
+
   private func applyPreFault() throws {
+    noteCall()
     switch faults.first {
     case .offline:
       _ = takeFault()
@@ -496,12 +503,14 @@ public actor InMemoryTransport: RectoTransport {
   }
 
   public func listNodes(documentId: String, sinceCreatedAt: Double?) async throws -> [RemoteNode] {
+    noteCall()
     let all = nodes[documentId] ?? []
     guard let sinceCreatedAt else { return all }
     return all.filter { $0.createdAt > sinceCreatedAt }
   }
 
   public func getDocument(documentId: String) async throws -> RemoteDocument? {
+    noteCall()
     let answer = documents[documentId]
     await awaitBodyReadGate()
     if let remaining = failingBodyReads[documentId], remaining > 0 {
@@ -527,6 +536,7 @@ public actor InMemoryTransport: RectoTransport {
   private var nodeSubscribers: [UUID: (documentId: String, continuation: AsyncThrowingStream<[RemoteNode], any Error>.Continuation)] = [:]
 
   public func documentsStream() -> AsyncThrowingStream<[RemoteDocumentSummary], any Error> {
+    noteCall()
     documentStreamStarts += 1
     let (stream, continuation) = AsyncThrowingStream<[RemoteDocumentSummary], any Error>
       .makeStream()
@@ -542,6 +552,7 @@ public actor InMemoryTransport: RectoTransport {
   public func nodesStream(documentId: String, sinceCreatedAt: Double?)
     -> AsyncThrowingStream<[RemoteNode], any Error>
   {
+    noteCall()
     let (stream, continuation) = AsyncThrowingStream<[RemoteNode], any Error>.makeStream()
     let id = UUID()
     nodeSubscribers[id] = (documentId, continuation)
@@ -605,6 +616,9 @@ public actor InMemoryTransport: RectoTransport {
 
   public func loginFromCache() async -> Bool {
     loginCount += 1
+    callsDuringLogin += loginsInFlight + bodyReadWaiters.count
+    loginsInFlight += 1
+    defer { loginsInFlight -= 1 }
     if loginIsDelayed {
       await withCheckedContinuation { loginWaiters.append($0) }
     }

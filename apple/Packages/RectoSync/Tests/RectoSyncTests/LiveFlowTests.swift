@@ -2,6 +2,7 @@ import Foundation
 import RectoHistory
 import RectoStore
 import RectoSyncTesting
+import Synchronization
 import Testing
 
 @testable import RectoSync
@@ -231,9 +232,16 @@ struct LiveFlowTests {
       await transport.cancelledBodyReads == 1
     }
 
-    await engine.stop()
+    let returned = Mutex(false)
+    let stopping = Task {
+      await engine.stop()
+      returned.withLock { $0 = true }
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(!returned.withLock { $0 })
     await transport.releaseBodyReads()
     await resuming.value
+    await stopping.value
 
     #expect(await transport.documentStreamStarts == 1)
     #expect(await transport.liveSubscriptionCount == 0)

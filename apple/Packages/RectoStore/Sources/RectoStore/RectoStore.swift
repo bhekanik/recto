@@ -81,8 +81,6 @@ private final class LocalMutationFence: Sendable {
 public enum QueueBlockReason: String, Sendable, CaseIterable {
   /// Durable: both heads are kept and the user chooses.
   case diverged
-  /// Durable: the document is gone from the server.
-  case removed
   /// Durable for the length of one resolution: the queue is being rewritten.
   case resolving
   /// Provisional: `commitEdit` was answered `diverged` by the server.
@@ -95,7 +93,7 @@ public enum QueueBlockReason: String, Sendable, CaseIterable {
   public var isProvisional: Bool {
     switch self {
     case .commitRejected, .pointerMoveRejected, .draftHeadMoved: true
-    case .diverged, .removed, .resolving: false
+    case .diverged, .resolving: false
     }
   }
 
@@ -256,7 +254,8 @@ public actor RectoStore {
     }
   }
 
-  /// Documents whose queue is held with nobody left to release it, oldest first.
+  /// Documents whose queue is held with nobody left to release it, and documents
+  /// with an empty queue that never settled, oldest first.
   ///
   /// A provisional barrier belongs to the reconciliation that follows the job
   /// which wrote it; a crash in between leaves one with no owner, and nothing
@@ -271,6 +270,8 @@ public actor RectoStore {
           WHERE deletedAt IS NULL AND (
             queueBlockedReason IN (\(databaseQuestionMarks(count: provisional.count)))
             OR (queueBlockedReason = 'diverged' AND syncState <> 'diverged')
+            OR (queueBlockedReason IS NULL AND syncState IN ('failed', 'pending', 'syncing')
+              AND NOT EXISTS (SELECT 1 FROM outbox WHERE documentLocalId = documents.localId))
           )
           ORDER BY updatedAt
           """,
@@ -1533,10 +1534,21 @@ public actor RectoStore {
   /// row, so an export/recovery path can still reach it.
   public func parkJob(id: Int64, reason: String) throws {
     try writer.write { db in
+      try Self.markDocumentFailed(db, jobId: id)
       try db.execute(
         sql: "UPDATE outbox SET lastError = ?, nextAttemptAt = ?, attempts = attempts + 1 WHERE id = ?",
         arguments: [reason, Self.parkedForever, id])
     }
+  }
+
+  private static func markDocumentFailed(_ db: Database, jobId: Int64) throws {
+    try db.execute(
+      sql: """
+        UPDATE documents SET syncState = 'failed'
+        WHERE syncState <> 'diverged'
+          AND localId = (SELECT documentLocalId FROM outbox WHERE id = ?)
+        """,
+      arguments: [jobId])
   }
 
   /// Far enough in the future that nothing retries it, near enough that it is an
@@ -1606,6 +1618,7 @@ public actor RectoStore {
   /// single-slot replay window safe.
   public func failJob(id: Int64, error: String, retryAfter: Double, now: Double = Date().timeIntervalSince1970 * 1000) throws {
     try writer.write { db in
+      try Self.markDocumentFailed(db, jobId: id)
       try db.execute(
         sql: """
           UPDATE outbox
@@ -1720,7 +1733,8 @@ public actor RectoStore {
   public func markSyncedIfSettled(documentLocalId: String) throws -> Bool {
     try writer.write { db in
       guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId),
-        document.syncState == .pending || document.syncState == .syncing,
+        [.pending, .syncing, .failed].contains(document.syncState),
+        !document.holdsUnsentText, document.queueBlockedReason == nil,
         // Only once the heads actually agree. A rejected pointer move leaves them
         // apart, and calling that "synced" is the lie the badge exists to avoid.
         document.remoteHeadNodeId == nil || document.remoteHeadNodeId == document.localHeadNodeId,
@@ -1771,6 +1785,7 @@ public actor RectoStore {
 
       let queue = try OutboxJob.filter(Column("documentLocalId") == observed.localId).fetchAll(db)
       let barrier = document.queueBlockedReason.flatMap(QueueBlockReason.init(rawValue:))
+      let barrierEnds = barrier != .resolving
       let conflictStands =
         head == .diverged
         || (head == .pending && document.divergedRemoteHeadNodeId == remoteHeadNodeId)
@@ -1784,14 +1799,12 @@ public actor RectoStore {
       } else {
         if queue.contains(where: { $0.lastError != nil }) {
           document.syncState = .failed
-        } else if head == .inSync, queue.isEmpty, !document.hasLocalDraft {
+        } else if head == .inSync, queue.isEmpty, !document.holdsUnsentText, barrierEnds {
           document.syncState = .synced
         } else {
           document.syncState = .pending
         }
-        if barrier == .diverged || barrier?.isProvisional == true {
-          document.queueBlockedReason = nil
-        }
+        if barrierEnds { document.queueBlockedReason = nil }
       }
       try document.update(db)
       return document
@@ -1907,10 +1920,20 @@ public actor RectoStore {
     try writer.read { try WindowStateRecord.fetchAll($0) }
   }
 
-  /// Remove a document and everything keyed to it. The outbox is deliberately
-  /// untouched: a queued `remove` job has to outlive the row it deletes.
+  /// Remove a document the server no longer has, everything keyed to it, and its
+  /// queued jobs: nothing can send them any more.
   public func deleteDocumentRow(localId: String) throws {
-    _ = try writer.write { db in try DocumentRecord.deleteOne(db, key: localId) }
+    try writer.write { db in
+      _ = try DocumentRecord.deleteOne(db, key: localId)
+      _ = try OutboxJob.filter(Column("documentLocalId") == localId).deleteAll(db)
+    }
+  }
+
+  public func deleteOrphanedJobs(documentLocalId: String) throws -> Bool {
+    try writer.write { db in
+      guard try DocumentRecord.fetchOne(db, key: documentLocalId) == nil else { return false }
+      return try OutboxJob.filter(Column("documentLocalId") == documentLocalId).deleteAll(db) > 0
+    }
   }
 
   /// Close the database so every subsequent read fails — for the fail-closed

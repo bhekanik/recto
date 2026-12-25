@@ -1268,6 +1268,34 @@ struct Round6StoreTests {
     #expect(try await store.earliestNextAttempt() == nil)
   }
 
+  @Test("a document with typed text or a held queue is not settled")
+  func unsentTextAndHoldsAreNotSynced() async throws {
+    let store = try makeStore()
+    var document = try await seedDocument(store)
+    document.syncState = .pending
+    document.draftMarkdown = "typed"
+    document.editorIngressRevision = 1
+    try await store.save(document)
+    #expect(try await !store.markSyncedIfSettled(documentLocalId: "doc-1"))
+    document.editorIngressAcknowledged = true
+    try await store.save(document)
+    #expect(try await store.markSyncedIfSettled(documentLocalId: "doc-1"))
+
+    document.draftMarkdown = nil
+    document.editorIngressRevision = nil
+    document.editorIngressAcknowledged = false
+    document.queueBlockedReason = QueueBlockReason.resolving.rawValue
+    try await store.save(document)
+    #expect(try await !store.markSyncedIfSettled(documentLocalId: "doc-1"))
+    let held = try await store.recordReconciledHead(
+      observed: document, .inSync, remoteHeadNodeId: "root", remoteUpdatedAt: 1,
+      remotePointerRevision: 0)
+    #expect(held?.syncState == .pending)
+
+    try await store.setQueueBlocked(documentLocalId: "doc-1", reason: nil)
+    #expect(try await store.markSyncedIfSettled(documentLocalId: "doc-1"))
+  }
+
   @Test("a failed VACUUM does not fail the purge that already committed")
   func maintenanceFailureDoesNotFailTheTransition() async throws {
     let store = try makeStore()
