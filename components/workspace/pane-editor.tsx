@@ -34,7 +34,7 @@ import { useProseLint } from "@/lib/lint/use-prose-lint";
 import {
 	type DocumentMeta,
 	EMPTY_META,
-	splitFrontmatter,
+	normalizeMarkdown,
 } from "@/lib/markdown";
 import type { CaretPosition, Mode, VimSubMode } from "@/lib/modes/types";
 import {
@@ -180,11 +180,11 @@ export function PaneEditor({
 	paneMarkdownRef.current = paneMarkdown;
 
 	const paneSeededRef = useRef(false);
-	const freshSeedDoneRef = useRef(false);
+	const settledProjectionRef = useRef("");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset on document rebind only
 	useEffect(() => {
 		paneSeededRef.current = false;
-		freshSeedDoneRef.current = false;
+		settledProjectionRef.current = "";
 		// The pane outlives the document it was showing, so anything captured
 		// from the previous one has to go: a snapshot of A's text seeded into B
 		// gets flushed under B's head, and A's caret offsets mean nothing here.
@@ -200,10 +200,11 @@ export function PaneEditor({
 		return createPreviewHandle(() => paneMarkdownRef.current ?? markdown);
 	}, [markdown]);
 
-	// Prose linter (plan 004). A per-keystroke tick (incremented from the editors'
-	// onChange) is the linter's only re-analyze signal — it reads live editor text,
-	// never a reactive query, so the editor keeps owning live state. The hook
-	// debounces + runs off the typing hot path (worker, idle fallback).
+	// Prose linter (plan 004). It re-analyzes on a per-keystroke tick (incremented
+	// from the editors' onChange) and when the document is opened or replaced, which
+	// onChange doesn't report. It reads live editor text, never a reactive query, so
+	// the editor keeps owning live state. The hook debounces + runs off the typing
+	// hot path (worker, idle fallback).
 	const [changeTick, setChangeTick] = useState(0);
 	const handleEditorChange = useCallback(() => {
 		sync?.handleEditorChange();
@@ -222,7 +223,7 @@ export function PaneEditor({
 		() => getEditorHandle()?.getCanonicalMarkdown() ?? "",
 		lintCategories,
 		lint,
-		changeTick,
+		`${changeTick}:${editorReady}:${sync?.projectionGeneration}`,
 	);
 
 	// Push fresh issues into whichever surfaces are mounted: CM takes full-doc
@@ -369,104 +370,61 @@ export function PaneEditor({
 		setEditorReady(false);
 	}, [documentId, sync]);
 
-	// Per-pane idle hydration. The active/focused pane owns its live state and is
-	// seeded + idle-rehydrated by useDocumentSync (D11); here we keep any OTHER
-	// pane bound to the same document (a D6 second pane) showing the canonical
-	// markdown, and restore its persisted cursor/scroll on first seed. We never
-	// seed a focused editor — that would clobber the writer's caret.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: sync?.markdown drives re-hydration; leaf.viewState read once on first seed
+	// A pane is seeded once, when it first shows a document. Whether that landed
+	// is the editor's business: it holds the seed until it can show it. From then
+	// on the active pane owns its live text, and only useDocumentSync and the
+	// history hook replace it (D11). Any OTHER pane bound to the same document (a
+	// D6 second pane) takes each later projection at most once, so a projection
+	// older than the pane's own typing can never come back over it.
 	useEffect(() => {
-		if (!editorReady || !documentId || !sync) return;
 		// Null means the history hook has not decided what this document shows yet
 		// (ADR-19 V2). Seeding raw documents.markdown here is exactly how an
 		// unstamped legacy body used to reach the editor.
-		if (sync.markdown === null) return;
+		if (!editorReady || !documentId || !sync || sync.markdown === null) return;
 		if (leaf.mode === "preview") return;
-		if (paneMarkdown !== null) return; // a local mode-switch owns this pane's content
 		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-		if (!handle || handle.isFocused()) return;
-		// The writer may be editing the title/subtitle (ProseMirror reports itself
-		// as unfocused then) — re-seeding would clobber the header mid-type.
-		if (document.activeElement?.closest("[data-doc-header]")) return;
+		if (!handle) return;
+
+		const settled = settledProjectionRef.current;
+		settledProjectionRef.current = sync.projectionGeneration;
+		const firstSeed = !paneSeededRef.current;
+		paneSeededRef.current = true;
+		if (paneMarkdown !== null) return; // a local mode-switch owns this pane's content
+		if (!firstSeed) {
+			if (isActive || settled === sync.projectionGeneration) return;
+			// The writer may be in this pane's body or its title/subtitle header.
+			const pane = handle.getRootElement()?.closest("[data-pane-id]");
+			if (pane?.contains(document.activeElement)) return;
+		}
 
 		handle.seed(sync.markdown, { programmatic: true });
+		if (!firstSeed) return;
 
-		if (!paneSeededRef.current) {
-			paneSeededRef.current = true;
-			const sel = leaf.viewState.selection;
-			const scrollFraction = leaf.viewState.scrollTop;
-			requestAnimationFrame(() => {
-				if (sel) {
-					handle.importCaret({
-						offset: sel.head,
-						anchor: sel.anchor,
-						head: sel.head,
-					});
-				}
-				const root = handle.getRootElement();
-				if (root && scrollFraction > 0) {
-					const max = Math.max(0, root.scrollHeight - root.clientHeight);
-					root.scrollTop = scrollFraction * max;
-				}
-			});
-		}
-	}, [editorReady, documentId, sync, sync?.markdown, leaf.mode, paneMarkdown]);
-
-	// Fresh-pane seed: a new split clones an empty editor that is immediately
-	// focused, so the idle hydration above skips it (focus guard) and the central
-	// sync has already seeded the *previous* active pane. Seed this pane once,
-	// retrying until Milkdown's async ProseMirror view is live. Guarded so it
-	// never re-seeds a pane the writer has since edited or cleared.
-	useEffect(() => {
-		if (freshSeedDoneRef.current) return;
-		if (!editorReady || !documentId || leaf.mode === "preview") return;
-		if (paneMarkdown !== null) {
-			freshSeedDoneRef.current = true;
-			return;
-		}
-		const expected = sync?.markdown ?? "";
-		if (!expected.trim()) return; // nothing to seed yet — wait for content
-		// Compare the BODY, not the full canonical: an early frontmatter-only seed
-		// (metaRef set before Milkdown's view was ready) leaves a non-empty
-		// canonical (the `---` block) with an empty body — that still needs seeding.
-		const expectedBody = splitFrontmatter(expected).body.trim();
-
-		let cancelled = false;
-		let attempts = 0;
-		const trySeed = (): boolean => {
-			if (cancelled) return true;
-			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-			if (!handle) return false;
-			const currentBody = splitFrontmatter(
-				handle.getCanonicalMarkdown(),
-			).body.trim();
-			// Body already matches (incl. both empty) — nothing to do.
-			if (currentBody === expectedBody) {
-				freshSeedDoneRef.current = true;
-				return true;
+		const sel = leaf.viewState.selection;
+		const scrollFraction = leaf.viewState.scrollTop;
+		requestAnimationFrame(() => {
+			if (sel) {
+				handle.importCaret({
+					offset: sel.head,
+					anchor: sel.anchor,
+					head: sel.head,
+				});
 			}
-			handle.seed(expected, { programmatic: true });
-			// A no-op seed means the inner editor isn't ready yet — retry.
-			const afterBody = splitFrontmatter(
-				handle.getCanonicalMarkdown(),
-			).body.trim();
-			if (afterBody === expectedBody) {
-				freshSeedDoneRef.current = true;
-				return true;
+			const root = handle.getRootElement();
+			if (root && scrollFraction > 0) {
+				const max = Math.max(0, root.scrollHeight - root.clientHeight);
+				root.scrollTop = scrollFraction * max;
 			}
-			return false;
-		};
-
-		if (trySeed()) return;
-		const interval = window.setInterval(() => {
-			attempts += 1;
-			if (trySeed() || attempts > 200) window.clearInterval(interval);
-		}, 30);
-		return () => {
-			cancelled = true;
-			window.clearInterval(interval);
-		};
-	}, [editorReady, documentId, leaf.mode, sync?.markdown, paneMarkdown]);
+		});
+	}, [
+		editorReady,
+		documentId,
+		sync,
+		leaf.mode,
+		leaf.viewState,
+		paneMarkdown,
+		isActive,
+	]);
 
 	// Capture this pane's cursor/scroll when it loses focus so cross-device resume
 	// can restore a recent caret position (blueprint 09 §4.2 — recent is enough).
@@ -538,7 +496,9 @@ export function PaneEditor({
 		(to: Mode) => {
 			if (to === leaf.mode) return;
 			const outgoing = getEditorHandle();
-			const liveMarkdown = outgoing?.getCanonicalMarkdown() ?? markdown;
+			const live = outgoing?.getCanonicalMarkdown() ?? markdown;
+			const liveMarkdown =
+				live === normalizeMarkdown(markdown) ? markdown : live;
 			const caret = outgoing?.exportCaret() ?? null;
 			setPaneSnapshot({
 				markdown: liveMarkdown,
