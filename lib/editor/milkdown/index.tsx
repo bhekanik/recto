@@ -413,7 +413,8 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 								programmaticRef.current = true;
 								entry.run(created.ctx);
 								programmaticRef.current = false;
-								onChangeRef.current?.();
+								unreportedEditRef.current = true;
+								reportLastEdit();
 							}),
 					});
 					ctx.set(rectoSelectionTooltip.key, {
@@ -513,16 +514,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				)
 				.config((ctx) => {
 					ctx.get(listenerCtx).markdownUpdated((_ctx, md, prevMd) => {
-						const wasTyped = unreportedEditRef.current;
-						unreportedEditRef.current = false;
-						if (programmaticRef.current) return;
-						if (md !== prevMd) {
-							// The bus carries full canonical (body + this pane's frontmatter).
-							bridgeSessionRef.current?.handleRichUpdate(
-								composeFrontmatter(metaRef.current, md, extraRef.current),
-							);
-							if (wasTyped) onChangeRef.current?.();
-						}
+						if (programmaticRef.current || md === prevMd) return;
+						// The bus carries full canonical (body + this pane's frontmatter).
+						bridgeSessionRef.current?.handleRichUpdate(
+							composeFrontmatter(metaRef.current, md, extraRef.current),
+						);
 					});
 				});
 

@@ -481,9 +481,12 @@ function ReviewerSyncHost({
 	// Only a `suggester` records edits onto a branch; a `commenter` is read-only
 	// (its keystrokes are dropped, never appended — the editor stays a viewer).
 	const recordHistory = history.recordChange;
-	const handleEditorChange = useCallback(() => {
-		if (canSuggest) recordHistory();
-	}, [canSuggest, recordHistory]);
+	const handleEditorChange = useCallback(
+		(change?: PaneChange) => {
+			if (canSuggest) recordHistory(change);
+		},
+		[canSuggest, recordHistory],
+	);
 	const noopRecord = useCallback(() => {}, []);
 	const noopFlush = useCallback(() => {}, []);
 	const noopResolveBlocked = useCallback(() => {}, []);
