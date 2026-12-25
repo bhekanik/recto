@@ -100,9 +100,12 @@ describe("whether the provider may have done the work", () => {
 	});
 });
 
-describe("a trace while LangSmith is down", () => {
+describe("a trace that takes too long", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
+		vi.stubEnv("LANGSMITH_TRACING", "true");
+		vi.stubEnv("LANGSMITH_API_KEY", "test-key");
+		vi.spyOn(console, "warn").mockImplementation(() => {});
 	});
 	afterEach(() => {
 		vi.useRealTimers();
@@ -111,10 +114,8 @@ describe("a trace while LangSmith is down", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("holds the action for ten seconds at most and then sends nothing", async () => {
-		vi.stubEnv("LANGSMITH_TRACING", "true");
-		vi.stubEnv("LANGSMITH_API_KEY", "test-key");
-		let traceRequests = 0;
+	async function tracedCall(traceAllowed: () => Promise<boolean>) {
+		const trace = { requests: 0, released: false };
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (input: string | URL) => {
@@ -123,11 +124,10 @@ describe("a trace while LangSmith is down", () => {
 						choices: [{ index: 0, message: { content: "Done" } }],
 					});
 				}
-				traceRequests += 1;
+				trace.requests += 1;
 				return new Response("down", { status: 503 });
 			}),
 		);
-		vi.spyOn(console, "warn").mockImplementation(() => {});
 		const provider = await createProvider({
 			apiKey: "test-key",
 			userId: "user",
@@ -136,24 +136,46 @@ describe("a trace while LangSmith is down", () => {
 			documentId: "document",
 			platform: "test",
 			traceContent: true,
-			traceAllowed: async () => true,
+			traceAllowed,
 		});
 		await provider.client.chat.completions.create({
 			model: "model",
 			messages: [],
 		});
-		let released = false;
-		const flushed = flushProvider(provider).then(() => {
-			released = true;
+		void flushProvider(provider).then(() => {
+			trace.released = true;
 		});
-
 		await vi.advanceTimersByTimeAsync(TRACE_LIMIT_MS + 10);
-		expect(released).toBe(true);
-		await flushed;
-		expect(traceRequests).toBeGreaterThan(0);
+		return trace;
+	}
 
-		const sent = traceRequests;
+	it("holds the action for ten seconds at most and then sends nothing", async () => {
+		const trace = await tracedCall(async () => true);
+		expect(trace.released).toBe(true);
+		expect(trace.requests).toBeGreaterThan(0);
+
+		const sent = trace.requests;
 		await vi.advanceTimersByTimeAsync(10 * 60_000);
-		expect(traceRequests).toBe(sent);
+		expect(trace.requests).toBe(sent);
+	});
+
+	it.each([
+		["first", 1],
+		["second", 2],
+	])("sends nothing when the %s permission check answers late", async (_, slow) => {
+		let asked = 0;
+		let answer = () => {};
+		const trace = await tracedCall(() => {
+			asked += 1;
+			if (asked < slow) return Promise.resolve(true);
+			return new Promise((resolve) => {
+				answer = () => resolve(true);
+			});
+		});
+		expect(asked).toBe(slow);
+		expect(trace.released).toBe(true);
+		answer();
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		expect(trace.requests).toBe(0);
 	});
 });

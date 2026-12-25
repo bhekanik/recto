@@ -10,6 +10,7 @@ import { sha256 } from "./request";
 
 const modules = {
 	"./ai/review.ts": () => import("./review"),
+	"./ai/transform.ts": () => import("./transform"),
 	"./ai/runs.ts": () => import("./runs"),
 	"./ai/credentials.ts": () => import("./credentials"),
 	"./ai/consent.ts": () => import("./consent"),
@@ -279,5 +280,38 @@ describe("a traced review", () => {
 		const traces = stubTracing(async () => await change(t, documentId));
 		await requestReview(t, documentId, true).catch(() => {});
 		expect(traces).toEqual([]);
+	});
+});
+
+describe("a rewrite the provider breaks off", () => {
+	it("is not kept as the finished text", async () => {
+		const t = convexTest(schema, modules);
+		registerRateLimiter(t);
+		const documentId = await seedDocument(t);
+		const chunk = (content: string, finish_reason: string | null) =>
+			`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason }] })}\n\n`;
+		vi.stubGlobal("fetch", async () => {
+			const body = `${chunk("Half a sent", null)}${chunk("", "error")}data: [DONE]\n\n`;
+			return new Response(body, {
+				headers: { "Content-Type": "text/event-stream" },
+			});
+		});
+
+		const rewrite = t
+			.withIdentity({ subject: USER })
+			.action(api.ai.transform.run, {
+				requestId: "broken-off",
+				documentId,
+				sourceNodeId: "source",
+				sourceHash: await sha256(SOURCE),
+				instruction: "Tighten",
+				selection: SOURCE,
+				platform: "web",
+				traceContent: false,
+			});
+		await expect(rewrite).rejects.toThrow("stopped before");
+		const runs = await t.run((ctx) => ctx.db.query("aiRuns").collect());
+		expect(runs).toMatchObject([{ status: "outcome_unknown" }]);
+		expect(runs[0]?.output).toBeUndefined();
 	});
 });

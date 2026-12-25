@@ -233,7 +233,12 @@ export async function executePreparedTransform(
 			},
 		);
 		for await (const chunk of stream) {
-			const delta = chunk.choices[0]?.delta.content ?? "";
+			const choice = chunk.choices[0];
+			const finishReason: string | null | undefined = choice?.finish_reason;
+			if (finishReason === "error") {
+				throw new Error("The provider stopped before the text was complete.");
+			}
+			const delta = choice?.delta.content ?? "";
 			if (delta) {
 				output += delta;
 				onDelta?.(delta);

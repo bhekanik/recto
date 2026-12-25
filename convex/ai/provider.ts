@@ -109,17 +109,21 @@ export async function createProvider(args: {
 		};
 	}
 	let traceExpired = false;
+	const assertInTime = () => {
+		if (traceExpired) {
+			throw new Error("AbortError: The trace took too long.");
+		}
+	};
 	const tracingClient = new Client({
 		apiKey: process.env.LANGSMITH_API_KEY,
 		manualFlushMode: true,
 		timeout_ms: 5_000,
 		fetchImplementation: (async (input, init) => {
-			if (traceExpired) {
-				throw new Error("AbortError: The trace took too long.");
-			}
+			assertInTime();
 			if (!(await args.traceAllowed())) {
 				throw new Error("AbortError: The writer no longer permits this trace.");
 			}
+			assertInTime();
 			return await fetch(input, init);
 		}) as typeof fetch,
 	});
@@ -148,12 +152,14 @@ export async function createProvider(args: {
 		}),
 		langsmithRunId,
 		flush: async () => {
-			await new Promise((resolve) => setTimeout(resolve, 1));
-			if (!(await args.traceAllowed())) return;
+			const send = async () => {
+				await new Promise((resolve) => setTimeout(resolve, 1));
+				if (await args.traceAllowed()) await tracingClient.flush();
+			};
 			let limit: ReturnType<typeof setTimeout> | undefined;
 			try {
 				await Promise.race([
-					tracingClient.flush(),
+					send(),
 					new Promise<void>((_resolve, reject) => {
 						limit = setTimeout(() => {
 							traceExpired = true;
