@@ -9,6 +9,8 @@ import RectoSync
 @Observable
 final class ReviewSurfaceModel {
     private(set) var branches: [RemoteBranch] = []
+    private(set) var hasLoaded = false
+    private(set) var loadFailed = false
     private(set) var selectedId: String?
     private(set) var diff: RemoteBranchDiff?
     /// Review each change on its own; off accepts the branch whole.
@@ -32,14 +34,21 @@ final class ReviewSurfaceModel {
     func follow(_ cloud: CloudDocumentContext?) {
         self.cloud = cloud
         subscription?.cancel()
-        guard let cloud, let convexId = cloud.convexId else { return }
+        guard let cloud, let convexId = cloud.convexId else {
+            hasLoaded = true
+            return
+        }
+        loadFailed = false
         subscription = Task { [weak self] in
             let stream: AsyncThrowingStream<[RemoteBranch], any Error> =
                 await cloud.api.subscribe(ConvexFunction.reviewListOpenBranches, args: ["documentId": .string(convexId)])
             do {
-                for try await list in stream { self?.branches = list }
+                for try await list in stream {
+                    self?.branches = list
+                    self?.hasLoaded = true
+                }
             } catch {
-                self?.errorMessage = error.localizedDescription
+                self?.loadFailed = true
             }
         }
     }
@@ -60,7 +69,8 @@ final class ReviewSurfaceModel {
                 args: ["documentId": .string(convexId), "branchId": .string(branch.id)])
             accepted = Set(hunks(granularity: granularity).map(\.index))
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = refusalMessage(
+                error, otherwise: "That didn’t go through. Check that you’re online, then try again.")
         }
     }
 
@@ -96,7 +106,8 @@ final class ReviewSurfaceModel {
             selectedId = nil
             diff = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = refusalMessage(
+                error, otherwise: "That didn’t go through. Check that you’re online, then try again.")
         }
     }
 }

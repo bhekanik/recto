@@ -23,8 +23,8 @@ public enum RectoAuthError: LocalizedError, Equatable {
       "Clerk minted a token with audience \(audience ?? "<none>"); Convex requires \"convex\"."
     case .featureDisabled(let name): "\(name) is not enabled on this Clerk instance yet."
     case .unsyncedWork(let count):
-      "\(count) change\(count == 1 ? "" : "s") have not reached the server yet. "
-        + "Signing out would delete them."
+      "\(count) change\(count == 1 ? " has" : "s have") not reached the server yet. "
+        + "Signing out would delete that work."
     }
   }
 }
