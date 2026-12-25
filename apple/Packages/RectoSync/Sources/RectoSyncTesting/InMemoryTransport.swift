@@ -227,6 +227,9 @@ public actor InMemoryTransport: RectoTransport {
       // A commit writes body and head together, so the body's provenance is the
       // node it just committed.
       documents[documentId]?.markdownHeadNodeId = nodeId
+      documents[documentId]?.lastCommit = (
+        ulid(), nodeId, now, document.pointerRevision + 1
+      )
     }
     notifyNodeSubscribers(documentId: documentId)
     notifyDocumentSubscribers()

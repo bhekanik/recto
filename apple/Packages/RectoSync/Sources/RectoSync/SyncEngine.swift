@@ -1112,6 +1112,13 @@ public actor SyncEngine: SyncControlling {
             remotePointerRevision: remotePointerRevision)
           return .completedAndBlock(reason: .commitRejected, reconcile: true)
         }
+        let nodesById = indexNodes(
+          try await store.nodes(documentLocalId: document.localId).map(\.docNode))
+        if isAncestor(request.nodeId, of: remoteHeadNodeId, in: nodesById) {
+          try await store.markNodesSynced(
+            documentLocalId: document.localId, nodeIds: [request.nodeId])
+          return .completedAndBlock(reason: .commitRejected, reconcile: true)
+        }
         // A DURABLE divergence, decided here rather than by the generic
         // reconciliation. `commitEdit` inserts the node whatever the head check
         // says and does not move the pointer, so what the server is telling us
