@@ -15,6 +15,7 @@ type PaneShellProps = {
 	onFocus: () => void;
 	canClose: boolean;
 	onClose: () => void;
+	notice?: React.ReactNode;
 	children: React.ReactNode;
 };
 
@@ -33,6 +34,7 @@ export function PaneShell({
 	onFocus,
 	canClose,
 	onClose,
+	notice,
 	children,
 }: PaneShellProps) {
 	return (
@@ -73,6 +75,7 @@ export function PaneShell({
 					</div>
 				</header>
 			)}
+			{notice}
 			<div className="min-h-0 flex-1 overflow-hidden">{children}</div>
 		</div>
 	);
