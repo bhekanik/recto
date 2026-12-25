@@ -12,7 +12,10 @@ export async function saveVersion(history: HistoryController): Promise<void> {
 	});
 	if (!label) return;
 	if (!(await history.tagVersion(label, "manual"))) {
-		toast("There is nothing to save yet. Write something first.", "error");
+		toast(
+			"The version was not saved because History is still loading. Try again in a moment.",
+			"error",
+		);
 	} else if (!navigator.onLine) {
 		toast(
 			`You are offline. "${label}" will be added to History when you reconnect. Keep this document open until then.`,
