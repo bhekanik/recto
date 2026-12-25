@@ -34,6 +34,7 @@
 | [ADR-18](#adr-18--shadcn-ui-is-the-component-system-compose-dont-reinvent) | shadcn/ui is the component system; compose, don't reinvent | D13, P3 |
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
+| [ADR-42](#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence) | Nightly sweeps run in bounded steps and delete only on complete evidence | — |
 
 ---
 
@@ -576,6 +577,28 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 
 ---
 
+## ADR-42 — The nightly sweeps run in bounded steps and delete only on complete evidence
+
+**Status:** accepted (2026-12-25).
+
+### Context
+
+`retention.sweep` and `files.orphanSweep` read whole tables in one transaction, so both failed once the deployment held 32,000 history nodes. The orphan sweep also searched only draft text and history, so it deleted images used only in Overflow. A history patch trims the shared prefix and suffix, so a node's image URL can appear whole in no stored row.
+
+### Decision
+
+- Each sweep is a chain of scheduled steps with its state in `migrationProgress`. A second start is refused while a run is active; a stalled run is resumed.
+- The orphan sweep first re-indexes every draft, Overflow note and history node into `blobRefs`, indexing each node's rebuilt text around its change. Only then does it delete files with no index row. Every write path updates the index in the same transaction, so a reference added during the run protects its file. If anything could not be indexed, the run deletes nothing.
+- Retention deletes deepest-first. Each batch re-reads the head, versions and open branches, and stops at a node that has gained a child (`docNodes.by_document_parent`).
+
+### Consequences
+
+- The orphan sweep does not trust that the backfill migrations have run; it rebuilds what it relies on each day, at the cost of reading the corpus daily, as before.
+- Comment bodies are plain text in every view and are not indexed. A stored-file URL that exists only in a comment does not keep the file.
+- A file is kept, not deleted, whenever a source cannot be indexed, so one unreadable row stops file deletion until it is fixed (the log names it).
+
+---
+
 ## Cross-reference map
 
 | This ADR | Locks / supports | Primary sibling files |
@@ -598,6 +621,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-16 | D8 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`../plan/phase-0-spikes.md`](../plan/phase-0-spikes.md) |
 | ADR-19 | D8, D10 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`03-data-model.md`](./03-data-model.md) |
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
+| ADR-42 | — | [`03-data-model.md`](./03-data-model.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 
 ---
 

@@ -121,7 +121,8 @@ export default defineSchema({
   })
     .index("by_document", ["documentId"])
     // Direct lookup of a specific node within a document (materialization, restore).
-    .index("by_document_node", ["documentId", "nodeId"]),
+    .index("by_document_node", ["documentId", "nodeId"])
+    .index("by_document_parent", ["documentId", "parentNodeId"]),
 
   versions: defineTable({
     documentId: v.id("documents"),
@@ -166,6 +167,7 @@ export default defineSchema({
 | `documents` | `by_user_updated` | `["userId", "updatedAt"]` | document list ordered by recency |
 | `docNodes` | `by_document` | `["documentId"]` | load/replay a document's DAG; `listSince`; pruning |
 | `docNodes` | `by_document_node` | `["documentId", "nodeId"]` | resolve a single node for materialization/restore |
+| `docNodes` | `by_document_parent` | `["documentId", "parentNodeId"]` | stop retention deleting a node that has gained a child |
 | `versions` | `by_document` | `["documentId"]` | list tags for a document |
 | `workspaces` | `by_user` | `["userId"]` | the single workspace row per user |
 
@@ -511,7 +513,7 @@ Design rules that fall out of these limits:
 
 ## 6. Retention and pruning (`docNodes`)
 
-History is append-only, but it is not infinite. The growth risk is called out in the plan's risk register; the policy mirrors its fallback ("cap depth; keep recent + all tagged; prune deep abandoned branches"). Pruning runs as a **scheduled, batched** sweep — never inside an interactive mutation.
+History is append-only, but it is not infinite. The growth risk is called out in the plan's risk register; the policy mirrors its fallback ("cap depth; keep recent + all tagged; prune deep abandoned branches"). Pruning runs as a **scheduled, batched** sweep — never inside an interactive mutation. It takes one document per scheduled step and deletes its abandoned nodes deepest-first in small transactions, so an interrupted run leaves every surviving node materializable ([ADR-42](./14-tech-decisions.md#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence)).
 
 Retention rules, in priority order — a node is **kept** if **any** apply:
 

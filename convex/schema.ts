@@ -342,6 +342,7 @@ export default defineSchema({
 	})
 		.index("by_document", ["documentId"])
 		.index("by_document_node", ["documentId", "nodeId"])
+		.index("by_document_parent", ["documentId", "parentNodeId"])
 		.index("by_author_document", ["authorUserId", "documentId"]),
 
 	// Tagged versions — named references into docNodes (blueprint 03 §2, 08).
