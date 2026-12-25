@@ -34,6 +34,7 @@
 | [ADR-18](#adr-18--shadcn-ui-is-the-component-system-compose-dont-reinvent) | shadcn/ui is the component system; compose, don't reinvent | D13, P3 |
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
+| [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
 
 ---
 
@@ -598,6 +599,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-16 | D8 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`../plan/phase-0-spikes.md`](../plan/phase-0-spikes.md) |
 | ADR-19 | D8, D10 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`03-data-model.md`](./03-data-model.md) |
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
+| ADR-41 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 
 ---
 
@@ -934,10 +936,10 @@ headless saves outright. That is a follow-up, deliberately not in this change.
 - A surface that cannot hold text (the preview lens, whose `seed` is a no-op)
   must DEFER a projection rather than complete one. Advancing the pointer
   against it would leave the tree asserting a projection no editor received.
-- **First open goes through the same rule.** The sync hook seeds a recovered
-  localStorage draft (this writer's own unsaved work always wins) but not plain
-  server markdown: it has no DAG, so it cannot tell a trustworthy draft from a
-  legacy body. Hydration decides, once, with the tree in hand — local input,
+- **First open goes through the same rule.** The sync hook reads
+  stored drafts but seeds nothing: it has no DAG, so it cannot tell a
+  trustworthy draft from a legacy body, or place a stored draft (ADR-41).
+  Hydration decides, once, with the tree in hand — local input,
   then a stamped same-head draft as an OPEN grouping draft, then the head's
   materialization. Skipping this let an unstamped body sit in the editor over a
   controller rooted at the materialization, so the next edit committed it as a
@@ -1127,3 +1129,56 @@ And deleting the Clerk user does not cover it: Clerk's own Sign in with Apple gu
 
 - [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §4.1, §10 · [`03-data-model.md`](./03-data-model.md) §1.2, §3.4–§3.6 · [`10-sync-persistence.md`](./10-sync-persistence.md) §8 · [`11-clipboard-export.md`](./11-clipboard-export.md)
 - [App Store Review Guideline 5.1.1(v)](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) · [Apple TN3194 — Handling account deletions and revoking tokens for Sign in with Apple](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple) · [Clerk Backend API — Delete user](https://clerk.com/docs/reference/backend-api/tag/Users#operation/DeleteUser)
+
+---
+
+## ADR-41 — A stored draft is judged by its place in the undo tree
+
+**Status:** Accepted (2026-12-25). Supports **D8**, **D10** and **D11**. Completes rule 8 of [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit): only a completed projection retires a draft.
+
+### Context
+
+On open, the client compared `draft.updatedAt` with `documents.updatedAt`. The first is the device's clock. The second is the server's clock, and it moves each time a queued commit lands. A writer who typed three sentences on a slow connection, switched documents and came back lost the last two: the first commit had landed later than the draft was stamped, so the draft looked old and was deleted.
+
+Three more paths lost text. All tabs shared one draft per document, so the last tab to type replaced the others' drafts. A full or blocked `localStorage` threw inside the change handler, before the save and the history commit. The Rich editor reports a change 200 ms after it happens and dropped that report when it closed, so the last words before a sign-out were never stored.
+
+### Decision
+
+1. **A draft records where it was typed.** `baseNodeIds` holds the node under the text, then the ancestors the server had not confirmed, newest first. `serverHeadNodeIds` holds the confirmed head and the moves this client had sent. No clock takes part.
+2. **`placeDraft` compares those ids with the tree.** The result is one of:
+
+   | Result | When | What happens |
+   |---|---|---|
+   | landed | the tree already holds the text or the move | the draft is retired |
+   | replay | an undo or redo the server never took | the move is sent again |
+   | resume | the head is still the one this client knew | the text opens as an unsaved draft on its base |
+   | branch | another writer moved the head | the text becomes a node under its base, the document stays on the head, and the writer is told |
+
+   A draft in the old format, or one whose base is not in the loaded history, resumes on the current head unless the head's own ancestry already contains its text.
+3. **A branch uses `docNodes.append`.** It never moves the pointer. The node id is the draft's own id, so a retry cannot add the text twice. The stored copy goes only after the server answers.
+4. **Each tab has its own draft slot.** A tab holds a Web Lock for its lifetime. A draft whose tab holds no lock is recovered by the next tab that opens the document. A live tab's draft is never read or moved. Without Web Locks a client cannot tell which tabs are open, so it leaves other tabs' drafts alone.
+5. **Storage is best effort.** Every read and write is guarded. When a write fails, the save, the history and the close warning still run, and the writer is told once.
+6. **The Rich editor reports its last edit when it closes** and on `pagehide`.
+
+A write that an earlier host for this document had sent can land after the document reopens. It is the writer's own, so the client moves the head back to the text on screen and does not adopt the late one.
+
+### Who can see a draft
+
+Drafts are keyed by document and tab, not by account. Recovery starts only when `documents.get` returns the document, and it returns null to anyone but the owner. A second account in the same browser never sees the draft in Recto. The text does stay in that browser profile's `localStorage` until its owner opens the document again.
+
+### Alternatives rejected
+
+- **Correct for clock skew.** Rejected: the order of two clocks still does not say whether the server holds the text.
+- **Merge the draft into the new head.** Rejected: a silent merge changes prose nobody reviewed. A branch keeps both versions whole.
+- **Heartbeat timestamps for open tabs.** Rejected: browsers slow the timers of background tabs, so a live tab can look closed. The browser releases a lock exactly when its tab goes away.
+- **Delete drafts on sign-out.** Rejected: that is the text this ADR exists to keep.
+
+### Consequences
+
+- `pendingConflict` is set when a draft becomes a branch. No component renders it yet; a toast tells the writer.
+- A draft for a document its owner deleted stays in storage. The client cannot tell it from another account's draft.
+- The draft holds the document's text, not the state of an open alternative.
+
+### References
+
+- [`10-sync-persistence.md`](./10-sync-persistence.md) §6 · [`07-undo-tree.md`](./07-undo-tree.md) §5

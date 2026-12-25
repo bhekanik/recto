@@ -169,8 +169,8 @@ The combination — OCC serialization, the stale guard, idle re-hydration, and t
 
 `@convex-dev/prosemirror-sync` has **no offline support today** — it is roadmap-only as of **v0.2.4** (<https://github.com/get-convex/prosemirror-sync>). Recto does not depend on it for sync anyway (§7), so offline is handled in the app layer:
 
-- **Local draft buffer.** A focused editor mirrors its canonical Markdown to a small local buffer (`localStorage`, or IndexedDB for larger docs), keyed by `documentId`, on the same debounce tick as the network flush. This is purely a crash/offline safety copy — it is **not** the live editor state (§1).
-- **Flush on reconnect.** When connectivity returns, the buffered Markdown is pushed via `updateMarkdown` (subject to the §5 stale guard). If the document moved on while offline, the stale guard prevents a blind overwrite and the buffered text is offered as a restore rather than auto-applied.
+- **Local draft buffer.** Each edit mirrors the canonical Markdown to `localStorage`, keyed by `documentId` and tab, with the undo-tree nodes it was typed on ([ADR-41](./14-tech-decisions.md#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree)). This is purely a crash/offline safety copy — it is **not** the live editor state (§1). If the browser refuses the write, saving and history carry on.
+- **Flush on reconnect.** When connectivity returns, the buffered Markdown is pushed via `updateMarkdown` (subject to the §5 stale guard). If the document moved on while offline, the stale guard prevents a blind overwrite. When the document is next opened, the buffered text becomes a branch in history and the writer is told.
 - **Warn on unsynced close.** If there are buffered changes not yet acknowledged by Convex, a `beforeunload` warning fires so a tab/window isn't closed with unsynced text.
 
 Offline is a *resilience* feature (don't lose words during a blip), not a collaboration feature. There is no offline conflict-merge engine; reconnection reconciles via last-write-wins plus the stale guard plus the append-only history net.
