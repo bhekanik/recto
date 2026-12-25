@@ -93,7 +93,7 @@ struct ShareSheet: View {
             }
         }
         .pickerStyle(.radioGroup)
-        Text("AI features are off while a document is shared.")
+        Text("Assist is off while a document is shared.")
             .font(.callout)
             .foregroundStyle(.secondary)
         HStack {

@@ -11,13 +11,13 @@ struct WritingSettingsTab: View {
     var body: some View {
         Form {
             Section {
-                toggle("Spellcheck", caption: "Underline words the dictionary doesn’t know.",
+                toggle("Spelling check", caption: "Underline words the dictionary doesn’t know.",
                        symbol: "textformat.abc.dottedunderline", isOn: $settings.spellcheck,
                        command: "toggle-spellcheck")
-                toggle("Smart paste", caption: "Turn text pasted from Word, Docs or the web into clean Markdown.",
+                toggle("Tidy pasted text", caption: "Turn text pasted from Word, Docs or the web into clean Markdown.",
                        symbol: "doc.on.clipboard", isOn: $settings.smartPaste,
                        command: "toggle-smart-paste")
-                toggle("Prose linter", caption: "Mark passive voice, hard sentences, adverbs and weasel words.",
+                toggle("Style check", caption: "Mark passive voice, hard sentences, adverbs and vague words.",
                        symbol: "text.magnifyingglass", isOn: $settings.lint, command: "toggle-lint")
                 if settings.lint {
                     ForEach(LintCategory.allCases, id: \.self) { category in
@@ -33,12 +33,12 @@ struct WritingSettingsTab: View {
             Section {
                 toggle("Typewriter scrolling", caption: "Keep the line you’re writing in the middle of the window.",
                        symbol: "text.aligncenter", isOn: $settings.typewriter, command: "toggle-typewriter")
-                toggle("Focus blur", caption: "Blur every other line, more the further away. Scrolls like a typewriter.",
+                toggle("Blur other text", caption: "Blur every other line, more the further away. Scrolls like a typewriter.",
                        symbol: "camera.filters", isOn: $settings.focusBlur, command: "toggle-focus-blur")
-                toggle("Focus dimming", caption: "Fade everything but the sentence or paragraph you’re in.",
+                toggle("Dim other text", caption: "Fade everything but the sentence or paragraph you’re in.",
                        symbol: "circle.lefthalf.filled", isOn: $settings.focusDim, command: "toggle-focus-dim")
                 if settings.focusDim {
-                    Picker("Dim around the", selection: $settings.focusDimScope) {
+                    Picker("Keep bright", selection: $settings.focusDimScope) {
                         Text("Sentence").tag(FocusDimScope.sentence)
                         Text("Paragraph").tag(FocusDimScope.paragraph)
                     }
@@ -91,7 +91,7 @@ struct WritingSettingsTab: View {
         case .passive: "Passive voice"
         case .readability: "Hard-to-read sentences"
         case .adverb: "Adverbs"
-        case .weasel: "Weasel words"
+        case .weasel: "Vague words"
         }
     }
 }
