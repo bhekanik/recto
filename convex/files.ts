@@ -1,12 +1,7 @@
-import type {
-	GenericActionCtx,
-	GenericMutationCtx,
-	PaginationResult,
-} from "convex/server";
+import type { GenericMutationCtx } from "convex/server";
 import { v } from "convex/values";
-import { applyPatch, decodePatch } from "../lib/history/patch";
 import { internal } from "./_generated/api";
-import type { DataModel, Doc, Id } from "./_generated/dataModel";
+import type { DataModel, Id } from "./_generated/dataModel";
 import {
 	internalAction,
 	internalMutation,
@@ -17,8 +12,9 @@ import {
 import { assertNotDeleting } from "./accountGuard";
 import { syncBlobReferences, syncBlobTokens } from "./blobReferences";
 import { requireUserId } from "./documents";
-import { extractStorageTokens, storageFileTokens } from "./storageTokens";
-import { claimSweep, readSweep, saveSweep } from "./sweepRuns";
+import { markHistory } from "./markHistory";
+import { storageFileTokens } from "./storageTokens";
+import { claimSweep, isSweepOpen, readSweep, saveSweep } from "./sweepRuns";
 
 /**
  * Image (and other blob) storage lives in Convex's built-in `_storage` system
@@ -268,29 +264,38 @@ const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
  * because every write path updates it in the same transaction. A history node
  * is indexed by its rebuilt text around the change as well as by its patch,
  * since a patch trims the shared prefix and suffix and can hold half a URL. If
- * anything could not be indexed, the run deletes nothing. `graceMs` is
- * overridable for tests only.
+ * anything could not be indexed, by the sweep or by a write while it is under
+ * way, the run deletes nothing. `graceMs` is overridable for tests only.
  */
 export const orphanSweep = internalMutation({
 	args: { graceMs: v.optional(v.number()) },
-	handler: async (ctx, args) => {
-		const run = await claimSweep(
-			ctx,
-			"orphanSweep",
-			Date.now() - (args.graceMs ?? ORPHAN_GRACE_MS),
-		);
-		if (!run) return { started: false };
-		const state = await readSweep(ctx, "orphanSweep", run);
-		await ctx.scheduler.runAfter(
-			0,
-			state?.documentsDone
-				? internal.files.sweepFiles
-				: internal.files.markNext,
-			{ run },
-		);
-		return { started: true };
-	},
+	handler: async (ctx, args) => await startOrphanSweep(ctx, args.graceMs),
 });
+
+export const resumeOrphanSweep = internalMutation({
+	args: {},
+	handler: async (ctx) =>
+		(await isSweepOpen(ctx, "orphanSweep"))
+			? await startOrphanSweep(ctx)
+			: { started: false },
+});
+
+async function startOrphanSweep(
+	ctx: GenericMutationCtx<DataModel>,
+	graceMs = ORPHAN_GRACE_MS,
+): Promise<{ started: boolean }> {
+	const run = await claimSweep(ctx, "orphanSweep", Date.now() - graceMs);
+	if (!run) return { started: false };
+	const state = await readSweep(ctx, "orphanSweep", run);
+	await ctx.scheduler.runAfter(
+		0,
+		state?.documentsDone ? internal.files.sweepFiles : internal.files.markNext,
+		{ run },
+	);
+	return { started: true };
+}
+
+const MARK_ATTEMPTS = 2;
 
 export const claimMark = internalMutation({
 	args: { run: v.string() },
@@ -316,12 +321,22 @@ export const claimMark = internalMutation({
 				complete = false;
 			}
 		}
-		await saveSweep(ctx, "orphanSweep", state);
+		const skipped = document && state.attempts >= MARK_ATTEMPTS;
+		if (skipped) {
+			console.error(
+				`orphanSweep: history skipped after ${state.attempts} stopped attempts`,
+				document._id,
+			);
+		}
+		await saveSweep(ctx, "orphanSweep", {
+			...state,
+			attempts: state.attempts + 1,
+		});
 		return {
-			documentId: document?._id ?? null,
+			documentId: skipped ? null : (document?._id ?? null),
 			cursor: result.continueCursor,
 			last: result.isDone,
-			complete,
+			complete: complete && !skipped,
 		};
 	},
 });
@@ -357,6 +372,7 @@ export const advanceMark = internalMutation({
 			...state,
 			cursor: args.last ? null : args.cursor,
 			documentsDone: args.last,
+			attempts: 0,
 			complete: state.complete && args.complete,
 		});
 		await ctx.scheduler.runAfter(
@@ -366,126 +382,6 @@ export const advanceMark = internalMutation({
 		);
 	},
 });
-
-/** Characters either side of a change that can complete a URL it touches. */
-const URL_REACH = 256;
-const MARK_BATCH_NODES = 64;
-const MARK_BATCH_TOKENS = 1000;
-const MARK_BATCH_BYTES = 4 * 1024 * 1024;
-
-async function eachHistoryNode(
-	ctx: GenericActionCtx<DataModel>,
-	documentId: Id<"documents">,
-	visit: (node: Doc<"docNodes">) => void | Promise<void>,
-): Promise<void> {
-	let cursor: string | null = null;
-	for (;;) {
-		const result: PaginationResult<Doc<"docNodes">> = await ctx.runQuery(
-			internal.sweepRuns.historyPage,
-			{ documentId, cursor },
-		);
-		for (const node of result.page) await visit(node);
-		if (result.isDone) return;
-		cursor = result.continueCursor;
-	}
-}
-
-/**
- * Index every history node, keeping a node's text only while a child still
- * needs it. Nodes that arrive during the walk are left to their own write.
- */
-async function markHistory(
-	ctx: GenericActionCtx<DataModel>,
-	documentId: Id<"documents">,
-): Promise<void> {
-	const unread = new Map<string, number>();
-	const known = new Set<string>();
-	await eachHistoryNode(ctx, documentId, (node) => {
-		known.add(node.nodeId);
-		if (node.parentNodeId === null) return;
-		unread.set(node.parentNodeId, (unread.get(node.parentNodeId) ?? 0) + 1);
-	});
-
-	let batch: { id: Id<"docNodes">; tokens: string[] }[] = [];
-	let tokenCount = 0;
-	let bytes = 0;
-	const send = async () => {
-		if (batch.length === 0) return;
-		await ctx.runMutation(internal.files.markNodes, {
-			documentId,
-			nodes: batch,
-		});
-		batch = [];
-		tokenCount = 0;
-		bytes = 0;
-	};
-
-	const texts = new Map<string, string>();
-	const waiting = new Map<string, Doc<"docNodes">[]>();
-	const mark = async (first: Doc<"docNodes">) => {
-		const ready = [first];
-		for (let node = ready.pop(); node; node = ready.pop()) {
-			const parent = node.parentNodeId;
-			const parentText = (parent && texts.get(parent)) || "";
-			const text = node.snapshot ?? applyPatch(parentText, node.patch);
-			if (unread.has(node.nodeId)) texts.set(node.nodeId, text);
-			if (parent !== null) {
-				const left = (unread.get(parent) ?? 1) - 1;
-				unread.set(parent, left);
-				if (left === 0) texts.delete(parent);
-			}
-			ready.push(...(waiting.get(node.nodeId) ?? []));
-			waiting.delete(node.nodeId);
-
-			const { from, insert } = decodePatch(node.patch);
-			const tokens = [
-				...new Set(
-					[
-						node.patch,
-						node.snapshot ?? "",
-						node.writing ?? "",
-						text.slice(
-							Math.max(0, from - URL_REACH),
-							from + insert.length + URL_REACH,
-						),
-					].flatMap(extractStorageTokens),
-				),
-			];
-			if (tokens.length === 0) continue;
-			const size =
-				node.patch.length +
-				(node.snapshot?.length ?? 0) +
-				(node.writing?.length ?? 0);
-			if (
-				batch.length === MARK_BATCH_NODES ||
-				tokenCount + tokens.length > MARK_BATCH_TOKENS ||
-				bytes + size > MARK_BATCH_BYTES
-			) {
-				await send();
-			}
-			batch.push({ id: node._id, tokens });
-			tokenCount += tokens.length;
-			bytes += size;
-		}
-	};
-
-	await eachHistoryNode(ctx, documentId, async (node) => {
-		if (!known.has(node.nodeId)) return;
-		const parent = node.parentNodeId;
-		if (parent === null || !known.has(parent) || texts.has(parent)) {
-			await mark(node);
-			return;
-		}
-		const siblings = waiting.get(parent);
-		if (siblings) siblings.push(node);
-		else waiting.set(parent, [node]);
-	});
-	for (const [parent, orphans] of waiting) {
-		waiting.delete(parent);
-		for (const orphan of orphans) await mark(orphan);
-	}
-	await send();
-}
 
 export const markNext = internalAction({
 	args: { run: v.string() },

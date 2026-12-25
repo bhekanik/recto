@@ -2,7 +2,12 @@ import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { mutation, query } from "./_generated/server";
 import { syncBlobReferences } from "./blobReferences";
-import { requireOwnedDocument, requireWritingFits } from "./documents";
+import {
+	requireNodeFits,
+	requireOwnedDocument,
+	requireWritingFits,
+} from "./documents";
+import { indexNode } from "./nodeReferences";
 
 const selectionValidator = v.union(
 	v.object({ anchor: v.number(), head: v.number() }),
@@ -52,6 +57,7 @@ export const append = mutation({
 			)
 			.unique();
 		if (existing) return { nodeId: args.nodeId, duplicate: true };
+		requireNodeFits(args.patch, args.snapshot);
 
 		const nodeRowId = await ctx.db.insert("docNodes", {
 			documentId: args.documentId,
@@ -64,11 +70,7 @@ export const append = mutation({
 			createdAt: args.createdAt,
 			writing: args.writing,
 		});
-		await syncBlobReferences(ctx, doc.userId, "node", nodeRowId, [
-			args.patch,
-			args.snapshot ?? "",
-			args.writing ?? "",
-		]);
+		await indexNode(ctx, doc.userId, nodeRowId, args);
 		return { nodeId: args.nodeId, duplicate: false };
 	},
 });

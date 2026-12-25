@@ -18,13 +18,14 @@ import {
 } from "./documents";
 import {
 	applyAcceptedHunks,
+	applyPatch,
 	type DiffGranularity,
 	diffRuns,
 	groupHunks,
 	materialize,
-	parsePatch,
 	type ServerNode,
 } from "./history";
+import { indexNode } from "./nodeReferences";
 
 type QueryCtx = GenericQueryCtx<import("./_generated/dataModel").DataModel>;
 type MutationCtx = GenericMutationCtx<
@@ -446,6 +447,7 @@ export const reviewerAppend = mutation({
 
 		// Idempotent append — exactly like docNodes.append, tagged review:<userId>.
 		let mustInsertNode = false;
+		let nodeText = "";
 		const existing = await ctx.db
 			.query("docNodes")
 			.withIndex("by_document_node", (q) =>
@@ -485,9 +487,7 @@ export const reviewerAppend = mutation({
 				.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
 				.collect();
 			const parentMarkdown = materialize(parent.nodeId, rows.map(toServerNode));
-			if (parsePatch(args.patch, parentMarkdown.length) === null) {
-				throw new Error("Malformed patch");
-			}
+			nodeText = applyPatch(parentMarkdown, args.patch);
 
 			// Inserted below, once the branch it belongs to is known — the node
 			// carries `branchId` so account deletion can decide per branch rather
@@ -548,10 +548,7 @@ export const reviewerAppend = mutation({
 				branchId,
 				createdAt: args.createdAt,
 			});
-			await syncBlobReferences(ctx, doc.userId, "node", nodeRowId, [
-				args.patch,
-				args.snapshot ?? "",
-			]);
+			await indexNode(ctx, doc.userId, nodeRowId, args, nodeText);
 		}
 
 		return { nodeId: args.nodeId, branchId };

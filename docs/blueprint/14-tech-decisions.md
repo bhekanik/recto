@@ -587,15 +587,20 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 
 ### Decision
 
-- Each sweep is a chain of scheduled steps with its state in `migrationProgress`. A second start is refused while a run is active; a stalled run is resumed.
-- The orphan sweep first re-indexes every draft, Overflow note and history node into `blobRefs`, indexing each node's rebuilt text around its change. Only then does it delete files with no index row. Every write path updates the index in the same transaction, so a reference added during the run protects its file. If anything could not be indexed, the run deletes nothing.
-- Retention deletes deepest-first. Each batch re-reads the head, versions and open branches, and stops at a node that has gained a child (`docNodes.by_document_parent`).
+- Each sweep is a chain of scheduled steps with its state in `migrationProgress`. A second start is refused while a run is active; a stalled run is resumed, for the orphan sweep within about two hours by an hourly job. A state row that cannot be read is logged and replaced by a fresh run.
+- The orphan sweep first re-indexes every draft, Overflow note and history node into `blobRefs`, indexing each node's rebuilt text around its change. Only then does it delete files with no index row. If anything could not be indexed, the run deletes nothing.
+- Every write path updates the index in the same transaction, so a reference added during the run protects its file. A mutation that writes a history node indexes the node's own text around the change (`nodeReferences.indexNode`, which shares `nodeTokens` with the sweep). It uses the text the caller sent when that text agrees with the patch, and otherwise replays from the nearest snapshot. If it cannot, or if the node is the late parent of nodes already stored, it marks an open orphan sweep incomplete.
+- Token extraction reads the text as written and again with JSON and Markdown backslash escapes removed. An extra token keeps a file; a missed one deletes it.
+- The memory the orphan sweep holds for history text does not depend on the shape of the history. It keeps at most 8 MiB of recent node texts and rebuilds any other parent from its nearest snapshot. Tokens are copied out of the text they came from, because V8 keeps a whole string alive for a slice of it.
+- An action that runs out of memory or time cannot record that it failed, so each attempt at a document is counted before it starts. After two attempts that never finished, the document is logged and skipped, the run is marked incomplete, and the rest of the deployment is still indexed.
+- Retention deletes deepest-first. Each batch re-reads the head, versions and open branches, and stops at a node that has gained a child (`docNodes.by_document_parent`). A batch ends when the transaction's remaining read bytes are needed for the deletes, because a delete reads its row again.
 
 ### Consequences
 
 - The orphan sweep does not trust that the backfill migrations have run; it rebuilds what it relies on each day, at the cost of reading the corpus daily, as before.
 - Comment bodies are plain text in every view and are not indexed. A stored-file URL that exists only in a comment does not keep the file.
-- A file is kept, not deleted, whenever a source cannot be indexed, so one unreadable row stops file deletion until it is fixed (the log names it).
+- A file is kept, not deleted, whenever a source cannot be indexed, so one unreadable row stops file deletion until it is fixed (the log names its document).
+- A `commitEdit` costs one more index query. A `docNodes.append` without a snapshot also reads back to the nearest snapshot, at most 50 nodes at the normal cadence.
 
 ---
 
@@ -1095,7 +1100,7 @@ Every step that could recreate state is fenced, including the ones that authenti
 
 Recording it needs the file and its owner to land together. The first version had the client ask for a signed URL, POST the bytes to storage, then call a mutation to claim the result — and the file exists from the moment that POST returns, so a crash, a closed tab, a refused mutation, or simply a browser tab still running the older code left a file nothing could attribute. **Uploads now go through a `POST /upload-image` HTTP action** (`convex/http.ts`) that stores the bytes and claims them in one server-side step, and deletes what it just stored if the claim is refused. For older tabs, `files.generateUploadUrl` returns a one-hour capability for `/upload-image-legacy`, which does the same atomic claim and checks the deletion tombstone. The cutover fence covers direct signed URLs issued by the previous backend before this code deployed.
 
-Ownership alone still cannot answer "is anyone else pointing at this file?", and deleting a blob another user's document references would break their document. `blobRefSources` stores the exact tokens in each document/history row, and `blobRefs` keeps one counted aggregate per `(token, owner)`. Every document and node write updates both in the same transaction. `purgeBlobs` therefore queries only the target file's tokens at deletion time: global corpus size cannot disable deletion, and a reference committed after an earlier migration page is still visible. A file another account references keeps its bytes, loses its ownership row, and is reported separately from deleted files. `purgeUnattributedBlobs` uses the same live index to reclaim pre-server-mediated uploads only this account references.
+Ownership alone still cannot answer "is anyone else pointing at this file?", and deleting a blob another user's document references would break their document. `blobRefSources` stores the tokens each document/history row depends on, and `blobRefs` keeps one counted aggregate per `(token, owner)`. Every document and node write updates both in the same transaction. `purgeBlobs` therefore queries only the target file's tokens at deletion time: global corpus size cannot disable deletion, and a reference committed after an earlier migration page is still visible. A file another account references keeps its bytes, loses its ownership row, and is reported separately from deleted files. `purgeUnattributedBlobs` uses the same live index to reclaim pre-server-mediated uploads only this account references.
 
 `migrations.backfillBlobOwners` attributes pre-existing files, and deliberately leaves a file referenced by more than one user unattributed rather than guessing. It is fed by `scanDocumentRefs` / `scanNodeRefs`, which build the permanent reference index in cursor pages capped by both rows and bytes, with progress in `migrationProgress`. `cleanupBlobRefs` remains as a no-op for older runbooks.
 

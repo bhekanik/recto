@@ -31,6 +31,13 @@ crons.daily(
 	{},
 );
 
+crons.interval(
+	"resume a stopped image blob sweep",
+	{ hours: 1 },
+	internal.files.resumeOrphanSweep,
+	{},
+);
+
 crons.daily(
 	"expired legacy upload grants",
 	{ hourUTC: 10, minuteUTC: 30 },

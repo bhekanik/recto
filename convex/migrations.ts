@@ -5,6 +5,7 @@ import { internalMutation } from "./_generated/server";
 import { claimBlob } from "./accountPurge";
 import { syncBlobReferences } from "./blobReferences";
 import { storageFileTokens } from "./storageTokens";
+import { markSweepIncomplete } from "./sweepRuns";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
 
@@ -273,6 +274,9 @@ export const scanNodeRefs = internalMutation({
 				node.snapshot ?? "",
 				node.writing ?? "",
 			]);
+			if (node.snapshot === undefined) {
+				await markSweepIncomplete(ctx, "orphanSweep", node.documentId);
+			}
 		}
 
 		await writeCursor(ctx, name, result.continueCursor, result.isDone);

@@ -5,6 +5,7 @@ import { internalQuery, mutation, query } from "./_generated/server";
 import { assertNotDeleting } from "./accountGuard";
 import { removeBlobReferences, syncBlobReferences } from "./blobReferences";
 import { startDocumentCleanup } from "./documentCleanup";
+import { indexNode } from "./nodeReferences";
 
 type QueryCtx = GenericQueryCtx<import("./_generated/dataModel").DataModel>;
 type MutationCtx = GenericMutationCtx<
@@ -82,6 +83,18 @@ export function requireDocumentTextFits(
 		utf8Length(markdown) + utf8Length(overflowMarkdown) >
 		MAX_MARKDOWN_LENGTH
 	) {
+		refuse("too_large", MARKDOWN_TOO_LARGE_MESSAGE);
+	}
+}
+
+/**
+ * The docNodes row is measured as patch + snapshot together because Convex
+ * counts the whole document against its limit — checked so an oversized node
+ * is refused with this message rather than blowing up opaquely inside the
+ * transaction.
+ */
+export function requireNodeFits(patch: string, snapshot = ""): void {
+	if (utf8Length(patch) + utf8Length(snapshot) > MAX_MARKDOWN_LENGTH) {
 		refuse("too_large", MARKDOWN_TOO_LARGE_MESSAGE);
 	}
 }
@@ -472,17 +485,9 @@ export const commitEdit = mutation({
 		}
 
 		// Same ~1 MiB ceiling as updateMarkdown (blueprint 03 §5), applied to both
-		// rows this mutation writes. The docNodes row is measured as patch +
-		// snapshot together because Convex counts the whole document against the
-		// limit — checked here so an oversized node fails with this message rather
-		// than blowing up opaquely inside the transaction.
-		const nodeRowBytes =
-			utf8Length(args.node.patch) +
-			(args.node.snapshot ? utf8Length(args.node.snapshot) : 0);
+		// rows this mutation writes.
 		requireDocumentTextFits(args.markdown, doc.overflowMarkdown);
-		if (nodeRowBytes > MAX_MARKDOWN_LENGTH) {
-			refuse("too_large", MARKDOWN_TOO_LARGE_MESSAGE);
-		}
+		requireNodeFits(args.node.patch, args.node.snapshot);
 		requireWritingFits(args.node.writing);
 
 		// A node's parent IS the head it was committed onto; a caller that names
@@ -502,15 +507,9 @@ export const commitEdit = mutation({
 			)
 			.unique();
 		if (!existing) {
-			const nodeRowId = await ctx.db.insert("docNodes", {
-				documentId: args.documentId,
-				...args.node,
-			});
-			await syncBlobReferences(ctx, doc.userId, "node", nodeRowId, [
-				args.node.patch,
-				args.node.snapshot ?? "",
-				args.node.writing ?? "",
-			]);
+			const node = { documentId: args.documentId, ...args.node };
+			const nodeRowId = await ctx.db.insert("docNodes", node);
+			await indexNode(ctx, doc.userId, nodeRowId, node, args.markdown);
 		}
 
 		// The commit already landed (an earlier attempt got through); don't read

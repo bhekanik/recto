@@ -248,6 +248,7 @@ docNodes.append(args: {
 // Inserts one immutable node. Idempotent on (documentId, nodeId): if the node already
 // exists (re-sent after a retry or cross-device union-merge), it is a no-op. Existing
 // nodes are NEVER updated — append-only (D8).
+// A new node whose patch + snapshot exceed 950,000 bytes is refused with `too_large`.
 
 // query
 docNodes.listSince(args: {
@@ -499,7 +500,7 @@ From <https://docs.convex.dev/production/state/limits>:
 |-------|-----------------|--------------------|
 | Max size of a single document/value | **~1 MiB** | `documents.markdown` is one article's Markdown — comfortably small; book-length manuscripts are out of scope (README §5). History is **never** an embedded array on the document; each state is its own `docNodes` row. |
 | Max data scanned/written per transaction | **~16 MiB** | We never read or rewrite the whole DAG in one mutation. `append` writes one row. `listSince` reads incrementally. `remove` cascades in **batches** sized to stay well under the ceiling. |
-| Function execution time | **~1 second** | Hot-path mutations (`updateMarkdown`, `docNodes.append`, `workspace.save`) touch one or two rows. Materialization is bounded by the snapshot cadence (§4.3). Heavy sweeps (retention §6) run as scheduled/batched jobs, not inside an interactive write. |
+| Function execution time | **~1 second** | Hot-path mutations (`updateMarkdown`, `docNodes.append`, `workspace.save`) touch one or two rows; an `append` without a snapshot also reads back to the nearest one to index its stored files. Materialization is bounded by the snapshot cadence (§4.3). Heavy sweeps (retention §6) run as scheduled/batched jobs, not inside an interactive write. |
 | Max array length / object nesting in a value | bounded | `workspaces.paneTree` and `perPaneViewState` are JSON **strings**, not nested validated objects, so deep recursion never hits the nesting limit. |
 
 Design rules that fall out of these limits:
@@ -513,7 +514,7 @@ Design rules that fall out of these limits:
 
 ## 6. Retention and pruning (`docNodes`)
 
-History is append-only, but it is not infinite. The growth risk is called out in the plan's risk register; the policy mirrors its fallback ("cap depth; keep recent + all tagged; prune deep abandoned branches"). Pruning runs as a **scheduled, batched** sweep — never inside an interactive mutation. It takes one document per scheduled step and deletes its abandoned nodes deepest-first in small transactions, so an interrupted run leaves every surviving node materializable ([ADR-42](./14-tech-decisions.md#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence)).
+History is append-only, but it is not infinite. The growth risk is called out in the plan's risk register; the policy mirrors its fallback ("cap depth; keep recent + all tagged; prune deep abandoned branches"). Pruning runs as a **scheduled, batched** sweep — never inside an interactive mutation. It takes one document per scheduled step and deletes its abandoned nodes deepest-first in small transactions, each ending before its reads and deletes reach the 16 MiB read limit, so an interrupted run leaves every surviving node materializable ([ADR-42](./14-tech-decisions.md#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence)).
 
 Retention rules, in priority order — a node is **kept** if **any** apply:
 

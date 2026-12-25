@@ -1,8 +1,10 @@
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { computePatch, encodePatch } from "../lib/history/patch";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
+import { extractStorageTokens } from "./storageTokens";
 
 // Explicit module map for convex-test (mirrors lib/review/access.test.ts).
 // Keys must include a "_generated" path so convex-test can locate the
@@ -12,7 +14,10 @@ import schema from "./schema";
 const modules: Record<string, () => Promise<unknown>> = {
 	"./schema.ts": () => import("./schema"),
 	"./documents.ts": () => import("./documents"),
+	"./docNodes.ts": () => import("./docNodes"),
 	"./documentCleanup.ts": () => import("./documentCleanup"),
+	"./migrations.ts": () => import("./migrations"),
+	"./review.ts": () => import("./review"),
 	"./ai/runs.ts": () => import("./ai/runs"),
 	"./ai/limits.ts": () => import("./ai/limits"),
 	"./accountGuard.ts": () => import("./accountGuard"),
@@ -62,8 +67,30 @@ async function storeImage(t: TestConvex<typeof schema>) {
 const exists = (t: TestConvex<typeof schema>, id: Id<"_storage">) =>
 	t.run(async (ctx) => (await ctx.db.system.get(id)) !== null);
 
+const openRun = (t: TestConvex<typeof schema>) =>
+	t.run(async (ctx) => {
+		const row = await ctx.db.query("migrationProgress").first();
+		return (JSON.parse(String(row?.cursor)) as { run: string }).run;
+	});
+
+async function indexAll(t: TestConvex<typeof schema>): Promise<string> {
+	vi.useFakeTimers();
+	vi.advanceTimersByTime(5);
+	await t.mutation(internal.files.orphanSweep, { graceMs: 0 });
+	const run = await openRun(t);
+	await t.action(internal.files.markNext, { run });
+	await t.mutation(internal.files.advanceMark, {
+		run,
+		cursor: "",
+		last: true,
+		complete: true,
+	});
+	return run;
+}
+
 afterEach(() => {
 	vi.useRealTimers();
+	vi.restoreAllMocks();
 });
 
 describe("plan 013 — document delete GC", () => {
@@ -390,19 +417,7 @@ describe("plan 013 — document delete GC", () => {
 			title: "Late reference",
 		});
 		const image = await storeImage(t);
-		vi.useFakeTimers();
-		vi.advanceTimersByTime(5);
-		await t.mutation(internal.files.orphanSweep, { graceMs: 0 });
-		const run = await t.run(async (ctx) => {
-			const row = await ctx.db.query("migrationProgress").first();
-			return (JSON.parse(String(row?.cursor)) as { run: string }).run;
-		});
-		await t.mutation(internal.files.advanceMark, {
-			run,
-			cursor: "",
-			last: true,
-			complete: true,
-		});
+		const run = await indexAll(t);
 
 		await owner.mutation(api.overflow.save, {
 			documentId,
@@ -414,4 +429,291 @@ describe("plan 013 — document delete GC", () => {
 
 		expect(await exists(t, image.id)).toBe(true);
 	});
+
+	it.each([
+		"commitEdit",
+		"diverged commitEdit",
+		"append",
+		"reviewerAppend",
+	])("orphanSweep keeps an image that %s swapped in after the history was indexed", async (path) => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Swapped" },
+		);
+		const first = await storeImage(t);
+		const second = await storeImage(t);
+		const before = imageMarkdown(first.url);
+		const after = imageMarkdown(second.url);
+		const node = (nodeId: string, parentNodeId: string, patch: string) => ({
+			nodeId,
+			parentNodeId,
+			patch,
+			selection: null,
+			origin: "test",
+			createdAt: Date.now(),
+		});
+		const commit = (
+			edit: ReturnType<typeof node>,
+			markdown: string,
+		): Promise<{ committed: boolean }> =>
+			owner.mutation(api.documents.commitEdit, {
+				documentId,
+				node: edit,
+				markdown,
+				wordCount: 1,
+				expectedHeadNodeId: edit.parentNodeId,
+				clientMutationId: edit.nodeId,
+			});
+		await commit(
+			node("n1", rootNodeId, encodePatch(computePatch("", before))),
+			before,
+		);
+		if (path === "diverged commitEdit") {
+			const longer = `${before}\nmore`;
+			await commit(
+				node("other", "n1", encodePatch(computePatch(before, longer))),
+				longer,
+			);
+		}
+		await t.run(async (ctx) => {
+			await ctx.db.insert("documentShares", {
+				documentId,
+				ownerUserId: OWNER.subject,
+				granteeEmail: "reviewer@example.com",
+				granteeUserId: "reviewer",
+				role: "suggester",
+				createdAt: Date.now(),
+			});
+		});
+		const run = await indexAll(t);
+
+		const edit = node("n2", "n1", encodePatch(computePatch(before, after)));
+		expect(edit.patch).not.toContain("/api/storage/");
+		if (path === "append") {
+			await owner.mutation(api.docNodes.append, { documentId, ...edit });
+		} else if (path === "reviewerAppend") {
+			const { origin: _, ...suggestion } = edit;
+			await t
+				.withIdentity({ subject: "reviewer", email: "reviewer@example.com" })
+				.mutation(api.review.reviewerAppend, { documentId, ...suggestion });
+		} else {
+			const { committed } = await commit(edit, after);
+			expect(committed).toBe(path === "commitEdit");
+			await owner.mutation(api.documents.updateCurrentNodeId, {
+				documentId,
+				currentNodeId: "n1",
+				markdown: before,
+				wordCount: 1,
+				updatedAt: Date.now() + 1000,
+			});
+		}
+		await t.mutation(internal.files.sweepFiles, { run });
+
+		expect(await exists(t, second.id)).toBe(true);
+	});
+
+	it("orphanSweep deletes nothing when a parent arrives after its indexed child", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Out of order" },
+		);
+		const image = await storeImage(t);
+		const full = imageMarkdown(image.url);
+		const cut = full.length - 9;
+		const append = (
+			nodeId: string,
+			parentNodeId: string,
+			from: number,
+			insert: string,
+		) =>
+			owner.mutation(api.docNodes.append, {
+				documentId,
+				nodeId,
+				parentNodeId,
+				patch: encodePatch({ from, to: from, insert }),
+				selection: null,
+				origin: "test",
+				createdAt: Date.now(),
+			});
+		await append("child", "parent", cut, full.slice(cut));
+		const run = await indexAll(t);
+
+		await append("parent", rootNodeId, 0, full.slice(0, cut));
+		await t.mutation(internal.files.sweepFiles, { run });
+
+		expect(await exists(t, image.id)).toBe(true);
+		expect(errors).toHaveBeenCalledWith(
+			"orphanSweep: node not indexed as it was written",
+			documentId,
+		);
+	});
+
+	it("orphanSweep deletes nothing after the backfill rewrites the index mid-run", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Backfilled" },
+		);
+		const image = await storeImage(t);
+		const full = imageMarkdown(image.url);
+		const cut = full.length - 9;
+		for (const [nodeId, parentNodeId, from, insert] of [
+			["half", rootNodeId, 0, full.slice(0, cut)],
+			["whole", "half", cut, full.slice(cut)],
+		] as const) {
+			await owner.mutation(api.docNodes.append, {
+				documentId,
+				nodeId,
+				parentNodeId,
+				patch: encodePatch({ from, to: from, insert }),
+				selection: null,
+				origin: "test",
+				createdAt: Date.now(),
+			});
+		}
+		const run = await indexAll(t);
+
+		await t.mutation(internal.migrations.scanNodeRefs, {});
+		await t.mutation(internal.files.sweepFiles, { run });
+
+		expect(await exists(t, image.id)).toBe(true);
+	});
+
+	it("orphanSweep rebuilds a branch point whose text it no longer holds", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const { documentId } = await owner.mutation(api.documents.create, {
+			title: "Wide history",
+		});
+		const image = await storeImage(t);
+		const unused = await storeImage(t);
+		const full = imageMarkdown(image.url);
+		const cut = full.length - 9;
+		await t.run(async (ctx) => {
+			const insert = (
+				nodeId: string,
+				parentNodeId: string | null,
+				patch: string,
+				snapshot?: string,
+			) =>
+				ctx.db.insert("docNodes", {
+					documentId,
+					nodeId,
+					parentNodeId,
+					patch,
+					snapshot,
+					selection: null,
+					origin: "test",
+					createdAt: Date.now(),
+				});
+			const start = encodePatch({ from: 0, to: 0, insert: full.slice(0, cut) });
+			await insert("base", null, "", "tail");
+			await insert("early", "base", start);
+			for (let i = 0; i < 8; i += 1) {
+				await insert(`wide-${i}`, null, "", `${i}`.repeat(900_000));
+			}
+			await insert(
+				"late",
+				"early",
+				encodePatch({ from: cut, to: cut, insert: full.slice(cut) }),
+			);
+		});
+
+		await sweep(t);
+
+		expect(await exists(t, image.id)).toBe(true);
+		expect(await exists(t, unused.id)).toBe(false);
+	});
+
+	it("orphanSweep skips a document that stops it twice and still indexes the rest", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { documentId } = await owner.mutation(api.documents.create, {
+			title: "Fatal",
+		});
+		const other = await owner.mutation(api.documents.create, { title: "Fine" });
+		const image = await storeImage(t);
+		const unused = await storeImage(t);
+		await t.run(async (ctx) => {
+			await ctx.db.patch(other.documentId, {
+				markdown: imageMarkdown(image.url),
+			});
+		});
+		vi.useFakeTimers();
+		await t.mutation(internal.files.orphanSweep, { graceMs: 0 });
+		vi.clearAllTimers();
+		for (let attempt = 0; attempt < 2; attempt += 1) {
+			const claim = await t.mutation(internal.files.claimMark, {
+				run: await openRun(t),
+			});
+			expect(claim?.documentId).toBe(documentId);
+			vi.advanceTimersByTime(61 * 60 * 1000);
+			const resumed = await t.mutation(internal.files.resumeOrphanSweep, {});
+			expect(resumed).toEqual({ started: true });
+			if (attempt === 0) vi.clearAllTimers();
+		}
+		await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+		const state = await t.run(async (ctx) => ({
+			run: await ctx.db.query("migrationProgress").first(),
+			references: await ctx.db.query("blobRefSources").collect(),
+		}));
+		expect(state.run?.done).toBe(true);
+		expect(state.references.map((row) => row.sourceId)).toEqual([
+			other.documentId,
+		]);
+		expect(await exists(t, unused.id)).toBe(true);
+		expect(errors).toHaveBeenCalledWith(
+			"orphanSweep: history skipped after 2 stopped attempts",
+			documentId,
+		);
+		vi.useRealTimers();
+		expect(await t.mutation(internal.files.resumeOrphanSweep, {})).toEqual({
+			started: false,
+		});
+	});
+
+	it("orphanSweep starts afresh over a state row it cannot read", async () => {
+		const t = convexTest(schema, modules);
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		const unused = await storeImage(t);
+		await t.run(async (ctx) => {
+			await ctx.db.insert("migrationProgress", {
+				name: "orphanSweep",
+				cursor: "not json",
+				done: false,
+				updatedAt: Date.now(),
+			});
+		});
+
+		await sweep(t);
+
+		expect(await exists(t, unused.id)).toBe(false);
+		expect(errors).toHaveBeenCalledOnce();
+	});
+});
+
+const ID = "43175506-9a3b-4c5d-8e7f-1234567890ab";
+const BARE = "kg2aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+it.each([
+	["JSON \\u002f", `{"text":"x\\u002fapi\\u002fstorage\\u002f${ID}"}`, ID],
+	["a Markdown escape", `![p](/api/storage/${ID.replace("-", "\\-")})`, ID],
+	[
+		"a Markdown escape inside JSON",
+		JSON.stringify({ text: `/api/storage/${ID.replace("-", "\\-")}` }),
+		ID,
+	],
+	["emphasis", `_https://x.convex.cloud/api/storage/${ID}_`, ID],
+	["a bare id after a JSON escape", JSON.stringify({ a: `b\n${BARE}` }), BARE],
+])("finds a stored file written with %s", (_, text, token) => {
+	expect(extractStorageTokens(text)).toContain(token);
 });

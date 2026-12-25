@@ -23,7 +23,7 @@
  */
 const SERVED_URL = /\/api\/storage\/([^\s)"'<>\]]+)/g;
 
-/** The part of a capture before trailing punctuation or a JSON escape. */
+/** The part of a capture before trailing punctuation or an escape. */
 const TOKEN_HEAD = /^[A-Za-z0-9+/=_%-]+/;
 
 /**
@@ -33,18 +33,34 @@ const TOKEN_HEAD = /^[A-Za-z0-9+/=_%-]+/;
  */
 const BARE_ID = /(?<![A-Za-z0-9_-])([a-z][a-z0-9]{31})(?![A-Za-z0-9_-])/g;
 
+const ESCAPE = /\\(?:u([0-9a-fA-F]{4})|([\s\S]))/g;
+const MAX_ESCAPE_DEPTH = 4;
+
+function unescapeOnce(text: string): string {
+	return text.replace(ESCAPE, (_, code?: string, char = "") => {
+		if (code) return String.fromCharCode(Number.parseInt(code, 16));
+		return "bfnrt".includes(char) ? " " : char;
+	});
+}
+
 /** Every storage token this text could be referring to. */
 export function extractStorageTokens(text: string): string[] {
 	const tokens = new Set<string>();
-	const unescaped = text.replaceAll("\\/", "/");
-	for (const match of unescaped.matchAll(SERVED_URL)) {
-		if (!match[1]) continue;
-		tokens.add(match[1]);
-		const head = match[1].match(TOKEN_HEAD)?.[0];
-		if (head) tokens.add(head);
-	}
-	for (const match of unescaped.matchAll(BARE_ID)) {
-		if (match[1]) tokens.add(match[1]);
+	let form = text;
+	for (let depth = 0; depth <= MAX_ESCAPE_DEPTH; depth += 1) {
+		for (const match of form.matchAll(SERVED_URL)) {
+			if (!match[1]) continue;
+			tokens.add(match[1]);
+			const head = match[1].match(TOKEN_HEAD)?.[0];
+			if (!head) continue;
+			tokens.add(head);
+			tokens.add(head.replace(/(?<=.)_+$/, ""));
+		}
+		for (const match of form.matchAll(BARE_ID)) {
+			if (match[1]) tokens.add(match[1]);
+		}
+		if (!form.includes("\\")) break;
+		form = unescapeOnce(form);
 	}
 	return [...tokens];
 }
