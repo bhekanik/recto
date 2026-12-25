@@ -66,14 +66,16 @@ describe("the Lab bar", () => {
 	it("says which pass is reading the draft", async () => {
 		const trimming = await render(lab({ busy: { kind: "trim", target: 30 } }));
 		expect(trimming.host.textContent).toContain(
-			"Even sharper · Reading the draft…",
+			"Shorten by a third · Reading the draft…",
 		);
 	});
 
 	it("sums up the proposal and offers the three choices", async () => {
 		const props = lab({ proposal: made() });
 		const { host, button } = await render(props);
-		expect(host.textContent).toContain("Tighten more · 10 → 7 words · −30%");
+		expect(host.textContent).toContain(
+			"Shorten by a fifth · 10 → 7 words · −30%",
+		);
 		expect(host.textContent).toContain(
 			"Faded words would go. Click one to keep it. 2 suggestions could not be placed exactly and were left out.",
 		);

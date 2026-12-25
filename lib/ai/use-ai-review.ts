@@ -431,7 +431,7 @@ export function useAiReview(args: {
 					? UNKNOWN_REVIEW
 					: caught instanceof Error
 						? caught.message
-						: "AI review failed",
+						: "The review failed. Try again.",
 			);
 		}
 	}, [

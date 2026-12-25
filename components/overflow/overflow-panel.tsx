@@ -1,6 +1,5 @@
 "use client";
 
-import { X } from "lucide-react";
 import { useState } from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -12,7 +11,6 @@ type OverflowPanelProps = {
 	notes: OverflowNotes;
 	/** Move the selected notes into the draft at its caret. */
 	onMoveIntoDraft: (from: number, text: string) => void;
-	onClose: () => void;
 };
 
 const STATUS_LABEL = {
@@ -24,41 +22,14 @@ const STATUS_LABEL = {
 	conflict: "Changed elsewhere",
 } as const;
 
-/**
- * The document's Overflow notes beside the draft: spare passages, links and
- * outlines that are not part of the text. Not a dialog: the draft stays
- * editable while it is open.
- */
-export function OverflowPanel({
-	notes,
-	onMoveIntoDraft,
-	onClose,
-}: OverflowPanelProps) {
+/** Spare passages, links and outlines that are not part of the text. */
+export function OverflowPanel({ notes, onMoveIntoDraft }: OverflowPanelProps) {
 	const [showOther, setShowOther] = useState(false);
 	return (
-		<aside
-			className="recto-panel fixed inset-y-0 right-0 z-[80] flex w-[min(22rem,100vw)] flex-col rounded-none border-y-0 border-r-0 border-l"
-			aria-labelledby="recto-overflow-title"
-		>
-			<header className="flex shrink-0 items-center justify-between gap-[var(--space-2)] border-b border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-3)]">
-				<h2
-					id="recto-overflow-title"
-					className="text-[length:var(--text-ui-sm)] font-medium text-[var(--color-ink-secondary)]"
-				>
-					Overflow
-				</h2>
-				<Button
-					variant="ghost"
-					size="icon-sm"
-					onClick={onClose}
-					aria-label="Close Overflow"
-				>
-					<X aria-hidden />
-				</Button>
-			</header>
+		<div className="flex h-full flex-col">
 			<p className="px-[var(--space-4)] pt-[var(--space-3)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-				Notes stay outside your draft and exports. Select a passage and press
-				Ctrl+Return to move it to the draft&apos;s caret.
+				Spare passages for this document. They stay out of the draft and
+				exports. Select one and press Ctrl+Return to move it to the caret.
 			</p>
 			<div className="flex min-h-0 flex-1 flex-col px-[var(--space-4)] py-[var(--space-3)]">
 				<Textarea
@@ -121,14 +92,14 @@ export function OverflowPanel({
 					</Alert>
 				</div>
 			)}
-			<footer className="flex items-center justify-between gap-[var(--space-2)] border-t border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+			<div className="flex items-center justify-between gap-[var(--space-2)] border-t border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 				<span role="status">{notes.error ?? STATUS_LABEL[notes.status]}</span>
 				{notes.status === "error" && (
 					<Button variant="ghost" size="sm" onClick={() => void notes.flush()}>
 						Retry saving
 					</Button>
 				)}
-			</footer>
-		</aside>
+			</div>
+		</div>
 	);
 }

@@ -144,11 +144,11 @@ export function AiTransformPopover({
 				}
 				finalFocus={restoreFocusRef}
 			>
-				<DialogTitle className="sr-only">AI transform</DialogTitle>
+				<DialogTitle className="sr-only">Rewrite selection</DialogTitle>
 				<DialogClose
 					ref={closeRef}
 					autoFocus
-					aria-label="Close AI transform"
+					aria-label="Close"
 					className="absolute top-3 right-3 z-20 text-[var(--color-ink-tertiary)] hover:text-[var(--color-ink-primary)]"
 				>
 					<X aria-hidden className="size-4" />
@@ -160,7 +160,7 @@ export function AiTransformPopover({
 								data-ai-initial-focus
 								value={query}
 								onValueChange={setQuery}
-								placeholder="Transform selection… (or pick a preset)"
+								placeholder="Say what to change, or choose below"
 								autoFocus
 								onKeyDown={(e) => {
 									// Enter on free text with no matching item runs it verbatim.
@@ -211,8 +211,8 @@ export function AiTransformPopover({
 							)}
 						</Command.List>
 						<div className="border-t border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-2)] text-[0.6875rem] text-[var(--color-ink-tertiary)]">
-							{selection.selection.length} chars selected · reversible — undo to
-							reject
+							{selection.selection.length} characters selected. You can always
+							undo.
 						</div>
 					</Command>
 				) : (
@@ -220,12 +220,12 @@ export function AiTransformPopover({
 						<div className="border-b border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-3)]">
 							<span className="text-[length:var(--text-ui-sm)] font-medium text-[var(--color-ink-secondary)]">
 								{streaming
-									? "Transforming…"
+									? "Rewriting…"
 									: state.status === "outcome-unknown"
-										? "Transform status unknown"
+										? "Rewrite status unknown"
 										: state.status === "error"
-											? "AI error"
-											: "AI suggestion"}
+											? "Rewrite failed"
+											: "Suggested rewrite"}
 							</span>
 						</div>
 						<div className="max-h-[22rem] overflow-y-auto px-[var(--space-4)] py-[var(--space-3)]">
@@ -271,7 +271,7 @@ export function AiTransformPopover({
 										}}
 										className="recto-item rounded-[var(--radius-sm)] px-[var(--space-3)] py-1.5 text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
 									>
-										Reject (undo)
+										Put it back
 									</button>
 									<button
 										type="button"
