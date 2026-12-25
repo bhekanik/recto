@@ -508,7 +508,7 @@ export function PaneEditor({
 			actions.setPaneMode(leaf.paneId, to);
 			// Mode switch is a structural boundary — commit the pending undo node.
 			sync?.flushHistory();
-			void sync?.flushMarkdown(liveMarkdown);
+			if (!outgoing?.readOnly) void sync?.flushMarkdown(liveMarkdown);
 		},
 		[actions, getEditorHandle, leaf.mode, leaf.paneId, markdown, sync],
 	);
@@ -644,6 +644,7 @@ export function PaneEditor({
 								onEnterBody={() => richRef.current?.focus()}
 							/>
 							<MilkdownEditor
+								key={documentId}
 								ref={richRef}
 								bridgeSession={bridgeSession}
 								onChange={handleEditorChange}
@@ -660,6 +661,7 @@ export function PaneEditor({
 					</div>
 					<div className={paneClass(isCode)} inert={!isCode}>
 						<CodeMirrorEditor
+							key={documentId}
 							ref={cmRef}
 							vimEnabled={leaf.mode === "vim"}
 							bridgeSession={bridgeSession}

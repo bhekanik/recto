@@ -41,7 +41,14 @@ import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react";
 import type { Parser } from "@milkdown/transformer";
 import { $prose, callCommand, getMarkdown, setMarkdown } from "@milkdown/utils";
 import type { EditorView as PMEditorView } from "prosemirror-view";
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import {
+	forwardRef,
+	useCallback,
+	useEffect,
+	useImperativeHandle,
+	useLayoutEffect,
+	useRef,
+} from "react";
 
 import type { BridgeSession } from "@/lib/bridge/coordinator";
 
@@ -294,6 +301,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		const onChangeRef = useRef(onChange);
 		const bridgeSessionRef = useRef(bridgeSession);
 		const programmaticRef = useRef(false);
+		const unreportedEditRef = useRef(false);
 		const parserRef = useRef<Parser | null>(null);
 		// Milkdown renders BODY only. The document it was seeded with is held here,
 		// with the header fields, so the handle still speaks the whole document and
@@ -570,15 +578,37 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				.use($prose(() => writingPlugin(labPluginKey, setLabMeta)))
 				// Writing flags: `<!--flag: note-->` drawn as a flag glyph.
 				.use($prose(() => flagPlugin()))
+				.use(
+					$prose(
+						() =>
+							new Plugin({
+								state: {
+									init: () => null,
+									apply: (tr) => {
+										if (
+											tr.docChanged &&
+											!programmaticRef.current &&
+											tr.getMeta("addToHistory") !== false
+										) {
+											unreportedEditRef.current = true;
+										}
+										return null;
+									},
+								},
+							}),
+					),
+				)
 				.config((ctx) => {
 					ctx.get(listenerCtx).markdownUpdated((_ctx, md, prevMd) => {
+						const wasTyped = unreportedEditRef.current;
+						unreportedEditRef.current = false;
 						if (programmaticRef.current) return;
 						if (md !== prevMd) {
 							// The bus carries the whole document (body + this pane's frontmatter).
 							bridgeSessionRef.current?.handleRichUpdate(
 								documentAroundRef.current(md),
 							);
-							onChangeRef.current?.();
+							if (wasTyped) onChangeRef.current?.();
 						}
 					});
 				});
@@ -608,8 +638,24 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			}
 		}, [typewriter, focusDim, focusDimScope, focusBlur]);
 
+		const reportLastEdit = useCallback(() => {
+			if (!unreportedEditRef.current) return;
+			unreportedEditRef.current = false;
+			onChangeRef.current?.();
+		}, []);
+
+		useLayoutEffect(() => {
+			window.addEventListener("pagehide", reportLastEdit);
+			return () => {
+				window.removeEventListener("pagehide", reportLastEdit);
+				reportLastEdit();
+			};
+		}, [reportLastEdit]);
+
 		useImperativeHandle(ref, () => ({
+			reportLastEdit,
 			seed(markdown: string, opts?: { programmatic?: boolean }) {
+				reportLastEdit();
 				// Peel off frontmatter: ProseMirror only renders the body; the header
 				// inputs reflect title/subtitle via onMeta.
 				const { meta, frontmatter, body } = splitFrontmatter(markdown);

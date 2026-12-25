@@ -16,15 +16,17 @@ import {
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { BridgeSession } from "@/lib/bridge/coordinator";
+import { snapshotText } from "@/lib/editor/text-snapshot";
 import { getDeviceOrigin } from "@/lib/history/origin";
 import {
 	type BlockedWrite,
+	type DocumentHistory,
 	type HistoryController,
 	useDocumentHistory,
 } from "@/lib/history/use-document-history";
-import { deriveTitleFromMarkdown } from "@/lib/markdown";
 import { useReviewerHistory } from "@/lib/review/use-reviewer-history";
-import type { ProjectionKind } from "@/lib/sync/draft-buffer";
+import { newProjectionId, type ProjectionKind } from "@/lib/sync/draft-buffer";
+import { readTextFacts } from "@/lib/sync/text-facts";
 import { type SyncStatus, useDocumentSync } from "@/lib/sync/use-document-sync";
 import { DocumentModelRegistry } from "./document-registry";
 import { openDocumentIdsFromTree } from "./queries";
@@ -141,6 +143,10 @@ function DocumentSyncHost(props: SyncHostProps) {
 	return <OwnerSyncHost {...props} />;
 }
 
+function deriveTitle(markdown: string): string {
+	return readTextFacts(markdown).title;
+}
+
 function OwnerSyncHost({
 	documentId,
 	activePaneId,
@@ -164,13 +170,21 @@ function OwnerSyncHost({
 	// this render keeps current. Every getter reads a ref INSIDE the history hook
 	// that advances synchronously on commit/navigate, so a mode switch that
 	// flushes history and markdown in one tick sees the new head (R5).
-	const historyApiRef = useRef<HistoryController | null>(null);
+	const historyApiRef = useRef<DocumentHistory | null>(null);
 	const getCurrentHeadNodeId = useCallback(
 		() => historyApiRef.current?.getHeadNodeId() ?? null,
 		[],
 	);
+	const getDraftLineage = useCallback(
+		() => historyApiRef.current?.getDraftLineage() ?? null,
+		[],
+	);
 	const getHasPendingDraft = useCallback(
 		() => historyApiRef.current?.hasPendingDraft() ?? false,
+		[],
+	);
+	const getIsCommitted = useCallback(
+		(markdown: string) => historyApiRef.current?.isCommitted(markdown) ?? false,
 		[],
 	);
 	const reconcileRemote = useCallback(
@@ -183,12 +197,13 @@ function OwnerSyncHost({
 		getEditorHandle,
 		serverMarkdown: document?.markdown,
 		serverUpdatedAt: document?.updatedAt,
-		serverCurrentNodeId: document?.currentNodeId,
 		enabled,
-		deriveTitle: deriveTitleFromMarkdown,
+		deriveTitle,
 		isManualTitle: document?.titleMode !== "derived",
 		getCurrentHeadNodeId,
+		getDraftLineage,
 		getHasPendingDraft,
+		getIsCommitted,
 		reconcileRemote,
 	});
 
@@ -243,7 +258,10 @@ function OwnerSyncHost({
 					projection.resolvedProjectionId,
 				);
 			} else if (projection.source === "recovered-draft") {
-				adoptRecoveredDraft(projection.markdown, projection.kind);
+				adoptRecoveredDraft(
+					projection.markdown,
+					projection.projectionId ?? newProjectionId(),
+				);
 			} else {
 				// A programmatic seed (AI accept, version restore) never reaches
 				// handleEditorChange, and a pointer move changes no text at all, so
@@ -276,10 +294,17 @@ function OwnerSyncHost({
 		getBaselineUpdatedAt: sync.getBaselineUpdatedAt,
 		enabled,
 		origin: getDeviceOrigin(),
+		deriveTitle,
 		onProjection,
 		onProjectionSettled: settleLocalProjection,
 		getPendingProjectionId: sync.getPendingProjectionId,
+		getIsBackedUp: sync.getIsBackedUp,
+		recoveryReady: sync.recoveryReady,
 		getRecoveredDraft: sync.getRecoveredDraft,
+		getKeptDrafts: sync.getKeptDrafts,
+		keepRecoveredDraft: sync.keepRecoveredDraft,
+		onKeptDraftSettled: sync.settleKeptDraft,
+		onDraftConflict: sync.reportDraftConflict,
 	});
 	historyApiRef.current = history;
 
@@ -296,9 +321,12 @@ function OwnerSyncHost({
 	const syncChange = sync.handleEditorChange;
 	const recordHistory = history.recordChange;
 	const handleEditorChange = useCallback(() => {
-		syncChange();
-		recordHistory();
-	}, [syncChange, recordHistory]);
+		const handle = getEditorHandle();
+		if (!handle) return;
+		const text = snapshotText(handle);
+		syncChange(text);
+		recordHistory({ text });
+	}, [getEditorHandle, syncChange, recordHistory]);
 
 	useEffect(() => {
 		if (document) {

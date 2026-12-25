@@ -509,11 +509,12 @@ export function useLab({
 	 * it. A review's findings follow the text instead.
 	 */
 	const followText = useCallback(() => {
+		const current = proposalRef.current;
+		const shown = reviewRef.current;
+		if (!current && !shown) return;
 		const text = live();
 		if (text === null) return;
-		const current = proposalRef.current;
 		if (current && current.base !== text) setProposal(null);
-		const shown = reviewRef.current;
 		if (shown) {
 			const followed = followReview(shown, text);
 			if (followed !== shown) setReview(followed);
