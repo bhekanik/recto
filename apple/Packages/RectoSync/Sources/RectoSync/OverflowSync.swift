@@ -68,6 +68,7 @@ public actor OverflowSync {
           for try await remote in stream {
             guard owner == epoch, !Task.isCancelled else { return }
             try await store.receiveOverflow(localId: localId, markdown: remote.markdown, revision: remote.revision)
+            try await store.clearSettledOverflowSyncError(localId: localId)
           }
         }
       } catch {

@@ -65,6 +65,18 @@ extension RectoStore {
     }
   }
 
+  public func clearSettledOverflowSyncError(localId: String) throws {
+    try performLocalMutation {
+      try writer.write { db in
+        guard var row = try OverflowRecord.fetchOne(db, key: localId), row.syncError != nil,
+          row.pending == nil,
+          row.generation == row.acknowledgedGeneration || row.remoteMarkdown != nil else { return }
+        row.syncError = nil
+        try row.update(db)
+      }
+    }
+  }
+
   /// Synchronous so an editor never acknowledges text that has only reached memory.
   public nonisolated func overflow(localId: String) throws -> OverflowRecord {
     try writer.read { db in
