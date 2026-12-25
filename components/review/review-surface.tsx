@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { Check, GitBranch, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -9,12 +10,22 @@ import {
 	DiffRunsBody,
 	DiffRunsToggle,
 } from "@/components/review/diff-runs-view";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { timeFmt } from "@/lib/format";
 import { diffRuns, groupHunks } from "@/lib/history/diff";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
+import { classifyRefusal } from "@/lib/sync/refusal";
+
+type Reviewed = FunctionReturnType<typeof api.review.getBranchDiff>["reviewed"];
+
+type HunkSelection = {
+	granularity: "word" | "line";
+	acceptedHunks: number[];
+	acceptedConflicts: number[];
+};
 
 type ReviewBranchRow = {
 	_id: Id<"reviewBranches">;
@@ -37,7 +48,7 @@ type ReviewSurfaceProps = {
  * Owner review surface (plan 010 Phase C). Modeled on history-panel.tsx chrome
  * (fixed right aside, recto-panel, scrim, Escape-to-close, focus restore). Lists
  * the OPEN review branches for a document the owner owns; for the expanded branch
- * it word-diffs the live document against the reviewer's branch head
+ * it word-diffs the live document against the result of merging the branch into it
  * (`review.getBranchDiff` → `diffRuns`, reusing the EXACT inline/side-by-side
  * render block from history-panel.tsx and the user's diff granularity/layout
  * toggles from plan 001), and offers Accept (additive merge forward via
@@ -66,12 +77,14 @@ export function ReviewSurface({
 
 	const [expanded, setExpanded] = useState<Id<"reviewBranches"> | null>(null);
 	const [pending, setPending] = useState(false);
+	const [error, setError] = useState<string | null>(null);
 
 	// Auto-expand the first branch when the panel opens; collapse selection if the
 	// expanded branch disappears (accepted/rejected away).
 	useEffect(() => {
 		if (!open) {
 			setExpanded(null);
+			setError(null);
 			return;
 		}
 		if (!branches) return;
@@ -106,50 +119,17 @@ export function ReviewSurface({
 		return () => window.removeEventListener("keydown", onKey, true);
 	}, [open, onClose]);
 
-	const handleAccept = useCallback(
-		async (branchId: Id<"reviewBranches">) => {
-			setPending(true);
-			try {
-				await acceptBranch({ documentId, branchId });
-			} finally {
-				setPending(false);
-			}
-		},
-		[acceptBranch, documentId],
-	);
-
-	const handleReject = useCallback(
-		async (branchId: Id<"reviewBranches">) => {
-			setPending(true);
-			try {
-				await rejectBranch({ documentId, branchId });
-			} finally {
-				setPending(false);
-			}
-		},
-		[rejectBranch, documentId],
-	);
-
-	const handleAcceptHunks = useCallback(
-		async (
-			branchId: Id<"reviewBranches">,
-			granularity: "word" | "line",
-			acceptedHunks: number[],
-		) => {
-			setPending(true);
-			try {
-				await acceptHunks({
-					documentId,
-					branchId,
-					granularity,
-					acceptedHunks,
-				});
-			} finally {
-				setPending(false);
-			}
-		},
-		[acceptHunks, documentId],
-	);
+	const resolve = useCallback(async (request: () => Promise<unknown>) => {
+		setPending(true);
+		setError(null);
+		try {
+			await request();
+		} catch (cause) {
+			setError(classifyRefusal(cause).message);
+		} finally {
+			setPending(false);
+		}
+	}, []);
 
 	if (!open) return null;
 
@@ -185,6 +165,11 @@ export function ReviewSurface({
 				</header>
 
 				<div className="min-h-0 flex-1 overflow-y-auto px-[var(--space-2)] py-[var(--space-2)]">
+					{error && (
+						<Alert variant="destructive" className="mb-[var(--space-2)]">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
 					{branches === undefined ? (
 						<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 							Loading…
@@ -231,10 +216,29 @@ export function ReviewSurface({
 											onToggleGranularity={toggleDiffGranularity}
 											onToggleLayout={toggleDiffLayout}
 											pending={pending}
-											onAccept={() => void handleAccept(branch._id)}
-											onReject={() => void handleReject(branch._id)}
-											onAcceptHunks={(g, hunks) =>
-												void handleAcceptHunks(branch._id, g, hunks)
+											onAccept={(reviewed) =>
+												void resolve(() =>
+													acceptBranch({
+														documentId,
+														branchId: branch._id,
+														reviewed,
+													}),
+												)
+											}
+											onReject={() =>
+												void resolve(() =>
+													rejectBranch({ documentId, branchId: branch._id }),
+												)
+											}
+											onAcceptHunks={(reviewed, selection) =>
+												void resolve(() =>
+													acceptHunks({
+														documentId,
+														branchId: branch._id,
+														reviewed,
+														...selection,
+													}),
+												)
 											}
 										/>
 									)}
@@ -256,12 +260,9 @@ type BranchDiffProps = {
 	onToggleGranularity: () => void;
 	onToggleLayout: () => void;
 	pending: boolean;
-	onAccept: () => void;
+	onAccept: (reviewed: Reviewed) => void;
 	onReject: () => void;
-	onAcceptHunks: (
-		granularity: "word" | "line",
-		acceptedHunks: number[],
-	) => void;
+	onAcceptHunks: (reviewed: Reviewed, selection: HunkSelection) => void;
 };
 
 function BranchDiff({
@@ -278,9 +279,8 @@ function BranchDiff({
 }: BranchDiffProps) {
 	const diff = useQuery(api.review.getBranchDiff, { documentId, branchId });
 
-	// Diff the LIVE document (current) against the reviewer's branch head, so
-	// additions = what the reviewer proposes adding (plan 010: branch-head vs.
-	// live-current). Reuses the pure diffRuns from plan 001.
+	// Diff the LIVE document (current) against the merged result, so the runs are
+	// exactly what accepting writes (ADR-40). Reuses the pure diffRuns from plan 001.
 	const runs = useMemo(() => {
 		if (!diff) return null;
 		return diffRuns(diff.currentMarkdown, diff.branchMarkdown, granularity);
@@ -288,22 +288,33 @@ function BranchDiff({
 
 	const hunks = useMemo(() => (runs ? groupHunks(runs) : []), [runs]);
 	const hunkCount = hunks.length;
+	const conflicts = useMemo(
+		() =>
+			new Set(
+				diff
+					? (diff.conflictHunks[granularity] ?? hunks.map((h) => h.index))
+					: [],
+			),
+		[diff, granularity, hunks],
+	);
 
 	// Per-hunk review mode. When on, each change is individually accept/reject-able
 	// (DiffHunksBody) and the primary button calls acceptHunks with the selection.
 	// When off, the original whole-branch Accept (acceptBranch) / Reject path is
-	// used verbatim — back-compat. The selection seeds to "all accepted" so turning
-	// the mode on then hitting Accept matches the whole-branch result.
+	// used. The selection seeds to every hunk without a conflict; a conflicting one
+	// is accepted only when the owner turns it on.
 	const [perHunk, setPerHunk] = useState(false);
 	const [accepted, setAccepted] = useState<Set<number>>(new Set());
 
-	// Re-seed the selection (all accepted) whenever the hunk set changes. `hunks` is
+	// Re-seed the selection whenever the hunk set changes. `hunks` is
 	// memoized on `runs` (→ `diff` + `granularity`), so its reference only changes
 	// when the branch loads, the diff updates, or the granularity flips — exactly
 	// when stale hunk indices must be dropped and the selection reset.
 	useEffect(() => {
-		setAccepted(new Set(hunks.map((h) => h.index)));
-	}, [hunks]);
+		setAccepted(
+			new Set(hunks.map((h) => h.index).filter((i) => !conflicts.has(i))),
+		);
+	}, [hunks, conflicts]);
 
 	const toggleHunk = useCallback((index: number) => {
 		setAccepted((prev) => {
@@ -318,16 +329,27 @@ function BranchDiff({
 	const allAccepted = hunkCount > 0 && acceptedCount === hunkCount;
 
 	const handlePrimaryAccept = useCallback(() => {
-		if (!perHunk || allAccepted) {
-			// Whole-branch path (back-compat) — verbatim acceptBranch.
-			onAccept();
+		if (!diff) return;
+		if (!perHunk || (allAccepted && conflicts.size === 0)) {
+			onAccept(diff.reviewed);
 			return;
 		}
-		onAcceptHunks(
+		const acceptedHunks = [...accepted].sort((a, b) => a - b);
+		onAcceptHunks(diff.reviewed, {
 			granularity,
-			[...accepted].sort((a, b) => a - b),
-		);
-	}, [perHunk, allAccepted, onAccept, onAcceptHunks, granularity, accepted]);
+			acceptedHunks,
+			acceptedConflicts: acceptedHunks.filter((i) => conflicts.has(i)),
+		});
+	}, [
+		diff,
+		perHunk,
+		allAccepted,
+		conflicts,
+		onAccept,
+		onAcceptHunks,
+		granularity,
+		accepted,
+	]);
 
 	return (
 		<div className="border-t border-[var(--color-line)]">
@@ -339,7 +361,7 @@ function BranchDiff({
 					onToggleGranularity={onToggleGranularity}
 					onToggleLayout={onToggleLayout}
 				/>
-				{hunkCount > 1 && (
+				{(hunkCount > 1 || conflicts.size > 0) && (
 					<>
 						<span aria-hidden>·</span>
 						<button
@@ -354,6 +376,28 @@ function BranchDiff({
 				)}
 			</div>
 
+			{diff && !diff.mergeable && (
+				<Alert variant="destructive">
+					<AlertDescription>
+						The version these suggestions were written on is missing from this
+						draft's history, so they can't be merged safely. Reject them and ask
+						for a new review.
+					</AlertDescription>
+				</Alert>
+			)}
+			{conflicts.size > 0 && (
+				<Alert>
+					<AlertDescription>
+						{conflicts.size === 1
+							? "1 change replaces text you also edited."
+							: `${conflicts.size} changes replace text you also edited.`}{" "}
+						{perHunk
+							? "Your version stays unless you accept the change."
+							: "Review each change to choose which version to keep."}
+					</AlertDescription>
+				</Alert>
+			)}
+
 			<div className="max-h-[40vh] overflow-y-auto px-[var(--space-3)] py-[var(--space-2)] font-[family-name:var(--font-mono)] text-[0.75rem] leading-relaxed">
 				{runs === null ? (
 					<p className="text-[var(--color-ink-tertiary)]">Loading diff…</p>
@@ -363,6 +407,7 @@ function BranchDiff({
 					<DiffHunksBody
 						runs={runs}
 						accepted={accepted}
+						conflicts={conflicts}
 						onToggleHunk={toggleHunk}
 					/>
 				) : (
@@ -371,7 +416,7 @@ function BranchDiff({
 			</div>
 
 			<div className="flex shrink-0 items-center justify-end gap-[var(--space-2)] border-t border-[var(--color-line)] px-[var(--space-3)] py-[var(--space-2)]">
-				{perHunk && hunkCount > 1 && (
+				{perHunk && (
 					<span className="mr-auto text-[0.6875rem] text-[var(--color-ink-tertiary)]">
 						{acceptedCount} of {hunkCount} accepted
 					</span>
@@ -381,7 +426,9 @@ function BranchDiff({
 				</Button>
 				<Button
 					size="sm"
-					disabled={pending}
+					disabled={
+						pending || !diff?.mergeable || (!perHunk && conflicts.size > 0)
+					}
 					onClick={handlePrimaryAccept}
 					title={
 						perHunk && !allAccepted

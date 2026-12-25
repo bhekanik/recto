@@ -1,0 +1,112 @@
+import { ConvexError } from "convex/values";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { Id } from "@/convex/_generated/dataModel";
+import { ReviewSurface } from "./review-surface";
+
+const convex = vi.hoisted(() => ({
+	branches: [] as unknown[],
+	diff: {} as Record<string, unknown>,
+	mutate: vi.fn(),
+}));
+
+vi.mock("convex/react", async () => {
+	const { getFunctionName } = await import("convex/server");
+	return {
+		useQuery: (ref: Parameters<typeof getFunctionName>[0]) =>
+			getFunctionName(ref) === "review:getBranchDiff"
+				? convex.diff
+				: convex.branches,
+		useMutation: (ref: Parameters<typeof getFunctionName>[0]) => {
+			const name = getFunctionName(ref);
+			return (args: unknown) => convex.mutate(name, args);
+		},
+	};
+});
+vi.mock("@/lib/studio/settings-context", () => ({
+	useStudioSettingsContext: () => ({
+		diffGranularity: "word",
+		diffLayout: "inline",
+		toggleDiffGranularity: vi.fn(),
+		toggleDiffLayout: vi.fn(),
+	}),
+}));
+
+const reviewed = { branchHeadNodeId: "r1", headNodeId: "o2", updatedAt: 7 };
+
+describe("the review surface", () => {
+	let root: ReturnType<typeof createRoot> | null = null;
+	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+	afterEach(async () => {
+		await act(async () => root?.unmount());
+		root = null;
+		document.body.replaceChildren();
+		convex.mutate.mockReset();
+	});
+
+	async function show() {
+		convex.branches = [
+			{ _id: "branch", reviewerName: "Ada", nodeCount: 1, updatedAt: 0 },
+		];
+		convex.diff = {
+			currentMarkdown: "Uno and mine.",
+			branchMarkdown: "One and theirs.",
+			conflictHunks: { word: [1], line: [0] },
+			mergeable: true,
+			reviewed,
+		};
+		const host = document.body.appendChild(document.createElement("div"));
+		root = createRoot(host);
+		await act(async () =>
+			root?.render(
+				<ReviewSurface
+					documentId={"doc" as Id<"documents">}
+					open
+					onClose={vi.fn()}
+				/>,
+			),
+		);
+	}
+
+	async function press(label: string) {
+		const button = [...document.querySelectorAll("button")].find(
+			(b) => (b.getAttribute("aria-label") ?? b.textContent)?.trim() === label,
+		);
+		if (!button) throw new Error(`no button: ${label}`);
+		await act(async () => button.click());
+	}
+
+	it("sends a conflicting change only once the owner turns it on, with the heads on screen, and shows a refusal", async () => {
+		await show();
+		await press("Accept all");
+		expect(convex.mutate).not.toHaveBeenCalled();
+
+		await press("Review each change");
+		convex.mutate.mockRejectedValueOnce(
+			new ConvexError({ code: "review_changed", message: "It changed." }),
+		);
+		await press("Accept 1");
+		expect(convex.mutate).toHaveBeenLastCalledWith("review:acceptHunks", {
+			documentId: "doc",
+			branchId: "branch",
+			granularity: "word",
+			acceptedHunks: [0],
+			acceptedConflicts: [],
+			reviewed,
+		});
+		expect(document.body.textContent).toContain("It changed.");
+
+		await press("Accept conflicting change 2");
+		await press("Accept all");
+		expect(convex.mutate).toHaveBeenLastCalledWith(
+			"review:acceptHunks",
+			expect.objectContaining({
+				acceptedHunks: [0, 1],
+				acceptedConflicts: [1],
+			}),
+		);
+	});
+});
