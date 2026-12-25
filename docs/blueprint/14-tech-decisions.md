@@ -1216,7 +1216,7 @@ In Raw and Vim, each key turned the whole document into canonical Markdown twice
 ### Consequences
 
 - The word count changes at a pause, or about every 5 s of unbroken typing. It no longer changes on every key.
-- A node row over about 1 MiB is refused, as before. The autosave used to save the text in that case. Now the text stays in the crash copy and the document shows as not synced. This needs a very large paste into a document of several hundred KB.
+- A node leaves out its snapshot when the patch and the snapshot together would not fit in one row. A later node takes the snapshot. A single patch over the limit is still refused, as before: the text stays in the crash copy and the document shows as not synced.
 - Rich mode still serializes when Milkdown reports a change. Sync and history now share that result.
 - `updateMarkdown` can still send text beside a commit in two cases. In Rich, the editor can hold words that Milkdown has not reported yet. In any mode, an edit that changes nothing in the canonical text, such as a space at the end of a line, can arrive while a commit is in flight. Both saves are safe, because the server refuses one that names a head it does not have.
 - The outline, the flags list and the hidden preview still parse the whole document after each commit. A key that lands on that work can wait for it.

@@ -1,3 +1,4 @@
+import { MAX_MARKDOWN_LENGTH, utf8Length } from "@/convex/documents";
 import { TextSnapshot } from "@/lib/editor/text-snapshot";
 
 import { computePatch, encodePatch, SNAPSHOT_EVERY_N } from "./patch";
@@ -206,7 +207,9 @@ export class GroupingController {
 	private commitNode(markdown: string, selection: NodeSelection): void {
 		const patch = encodePatch(computePatch(this.parentMarkdown, markdown));
 		this.depthSinceSnapshot += 1;
-		const takeSnapshot = this.depthSinceSnapshot >= SNAPSHOT_EVERY_N;
+		const takeSnapshot =
+			this.depthSinceSnapshot >= SNAPSHOT_EVERY_N &&
+			utf8Length(patch) + utf8Length(markdown) <= MAX_MARKDOWN_LENGTH;
 		const snapshot = takeSnapshot ? markdown : undefined;
 		if (takeSnapshot) this.depthSinceSnapshot = 0;
 

@@ -7,7 +7,12 @@ import {
 	materialize,
 	unionMerge,
 } from "./materialize";
-import { applyPatch, computePatch, encodePatch } from "./patch";
+import {
+	applyPatch,
+	computePatch,
+	encodePatch,
+	SNAPSHOT_EVERY_N,
+} from "./patch";
 import { computePrunable } from "./retention";
 
 describe("patch codec (blueprint 03 §4.2)", () => {
@@ -155,6 +160,26 @@ describe("grouping (G4 — boundary heuristics)", () => {
 });
 
 describe("snapshot cadence", () => {
+	it("leaves the snapshot to a later node when the patch and snapshot exceed the row limit", () => {
+		const commits: { patch: string; snapshot?: string; markdown: string }[] =
+			[];
+		const controller = new GroupingController({
+			rootNodeId: "root",
+			rootMarkdown: "Start.\n",
+			depthSinceSnapshot: SNAPSHOT_EVERY_N - 1,
+			schedule: false,
+			onCommit: (commit) => commits.push(commit),
+		});
+		const pasted = `Start.\n${"漢".repeat(200_000)}\n`;
+		controller.record(pasted, null, { structural: true });
+		controller.record(`${pasted}End.\n`, null, { structural: true });
+
+		expect(commits).toHaveLength(2);
+		expect(commits[0]?.snapshot).toBeUndefined();
+		expect(applyPatch("Start.\n", commits[0]?.patch ?? "")).toBe(pasted);
+		expect(commits[1]?.snapshot).toBe(`${pasted}End.\n`);
+	});
+
 	it("stores a full snapshot every Nth node along a branch", () => {
 		const commits: { snapshot?: string }[] = [];
 		let t = 1000;
