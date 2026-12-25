@@ -1,6 +1,6 @@
 import { normalizeMarkdown } from "@/lib/markdown";
 
-import { getTabId } from "./tab-identity";
+import { getTabId, storageKeys } from "./tab-identity";
 
 const DRAFT_PREFIX = "recto:draft:";
 const KEPT_SLOT_PREFIX = "kept-";
@@ -192,16 +192,6 @@ export function releaseKeptDraft(
 		if (draft.projectionId !== projectionId) continue;
 		if (key === legacy) markLegacyHandled(documentId, projectionId);
 		else removeItem(key);
-	}
-}
-
-export function storageKeys(): string[] {
-	try {
-		return Array.from({ length: localStorage.length }, (_, index) =>
-			localStorage.key(index),
-		).filter((key) => key !== null);
-	} catch {
-		return [];
 	}
 }
 

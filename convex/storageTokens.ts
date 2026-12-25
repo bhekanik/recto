@@ -36,7 +36,7 @@ const TOKEN_HEAD = /^[A-Za-z0-9+/=_%-]+/;
 const BARE_ID = /(?<![A-Za-z0-9_-])([a-z][a-z0-9]{31})(?![A-Za-z0-9_-])/g;
 
 const ESCAPE =
-	/\\(?:u([0-9a-fA-F]{4})|([\s\S]))|&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g;
+	/\\(?:u([0-9a-fA-F]{4})|([\s\S]))|&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));|%([0-7][0-9a-fA-F])/g;
 const MAX_ESCAPE_DEPTH = 4;
 const MAX_CODE_POINT = 0x10ffff;
 const LONE_SURROGATE = /\p{Surrogate}/gu;
@@ -51,8 +51,10 @@ function unescapeOnce(text: string): string {
 			decimal?: string,
 			hex?: string,
 			name?: string,
+			percent?: string,
 		) => {
-			if (unit) return String.fromCharCode(Number.parseInt(unit, 16));
+			const code = unit ?? percent;
+			if (code) return String.fromCharCode(Number.parseInt(code, 16));
 			if (char) return "bfnrt".includes(char) ? " " : char;
 			if (name) {
 				return Object.hasOwn(characterEntities, name)

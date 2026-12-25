@@ -249,6 +249,53 @@ describe("Overflow notes per document", () => {
 		expect(third.notes.conflict?.markdown).toBe("from two");
 	});
 
+	it("leaves the notes of a tab that opened while live tabs were counted alone", async () => {
+		const { query } = locks;
+		let answer = () => {};
+		locks.query = async () => {
+			const seen = await query();
+			await new Promise<void>((resolve) => {
+				answer = resolve;
+			});
+			return seen;
+		};
+		const first = await load("one");
+		await first.open("a");
+		locks.query = query;
+		const second = await load("two");
+		await second.open("a");
+		await second.type("from two");
+
+		await act(async () => answer());
+
+		expect(first.notes.text).toBe("A notes");
+		expect(storage.getItem("recto:overflow:a:two")).toContain("from two");
+	});
+
+	it("keeps edits to a closed tab's notes when storage has room for one copy", async () => {
+		const closed = await load("closed");
+		await closed.open("a");
+		await closed.type("from closed");
+		locks.closeTab("closed");
+		server.a = { markdown: "elsewhere", revision: 4 };
+		const setItem = storage.setItem;
+		vi.spyOn(storage, "setItem").mockImplementation((key, value) => {
+			if (storage.length > 0 && storage.getItem(key) === null) {
+				throw new Error("QuotaExceededError");
+			}
+			setItem(key, value);
+		});
+		const second = await load("two");
+		await second.open("a");
+		await second.type("from closed, edited");
+		locks.closeTab("two");
+
+		const again = await load("two");
+		await again.open("a");
+
+		expect(again.notes.text).toBe("from closed, edited");
+	});
+
 	it("offers a closed tab's notes when a draft is opened again", async () => {
 		const first = await load("one");
 		await first.open("a");

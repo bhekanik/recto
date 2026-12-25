@@ -1,13 +1,8 @@
 import { z } from "zod";
 import type { Id } from "@/convex/_generated/dataModel";
-import {
-	readItem,
-	removeItem,
-	storageKeys,
-	writeItem,
-} from "@/lib/sync/draft-buffer";
+import { readItem, removeItem, writeItem } from "@/lib/sync/draft-buffer";
 import { classifyRefusal } from "@/lib/sync/refusal";
-import { findLiveTabs, getTabId } from "@/lib/sync/tab-identity";
+import { findLiveTabs, getTabId, storageKeys } from "@/lib/sync/tab-identity";
 import { MAX_OVERFLOW_BYTES, utf8Bytes } from "./notes";
 
 /** Long enough to batch a burst of typing, short enough to feel saved. */
@@ -140,9 +135,17 @@ function keepRecovery(documentId: Id<"documents">, entry: Entry): void {
 		sent: entry.pending?.markdown,
 		updatedAt: Date.now(),
 	};
-	if (writeItem(slotKey(documentId, getTabId()), JSON.stringify(record))) {
+	const own = slotKey(documentId, getTabId());
+	const value = JSON.stringify(record);
+	if (writeItem(own, value)) {
 		releaseAdopted(entry);
+		return;
 	}
+	const { adopted } = entry;
+	if (!adopted || readItem(adopted.key) !== adopted.raw) return;
+	removeItem(adopted.key);
+	if (writeItem(own, value)) entry.adopted = null;
+	else writeItem(adopted.key, adopted.raw);
 }
 
 function dropRecovery(documentId: Id<"documents">, entry: Entry): void {
@@ -336,7 +339,10 @@ export async function flushNotes(
 			return true;
 		} catch (cause) {
 			const refusal = classifyRefusal(cause);
-			if (refusal.terminal) entry.pending = null;
+			if (refusal.terminal) {
+				entry.pending = null;
+				keepRecovery(documentId, entry);
+			}
 			publish(entry, {
 				status: "error",
 				error:

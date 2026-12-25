@@ -3,6 +3,8 @@ import type { Doc } from "./_generated/dataModel";
 import { mutation, query } from "./_generated/server";
 import { syncBlobReferences } from "./blobReferences";
 import {
+	canRebuildFrom,
+	refuse,
 	requireNodeFits,
 	requireOwnedDocument,
 	requirePatch,
@@ -60,6 +62,9 @@ export const append = mutation({
 		if (existing) return { nodeId: args.nodeId, duplicate: true };
 		requireNodeFits(args.patch, args.snapshot);
 		requirePatch(args.patch, args.snapshot);
+		if (!(await canRebuildFrom(ctx, args))) {
+			refuse("unknown_node", "Parent node not found");
+		}
 
 		const nodeRowId = await ctx.db.insert("docNodes", {
 			documentId: args.documentId,

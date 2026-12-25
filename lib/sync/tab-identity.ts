@@ -72,18 +72,38 @@ async function claimTab(locks: LockManager): Promise<boolean> {
 	return retry === "held";
 }
 
+export function storageKeys(): string[] {
+	try {
+		return Array.from({ length: localStorage.length }, (_, index) =>
+			localStorage.key(index),
+		).filter((key) => key !== null);
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * The tabs that may still be open, or null when that cannot be known. A key
+ * written while the browser was answering may belong to a tab that opened
+ * after its answer, so that tab counts as open too.
+ */
 export async function findLiveTabs(): Promise<ReadonlySet<string> | null> {
 	const locks = lockManager();
 	if (locks === null) return null;
 	claim ??= claimTab(locks);
 	if (!(await claim)) return null;
 	try {
+		const keysBefore = new Set(storageKeys());
 		const { held = [] } = await locks.query();
-		return new Set(
-			held.flatMap(({ name }) =>
+		const newOwners = storageKeys()
+			.filter((key) => !keysBefore.has(key))
+			.map((key) => key.slice(key.lastIndexOf(":") + 1));
+		return new Set([
+			...newOwners,
+			...held.flatMap(({ name }) =>
 				name?.startsWith(LOCK_PREFIX) ? [name.slice(LOCK_PREFIX.length)] : [],
 			),
-		);
+		]);
 	} catch {
 		return null;
 	}

@@ -81,6 +81,26 @@ export function requirePatch(patch: string, snapshot?: string): void {
 	}
 }
 
+/**
+ * Whether a new node's text can be read back: it is a root, it holds its own
+ * text, or its parent is stored. The nightly pass can delete the parent while
+ * the client that wrote the node is offline.
+ */
+export async function canRebuildFrom(
+	ctx: MutationCtx,
+	node: Pick<Doc<"docNodes">, "documentId" | "parentNodeId" | "snapshot">,
+): Promise<boolean> {
+	const { documentId, parentNodeId, snapshot } = node;
+	if (parentNodeId === null || snapshot !== undefined) return true;
+	const parent = await ctx.db
+		.query("docNodes")
+		.withIndex("by_document_node", (q) =>
+			q.eq("documentId", documentId).eq("nodeId", parentNodeId),
+		)
+		.unique();
+	return parent !== null;
+}
+
 /** Matches `WritingState.maxEncodedBytes` on the Mac. */
 export const MAX_WRITING_BYTES = 64 * 1024;
 
@@ -491,6 +511,10 @@ export const commitEdit = mutation({
 		if (!existing) {
 			requirePatch(args.node.patch);
 			const node = { documentId: args.documentId, ...args.node };
+			if (!(await canRebuildFrom(ctx, node))) {
+				requireNodeFits(node.patch, args.markdown);
+				node.snapshot = args.markdown;
+			}
 			const nodeRowId = await ctx.db.insert("docNodes", node);
 			await indexNode(ctx, doc.userId, nodeRowId, node, args.markdown);
 		}

@@ -515,7 +515,7 @@ describe("plan 013 — document delete GC", () => {
 		expect(await exists(t, second.id)).toBe(true);
 	});
 
-	it("orphanSweep deletes nothing when a parent arrives after its indexed child", async () => {
+	it("orphanSweep deletes nothing when the parent of a stored orphan row arrives later", async () => {
 		const t = convexTest(schema, modules);
 		const owner = t.withIdentity(OWNER);
 		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -541,7 +541,20 @@ describe("plan 013 — document delete GC", () => {
 				origin: "test",
 				createdAt: Date.now(),
 			});
-		await append("child", "parent", cut, full.slice(cut));
+		await expect(
+			append("child", "parent", cut, full.slice(cut)),
+		).rejects.toMatchObject({ data: { code: "unknown_node" } });
+		await t.run(async (ctx) => {
+			await ctx.db.insert("docNodes", {
+				documentId,
+				nodeId: "child",
+				parentNodeId: "parent",
+				patch: encodePatch({ from: cut, to: cut, insert: full.slice(cut) }),
+				selection: null,
+				origin: "test",
+				createdAt: Date.now(),
+			});
+		});
 		const run = await indexAll(t);
 
 		await append("parent", rootNodeId, 0, full.slice(0, cut));
@@ -770,6 +783,7 @@ it.each([
 		}).replaceAll("&", "\\u0026"),
 		ID,
 	],
+	["percent codes", `![p](/api/%73torage/${ID.replace("-", "%2D")})`, ID],
 	["an impossible reference", `&#9999999; /api/storage/${ID}`, ID],
 	["emphasis", `_https://x.convex.cloud/api/storage/${ID}_`, ID],
 	["a bare id after a JSON escape", JSON.stringify({ a: `b\n${BARE}` }), BARE],
