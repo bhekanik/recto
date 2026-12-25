@@ -104,15 +104,16 @@ describe("the last words typed in Rich", () => {
 
 	it("are warned about when the page is closed at once", async () => {
 		const editor = await openInRich();
-		localStorage.setItem = () => {
-			throw new DOMException("full", "QuotaExceededError");
+		const isCloseHeld = () => {
+			const closing = new Event("beforeunload", { cancelable: true });
+			act(() => {
+				window.dispatchEvent(closing);
+			});
+			return closing.defaultPrevented;
 		};
+		expect(isCloseHeld()).toBe(false);
 		editor.type(" CLOSED");
-		const closing = new Event("beforeunload", { cancelable: true });
-		act(() => {
-			window.dispatchEvent(closing);
-		});
-		expect(closing.defaultPrevented).toBe(true);
+		expect(isCloseHeld()).toBe(true);
 		editor.close();
 	});
 

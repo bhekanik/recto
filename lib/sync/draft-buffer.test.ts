@@ -165,16 +165,10 @@ describe("drafts kept per tab", () => {
 			expect((await b.recover()).current?.markdown).toBe(
 				"Old format, and one more line.",
 			);
-		});
 
-		it("is removed a week after it came back", async () => {
-			saveFromOldVersion("Old format.");
-			const a = await openTab("a");
-			await a.recover();
-			a.clearDraft(DOC_ID);
-
+			b.clearDraft(DOC_ID);
 			vi.advanceTimersByTime(WEEK_MS);
-			expect(await a.recover()).toEqual({ current: null, kept: [] });
+			expect(await b.recover()).toEqual({ current: null, kept: [] });
 			expect(window.localStorage.length).toBe(0);
 		});
 	});

@@ -3622,32 +3622,31 @@ describe("unsaved text survives (ADR-41)", () => {
 	});
 
 	it("clears a recovered draft that storage had no room to update", async () => {
-		const first = mountStudio(fakeHandle());
-		first.render(AT_ROOT);
-		first.type("Older words.");
-		first.unmount();
-		mutationCalls.length = 0;
-
+		saveDraft(DOC_ID, "Draft", "stored-before", {
+			kind: "draft",
+			baseNodeIds: [ROOT],
+			serverHeadNodeIds: [ROOT],
+		});
 		window.localStorage.setItem = () => {
 			throw new DOMException("full", "QuotaExceededError");
 		};
-		const second = mountStudio(fakeHandle());
-		second.render(AT_ROOT);
+		const s = mountStudio(fakeHandle());
+		s.render(AT_ROOT);
 		await settle(0);
-		second.type(TYPED);
+		s.type("Draft two.");
 		await settle(600);
-		const dag = [rootNode()];
-		for (const text of ["Older words.", TYPED]) {
-			await settleSavesAhead();
-			const node = sentNode(lastCallTo(NAMES.commitEdit));
-			dag.push(node);
-			const revision = dag.length;
-			await ackHeadCommit(node.nodeId, text, 2_000 + revision, revision, dag);
-		}
+		await settleSavesAhead();
+		const commit = lastCallTo(NAMES.commitEdit);
+		expect(commit?.args.markdown).toBe("Draft two.");
+		const node = sentNode(commit);
+		await ackHeadCommit(node.nodeId, "Draft two.", 2_000, 2, [
+			rootNode(),
+			node,
+		]);
 		await settle();
-		expect(second.syncStatus).toBe("saved");
+		expect(s.syncStatus).toBe("saved");
 		expect(window.localStorage.length).toBe(0);
-		second.unmount();
+		s.unmount();
 	});
 
 	it("still sends every queued edit after a switch when storage is full", async () => {
