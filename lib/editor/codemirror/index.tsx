@@ -484,11 +484,14 @@ export const CodeMirrorEditor = forwardRef<
 				tr.annotation(bridgeOrigin),
 			);
 			if (programmatic || programmaticRef.current) return;
-			bridgeSessionRef.current?.handleRawUpdate(
-				update.state.doc.toString(),
-				false,
-			);
-			onChangeRef.current?.();
+			try {
+				bridgeSessionRef.current?.handleRawUpdate(
+					update.state.doc.toString(),
+					false,
+				);
+			} finally {
+				onChangeRef.current?.();
+			}
 		});
 
 		const extensions: Extension[] = [

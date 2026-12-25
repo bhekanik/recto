@@ -368,6 +368,10 @@ function StudioWorkspace() {
 	const activeHistoryRef = useRef(activeHistory);
 	activeHistoryRef.current = activeHistory;
 	const [historyView, setHistoryView] = useState<HistoryView>("versions");
+	const [draftToCompare, setDraftToCompare] = useState<{
+		documentId: Id<"documents">;
+		nodeId: string;
+	} | null>(null);
 
 	const tools = useMemo(
 		() =>
@@ -655,6 +659,7 @@ function StudioWorkspace() {
 		setSideTool(null);
 		setCommentDraft(null);
 		setFocusedCommentId(null);
+		setDraftToCompare(null);
 		dispatchFocusEditor();
 	}, [
 		sideTool,
@@ -676,11 +681,24 @@ function StudioWorkspace() {
 				closeSidePanel();
 				return;
 			}
+			setDraftToCompare(null);
 			setHistoryView(view);
 			setSideTool("history");
 		},
 		[sideTool, historyView, closeSidePanel, setSideTool],
 	);
+	const compareDraft = useCallback(
+		(documentId: Id<"documents">, nodeId: string) => {
+			setDraftToCompare({ documentId, nodeId });
+			setHistoryView("tree");
+			setSideTool("history");
+		},
+		[setSideTool],
+	);
+	const compareNodeId =
+		draftToCompare?.documentId === activeDocId
+			? draftToCompare?.nodeId
+			: undefined;
 	const reviewDraft = useCallback(() => {
 		dismissReview();
 		setAssistView("review");
@@ -1054,6 +1072,7 @@ function StudioWorkspace() {
 		activeDocId === null;
 	const chooseTool = (tool: SideTool) => {
 		if (sideTool === "assist" && tool !== "assist") leaveAssist();
+		setDraftToCompare(null);
 		setSideTool(tool);
 	};
 	const goFromPanel = (go: () => void) => {
@@ -1267,6 +1286,7 @@ function StudioWorkspace() {
 									}
 									onOpenSwitcher={() => setDocumentSwitcherOpen(true)}
 									onCreate={() => void handleCreate()}
+									onCompareDraft={compareDraft}
 								/>
 							</div>
 						)}
@@ -1342,8 +1362,9 @@ function StudioWorkspace() {
 							),
 							history: activeDocId && (
 								<HistoryPanel
-									key={activeDocId}
+									key={`${activeDocId}:${compareNodeId ?? ""}`}
 									documentId={activeDocId}
+									compareWith={compareNodeId}
 									view={historyView}
 									onViewChange={setHistoryView}
 								/>
