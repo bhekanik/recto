@@ -9,6 +9,7 @@ struct ReviewSurface: View {
     let settings: StudioSettings
     let theme: RectoEditorTheme
     let dismiss: () -> Void
+    @State private var confirmingReject = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -17,7 +18,12 @@ struct ReviewSurface: View {
                 Spacer()
                 Button("Done", action: dismiss).keyboardShortcut(.cancelAction)
             }
-            if review.branches.isEmpty {
+            if review.loadFailed {
+                Text("Recto couldn’t load the suggestions. Close this window, then open it again.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if !review.hasLoaded {
+                Text("Loading…").font(.callout).foregroundStyle(.secondary)
+            } else if review.branches.isEmpty {
                 Text("No open suggestions. Reviewers' tracked changes and AI review edits land here.")
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -46,6 +52,11 @@ struct ReviewSurface: View {
             get: { review.errorMessage != nil }, set: { if !$0 { review.errorMessage = nil } }
         )) {} message: {
             Text(review.errorMessage ?? "")
+        }
+        .confirmationDialog("Reject these suggestions?", isPresented: $confirmingReject, titleVisibility: .visible) {
+            Button("Reject suggestions", role: .destructive) { Task { await review.reject() } }
+        } message: {
+            Text("Your document stays as it is. You can’t bring rejected suggestions back.")
         }
     }
 
@@ -83,7 +94,7 @@ struct ReviewSurface: View {
             .frame(maxHeight: 360)
             HStack {
                 Spacer()
-                Button("Reject", role: .destructive) { Task { await review.reject() } }
+                Button("Reject…", role: .destructive) { confirmingReject = true }
                 Button(acceptTitle(hunks.count)) { Task { await review.accept(granularity: settings.diffGranularity) } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(review.perHunk && review.accepted.isEmpty)

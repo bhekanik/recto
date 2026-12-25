@@ -556,7 +556,7 @@ function StudioWorkspace() {
 			// text rather than a sync behind it; never hold the handoff long.
 			if (markdown !== undefined && activeSync) {
 				await Promise.race([
-					activeSync.flushMarkdown(markdown).catch(() => undefined),
+					activeSync.flushMarkdown().catch(() => undefined),
 					new Promise((resolve) => window.setTimeout(resolve, 1500)),
 				]);
 			}

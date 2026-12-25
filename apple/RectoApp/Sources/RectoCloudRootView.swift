@@ -20,27 +20,31 @@ struct RectoCloudRootView: View {
                 ProgressView("Opening Recto…")
                     .task { await model.start() }
             case .startupFailure(let message):
-                ContentUnavailableView(
-                    "Synced library is not configured",
-                    systemImage: "exclamationmark.icloud",
-                    description: Text("\(message) You can still use File > New to edit local Markdown files.")
-                )
+                ContentUnavailableView {
+                    Label("Recto couldn’t open your library", systemImage: "exclamationmark.icloud")
+                } description: {
+                    Text(message).textSelection(.enabled)
+                } actions: {
+                    Button("Try again") { model.retryStartup() }
+                }
             case .signedOut:
                 EmailSignInView(model: model)
             case .signedIn:
                 CloudLibraryView(model: model)
-            case .blocked(let owner, let count):
-                RetainedWorkView(model: model, owner: owner, count: count)
+            case .blocked(_, let count):
+                RetainedWorkView(model: model, count: count)
             case .convexLoginRequired:
-                VStack(spacing: 16) {
-                    ContentUnavailableView(
-                        "Cannot reach Recto",
-                        systemImage: "icloud.slash",
-                        description: Text("Your local documents are locked until Recto can verify the signed-in account.")
-                    )
-                    Button("Retry") {
+                ContentUnavailableView {
+                    Label("Recto can’t check your account", systemImage: "icloud.slash")
+                } description: {
+                    Text(model.connectionRetryFailed && !model.isRetryingConnection
+                        ? "That didn’t work. Check your internet connection, then try again. Changes that haven’t synced are safe on this Mac."
+                        : "Your documents stay locked until it can. Recto tries again when your connection comes back. Changes that haven’t synced are safe on this Mac.")
+                } actions: {
+                    Button(model.isRetryingConnection ? "Trying…" : "Try again") {
                         Task { await model.retryConnection() }
                     }
+                    .disabled(model.isRetryingConnection)
                 }
             }
         }
@@ -67,32 +71,37 @@ struct RectoCloudRootView: View {
 
 private struct RetainedWorkView: View {
     let model: RectoApplicationModel
-    let owner: String
     let count: Int
     @State private var confirmingDiscard = false
 
+    private var changes: String { count == 1 ? "1 change" : "\(count) changes" }
+
     var body: some View {
-        VStack(spacing: 16) {
-            ContentUnavailableView(
-                "Unsynced work is protected",
-                systemImage: "externaldrive.badge.exclamationmark",
-                description: Text("\(count) change(s) belong to \(owner). Sign back into that account to recover them.")
-            )
-            Button("Use the retained account") {
+        ContentUnavailableView {
+            Label("This Mac has unsynced changes from another account", systemImage: "externaldrive.badge.exclamationmark")
+        } description: {
+            Text("\(changes) never left this Mac. Sign in with that account to keep the work, or delete it to continue.")
+            if let errorMessage = model.errorMessage {
+                Text(errorMessage).foregroundStyle(.red).textSelection(.enabled)
+            }
+        } actions: {
+            Button("Sign in with the other account") {
                 Task { await model.cancelBlockedSignIn() }
             }
-            Button("Discard retained work", role: .destructive) {
+            Button("Delete the changes…", role: .destructive) {
                 confirmingDiscard = true
             }
         }
         .confirmationDialog(
-            "Permanently discard \(count) unsynced change(s)?",
+            "Delete \(changes) from this Mac?",
             isPresented: $confirmingDiscard,
             titleVisibility: .visible
         ) {
-            Button("Discard", role: .destructive) {
+            Button("Delete the changes", role: .destructive) {
                 Task { await model.discardRetainedWork() }
             }
+        } message: {
+            Text("This work was never synced, so you can’t get it back.")
         }
     }
 }
