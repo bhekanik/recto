@@ -24,6 +24,9 @@ struct CommandPaletteView: View {
         }
         .ignoresSafeArea()
         .onAppear { searchFocused = true }
+        .onChange(of: model.notice) { _, notice in
+            if let notice { AccessibilityNotification.Announcement(notice).post() }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Command palette")
     }
@@ -63,23 +66,24 @@ struct CommandPaletteView: View {
         ScrollViewReader { scroller in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if model.hasMatches {
-                        ForEach(model.visibleSections, id: \.title) { section in
-                            Text(section.title.uppercased())
-                                .font(.system(size: 11, weight: .medium))
-                                .tracking(0.9)
-                                .foregroundStyle(Color(nsColor: theme.ink3))
-                                .padding(.horizontal, 8)
-                                .padding(.top, 12)
-                                .padding(.bottom, 4)
-                            ForEach(section.items, content: row)
-                        }
-                    } else {
-                        Text("No matches.")
+                    if let notice = model.notice {
+                        Text(notice)
                             .font(.system(size: 13))
                             .foregroundStyle(Color(nsColor: theme.ink3))
+                            .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 24)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 20)
+                    }
+                    ForEach(model.visibleSections, id: \.title) { section in
+                        Text(section.title.uppercased())
+                            .font(.system(size: 11, weight: .medium))
+                            .tracking(0.9)
+                            .foregroundStyle(Color(nsColor: theme.ink3))
+                            .padding(.horizontal, 8)
+                            .padding(.top, 12)
+                            .padding(.bottom, 4)
+                        ForEach(section.items, content: row)
                     }
                 }
                 .padding(4)

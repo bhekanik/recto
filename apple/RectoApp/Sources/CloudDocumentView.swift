@@ -661,7 +661,7 @@ struct CloudDocumentView: View {
         tagger.followVersions(chrome.cloud)
         Task {
             if !(await tagger.tagCurrent(label: label.isEmpty ? "Version" : label)), let message = tagger.errorMessage {
-                ExportController.presentError("Couldn't create the version.", RemoteCallError(code: nil, message: message), window: chrome.window)
+                ExportController.presentError("Couldn't save the version.", RemoteCallError(code: nil, message: message), window: chrome.window)
             }
             if tagger !== history { tagger.stop() }
         }
