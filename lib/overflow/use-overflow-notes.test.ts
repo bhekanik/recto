@@ -249,48 +249,69 @@ describe("Overflow notes per document", () => {
 		expect(third.notes.conflict?.markdown).toBe("from two");
 	});
 
-	it("leaves the notes of a tab that opened while live tabs were counted alone", async () => {
-		const { query } = locks;
-		let answer = () => {};
-		locks.query = async () => {
-			const seen = await query();
-			await new Promise<void>((resolve) => {
-				answer = resolve;
-			});
-			return seen;
-		};
-		const first = await load("one");
-		await first.open("a");
-		locks.query = query;
-		const second = await load("two");
-		await second.open("a");
-		await second.type("from two");
-
-		await act(async () => answer());
-
-		expect(first.notes.text).toBe("A notes");
-		expect(storage.getItem("recto:overflow:a:two")).toContain("from two");
-	});
-
-	it("leaves the notes of a tab that was reloading while open tabs were counted", async () => {
+	it("leaves notes that their tab wrote again after a reload", async () => {
+		const key = "recto:overflow:a:two";
 		const reloading = await load("two");
 		await reloading.open("a");
 		await reloading.type("before the reload");
 		locks.closeTab("two");
-		const { query } = locks;
-		locks.query = async () => {
-			const seen = await query();
-			const left = storage.getItem("recto:overflow:a:two") ?? "";
-			storage.setItem("recto:overflow:a:two", left.replace("before", "after"));
-			return seen;
-		};
+		const getItem = storage.getItem;
+		vi.spyOn(storage, "getItem").mockImplementationOnce((read) => {
+			const left = getItem(read);
+			storage.setItem(key, (left ?? "").replace("before", "after"));
+			return left;
+		});
 		const first = await load("one");
 		await first.open("a");
 
 		expect(first.notes.text).toBe("A notes");
-		expect(storage.getItem("recto:overflow:a:two")).toContain(
-			"after the reload",
-		);
+		expect(storage.getItem(key)).toContain("after the reload");
+	});
+
+	it("keeps a closed tab's notes with the tab that edits them in place", async () => {
+		const key = "recto:overflow:a:closed";
+		const closed = await load("closed");
+		await closed.open("a");
+		await closed.type("from closed");
+		locks.closeTab("closed");
+		server.a = { markdown: "elsewhere", revision: 4 };
+		const setItem = storage.setItem;
+		const full = vi
+			.spyOn(storage, "setItem")
+			.mockImplementation((slot, value) => {
+				if (storage.getItem(slot) === null) throw new Error("full");
+				setItem(slot, value);
+			});
+		const second = await load("two");
+		await second.open("a");
+		await second.type("edited in place");
+		full.mockRestore();
+
+		const third = await load("three");
+		await third.open("a");
+		expect(third.notes.text).toBe("elsewhere");
+		expect(storage.getItem(key)).toContain("edited in place");
+
+		await second.type("edited again");
+		expect(storage.getItem(key)).toBeNull();
+		expect(storage.getItem("recto:overflow:a:two")).toContain("edited again");
+	});
+
+	it("offers the second closed tab's notes to another tab", async () => {
+		for (const id of ["x", "y"]) {
+			storage.setItem(
+				`recto:overflow:a:${id}`,
+				JSON.stringify({ markdown: `from ${id}`, revision: 3 }),
+			);
+		}
+		const first = await load("one");
+		await first.open("a");
+		const second = await load("two");
+		await second.open("a");
+		expect([first.notes.text, second.notes.text].sort()).toEqual([
+			"from x",
+			"from y",
+		]);
 	});
 
 	it("never drops a closed tab's notes while storage refuses every write", async () => {
@@ -328,7 +349,7 @@ describe("Overflow notes per document", () => {
 		const second = await load("two");
 		await second.open("a");
 		await second.type("from closed, edited");
-		locks.closeTab("two");
+		locks.closeTab("two", "recto:overflow:a:closed");
 
 		const again = await load("two");
 		await again.open("a");

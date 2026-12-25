@@ -1,23 +1,31 @@
+type Run = (lock: { name: string } | null) => Promise<void> | undefined;
+
 export function fakeLocks() {
 	const held = new Map<string, () => void>();
 	const waiting = new Map<string, Array<() => void>>();
 	return {
 		request(
 			name: string,
-			{ signal }: { signal: AbortSignal },
-			run: () => Promise<unknown>,
+			{ signal, ifAvailable }: { signal?: AbortSignal; ifAvailable?: boolean },
+			run: Run,
 		) {
-			return new Promise((_resolve, reject) => {
+			return new Promise((resolve, reject) => {
 				const grant = () => {
-					held.set(name, () => {
+					const end = () => {
+						if (held.get(name) !== end) return;
 						held.delete(name);
 						waiting.get(name)?.shift()?.();
-					});
-					void run().then(() => held.get(name)?.());
+					};
+					held.set(name, end);
+					void Promise.resolve(run({ name })).then((value) => {
+						end();
+						resolve(value);
+					}, reject);
 				};
 				if (!held.has(name)) return grant();
+				if (ifAvailable) return resolve(run(null));
 				waiting.set(name, [...(waiting.get(name) ?? []), grant]);
-				signal.addEventListener("abort", () => {
+				signal?.addEventListener("abort", () => {
 					waiting.set(
 						name,
 						(waiting.get(name) ?? []).filter((queued) => queued !== grant),
@@ -26,9 +34,9 @@ export function fakeLocks() {
 				});
 			});
 		},
-		query: async () => ({
-			held: [...held.keys()].map((name) => ({ name })),
-		}),
-		closeTab: (tabId: string) => held.get(`recto:tab:${tabId}`)?.(),
+		closeTab(tabId: string, ...itemKeys: string[]) {
+			for (const key of itemKeys) held.get(`recto:item:${key}`)?.();
+			held.get(`recto:tab:${tabId}`)?.();
+		},
 	};
 }

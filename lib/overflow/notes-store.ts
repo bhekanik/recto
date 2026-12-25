@@ -1,11 +1,14 @@
 import { z } from "zod";
 import type { Id } from "@/convex/_generated/dataModel";
-import { readItem, removeItem, writeItem } from "@/lib/sync/draft-buffer";
 import { classifyRefusal } from "@/lib/sync/refusal";
 import {
-	findClosedTabItems,
-	getTabId,
+	claimItems,
+	ownSlot,
+	readItem,
+	releaseItem,
+	removeItem,
 	storageKeys,
+	writeItem,
 } from "@/lib/sync/tab-identity";
 import { MAX_OVERFLOW_BYTES, utf8Bytes } from "./notes";
 
@@ -111,8 +114,16 @@ function publish(entry: Entry, change: Partial<NotesView>): void {
 	for (const listener of entry.listeners) listener();
 }
 
-function slotKey(documentId: Id<"documents">, tabId: string): string {
-	return `${RECOVERY_PREFIX}${documentId}:${tabId}`;
+function sharedKey(documentId: Id<"documents">): string {
+	return RECOVERY_PREFIX + documentId;
+}
+
+function slotPrefix(documentId: Id<"documents">): string {
+	return `${RECOVERY_PREFIX}${documentId}:`;
+}
+
+function ownKey(documentId: Id<"documents">): string {
+	return ownSlot(slotPrefix(documentId));
 }
 
 function parseRecovery(raw: string): Recovery | null {
@@ -139,7 +150,7 @@ function keepRecovery(documentId: Id<"documents">, entry: Entry): void {
 		sent: entry.pending?.markdown,
 		updatedAt: Date.now(),
 	};
-	const own = slotKey(documentId, getTabId());
+	const own = ownKey(documentId);
 	const value = JSON.stringify(record);
 	if (writeItem(own, value)) {
 		releaseAdopted(entry);
@@ -153,27 +164,26 @@ function keepRecovery(documentId: Id<"documents">, entry: Entry): void {
 }
 
 function dropRecovery(documentId: Id<"documents">, entry: Entry): void {
-	removeItem(slotKey(documentId, getTabId()));
+	removeItem(ownKey(documentId));
 	releaseAdopted(entry);
 }
 
 /**
- * The copies this tab may take: its own, then those no open tab owns, newest
- * first. A key without a tab id was written before each tab had its own slot.
+ * The copies this tab may take: its own, then those it claimed, newest first.
+ * Without locks no claim is possible, and only its own copy and the one from
+ * before each tab had its own slot are safe to offer.
  */
 function findRecoveries(
 	documentId: Id<"documents">,
-	closedTabItems: ReadonlyMap<string, string> | null,
+	claimedItems: ReadonlyMap<string, string> | null,
 ): StoredRecovery[] {
-	const own = slotKey(documentId, getTabId());
-	const shared = RECOVERY_PREFIX + documentId;
-	const slotPrefix = slotKey(documentId, "");
+	const own = ownKey(documentId);
 	return storageKeys()
 		.filter((key) => {
-			if (key === own || key === shared) return true;
-			if (!key.startsWith(slotPrefix)) return false;
-			const left = closedTabItems?.get(key);
-			return left !== undefined && readItem(key) === left;
+			if (key === own) return true;
+			if (!claimedItems) return key === sharedKey(documentId);
+			const value = claimedItems.get(key);
+			return value !== undefined && readItem(key) === value;
 		})
 		.flatMap((key) => {
 			const raw = readItem(key);
@@ -219,14 +229,20 @@ export function receiveNotes(
 	if (entry.loaded) adoptRemote(entry, remote);
 	if (entry.reviewed) return;
 	entry.reviewed = true;
-	void findClosedTabItems().then((closedTabItems) => {
+	const claim = claimItems(slotPrefix(documentId), sharedKey(documentId));
+	void claim.then((claimedItems) => {
 		if (!entry.loaded) {
 			const { markdown, revision } = entry.remote ?? remote;
 			entry.loaded = true;
 			entry.revision = revision;
 			publish(entry, { text: markdown, status: "saved" });
 		}
-		recoverNotes(documentId, entry, closedTabItems, save);
+		const before = entry.adopted?.key;
+		recoverNotes(documentId, entry, claimedItems, save);
+		const adopted = entry.adopted?.key;
+		for (const key of claimedItems?.keys() ?? []) {
+			if (key === before || key !== adopted) releaseItem(key);
+		}
 	});
 }
 
@@ -243,25 +259,22 @@ function adoptRemote(entry: Entry, remote: ServerNotes): void {
 function recoverNotes(
 	documentId: Id<"documents">,
 	entry: Entry,
-	closedTabItems: ReadonlyMap<string, string> | null,
+	claimedItems: ReadonlyMap<string, string> | null,
 	save: SaveNotes,
 ): void {
 	if (hasLocalWork(entry)) return;
 	const server = { markdown: entry.view.text, revision: entry.revision };
-	const stored = findRecoveries(documentId, closedTabItems).find(
-		(candidate) => {
-			if (candidate.recovery.markdown !== server.markdown) return true;
-			forget(candidate);
-			return false;
-		},
-	);
+	const stored = findRecoveries(documentId, claimedItems).find((candidate) => {
+		if (candidate.recovery.markdown !== server.markdown) return true;
+		forget(candidate);
+		return false;
+	});
 	if (!stored) return;
 	const { recovery } = stored;
 	const current =
 		recovery.revision === server.revision || recovery.sent === server.markdown;
 	entry.dirty = true;
-	entry.adopted =
-		stored.key === slotKey(documentId, getTabId()) ? null : stored;
+	entry.adopted = stored.key === ownKey(documentId) ? null : stored;
 	if (!current) entry.revision = recovery.revision;
 	publish(entry, {
 		text: recovery.markdown,

@@ -1,13 +1,24 @@
 import { normalizeMarkdown } from "@/lib/markdown";
 
-import { getTabId, storageKeys } from "./tab-identity";
+import {
+	claimItems,
+	KEPT_SLOT_PREFIX,
+	ownSlot,
+	readItem,
+	releaseItem,
+	removeItem,
+	storageKeys,
+	writeItem,
+} from "./tab-identity";
 
 const DRAFT_PREFIX = "recto:draft:";
-const KEPT_SLOT_PREFIX = "kept-";
 const LEGACY_HANDLED_PREFIX = "recto:legacy-draft:";
 const LEGACY_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 
 const strandedInOwnSlot = new Map<string, RecoverableDraft>();
+
+/** The closed tab's key that holds this tab's draft when its own has no room. */
+const adoptedInPlace = new Map<string, string>();
 
 /**
  * What a unit of unsaved work IS. The three are not interchangeable: matching
@@ -55,37 +66,12 @@ type RecoverableDrafts = {
 
 type StoredDraft = { key: string; draft: RecoverableDraft };
 
-export function readItem(key: string): string | null {
-	try {
-		return localStorage.getItem(key);
-	} catch {
-		return null;
-	}
-}
-
-export function writeItem(key: string, value: string): boolean {
-	try {
-		localStorage.setItem(key, value);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-export function removeItem(key: string): void {
-	try {
-		localStorage.removeItem(key);
-	} catch {
-		return;
-	}
-}
-
 function slotKey(documentId: string, slot: string): string {
 	return `${DRAFT_PREFIX}${documentId}:${slot}`;
 }
 
 function ownKey(documentId: string): string {
-	return slotKey(documentId, getTabId());
+	return ownSlot(slotKey(documentId, ""));
 }
 
 function keptKey(documentId: string, projectionId: string): string {
@@ -139,33 +125,42 @@ export function saveDraft(
 	const own = ownKey(documentId);
 	const stranded = strandedInOwnSlot.get(own);
 	if (stranded && !keepDraftAside(documentId, stranded)) return false;
-	return writeItem(own, JSON.stringify(record));
+	const value = JSON.stringify(record);
+	const adopted = adoptedInPlace.get(own);
+	if (!writeItem(own, value)) {
+		return adopted !== undefined && writeItem(adopted, value);
+	}
+	dropAdopted(own);
+	return true;
+}
+
+function dropAdopted(own: string): void {
+	const adopted = adoptedInPlace.get(own);
+	if (adopted === undefined) return;
+	adoptedInPlace.delete(own);
+	removeItem(adopted);
 }
 
 /** Read this tab's stored draft if present. */
 export function loadDraft(documentId: string): DraftRecord | null {
 	const own = ownKey(documentId);
-	return strandedInOwnSlot.has(own) ? null : readDraft(own);
+	if (strandedInOwnSlot.has(own)) return null;
+	return readDraft(adoptedInPlace.get(own) ?? own);
 }
 
 /** Clear this tab's draft after successful sync. */
 export function clearDraft(documentId: string): void {
 	const own = ownKey(documentId);
+	dropAdopted(own);
 	if (!strandedInOwnSlot.has(own)) removeItem(own);
 }
 
 function moveDraft(from: string, to: string, draft: RecoverableDraft): boolean {
 	const value = JSON.stringify(draft);
 	if (from === to) return writeItem(to, value);
-	if (writeItem(to, value)) {
-		removeItem(from);
-		return true;
-	}
-	const original = readItem(from);
+	if (!writeItem(to, value)) return false;
 	removeItem(from);
-	if (writeItem(to, value)) return true;
-	if (original !== null) writeItem(from, original);
-	return false;
+	return true;
 }
 
 export function keepDraftAside(
@@ -173,6 +168,12 @@ export function keepDraftAside(
 	draft: RecoverableDraft,
 ): boolean {
 	const own = ownKey(documentId);
+	const adopted = adoptedInPlace.get(own);
+	if (adopted !== undefined) {
+		adoptedInPlace.delete(own);
+		moveDraft(adopted, keptKey(documentId, draft.projectionId), draft);
+		return true;
+	}
 	const kept = moveDraft(own, keptKey(documentId, draft.projectionId), draft);
 	if (kept) strandedInOwnSlot.delete(own);
 	else strandedInOwnSlot.set(own, draft);
@@ -230,9 +231,17 @@ function reviewLegacyDraft(documentId: string, stored: StoredDraft[]): void {
 	removeItem(LEGACY_HANDLED_PREFIX + documentId);
 }
 
+function isStillClaimed(
+	claimedItems: ReadonlyMap<string, string> | null,
+	key: string,
+): boolean {
+	const value = claimedItems?.get(key);
+	return value !== undefined && readItem(key) === value;
+}
+
 function findRecoverable(
 	documentId: string,
-	closedTabItems: ReadonlyMap<string, string> | null,
+	claimedItems: ReadonlyMap<string, string> | null,
 ): StoredDraft[] {
 	reviewLegacyDraft(documentId, storedDrafts(documentId));
 	const own = ownKey(documentId);
@@ -240,14 +249,13 @@ function findRecoverable(
 	const slotPrefix = slotKey(documentId, "");
 	return storedDrafts(documentId)
 		.filter(({ key, draft }) => {
-			if (key === own) return true;
+			if (key === own || key === adoptedInPlace.get(own)) return true;
 			if (key === legacy) {
 				return !isLegacyHandled(documentId, draft.projectionId);
 			}
 			const slot = key.slice(slotPrefix.length);
 			if (slot.startsWith(KEPT_SLOT_PREFIX)) return true;
-			const left = closedTabItems?.get(key);
-			return left !== undefined && readItem(key) === left;
+			return isStillClaimed(claimedItems, key);
 		})
 		.map(({ key, draft: { asTyped, ...draft } }) => ({
 			key,
@@ -264,14 +272,14 @@ function findRecoverable(
 
 export function takeRecoverableDrafts(
 	documentId: string,
-	closedTabItems: ReadonlyMap<string, string> | null,
+	claimedItems: ReadonlyMap<string, string> | null,
 	hasNewerInput: boolean,
 ): RecoverableDrafts {
 	const own = ownKey(documentId);
 	const legacy = legacyKey(documentId);
 	const keptPrefix = slotKey(documentId, KEPT_SLOT_PREFIX);
 	strandedInOwnSlot.delete(own);
-	const candidates = findRecoverable(documentId, closedTabItems);
+	const candidates = findRecoverable(documentId, claimedItems);
 	const place = ({ key, draft }: StoredDraft, to: string) => {
 		if (key === legacy) {
 			if (writeItem(to, JSON.stringify(draft))) {
@@ -297,8 +305,26 @@ export function takeRecoverableDrafts(
 		place(entry, keptKey(documentId, draft.projectionId));
 		kept.push(draft);
 	}
-	if (currentEntry) place(currentEntry, own);
+	adoptedInPlace.delete(own);
+	if (currentEntry) {
+		place(currentEntry, own);
+		const { key } = currentEntry;
+		if (key !== own && key !== legacy && readItem(key) !== null) {
+			adoptedInPlace.set(own, key);
+		}
+	}
+	const taken = new Set(candidates.map(({ key }) => key));
+	for (const key of claimedItems?.keys() ?? []) {
+		if (key === own || !taken.has(key)) releaseItem(key);
+	}
 	return { current: currentEntry?.draft ?? null, kept };
+}
+
+/** Claim the stored drafts this tab may take, for `takeRecoverableDrafts`. */
+export function claimDrafts(
+	documentId: string,
+): Promise<ReadonlyMap<string, string> | null> {
+	return claimItems(slotKey(documentId, ""));
 }
 
 /** A fresh identity for a unit of unsaved work (S2). */
