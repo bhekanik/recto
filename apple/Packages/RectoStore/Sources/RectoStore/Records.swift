@@ -49,6 +49,10 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
   /// The server's `updatedAt` as last observed — the CAS token `updateMarkdown`
   /// compares against.
   public var remoteUpdatedAt: Double?
+  /// The server's `updatedAt` for the newest server text this device has taken
+  /// in, replaced, or found to belong to another node. Text newer than this has
+  /// not been looked at yet, whatever `remoteUpdatedAt` says.
+  public var serverBodySeenAt: Double?
   /// Newest `documents.list` revision whose title metadata was accepted.
   public var remoteTitleUpdatedAt: Double?
   /// The server's `pointerRevision` as last observed. `updatedAt` is a clock and
@@ -97,6 +101,7 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
     localHeadNodeId: String,
     remoteHeadNodeId: String? = nil,
     remoteUpdatedAt: Double? = nil,
+    serverBodySeenAt: Double? = nil,
     remoteTitleUpdatedAt: Double? = nil,
     remotePointerRevision: Double? = nil,
     remoteMarkdownHeadNodeId: String? = nil,
@@ -123,6 +128,7 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
     self.localHeadNodeId = localHeadNodeId
     self.remoteHeadNodeId = remoteHeadNodeId
     self.remoteUpdatedAt = remoteUpdatedAt
+    self.serverBodySeenAt = serverBodySeenAt
     self.remoteTitleUpdatedAt = remoteTitleUpdatedAt
     self.remotePointerRevision = remotePointerRevision
     self.remoteMarkdownHeadNodeId = remoteMarkdownHeadNodeId

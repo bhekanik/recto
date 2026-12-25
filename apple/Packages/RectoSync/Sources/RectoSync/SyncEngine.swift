@@ -370,7 +370,7 @@ public actor SyncEngine: SyncControlling {
     let titleChanged = local.title != summary.title || local.titleMode != summary.titleMode
     let titleMetadataMayHaveChanged =
       titleChanged || summary.updatedAt > (local.remoteTitleUpdatedAt ?? -1)
-    let bodyMayHaveChanged = summary.updatedAt > (local.remoteUpdatedAt ?? -1)
+    let bodyMayHaveChanged = summary.updatedAt > (local.serverBodySeenAt ?? -1)
 
     if titleMetadataMayHaveChanged {
       // Title only. `local` was read before this loop and a session may have
@@ -424,14 +424,8 @@ public actor SyncEngine: SyncControlling {
       isCurrent(generation)
     else { return }
 
-    // Unstamped or stamped for another branch: record the timestamps, never the
-    // text.
-    if let stamp = remote.markdownHeadNodeId, stamp == remote.currentNodeId {
-      try await adoptServerDraft(localId: localId, remote: remote, stamp: stamp)
-    }
-    guard isCurrent(generation) else { return }
     let recorded = try await store.recordServerCopy(
-      documentLocalId: localId, headNodeId: remote.currentNodeId, updatedAt: remote.updatedAt,
+      documentLocalId: localId, headNodeId: remote.currentNodeId, body: remote.body,
       pointerRevision: remote.pointerRevision)
     // `updateCurrentNodeId` moves the document row WITHOUT writing `docNodes`,
     // so a remote undo or redo never fires the node subscription. Recording the
@@ -440,17 +434,13 @@ public actor SyncEngine: SyncControlling {
     // Nothing is recorded in that case: the reconciliation compares the revision
     // it fetches against the one still on the row, and recording it here would
     // erase that signal.
-    if !recorded { try await reconcileHead(localId: localId, generation: generation) }
-  }
-
-  private func adoptServerDraft(localId: String, remote: RemoteDocument, stamp: String)
-    async throws
-  {
-    let adopted = try await store.adoptServerDraft(
-      documentLocalId: localId, markdown: remote.markdown, wordCount: Int(remote.wordCount),
-      title: remote.title,
-      stampedHeadNodeId: stamp, remoteUpdatedAt: remote.updatedAt)
-    if adopted { emit(.documentChanged(localId: localId)) }
+    guard let recorded else {
+      try await reconcileHead(localId: localId, generation: generation)
+      return
+    }
+    if recorded.draftRevision != document.draftRevision {
+      emit(.documentChanged(localId: localId))
+    }
   }
 
   /// Pull a document this device has never seen.
@@ -458,7 +448,7 @@ public actor SyncEngine: SyncControlling {
   /// Both fetches complete before anything is written, and the row and its DAG
   /// go in together: a document whose head node never arrived can never
   /// materialize, and `mirrorLibrary` would skip re-pulling it because the title
-  /// and `remoteUpdatedAt` already match.
+  /// and `serverBodySeenAt` already match.
   func hydrate(convexId: String, into existingLocalId: String? = nil, generation: Int? = nil)
     async throws
   {
@@ -483,6 +473,7 @@ public actor SyncEngine: SyncControlling {
       localHeadNodeId: remote.currentNodeId,
       remoteHeadNodeId: remote.currentNodeId,
       remoteUpdatedAt: remote.updatedAt,
+      serverBodySeenAt: remote.updatedAt,
       remoteTitleUpdatedAt: remote.updatedAt,
       remotePointerRevision: remote.pointerRevision,
       remoteMarkdownHeadNodeId: remote.markdownHeadNodeId,
@@ -653,9 +644,6 @@ public actor SyncEngine: SyncControlling {
         remotePointerIsNewer: remotePointerIsNewer)
       switch resolution {
       case .inSync:
-        if let stamp = remote.markdownHeadNodeId, stamp == remote.currentNodeId {
-          try await adoptServerDraft(localId: localId, remote: remote, stamp: stamp)
-        }
         head = .inSync
 
       case .awaitingNodes(let remoteHead):
@@ -728,8 +716,12 @@ public actor SyncEngine: SyncControlling {
       guard
         let recorded = try await store.recordReconciledHead(
           observed: document, head, remoteHeadNodeId: remote.currentNodeId,
-          remoteUpdatedAt: remote.updatedAt, remotePointerRevision: pointerRevision)
+          body: remote.body, remotePointerRevision: pointerRevision)
       else { continue }
+
+      if recorded.draftRevision != document.draftRevision {
+        emit(.documentChanged(localId: localId))
+      }
 
       if case .diverged(let local, let remoteHead) = resolution {
         emit(.diverged(localId: localId, local: local, remote: remoteHead))
@@ -1226,7 +1218,7 @@ public actor SyncEngine: SyncControlling {
   public func endExclusiveQueue(localId: String) async {
     exclusiveQueues.remove(localId)
     do {
-      guard try await store.restoreAbandonedResolutions(except: exclusiveQueues) else { return }
+      _ = try await store.restoreAbandonedResolutions(except: exclusiveQueues)
     } catch {
       storeFailed(error, while: "restoring the queue of \(localId)")
     }
@@ -1288,10 +1280,13 @@ public actor SyncEngine: SyncControlling {
       case .committed(let headNodeId, let updatedAt, let pointerRevision):
         try await store.markNodesSynced(
           documentLocalId: document.localId, nodeIds: [request.nodeId])
+        // A commit the server already had is answered with the server's current
+        // time, and the text there can be newer than ours by then.
+        let landedNow = pointerRevision == (document.remotePointerRevision ?? 0) + 1
         try await store.setSyncState(
           documentLocalId: document.localId, .syncing, remoteHeadNodeId: headNodeId,
           remoteUpdatedAt: updatedAt, remotePointerRevision: pointerRevision,
-          divergedRemoteHeadNodeId: .some(nil))
+          divergedRemoteHeadNodeId: .some(nil), serverHoldsOurText: landedNow)
         return .completed
 
       case .diverged(let remoteHeadNodeId, let remotePointerRevision):
@@ -1378,7 +1373,7 @@ public actor SyncEngine: SyncControlling {
       try await store.setSyncState(
         documentLocalId: document.localId, nil,
         remoteHeadNodeId: response.currentNodeId, remoteUpdatedAt: response.updatedAt,
-        remotePointerRevision: response.pointerRevision)
+        remotePointerRevision: response.pointerRevision, serverHoldsOurText: true)
       return .completed
 
     case .draftSave:
@@ -1390,11 +1385,6 @@ public actor SyncEngine: SyncControlling {
         expectedHeadNodeId: job.baseHeadNodeId,
         title: payload.title)
       try requireCurrent(generation)
-      // The refreshed baseline goes in either way — it is what the next CAS
-      // uses — but it is not an acknowledgement of the text.
-      try await store.setSyncState(
-        documentLocalId: document.localId, nil,
-        remoteUpdatedAt: response.updatedAt)
       guard !response.headMoved else {
         // This draft belongs to a branch that is no longer the head. Writing it
         // would leave `documents.markdown` detached from `currentNodeId`, and
@@ -1402,6 +1392,11 @@ public actor SyncEngine: SyncControlling {
         // lost: the draft row stays local and the next commit carries it.
         return .completedAndBlock(reason: .draftHeadMoved, reconcile: true)
       }
+      // The refreshed baseline goes in either way — it is what the next CAS
+      // uses — but on a stale answer it does not acknowledge the text.
+      try await store.setSyncState(
+        documentLocalId: document.localId, nil,
+        remoteUpdatedAt: response.updatedAt, serverHoldsOurText: !response.stale)
       guard !response.stale else {
         // `stale` with the head unmoved means the server wrote NOTHING: some
         // other write bumped `updatedAt` and this CAS lost. Deleting the job

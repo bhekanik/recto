@@ -265,12 +265,14 @@ enum Migrations {
     migrator.registerMigration(v12) { db in
       try db.alter(table: "documents") { t in
         t.add(column: "draftFromServer", .boolean).notNull().defaults(to: false)
+        // Left empty: earlier builds could record a server time without taking
+        // in its text, so every body is read once more.
+        t.add(column: "serverBodySeenAt", .double)
       }
       try db.execute(
         sql: """
           UPDATE documents
           SET draftFromServer = 1,
-            remoteUpdatedAt = NULL,
             syncState = CASE syncState WHEN 'pending' THEN 'synced' ELSE syncState END
           WHERE draftMarkdown IS NOT NULL
             AND editorIngressRevision IS NULL

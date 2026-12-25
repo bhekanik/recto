@@ -96,10 +96,13 @@ struct ServerDraftTests {
     for job in try await context.mac.store.pendingJobs(documentLocalId: context.localId) {
       try await context.mac.store.completeJob(id: try #require(job.id))
     }
-    #expect(
-      try await context.mac.store.adoptServerDraft(
-        documentLocalId: context.localId, markdown: "one web", wordCount: 2,
-        stampedHeadNodeId: context.head, remoteUpdatedAt: .greatestFiniteMagnitude))
+    let taken = try await context.mac.store.recordServerCopy(
+      documentLocalId: context.localId, headNodeId: context.head,
+      body: .init(
+        markdown: "one web", wordCount: 2, headNodeId: context.head,
+        updatedAt: .greatestFiniteMagnitude),
+      pointerRevision: .greatestFiniteMagnitude)
+    #expect(taken?.holdsServerDraft == true)
 
     switch move {
     case "undo": #expect(try await session.undo())

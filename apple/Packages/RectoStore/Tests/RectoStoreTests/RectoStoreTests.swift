@@ -459,9 +459,11 @@ struct RectoStoreTests {
 
     let remoteStore = try makeStore()
     _ = try await seedDocument(remoteStore, markdown: original)
-    #expect(try await remoteStore.adoptServerDraft(
-      documentLocalId: "doc-1", markdown: edited, wordCount: 2,
-      stampedHeadNodeId: "root", remoteUpdatedAt: 1))
+    _ = try #require(
+      try await remoteStore.recordServerCopy(
+        documentLocalId: "doc-1", headNodeId: "root",
+        body: .init(markdown: edited, wordCount: 2, headNodeId: "root", updatedAt: 1),
+        pointerRevision: 0))
     #expect(
       Array(try #require(try await remoteStore.document(localId: "doc-1")?.draftMarkdown).utf16)
         == Array(edited.utf16))
@@ -981,11 +983,11 @@ struct MigrationTests {
       if id == "web", hasStamp, hasIngress {
         #expect(document.holdsServerDraft)
         #expect(document.syncState == .synced)
-        #expect(document.remoteUpdatedAt == nil, "the next library read fetches the body again")
       } else {
         #expect(document.hasLocalDraft, "\(id) must stay local work")
-        #expect(document.remoteUpdatedAt == 7)
       }
+      #expect(document.remoteUpdatedAt == 7)
+      #expect(document.serverBodySeenAt == nil, "the next library read fetches the body again")
     }
   }
 
@@ -1288,12 +1290,53 @@ struct Round6StoreTests {
     try await store.save(document)
     #expect(try await !store.markSyncedIfSettled(documentLocalId: "doc-1"))
     let held = try await store.recordReconciledHead(
-      observed: document, .inSync, remoteHeadNodeId: "root", remoteUpdatedAt: 1,
+      observed: document, .inSync, remoteHeadNodeId: "root",
+      body: .init(markdown: "", wordCount: 0, headNodeId: nil, updatedAt: 1),
       remotePointerRevision: 0)
     #expect(held?.syncState == .pending)
 
     try await store.setQueueBlocked(documentLocalId: "doc-1", reason: nil)
     #expect(try await store.markSyncedIfSettled(documentLocalId: "doc-1"))
+  }
+
+  @Test("a check during queued work does not mark the server text as seen")
+  func serverTextStaysUnseenBehindQueuedWork() async throws {
+    let store = try makeStore()
+    let document = try await seedDocument(store)
+    let body = RectoStore.ServerBody(
+      markdown: "from the web", wordCount: 3, headNodeId: "root", updatedAt: 200)
+    let job = try await store.enqueue(
+      OutboxJob(
+        documentLocalId: "doc-1", kind: .appendNode, clientMutationId: ulid(), payload: "{}",
+        createdAt: 1))
+    let busy = try #require(
+      try await store.recordReconciledHead(
+        observed: document, .inSync, remoteHeadNodeId: "root", body: body,
+        remotePointerRevision: 1))
+    #expect(!busy.holdsServerDraft)
+    #expect((busy.serverBodySeenAt ?? -1) < 200)
+
+    try await store.completeJob(id: try #require(job.id))
+    let idle = try #require(
+      try await store.recordReconciledHead(
+        observed: busy, .inSync, remoteHeadNodeId: "root", body: body, remotePointerRevision: 1))
+    #expect(idle.displayMarkdown == "from the web")
+    #expect(idle.serverBodySeenAt == 200)
+    #expect(idle.syncState == .synced)
+  }
+
+  @Test("server text without a matching node is seen and never shown", arguments: [nil, "other"])
+  func unknownServerTextIsNotShown(_ headNodeId: String?) async throws {
+    let store = try makeStore()
+    let document = try await seedDocument(store)
+    let recorded = try #require(
+      try await store.recordServerCopy(
+        documentLocalId: "doc-1", headNodeId: "root",
+        body: .init(
+          markdown: "not ours", wordCount: 2, headNodeId: headNodeId, updatedAt: 200),
+        pointerRevision: 1))
+    #expect(recorded.displayMarkdown == document.displayMarkdown)
+    #expect(recorded.serverBodySeenAt == 200)
   }
 
   @Test("a failed VACUUM does not fail the purge that already committed")

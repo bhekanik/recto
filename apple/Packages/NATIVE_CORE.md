@@ -206,6 +206,9 @@ advanced — would be told `diverged` instead of getting its original answer.
   outbox still has jobs, the store does not record the server's newer revision or
   time (`recordServerCopy`, `recordReconciledHead`). Otherwise a queued move passes
   the server's check and overwrites a draft that the Mac has not taken in.
+- **A queued draft goes with its text.** A `draftSave` is a snapshot of text that
+  has no node. `saveDraft` and `moveHead` delete it when that text is replaced or
+  gone, or the retry writes deleted text over the server's.
 - **Job kinds.** `commitEdit` sends node + head together; `appendNode` sends the
   node ALONE through `docNodes.append` — what a commit becomes when its branch
   loses a divergence, so the text is preserved without contesting the pointer.
@@ -213,7 +216,7 @@ advanced — would be told `diverged` instead of getting its original answer.
   when the server answers `applied: false`. `draftSave` sends
   `expectedHeadNodeId`; a `headMoved` answer is reconciled, never retried, and a
   `stale: true, headMoved: false` answer means the server **wrote nothing** — the
-  refreshed `updatedAt` is stored as the next CAS's baseline and the same job is
+  refreshed `updatedAt` is the next CAS's baseline and the same job is
   retried with a capped backoff (`RectoStore.deferJob`, which records no
   `lastError`, because a lost CAS is not a stuck queue). Completing it there
   treated a rejection as an acknowledgement and deleted the only retry, so the
@@ -266,8 +269,8 @@ The client treats it as the only trustworthy signal:
 
 | Server state | What the client does |
 |---|---|
-| stamp == `currentNodeId`, `updatedAt` newer than our baseline | adopt the body as a **server draft** — it is another device's unsaved text and must be shown |
-| stamp missing | untrusted: keep the DAG materialization, record only the timestamps |
+| stamp == `currentNodeId`, `updatedAt` newer than `serverBodySeenAt` | adopt the body as a **server draft** — it is another device's unsaved text and must be shown |
+| stamp missing | untrusted: keep the DAG materialization, mark the body as seen |
 | stamp names another node | the body belongs to a branch that is not the head: same as missing |
 
 Hydration takes the same line: if the head cannot be materialized from the DAG,
@@ -276,9 +279,16 @@ would promote a body of unknown provenance into the head — the one thing the
 stamp exists to prevent — so the row is left absent and pulled again next pass.
 
 `documents.list` carries no body, so a newer `updatedAt` on a document we already
-have triggers a `get` — bumping the timestamp and moving on is how another
-device's draft stayed invisible forever. A local draft always wins; the server's
-copy never replaces one.
+have triggers a `get`. A local draft always wins; the server's copy never
+replaces one.
+
+**Two times, two jobs.** `remoteUpdatedAt` is only the value that `updateMarkdown`
+compares. `serverBodySeenAt` is the time of the newest server text that this Mac
+took in, replaced, or found to belong to another node. If a draft or a queued job
+is in the way, `serverBodySeenAt` does not move, so the next check looks at the
+same text again. The text and its time are recorded in one transaction
+(`recordServerCopy`, `recordReconciledHead`). When one value did both jobs, a
+check could record the time without the text, and the draft stayed invisible.
 
 **A server draft is not local work** (`DocumentRecord.holdsServerDraft`,
 [ADR-45](../../docs/blueprint/14-tech-decisions.md#adr-45--the-mac-tells-its-own-text-from-the-servers)).
@@ -300,6 +310,10 @@ its answer:
 | `adoptRemote(headNodeId:whenIdle:)` | someone built on our work | adopts when idle, keeping the caret; defers while there is pending local work. The adopt itself is a CAS inside one transaction (`RectoStore.adoptRemoteHead`) on the observed head plus "still no draft and no queued job", because materializing the target suspends and a keystroke can land in that gap |
 | `diverged(local:remote:)` | neither head reaches the other | keeps **both** branches, sets `divergedRemoteHeadNodeId`, emits `.diverged` |
 | `awaitingNodes(remoteHeadNodeId:)` | their head is not in our DAG yet | pulls the branch with `docNodes.listSince` and re-resolves once — it does **not** wait for the subscription to deliver it, because one that hit a server error is closed until its backoff ends |
+
+A user can also end a divergence from History, by going to the other branch. The
+next check treats that as "keep remote": commits become `appendNode`, pointer
+moves go, and a draft typed on that branch stays queued.
 
 Both resolvers take a `ResolutionExpectation` — expected local head, expected
 draft revision, expected divergent remote head, expected remote pointer revision
