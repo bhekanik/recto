@@ -19,7 +19,7 @@ There is exactly one answer, and it is the same for all four actions:
 Concretely:
 
 - **Markdown source** (for *Copy as Markdown*, *Export as `.md`*) comes from `remark-stringify` over the canonical MDAST — i.e. the same serialization the document persists with (**D1**, [`06-markdown-dialect.md`](./06-markdown-dialect.md)). This is byte-identical to what the raw/Vim editors show, because those editors edit that serialized string directly.
-- **HTML** (for *Copy as rich text*, *Export as `.html`*) comes from `remark-rehype` → `rehype-stringify` over the same canonical MDAST. This is the *export* HTML pipeline. It is intentionally **not** the same as the on-screen preview pipeline, which adds `rehype-sanitize` for safe in-app display (**D5**); export HTML is generated for *foreign* consumers (Word, Docs, Pages) and carries presentation, so it skips the sanitizer's display-only stripping while still emitting only dialect-expressible constructs. See §6.
+- **HTML** (for *Copy as rich text*, *Export as `.html`*) comes from `remark-rehype` → `rehype-stringify` over the same canonical MDAST. This is the *export* HTML pipeline. It is **not** the same as the on-screen preview pipeline (**D5**): export HTML is generated for *foreign* consumers (Word, Docs, Pages) and carries presentation. Both sanitize with `rehype-sanitize`. See §6.
 
 We never read `editorView.dom.innerHTML` or the ProseMirror/CodeMirror selection. Two reasons:
 
@@ -250,6 +250,7 @@ Both *Copy as rich text* (§2) and *Export as `.html`* (§5) get their HTML from
 import { unified } from "unified";
 import remarkRehype from "remark-rehype";
 import remarkGfm from "remark-gfm"; // tables, task lists, strikethrough, autolinks (D7)
+import rehypeSanitize from "rehype-sanitize";
 import rehypeStringify from "rehype-stringify";
 import type { Root } from "mdast";
 
@@ -262,6 +263,7 @@ export async function generateExportHtml(mdast: Root): Promise<string> {
     .use(remarkGfm) // GFM nodes -> hast (tables/task-lists/strikethrough/autolinks)
     .use(remarkRehype, { allowDangerousHtml: false })
     .use(absolutizeUrls, { origin: APP_ORIGIN }) // pitfall 2.1.4
+    .use(rehypeSanitize, EXPORT_SANITIZE_SCHEMA)
     .use(rehypeStringify)
     .run(mdastForExport(mdast)); // strips frontmatter node from body; see 06
   return wrapSelfContainedHtml(String(file)); // <!doctype>, <meta charset utf-8>, <style>
@@ -269,7 +271,7 @@ export async function generateExportHtml(mdast: Root): Promise<string> {
 ```
 
 - `wrapSelfContainedHtml` wraps the body fragment in a full document: `<!doctype html>`, `<meta charset="utf-8">`, a single `<style>` block carrying the export typography, and the body.
-- This is **not** the preview pipeline. Preview adds `rehype-sanitize` for safe *in-app* display (**D5**); export HTML is for trusted local download / paste into the user's own documents and intentionally carries presentation. Because the input is the user's own canonical document (single-user app, **D12**) and only dialect constructs exist in the tree (**D7**), there is no untrusted-content vector to sanitize against here.
+- This is **not** the preview pipeline: export HTML targets foreign consumers and carries presentation. It still sanitizes, because a document can hold another person's text (shares, imports) and the email preview renders this HTML inside the app. `rehype-sanitize` runs after absolutizing and before any inline styles, with the schema in `lib/export/sanitize.ts`: links keep `http`, `https`, `mailto`, `tel`, `irc`, `ircs` and `xmpp`; images keep `http`, `https` and `data`.
 
 ---
 
@@ -339,7 +341,7 @@ This aligns with the project rule to **prefer battle-tested libraries and langua
 
 ## 10. `.docx` export — shipped (2026-07-05, plan 020)
 
-Native `.docx` export **shipped** via [`remark-docx`](https://www.npmjs.com/package/remark-docx) in `lib/export/docx.ts` (`export-docx` action). It compiles the **canonical MDAST directly to WordprocessingML** — real Word footnotes, alignment-aware GFM tables, checkbox task lists — with no HTML round-trip. Frontmatter is stripped from the body (metadata, not content — same rule as §6); `---` renders as a horizontal rule; root-relative link URLs are absolutized (same pitfall as §6); the module is **dynamically imported** so `remark-docx`/`docx` stay out of the main bundle.
+Native `.docx` export **shipped** via [`remark-docx`](https://www.npmjs.com/package/remark-docx) in `lib/export/docx.ts` (`export-docx` action). It compiles the **canonical MDAST directly to WordprocessingML** — real Word footnotes, alignment-aware GFM tables, checkbox task lists — with no HTML round-trip. Frontmatter is stripped from the body (metadata, not content — same rule as §6); `---` renders as a horizontal rule; root-relative link URLs are absolutized (same pitfall as §6); links with any other scheme than the §6 link list become plain text; the module is **dynamically imported** so `remark-docx`/`docx` stay out of the main bundle.
 
 > **Superseded pin (2026-07-05):** this section previously pinned the future `.docx` path to `html-to-docx` over the §6 HTML. That pin is superseded: the original `html-to-docx` has been unmaintained since 2023-03, and no HTML-input converter (including the maintained `@turbodocx/html-to-docx` fork) can produce real Word footnotes — HTML carries no footnote semantics, so they degrade to superscript links. `remark-docx` compiles the canonical MDAST directly instead. The old warning against `html-docx-js` (its `altChunk` wrapping opens empty in Google Docs/LibreOffice/Word-for-Mac) remains historically correct and equally moot.
 

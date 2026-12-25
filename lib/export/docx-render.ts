@@ -7,6 +7,7 @@ import { visit } from "unist-util-visit";
 
 import { stripFlagsFromMdast } from "../markdown/flags";
 import { splitFrontmatter } from "../markdown/frontmatter";
+import { isSafeLinkUrl } from "./sanitize";
 
 /**
  * The `.docx` renderer, shared by the browser (`lib/export/docx.ts`) and the
@@ -71,6 +72,24 @@ function absolutizeLinkUrls(origin: string) {
 	};
 }
 
+function unwrapUnsafeLinks(origin: string) {
+	return (tree: MdastRoot) => {
+		const unsafe = new Set<string>();
+		visit(tree, "definition", (node) => {
+			if (!isSafeLinkUrl(node.url, origin)) unsafe.add(node.identifier);
+		});
+		visit(tree, (node, index, parent) => {
+			if (!parent || index === undefined) return;
+			const drop =
+				(node.type === "link" && !isSafeLinkUrl(node.url, origin)) ||
+				(node.type === "linkReference" && unsafe.has(node.identifier));
+			if (!drop) return;
+			parent.children.splice(index, 1, ...node.children);
+			return index;
+		});
+	};
+}
+
 /**
  * Compile canonical Markdown to `.docx` bytes — real OOXML (footnotes, GFM
  * table alignment, task lists) straight from the MDAST, no HTML round-trip.
@@ -96,6 +115,7 @@ export async function renderDocx(
 		.use(() => stripFlagsFromMdast)
 		.use(() => imagesToLinks(origin))
 		.use(() => absolutizeLinkUrls(origin))
+		.use(() => unwrapUnsafeLinks(origin))
 		// The dialect's `---` is a horizontal rule, not a page break.
 		.use(remarkDocx, { title: docTitle, thematicBreak: "line" });
 	const file = await processor.process(markdown);

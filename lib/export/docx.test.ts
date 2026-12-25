@@ -80,4 +80,16 @@ describe("generateDocxBlob", () => {
 		// Root-relative links resolve against the app origin (pitfall 2.1.4).
 		expect(relsXml).toContain(`Target="${new URL("/doc/abc", origin).href}"`);
 	});
+
+	it("keeps the text of a script or file link but not its target (the file is opened elsewhere)", async () => {
+		const blob = await generateDocxBlob(
+			"[inline](javascript:alert(1)) [by reference][r] [local](file:///etc/passwd)\n\n[r]: vbscript:x\n",
+			"T",
+		);
+		const documentXml = await unzipEntry(blob, "word/document.xml");
+		const relsXml = await unzipEntry(blob, "word/_rels/document.xml.rels");
+		for (const text of ["inline", "by reference", "local"])
+			expect(documentXml).toContain(text);
+		expect(relsXml).not.toMatch(/Target="(javascript|vbscript|file):/);
+	});
 });

@@ -1,5 +1,6 @@
 import type { Element, Root as HastRoot } from "hast";
 import type { Root as MdastRoot } from "mdast";
+import rehypeSanitize from "rehype-sanitize";
 import rehypeStringify from "rehype-stringify";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
@@ -9,6 +10,7 @@ import { unified } from "unified";
 import { visit } from "unist-util-visit";
 
 import { parseMarkdown, splitFrontmatter } from "@/lib/markdown";
+import { EXPORT_SANITIZE_SCHEMA } from "./sanitize";
 
 /**
  * The EMAIL render pipeline (plan 008) — a third sibling of the in-app preview
@@ -119,6 +121,7 @@ function buildEmailProcessor() {
 		.use(stripFrontmatter)
 		.use(remarkRehype, { allowDangerousHtml: false })
 		.use(() => absolutizeUrls(appOrigin()))
+		.use(rehypeSanitize, EXPORT_SANITIZE_SCHEMA)
 		.use(inlineElementStyles)
 		.use(rehypeStringify);
 }

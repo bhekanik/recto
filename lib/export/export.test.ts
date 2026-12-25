@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { diffLines } from "@/lib/history/diff";
+import { generateEmailHtml } from "./email";
 import { safeFilename } from "./file";
 import { generateExportHtml } from "./html";
 
@@ -42,6 +43,15 @@ describe("generateExportHtml", () => {
 		const html = generateExportHtml(md, "T");
 		expect(html).toContain("<table>");
 		expect(html).toContain("<td>1</td>");
+	});
+
+	it("drops script-scheme links from export and email HTML (another writer's text runs in our page)", () => {
+		const md =
+			"[a](javascript:alert(1)) [b](JAVASCRIPT:alert(2)) [c][r] <javascript:alert(3)> ![d](javascript:alert(4))\n\n[r]: vbscript:alert(5)\n";
+		for (const html of [generateExportHtml(md, "T"), generateEmailHtml(md)]) {
+			expect(html).toContain(">a</a>");
+			expect(html).not.toMatch(/(href|src)="(javascript|vbscript):/i);
+		}
 	});
 });
 
