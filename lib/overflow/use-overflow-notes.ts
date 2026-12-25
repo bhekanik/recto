@@ -23,10 +23,11 @@ export type { OverflowStatus } from "./notes-store";
  *
  * The server's copy is adopted only while nothing local is unsaved (D11), so a
  * remote change never replaces what the writer is typing. A conflict keeps
- * both copies until the writer picks one. A failed save keeps its request id,
- * so a retry after a lost reply is the same request and the server replays it.
+ * both copies until the writer picks one. A failed save keeps its request id
+ * and is sent again before any newer text, so after a lost reply the server
+ * replays it instead of reporting the writer's own text as a conflict.
  * Unsaved text is also kept in local storage until the server acknowledges it,
- * and switching document or closing saves at once.
+ * and switching document saves at once.
  */
 export function useOverflowNotes(documentId: Id<"documents"> | null) {
 	const remote = useQuery(

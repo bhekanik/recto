@@ -42,10 +42,15 @@ const recoverySchema = z.object({
 
 type Recovery = z.infer<typeof recoverySchema>;
 
+const tooLargeSchema = z.object({
+	data: z.object({ code: z.literal("too_large") }),
+});
+
 type Entry = {
 	view: NotesView;
 	loaded: boolean;
 	revision: number;
+	remote: ServerNotes | null;
 	dirty: boolean;
 	pending: {
 		clientMutationId: string;
@@ -77,6 +82,7 @@ function entryFor(documentId: Id<"documents">): Entry {
 			view: LOADING_NOTES,
 			loaded: false,
 			revision: 0,
+			remote: null,
 			dirty: false,
 			pending: null,
 			inFlight: null,
@@ -151,6 +157,7 @@ export function receiveNotes(
 	save: SaveNotes,
 ): void {
 	const entry = entryFor(documentId);
+	entry.remote = remote;
 	if (entry.loaded) {
 		if (entry.dirty || entry.pending || entry.view.conflict) return;
 		if (remote.revision <= entry.revision) return;
@@ -227,15 +234,11 @@ export async function flushNotes(
 		});
 		return false;
 	}
-	// Reuse the pending request only when it still describes this text.
-	const pending =
-		entry.pending?.markdown === markdown
-			? entry.pending
-			: {
-					clientMutationId: crypto.randomUUID(),
-					markdown,
-					expectedRevision: entry.revision,
-				};
+	const pending = entry.pending ?? {
+		clientMutationId: crypto.randomUUID(),
+		markdown,
+		expectedRevision: entry.revision,
+	};
 	entry.pending = pending;
 	keepRecovery(documentId, entry);
 	publish(entry, { status: "saving" });
@@ -261,6 +264,7 @@ export async function flushNotes(
 			});
 			return true;
 		} catch (cause) {
+			if (tooLargeSchema.safeParse(cause).success) entry.pending = null;
 			publish(entry, {
 				status: "error",
 				error:
@@ -269,12 +273,19 @@ export async function flushNotes(
 						: "The notes could not be saved.",
 			});
 			return false;
-		} finally {
-			entry.inFlight = null;
 		}
 	})();
 	entry.inFlight = attempt;
-	return await attempt;
+	let saved: boolean;
+	try {
+		saved = await attempt;
+	} finally {
+		entry.inFlight = null;
+	}
+	if (saved && pending.markdown !== markdown) {
+		return await flushNotes(documentId, save);
+	}
+	return saved;
 }
 
 /** Replace the notes and save now; true once the server has them. */
@@ -305,11 +316,15 @@ export async function resolveNotes(
 		await flushNotes(documentId, save);
 		return;
 	}
+	const { remote } = entry;
+	const other =
+		remote && remote.revision > conflict.revision ? remote : conflict;
+	entry.revision = other.revision;
 	entry.dirty = false;
 	dropRecovery(documentId, text);
 	publish(entry, {
 		conflict: null,
-		text: conflict.markdown,
+		text: other.markdown,
 		status: "saved",
 		error: null,
 	});

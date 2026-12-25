@@ -1,3 +1,4 @@
+import { ConvexError } from "convex/values";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,26 +9,46 @@ type Save = {
 	documentId: string;
 	markdown: string;
 	expectedRevision: number;
+	clientMutationId: string;
 };
 
-const server: Record<string, { markdown: string; revision: number }> = {};
-const sent: { args: Save; reply: () => void }[] = [];
-const save = (args: Save) =>
-	new Promise((resolve) => {
+const server: Record<
+	string,
+	{ markdown: string; revision: number; saveId?: string }
+> = {};
+const sent: {
+	args: Save;
+	reply: () => void;
+	fail: (cause: Error) => void;
+}[] = [];
+let throwOnSave: Error | null = null;
+const save = (args: Save) => {
+	if (throwOnSave) throw throwOnSave;
+	return new Promise((resolve, reject) => {
 		sent.push({
 			args,
+			fail: reject,
 			reply: () => {
 				const current = server[args.documentId] as (typeof server)[string];
+				if (current.saveId === args.clientMutationId) {
+					resolve({ saved: true, revision: current.revision });
+					return;
+				}
 				if (args.expectedRevision !== current.revision) {
 					resolve({ saved: false, ...current });
 					return;
 				}
 				const revision = current.revision + 1;
-				server[args.documentId] = { markdown: args.markdown, revision };
+				server[args.documentId] = {
+					markdown: args.markdown,
+					revision,
+					saveId: args.clientMutationId,
+				};
 				resolve({ saved: true, revision });
 			},
 		});
 	});
+};
 
 vi.mock("convex/react", () => ({
 	useQuery: (_: unknown, args: { documentId: string } | "skip") =>
@@ -85,6 +106,7 @@ beforeEach(() => {
 		configurable: true,
 	});
 	sent.length = 0;
+	throwOnSave = null;
 	server.a = { markdown: "A notes", revision: 3 };
 	server.b = { markdown: "B notes", revision: 1 };
 });
@@ -125,7 +147,7 @@ describe("Overflow notes per document", () => {
 		await second.open("a");
 		expect(second.notes.text).toBe("A notes plus a paragraph");
 		await reply();
-		expect(server.a).toEqual({
+		expect(server.a).toMatchObject({
 			markdown: "A notes plus a paragraph",
 			revision: 4,
 		});
@@ -145,5 +167,75 @@ describe("Overflow notes per document", () => {
 		expect(second.notes.status).toBe("conflict");
 		expect(second.notes.text).toBe("mine");
 		expect(second.notes.conflict?.markdown).toBe("theirs");
+	});
+
+	it("sends an unanswered save again before newer text, but not a refused one", async () => {
+		const view = await load();
+		await view.open("a");
+		await view.type("first");
+		await wait(600);
+		await reply();
+		await view.type("second");
+		await wait(600);
+		const unanswered = sent.shift();
+		server.a = {
+			markdown: "second",
+			revision: 5,
+			saveId: unanswered?.args.clientMutationId,
+		};
+		await act(async () => unanswered?.fail(new Error("reply lost")));
+		await view.type("third");
+		await wait(600);
+		await reply();
+		await reply();
+		expect(view.notes.status).toBe("saved");
+		expect(server.a).toMatchObject({ markdown: "third", revision: 6 });
+
+		await view.type("too long");
+		await wait(600);
+		const refused = sent.shift();
+		await act(async () =>
+			refused?.fail(new ConvexError({ code: "too_large", message: "Full" })),
+		);
+		await view.type("short");
+		await wait(600);
+		expect(sent.map((request) => request.args.markdown)).toEqual(["short"]);
+	});
+
+	it("saves again after a save that threw at once", async () => {
+		const view = await load();
+		await view.open("a");
+		throwOnSave = new Error("closed");
+		await view.type("kept");
+		await wait(600);
+		expect(view.notes.status).toBe("error");
+
+		throwOnSave = null;
+		let retries = 0;
+		void view.notes.flush().then(() => {
+			retries += 1;
+		});
+		await wait(0);
+		await reply();
+
+		expect(retries).toBe(1);
+		expect(server.a?.markdown).toBe("kept");
+	});
+
+	it("takes the newest remote copy when the writer gives up their own", async () => {
+		const view = await load();
+		await view.open("a");
+		await view.type("mine");
+		await wait(600);
+		server.a = { markdown: "theirs", revision: 4 };
+		await reply();
+		expect(view.notes.status).toBe("conflict");
+		server.a = { markdown: "theirs, later", revision: 5 };
+		await view.open("a");
+
+		await act(async () => view.notes.resolve(false));
+
+		expect(view.notes.text).toBe("theirs, later");
+		expect(view.notes.status).toBe("saved");
 	});
 });
