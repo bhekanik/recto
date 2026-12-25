@@ -14,7 +14,7 @@ import {
 } from "../documentCleanup";
 import { requireOwnedDocument, requireUserId } from "../documents";
 import { AI_CONSENT_VERSION } from "./consent";
-import { aiError } from "./errors";
+import { aiError, errorCode, errorMessage } from "./errors";
 import { AI_RUN_LIFETIME_MS, aiRateLimiter } from "./limits";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
@@ -282,7 +282,7 @@ async function assertRunBoundary(
 	if (document.currentNodeId !== args.sourceNodeId) {
 		aiError(
 			"document_changed",
-			"The document changed before the AI request started.",
+			"The document changed before the request finished.",
 		);
 	}
 	if (
@@ -291,7 +291,7 @@ async function assertRunBoundary(
 	) {
 		aiError(
 			"document_changed",
-			"The draft changed before the AI request started.",
+			"The draft changed before the request finished.",
 		);
 	}
 	const sourceNode = await ctx.db
@@ -523,6 +523,60 @@ export const markProviderStarted = internalMutation({
 			updatedAt: now,
 		});
 		return { started: true as const };
+	},
+});
+
+export const authorizeNextCall = internalMutation({
+	args: {
+		runId: v.id("aiRuns"),
+		userId: v.string(),
+		expectedSourceMarkdown: v.string(),
+	},
+	handler: async (ctx, args) => {
+		const run = await ctx.db.get(args.runId);
+		if (
+			!run ||
+			run.userId !== args.userId ||
+			run.status !== "provider_started" ||
+			run.acknowledgedAt !== undefined
+		) {
+			return {
+				authorized: false as const,
+				code: "request_conflict",
+				message: "The request was superseded.",
+			};
+		}
+		try {
+			await assertRunBoundary(ctx, {
+				userId: run.userId,
+				documentId: run.documentId,
+				sourceNodeId: run.sourceNodeId,
+				expectedSourceMarkdown: args.expectedSourceMarkdown,
+			});
+			if (!(await runConsentAppliesNow(ctx, run))) {
+				aiError(
+					"ai_consent_required",
+					"Accept the current AI consent notice first.",
+				);
+			}
+		} catch (error) {
+			if (!(error instanceof ConvexError)) throw error;
+			const code = errorCode(error);
+			const now = Date.now();
+			await ctx.db.patch(run._id, {
+				status: "failed",
+				errorCode: code,
+				completedAt: now,
+				updatedAt: now,
+			});
+			await clearActiveRun(ctx, run);
+			return {
+				authorized: false as const,
+				code,
+				message: errorMessage(error),
+			};
+		}
+		return { authorized: true as const };
 	},
 });
 

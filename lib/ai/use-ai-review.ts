@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { errorMessage } from "@/convex/ai/errors";
 import { AiRequestOwner, sha256Text } from "./request-owner";
 
 export type AiReviewState =
@@ -430,7 +431,7 @@ export function useAiReview(args: {
 				outcomeUnknown
 					? UNKNOWN_REVIEW
 					: caught instanceof Error
-						? caught.message
+						? errorMessage(caught)
 						: "AI review failed",
 			);
 		}

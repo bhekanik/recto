@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type OpenAI from "openai";
 import { z } from "zod";
 import { internal } from "../_generated/api";
@@ -203,6 +203,7 @@ export async function reviewWithTools(args: {
 	client: ReviewCompletionClient;
 	text: string;
 	signal?: AbortSignal;
+	authorize: () => Promise<void>;
 	settle: (args: {
 		callIndex: number;
 		usage: ProviderUsage;
@@ -226,6 +227,7 @@ export async function reviewWithTools(args: {
 	];
 	for (let iteration = 0; iteration < MAX_REVIEW_ITERATIONS; iteration += 1) {
 		if (args.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+		await args.authorize();
 		const callStartedAt = Date.now();
 		const completion = await args.client.chat.completions.create(
 			{
@@ -456,6 +458,15 @@ export const run = action({
 			const { result } = await reviewWithTools({
 				client: provider.client,
 				text: args.text,
+				authorize: async () => {
+					const next = await ctx.runMutation(
+						internal.ai.runs.authorizeNextCall,
+						{ runId, userId, expectedSourceMarkdown: sourceMarkdown },
+					);
+					if (!next.authorized) {
+						throw new ConvexError({ code: next.code, message: next.message });
+					}
+				},
 				settle: async (call) => {
 					const recorded = await ctx.runMutation(internal.ai.runs.recordUsage, {
 						runId,
