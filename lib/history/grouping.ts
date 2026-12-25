@@ -1,7 +1,11 @@
-import { MAX_MARKDOWN_LENGTH, utf8Length } from "@/convex/documents";
 import { TextSnapshot } from "@/lib/editor/text-snapshot";
 
-import { computePatch, encodePatch, SNAPSHOT_EVERY_N } from "./patch";
+import {
+	computePatch,
+	encodePatch,
+	fitsNodeRow,
+	SNAPSHOT_EVERY_N,
+} from "./patch";
 import { ulid } from "./ulid";
 
 /** ~500ms time-gap coalescing, matching the engines' newGroupDelay (07 §4). */
@@ -209,7 +213,7 @@ export class GroupingController {
 		this.depthSinceSnapshot += 1;
 		const takeSnapshot =
 			this.depthSinceSnapshot >= SNAPSHOT_EVERY_N &&
-			utf8Length(patch) + utf8Length(markdown) <= MAX_MARKDOWN_LENGTH;
+			fitsNodeRow(patch, markdown);
 		const snapshot = takeSnapshot ? markdown : undefined;
 		if (takeSnapshot) this.depthSinceSnapshot = 0;
 

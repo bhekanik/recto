@@ -63,3 +63,13 @@ export function computePatch(
  * cadence to keep snapshot storage modest for article-length documents).
  */
 export const SNAPSHOT_EVERY_N = 50;
+
+export const MAX_NODE_ROW_BYTES = 950_000;
+
+export function fitsNodeRow(patch: string, snapshot: string): boolean {
+	const encoder = new TextEncoder();
+	return (
+		encoder.encode(patch).length + encoder.encode(snapshot).length <=
+		MAX_NODE_ROW_BYTES
+	);
+}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { MAX_MARKDOWN_LENGTH } from "@/convex/documents";
 import { GroupingController } from "./grouping";
 import {
 	type DocNode,
@@ -11,6 +12,7 @@ import {
 	applyPatch,
 	computePatch,
 	encodePatch,
+	MAX_NODE_ROW_BYTES,
 	SNAPSHOT_EVERY_N,
 } from "./patch";
 import { computePrunable } from "./retention";
@@ -160,6 +162,10 @@ describe("grouping (G4 — boundary heuristics)", () => {
 });
 
 describe("snapshot cadence", () => {
+	it("uses the server's row limit", () => {
+		expect(MAX_NODE_ROW_BYTES).toBe(MAX_MARKDOWN_LENGTH);
+	});
+
 	it("leaves the snapshot to a later node when the patch and snapshot exceed the row limit", () => {
 		const commits: { patch: string; snapshot?: string; markdown: string }[] =
 			[];
