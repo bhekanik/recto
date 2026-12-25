@@ -16,6 +16,8 @@ private actor OverflowAPI: RectoAPI {
   var receipt: [String: String] = [:]
   var loseNextReply = false
   var holdNext = false
+  var limit = Int.max
+  func setLimit(_ bytes: Int) { limit = bytes }
   var held: CheckedContinuation<Void, Never>?
   func holdReply() { holdNext = true }
   func releaseReply() { held?.resume(); held = nil }
@@ -56,6 +58,7 @@ private actor OverflowAPI: RectoAPI {
     guard name == "overflow:save", case .string(let id) = args["documentId"],
       case .string(let body) = args["markdown"], case .number(let expected) = args["expectedRevision"],
       case .string(let mutation) = args["clientMutationId"] else { throw RemoteCallError(code: nil, message: "Invalid call") }
+    if body.utf8.count > limit { throw RemoteCallError(code: "too_large", message: "Document is too large") }
     let revision = revisions[id] ?? 0
     if receipt[id] == mutation { return try decode(["saved": true, "revision": revision]) }
     guard Int(expected) == revision else { return try decode(["saved": false, "revision": revision, "markdown": bodies[id] ?? ""]) }
@@ -235,5 +238,26 @@ struct OverflowSyncTests {
     let count = await api.calls.count
     await sync.syncOnce()
     #expect(await api.calls.count == count)
+  }
+
+  @Test("a refused save drops its request and keeps the reason, so shortened notes sync")
+  func refusedThenShortened() async throws {
+    let store = try RectoStore.inMemory()
+    try await seed(store, id: "doc", convexId: "server")
+    let api = OverflowAPI()
+    await api.setLimit(10)
+    let sync = OverflowSync(store: store, api: api)
+    let long = try store.saveOverflow(localId: "doc", markdown: "far too long for the server", expectedGeneration: 0)
+    await sync.syncOnce()
+    let refused = try store.overflow(localId: "doc")
+    #expect(refused.pending == nil)
+    #expect(refused.isDirty)
+    #expect(refused.syncError == "Document is too large")
+
+    _ = try store.saveOverflow(localId: "doc", markdown: "short", expectedGeneration: long.generation)
+    await sync.syncOnce()
+    #expect(await api.bodies["server"] == "short")
+    #expect(try !store.overflow(localId: "doc").isDirty)
+    #expect(try store.overflow(localId: "doc").syncError == nil)
   }
 }

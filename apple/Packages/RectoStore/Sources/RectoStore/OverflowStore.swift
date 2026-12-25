@@ -129,6 +129,23 @@ extension RectoStore {
     }
   }
 
+  public func refuseOverflowMutation(localId: String, mutation: OverflowMutation) throws {
+    try performLocalMutation {
+      try writer.write { db in
+        guard var row = try OverflowRecord.fetchOne(db, key: localId),
+          let pending = row.pending,
+          try JSONDecoder().decode(OverflowMutation.self, from: Data(pending.utf8)).id == mutation.id else { return }
+        row.pending = nil
+        if let markdown = row.observedMarkdown, let revision = row.observedRevision, revision > row.revision {
+          Self.applyOverflowRemote(&row, markdown: markdown, revision: revision)
+        }
+        row.observedMarkdown = nil
+        row.observedRevision = nil
+        try row.update(db)
+      }
+    }
+  }
+
   public func receiveOverflow(localId: String, markdown: String, revision: Int, rejectedMutation: String? = nil) throws {
     try performLocalMutation {
       try writer.write { db in
