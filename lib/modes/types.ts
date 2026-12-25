@@ -25,7 +25,7 @@ export function modeToLabel(mode: Mode, vimSubMode?: VimSubMode): string {
 		case "rich":
 			return "Rich text";
 		case "raw":
-			return "Raw Markdown";
+			return "Markdown";
 		case "vim":
 			return vimSubMode ? `Vim · ${vimSubMode}` : "Vim";
 		case "preview":

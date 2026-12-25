@@ -15,10 +15,11 @@ import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { timeFmt } from "@/lib/format";
-import { groupHunks } from "@/lib/history/diff";
+import { groupHunks, withoutUnchangedFrontmatter } from "@/lib/history/diff";
 import { previewRuns } from "@/lib/review/merge";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { classifyRefusal } from "@/lib/sync/refusal";
+import { askConfirm } from "@/lib/ui/ask";
 
 type Reviewed = FunctionReturnType<typeof api.review.getBranchDiff>["reviewed"];
 
@@ -111,7 +112,7 @@ export function ReviewSurface({
 	useEffect(() => {
 		if (!open) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") {
+			if (e.key === "Escape" && !document.querySelector("[role=alertdialog]")) {
 				e.preventDefault();
 				onClose();
 			}
@@ -132,6 +133,16 @@ export function ReviewSurface({
 		}
 	}, []);
 
+	const handleReject = async (branchId: Id<"reviewBranches">) => {
+		const sure = await askConfirm({
+			title: "Reject these suggestions?",
+			description:
+				"Your document stays as it is. You can't open these suggestions again.",
+			confirm: "Reject suggestions",
+		});
+		if (sure) await resolve(() => rejectBranch({ documentId, branchId }));
+	};
+
 	if (!open) return null;
 
 	return (
@@ -142,13 +153,13 @@ export function ReviewSurface({
 				className="recto-scrim absolute inset-0 -left-[100vw]"
 				onClick={onClose}
 			/>
-			<aside
+			<div
 				className="recto-panel relative z-10 flex h-full w-[min(26rem,100vw)] flex-col rounded-none border-y-0 border-r-0 border-l"
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby="recto-review-title"
 			>
-				<header className="flex shrink-0 items-center justify-between border-b border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-3)]">
+				<div className="flex shrink-0 items-center justify-between border-b border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-3)]">
 					<h2
 						id="recto-review-title"
 						className="flex items-center gap-1.5 text-[length:var(--text-ui-sm)] font-medium text-[var(--color-ink-secondary)]"
@@ -163,7 +174,7 @@ export function ReviewSurface({
 					>
 						<X aria-hidden className="size-4" />
 					</button>
-				</header>
+				</div>
 
 				<div className="min-h-0 flex-1 overflow-y-auto px-[var(--space-2)] py-[var(--space-2)]">
 					{error && (
@@ -226,11 +237,7 @@ export function ReviewSurface({
 													}),
 												)
 											}
-											onReject={() =>
-												void resolve(() =>
-													rejectBranch({ documentId, branchId: branch._id }),
-												)
-											}
+											onReject={() => void handleReject(branch._id)}
 											onAcceptHunks={(reviewed, selection) =>
 												void resolve(() =>
 													acceptHunks({
@@ -248,7 +255,7 @@ export function ReviewSurface({
 						</ul>
 					)}
 				</div>
-			</aside>
+			</div>
 		</div>
 	);
 }
@@ -286,10 +293,12 @@ function BranchDiff({
 	// exactly what accepting writes, and the hunks are the server's (ADR-40).
 	const runs = useMemo(() => {
 		if (!diff) return null;
-		return (
-			previewRuns(diff.currentMarkdown, diff.branchMarkdown, granularity)
-				?.runs ?? null
+		const preview = previewRuns(
+			diff.currentMarkdown,
+			diff.branchMarkdown,
+			granularity,
 		);
+		return preview && withoutUnchangedFrontmatter(preview.runs);
 	}, [diff, granularity]);
 
 	const hunks = useMemo(() => (runs ? groupHunks(runs) : []), [runs]);
@@ -407,7 +416,12 @@ function BranchDiff({
 				</Alert>
 			)}
 
-			<div className="max-h-[40vh] overflow-y-auto px-[var(--space-3)] py-[var(--space-2)] font-[family-name:var(--font-mono)] text-[0.75rem] leading-relaxed">
+			<section
+				aria-label="Suggested changes"
+				// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs keyboard focus
+				tabIndex={0}
+				className="max-h-[40vh] overflow-y-auto px-[var(--space-3)] py-[var(--space-2)] font-[family-name:var(--font-mono)] text-[0.75rem] leading-relaxed"
+			>
 				{runs === null ? (
 					<p className="text-[var(--color-ink-tertiary)]">Loading diff…</p>
 				) : runs.length === 0 ? (
@@ -422,7 +436,7 @@ function BranchDiff({
 				) : (
 					<DiffRunsBody runs={runs} layout={layout} />
 				)}
-			</div>
+			</section>
 
 			<div className="flex shrink-0 items-center justify-end gap-[var(--space-2)] border-t border-[var(--color-line)] px-[var(--space-3)] py-[var(--space-2)]">
 				{perHunk && (

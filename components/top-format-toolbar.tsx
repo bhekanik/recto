@@ -58,49 +58,51 @@ export function TopFormatToolbar({
 	onRedo,
 }: TopFormatToolbarProps) {
 	return (
-		<div
-			role="toolbar"
-			aria-label="Formatting"
-			aria-disabled={disabled}
-			className={cn(
-				// On phones the full button row is wider than the screen — let it scroll
-				// horizontally (hidden scrollbar) instead of clipping; centered when it fits.
-				"flex shrink-0 items-center justify-start gap-0.5 overflow-x-auto border-b border-[var(--color-line)] bg-[var(--color-bg-app)] px-[var(--space-3)] py-1 [scrollbar-width:none] sm:justify-center [&::-webkit-scrollbar]:hidden",
-				disabled && "pointer-events-none opacity-40",
-			)}
-		>
-			<button
-				type="button"
-				title={withShortcut("Undo", "undo")}
-				aria-label="Undo"
-				onPointerDown={(e) => e.preventDefault()}
-				onClick={onUndo}
-				className={btn}
+		<section aria-label="Formatting tools" className="shrink-0">
+			<div
+				role="toolbar"
+				aria-label="Formatting"
+				aria-disabled={disabled}
+				className={cn(
+					// On phones the full button row is wider than the screen — let it scroll
+					// horizontally (hidden scrollbar) instead of clipping; centered when it fits.
+					"flex shrink-0 items-center justify-start gap-0.5 overflow-x-auto border-b border-[var(--color-line)] bg-[var(--color-bg-app)] px-[var(--space-3)] py-1 [scrollbar-width:none] sm:justify-center [&::-webkit-scrollbar]:hidden",
+					disabled && "pointer-events-none opacity-40",
+				)}
 			>
-				<Undo2 aria-hidden className="size-[17px]" />
-			</button>
-			<button
-				type="button"
-				title={withShortcut("Redo", "redo")}
-				aria-label="Redo"
-				onPointerDown={(e) => e.preventDefault()}
-				onClick={onRedo}
-				className={btn}
-			>
-				<Redo2 aria-hidden className="size-[17px]" />
-			</button>
+				<button
+					type="button"
+					title={withShortcut("Undo", "undo")}
+					aria-label="Undo"
+					onPointerDown={(e) => e.preventDefault()}
+					onClick={onUndo}
+					className={btn}
+				>
+					<Undo2 aria-hidden className="size-[17px]" />
+				</button>
+				<button
+					type="button"
+					title={withShortcut("Redo", "redo")}
+					aria-label="Redo"
+					onPointerDown={(e) => e.preventDefault()}
+					onClick={onRedo}
+					className={btn}
+				>
+					<Redo2 aria-hidden className="size-[17px]" />
+				</button>
 
-			<Divider />
+				<Divider />
 
-			{INLINE_ACTIONS.map((action) => (
-				<FormatButton key={action.command} action={action} />
-			))}
+				{INLINE_ACTIONS.map((action) => (
+					<FormatButton key={action.command} action={action} />
+				))}
 
-			<Divider />
+				<Divider />
 
-			{BLOCK_ACTIONS.map((action) => (
-				<FormatButton key={action.command} action={action} />
-			))}
-		</div>
+				{BLOCK_ACTIONS.map((action) => (
+					<FormatButton key={action.command} action={action} />
+				))}
+			</div>
+		</section>
 	);
 }

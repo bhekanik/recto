@@ -54,8 +54,8 @@ describe("the Lab's trim proposal", () => {
 			[10, 20],
 		]);
 		expect(proposalFor(20, base, [], 0)).toBeNull();
-		expect(trimLabel(10)).toBe("Slight trim");
-		expect(trimLabel(50)).toBe("Cut in half");
+		expect(trimLabel(10)).toBe("Shorten by a tenth");
+		expect(trimLabel(50)).toBe("Shorten by half");
 	});
 
 	it("counts words before and after the cuts still faded", () => {
