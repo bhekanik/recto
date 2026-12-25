@@ -2,6 +2,7 @@ import Foundation
 import RectoHistory
 import RectoStore
 import RectoSyncTesting
+import Synchronization
 import Testing
 
 @testable import RectoSync
@@ -17,6 +18,10 @@ struct EngineLifecycleTests {
       try await Task.sleep(for: .milliseconds(5))
     }
     Issue.record("timed out waiting for \(description)")
+  }
+
+  private final class Finished: Sendable {
+    let ids = Mutex<Set<String>>([])
   }
 
   private struct Context {
@@ -118,6 +123,34 @@ struct EngineLifecycleTests {
     try await waitFor("the held queue") { try await context.document().queueBlockedReason == nil }
     #expect(await transport.callsDuringLogin == 0)
     await context.engine.stop()
+  }
+
+  @Test("a conflict choice waits for its own document's request, never for another's")
+  func choiceWaitsForItsOwnRequest() async throws {
+    let context = try await Context()
+    let transport = context.transport
+    let other = await transport.seedDocument(title: "other")
+    try await context.engine.mirrorLibrary(await transport.summaries())
+    let otherId = try #require(try await context.store.document(convexId: other.documentId)?.localId)
+    try await context.enqueue(.rename, OutboxPayload(title: "renamed"))
+    await transport.delayCalls()
+    let draining = Task { await context.engine.drainNow() }
+    try await waitFor("the open request") { await transport.delayedCallsStarted == 1 }
+
+    let finished = Finished()
+    let choices = [context.localId, otherId].map { localId in
+      Task {
+        try await context.engine.beginExclusiveQueue(localId: localId)
+        _ = finished.ids.withLock { $0.insert(localId) }
+      }
+    }
+    try await waitFor("the other document's choice") {
+      finished.ids.withLock { $0.contains(otherId) }
+    }
+    #expect(finished.ids.withLock { !$0.contains(context.localId) })
+    await transport.releaseDelayedCalls()
+    for choice in choices { try await choice.value }
+    await draining.value
   }
 
   @Test("a stop during a login leaves the job unmarked and no retry behind")

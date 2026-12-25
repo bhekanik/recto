@@ -898,6 +898,13 @@ public actor RectoStore {
       return
     }
     guard queueIsEmpty, !document.hasLocalDraft else { return }
+    document.remoteMarkdownHeadNodeId = body.headNodeId
+    document.serverBodySeenAt = body.updatedAt
+    let title = document.titleMode == .derived ? body.title ?? document.title : document.title
+    guard
+      !(body.markdown as NSString).isEqual(to: document.displayMarkdown)
+        || document.wordCount != body.wordCount || document.title != title
+    else { return }
     document.draftMarkdown =
       (body.markdown as NSString).isEqual(to: document.markdown) ? nil : body.markdown
     document.draftFromServer = document.draftMarkdown != nil
@@ -905,9 +912,7 @@ public actor RectoStore {
     document.draftSelectionAnchor = nil
     document.draftSelectionHead = nil
     document.wordCount = body.wordCount
-    if document.titleMode == .derived, let title = body.title { document.title = title }
-    document.remoteMarkdownHeadNodeId = body.headNodeId
-    document.serverBodySeenAt = body.updatedAt
+    document.title = title
     document.draftRevision += 1
     document.updatedAt = now
   }
@@ -1674,13 +1679,16 @@ public actor RectoStore {
   /// off the server's branch with no resolver and a `pending` badge.
   ///
   /// The barrier written here is DURABLE: only a resolution clears it.
+  ///
+  /// Returns false when the answer came too late to be a conflict: the user went
+  /// to the server's head, or the job was demoted, while the request was open.
   public func recordCommitDivergence(
     documentLocalId: String,
     jobId: Int64,
     syncedNodeId: String,
     remoteHeadNodeId: String,
     remotePointerRevision: Double?
-  ) throws {
+  ) throws -> Bool {
     try writer.write { db in
       guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId) else {
         throw StoreError.documentNotFound(documentLocalId)
@@ -1689,6 +1697,10 @@ public actor RectoStore {
         .filter(Column("documentLocalId") == documentLocalId)
         .filter(Column("nodeId") == syncedNodeId)
         .updateAll(db, Column("synced").set(to: true))
+      let job = try OutboxJob.fetchOne(db, key: jobId)
+      guard job?.kind == .commitEdit, document.localHeadNodeId != remoteHeadNodeId else {
+        return false
+      }
       _ = try OutboxJob.deleteOne(db, key: jobId)
 
       document.syncState = .diverged
@@ -1700,6 +1712,7 @@ public actor RectoStore {
       document.divergedRemoteHeadNodeId = document.remoteHeadNodeId
       document.queueBlockedReason = QueueBlockReason.diverged.rawValue
       try document.update(db)
+      return true
     }
   }
 

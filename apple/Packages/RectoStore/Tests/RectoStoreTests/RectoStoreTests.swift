@@ -1325,6 +1325,40 @@ struct Round6StoreTests {
     #expect(idle.syncState == .synced)
   }
 
+  @Test("unchanged server text does not make a document newer")
+  func unchangedServerTextKeepsTheDate() async throws {
+    let store = try makeStore()
+    let document = try await seedDocument(store)
+    let recorded = try #require(
+      try await store.recordServerCopy(
+        documentLocalId: "doc-1", headNodeId: "root",
+        body: .init(
+          markdown: document.markdown, wordCount: document.wordCount, headNodeId: "root",
+          updatedAt: 200),
+        pointerRevision: 1))
+    #expect(recorded.serverBodySeenAt == 200)
+    #expect(recorded.updatedAt == document.updatedAt)
+    #expect(recorded.draftRevision == document.draftRevision)
+  }
+
+  @Test("a late conflict answer does not reopen a settled conflict", arguments: [true, false])
+  func lateConflictAnswer(demoted: Bool) async throws {
+    let store = try makeStore()
+    let document = try await seedDocument(store)
+    let job = try await store.enqueue(
+      OutboxJob(
+        documentLocalId: "doc-1", kind: demoted ? .appendNode : .commitEdit,
+        clientMutationId: ulid(), payload: "{}", createdAt: 1))
+    #expect(
+      try await !store.recordCommitDivergence(
+        documentLocalId: "doc-1", jobId: try #require(job.id), syncedNodeId: "mine",
+        remoteHeadNodeId: demoted ? "elsewhere" : "root", remotePointerRevision: 2))
+    let after = try #require(try await store.document(localId: "doc-1"))
+    #expect(after.syncState == document.syncState)
+    #expect(after.queueBlockedReason == nil)
+    #expect(after.divergedRemoteHeadNodeId == nil)
+  }
+
   @Test("server text without a matching node is seen and never shown", arguments: [nil, "other"])
   func unknownServerTextIsNotShown(_ headNodeId: String?) async throws {
     let store = try makeStore()

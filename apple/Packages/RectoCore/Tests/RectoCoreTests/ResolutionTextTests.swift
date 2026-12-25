@@ -1,11 +1,11 @@
 import Foundation
 import RectoHistory
 import RectoStore
-import RectoSync
 import RectoSyncTesting
 import Testing
 
 @testable import RectoCore
+@testable import RectoSync
 
 @Suite("a conflict choice keeps every accepted keystroke")
 struct ResolutionTextTests {
@@ -63,12 +63,10 @@ struct ResolutionTextTests {
   @Test("words typed while the choice waits for the network survive it", arguments: [true, false])
   func typingWhileWaitingSurvives(keepingLocal: Bool) async throws {
     let (server, mac, session, localId) = try await diverged()
-    let other = try await mac.createLocalDocument(title: "other")
-    await mac.sync.drainNow()
     await server.delayCalls()
     _ = try await DocumentLibrary(store: mac.store, sync: nil, origin: "mac")
-      .renameDocument(localId: other, title: "slow")
-    let draining = Task { await mac.sync.drainNow() }
+      .renameDocument(localId: localId, title: "slow")
+    let draining = Task { await mac.sync.drainOneJob(localId: localId) }
     for _ in 0..<1_000 where await server.delayedCallsStarted == 0 {
       try await Task.sleep(for: .milliseconds(5))
     }
@@ -90,7 +88,7 @@ struct ResolutionTextTests {
         markdown: typed, selection: nil, generation: generation, preserveAcceptedOrder: true)
     }
     await server.releaseDelayedCalls()
-    await draining.value
+    _ = await draining.value
     try await resolving.value
     try await submitted.value
 
@@ -105,12 +103,10 @@ struct ResolutionTextTests {
     let (server, mac, session, localId) = try await diverged()
     try await session.applyLocalChange(markdown: "one mac last words", selection: nil)
     let queue = try await mac.store.pendingJobs(documentLocalId: localId)
-    let other = try await mac.createLocalDocument(title: "other")
-    await mac.sync.drainNow()
     await server.delayCalls()
     _ = try await DocumentLibrary(store: mac.store, sync: nil, origin: "mac")
-      .renameDocument(localId: other, title: "slow")
-    let draining = Task { await mac.sync.drainNow() }
+      .renameDocument(localId: localId, title: "slow")
+    let draining = Task { await mac.sync.drainOneJob(localId: localId) }
     for _ in 0..<1_000 where await server.delayedCallsStarted == 0 {
       try await Task.sleep(for: .milliseconds(5))
     }
@@ -126,7 +122,7 @@ struct ResolutionTextTests {
       parentNodeId: try #require(seen.divergedRemoteHeadNodeId), markdown: "one web again")
     try await mac.sync.reconcileHead(localId: localId)
     await server.releaseDelayedCalls()
-    await draining.value
+    _ = await draining.value
     await #expect(throws: StoreError.resolutionRaced(localId)) { try await resolving.value }
 
     let after = try #require(try await mac.store.document(localId: localId))

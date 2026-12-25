@@ -65,6 +65,8 @@ public actor SyncEngine: SyncControlling {
   private var directCalls = 0
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var exclusiveQueues: Set<String> = []
+  /// Documents with a request open right now.
+  private var sending: Set<String> = []
 
   /// A per-device provenance id, stored in `docNodes.origin`. The web keeps its
   /// own in localStorage; here it lives in the settings table so it survives a
@@ -967,6 +969,12 @@ public actor SyncEngine: SyncControlling {
   /// exactly one and a pipelined replay would be answered `diverged`.
   @discardableResult
   func drainOneJob(localId: String) async -> Bool {
+    guard !exclusiveQueues.contains(localId) else { return false }
+    sending.insert(localId)
+    defer {
+      sending.remove(localId)
+      signal()
+    }
     let generation = lifecycle
     let job: OutboxJob?
     let document: DocumentRecord?
@@ -1021,17 +1029,19 @@ public actor SyncEngine: SyncControlling {
         try await store.completeJobAndBlockQueue(
           id: jobId, documentLocalId: localId, reason: reason.rawValue)
         guard reconcile else { return true }
-        do {
-          try await reconcileHead(localId: localId, generation: generation)
-        } catch {
-          storeFailed(error, while: "reconciling \(localId) after its queue was held")
-          sweepBarriers(failures: 1)
-        }
+        await reconcileHeldQueue(localId: localId, generation: generation)
         return true
       case .divergedCommit(let nodeId, let remoteHeadNodeId, let remotePointerRevision):
-        try await store.recordCommitDivergence(
-          documentLocalId: localId, jobId: jobId, syncedNodeId: nodeId,
-          remoteHeadNodeId: remoteHeadNodeId, remotePointerRevision: remotePointerRevision)
+        guard
+          try await store.recordCommitDivergence(
+            documentLocalId: localId, jobId: jobId, syncedNodeId: nodeId,
+            remoteHeadNodeId: remoteHeadNodeId, remotePointerRevision: remotePointerRevision)
+        else {
+          try await store.completeJobAndBlockQueue(
+            id: jobId, documentLocalId: localId, reason: QueueBlockReason.commitRejected.rawValue)
+          await reconcileHeldQueue(localId: localId, generation: generation)
+          return true
+        }
         emit(
           .diverged(
             localId: localId, local: document.localHeadNodeId, remote: remoteHeadNodeId))
@@ -1051,6 +1061,15 @@ public actor SyncEngine: SyncControlling {
       guard isCurrent(generation) else { return false }
       await handleSendFailure(job: job, jobId: jobId, error: error, generation: generation)
       return (error as? ServerRefusal)?.code == .tooLarge
+    }
+  }
+
+  private func reconcileHeldQueue(localId: String, generation: Int) async {
+    do {
+      try await reconcileHead(localId: localId, generation: generation)
+    } catch {
+      storeFailed(error, while: "reconciling \(localId) after its queue was held")
+      sweepBarriers(failures: 1)
     }
   }
 
@@ -1210,9 +1229,9 @@ public actor SyncEngine: SyncControlling {
       exclusiveQueues.remove(localId)
       throw error
     }
-    // One owned drain task, so awaiting it is enough to know nothing is in
-    // flight for any document.
-    await drainTask?.value
+    // Only this document's own request. A request without a connection stays open
+    // until the network returns, and another document's must not hold this one.
+    while sending.contains(localId) { await waitForSignal() }
   }
 
   public func endExclusiveQueue(localId: String) async {

@@ -946,7 +946,7 @@ public actor DocumentSession {
           return try await move()
         } catch let error as StoreError {
           switch error {
-          case .staleGeneration, .headMoved, .parentMismatch: break
+          case .staleGeneration, .headMoved, .parentMismatch, .resolutionRaced: break
           default: throw error
           }
           try await rebuildControllerFromStore()
@@ -970,6 +970,11 @@ public actor DocumentSession {
 
   private func performNavigate(to nodeId: String) async throws {
     guard controller != nil, nodesById[nodeId] != nil else { return }
+    // Going to the other branch of a conflict is the choice to keep it. A plain
+    // move would leave the conflict open, with the queue held behind it.
+    if document?.divergedRemoteHeadNodeId == nodeId,
+      try await performResolve(keepingLocal: false, navigatingTo: nodeId)
+    { return }
     if document?.holdsServerDraft == true { try await performFlush(claimingServerDraft: true) }
     isRepositioning = true
     defer { isRepositioning = false }
@@ -1098,13 +1103,19 @@ public actor DocumentSession {
     }
   }
 
-  private func performResolve(keepingLocal: Bool) async throws {
+  @discardableResult
+  private func performResolve(keepingLocal: Bool, navigatingTo target: String? = nil) async throws
+    -> Bool
+  {
     // The divergence is written by the sync engine on its own actor; the session
     // hears about it through an event that may not have arrived yet.
     try await reload()
     guard let chosen = document, let remoteHead = chosen.divergedRemoteHeadNodeId,
-      nodesById[remoteHead] != nil
-    else { return }
+      nodesById[remoteHead] != nil, target == nil || target == remoteHead
+    else { return false }
+    let wasRepositioning = isRepositioning
+    isRepositioning = true
+    defer { isRepositioning = wasRepositioning }
 
     do {
       // Hold the queue so the transaction cannot rewrite a row that is in flight.
@@ -1139,7 +1150,9 @@ public actor DocumentSession {
         documentLocalId: documentLocalId, nodeId: remoteHead)
       let remoteWords = countWords(remoteMarkdown)
 
-      if keepingLocal {
+      // With both heads equal and nothing typed, there is no local version to keep:
+      // an empty commit would only overwrite a server draft not taken in yet.
+      if keepingLocal, pending != nil || document.localHeadNodeId != remoteHead {
         let localMarkdown =
           if let pending { pending.markdown } else {
             try await store.materializedMarkdown(
@@ -1197,6 +1210,7 @@ public actor DocumentSession {
     publish()
     armIdleCommitForDraft()
     await sync?.requestDrain()
+    return true
   }
 
   // MARK: - Private

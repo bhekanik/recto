@@ -1,4 +1,5 @@
 import Foundation
+import RectoHistory
 import RectoStore
 import RectoSync
 import RectoSyncTesting
@@ -130,7 +131,7 @@ struct ServerBodySeenTests {
     try await context.expectBothShow("two web", head: context.two)
   }
 
-  enum Leave: CaseIterable { case resolver, history }
+  enum Leave: CaseIterable { case resolver, history, olderBuild, bannerAfterOlderBuild }
   enum Found: CaseIterable { case byCommit, byCheck }
 
   @Test("survives a conflict that ends on the web's branch", arguments: Leave.allCases, Found.allCases)
@@ -152,7 +153,25 @@ struct ServerBodySeenTests {
     switch leave {
     case .resolver: try await context.session.resolveDivergenceKeepingRemote()
     case .history: try await context.session.navigate(to: web)
+    case .olderBuild, .bannerAfterOlderBuild:
+      _ = try await context.mac.store.moveHead(
+        documentLocalId: context.localId, to: web, markdown: "two web", wordCount: 2,
+        expectedHeadNodeId: mine,
+        job: OutboxJob(
+          documentLocalId: context.localId, kind: .pointerMove, clientMutationId: ulid(),
+          baseHeadNodeId: web,
+          payload: OutboxPayload(
+            nodeId: web, createdAt: 1, markdown: "two web", wordCount: 2
+          ).encoded, createdAt: 1))
+      if leave == .olderBuild {
+        try await context.mac.sync.reconcileHead(localId: context.localId)
+      } else {
+        try await context.session.resolveDivergenceKeepingLocal()
+      }
     }
+    let settled = try await context.mac.store.document(localId: context.localId)
+    #expect(settled?.syncState != .diverged, "the conflict is over at once")
+    await context.mac.sync.drainNow()
     try await context.mac.sync.reconcileHead(localId: context.localId)
     await context.mac.sync.drainNow()
     try await context.expectBothShow("two web draft", head: web)
@@ -160,8 +179,8 @@ struct ServerBodySeenTests {
     #expect(nodes.contains { $0.nodeId == mine }, "the Mac's branch still reaches the server")
   }
 
-  @Test("shows after a conflict is resolved, with no other event")
-  func resolverChecksAgain() async throws {
+  @Test("shows after a conflict ends, with no other event", arguments: [true, false])
+  func resolverChecksAgain(throughHistory: Bool) async throws {
     let context = try await open()
     let web = try await context.server.commitFromOtherClient(
       documentId: context.documentId, parentNodeId: context.two, markdown: "two web")
@@ -174,7 +193,11 @@ struct ServerBodySeenTests {
     for job in try await context.mac.store.pendingJobs(documentLocalId: context.localId) {
       try await context.mac.store.completeJob(id: try #require(job.id))
     }
-    try await context.session.resolveDivergenceKeepingRemote()
+    if throughHistory {
+      #expect(try await context.session.navigate(to: web))
+    } else {
+      try await context.session.resolveDivergenceKeepingRemote()
+    }
     try await context.waitFor(.synced)
     await context.mac.sync.stop()
     try await context.expectBothShow("two web draft", head: web)
@@ -198,6 +221,23 @@ struct ServerBodySeenTests {
       ])
     await context.mac.sync.drainNow()
     #expect(await context.server.documents[context.documentId]?.markdown == "two web, mac")
+  }
+
+  @Test("an edit after going to the web's branch reaches the web")
+  func committedAfterLeavingTheConflict() async throws {
+    let context = try await open()
+    let web = try await context.server.commitFromOtherClient(
+      documentId: context.documentId, parentNodeId: context.two, markdown: "two web")
+    try await context.session.applyLocalChange(
+      markdown: "two mac", selection: nil, structural: true)
+    await context.mac.sync.drainNow()
+    try await context.session.navigate(to: web)
+    try await context.session.applyLocalChange(
+      markdown: "two web, mac", selection: nil, structural: true)
+    await context.mac.sync.drainNow()
+    let head = try #require(await context.session.currentState?.head)
+    #expect(await context.server.documents[context.documentId]?.currentNodeId == head)
+    try await context.expectBothShow("two web, mac", head: head)
   }
 
   @Test("shows when a retried commit finds the web back on the Mac's node")

@@ -311,9 +311,12 @@ its answer:
 | `diverged(local:remote:)` | neither head reaches the other | keeps **both** branches, sets `divergedRemoteHeadNodeId`, emits `.diverged` |
 | `awaitingNodes(remoteHeadNodeId:)` | their head is not in our DAG yet | pulls the branch with `docNodes.listSince` and re-resolves once — it does **not** wait for the subscription to deliver it, because one that hit a server error is closed until its backoff ends |
 
-A user can also end a divergence from History, by going to the other branch. The
-next check treats that as "keep remote": commits become `appendNode`, pointer
-moves go, and a draft typed on that branch stays queued.
+A user can also end a divergence from History, by going to the other branch.
+`navigate(to:)` then makes the same choice as "keep remote", with the same checks.
+If an older build left the document on the other branch with the divergence open,
+the next check ends it the same way and keeps a draft typed there. "Keep local"
+with equal heads and no typed text also keeps the remote branch. A `diverged`
+answer that arrives after the choice does not open the divergence again.
 
 Both resolvers take a `ResolutionExpectation` — expected local head, expected
 draft revision, expected divergent remote head, expected remote pointer revision
