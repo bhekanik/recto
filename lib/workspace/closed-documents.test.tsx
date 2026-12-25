@@ -21,6 +21,20 @@ const server = vi.hoisted(() => ({
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ userId: "owner" }) }));
 vi.mock("convex/react", () => ({
+	useQueries: (
+		requests: Record<
+			string,
+			{ query: Query; args: { documentId: string; after?: number } }
+		>,
+	) =>
+		Object.fromEntries(
+			Object.entries(requests).map(([key, { query, args }]) => [
+				key,
+				getFunctionName(query) === "docNodes:newestPosition"
+					? 0
+					: { nodes: server.nodes[args.documentId], next: null },
+			]),
+		),
 	useQuery: (query: Query, args: "skip" | { documentId?: string }) => {
 		if (args === "skip") return undefined;
 		const id = args.documentId ?? "";
