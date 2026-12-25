@@ -13,6 +13,13 @@ documents keep their line-ending convention through native typing and paste.
 New and newline-free documents use LF. Recto preserves unchanged text bytes,
 Unicode and an existing UTF-8 byte-order mark.
 
+Sign out is in the library toolbar's Account menu and in ⌘K. It asks first,
+then removes the synced documents from this Mac. If a change has not synced,
+Recto refuses and keeps you signed in. Deleting a comment or a version,
+rejecting suggestions and removing someone's access also ask first. When a
+server call fails, use `refusalMessage(_:otherwise:)`: production Convex hides
+plain error text, so only an error with a code has words worth showing.
+
 The macOS 26 target uses `FileDocument` and
 `DocumentGroup(newDocument:editor:)`. Apple's replacement `Document` API is a
 macOS 27 beta API. Move this boundary when Recto raises its deployment target

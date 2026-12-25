@@ -36,4 +36,5 @@ export type LintWorkerRequest = {
 };
 export type LintWorkerMessage =
 	| { type: "started" }
-	| { type: "issues"; id: number; issues: LintIssue[] };
+	| { type: "issues"; id: number; issues: LintIssue[] }
+	| { type: "failed"; id: number };

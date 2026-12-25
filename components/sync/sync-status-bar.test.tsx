@@ -11,55 +11,31 @@ import { SyncStatusBar } from "./sync-status-bar";
  * everything else is inert.
  */
 const CHROME = {
-	wordCount: 120,
-	readingMinutes: 1,
 	mode: "rich" as const,
 	onModeChange: () => {},
-	theme: "twilight" as const,
-	onCycleTheme: () => {},
-	appearance: "system" as const,
-	onCycleAppearance: () => {},
-	resolvedAppearance: "dark" as const,
-	readingFont: "serif" as const,
-	onToggleFont: () => {},
-	readingScale: 1,
-	onZoomIn: () => {},
-	onZoomOut: () => {},
-	onZoomReset: () => {},
-	canZoomIn: true,
-	canZoomOut: true,
-	spellcheck: false,
-	onToggleSpellcheck: () => {},
-	lint: false,
-	onToggleLint: () => {},
-	lintCount: 0,
-	typewriter: false,
-	focusBlur: false,
-	onToggleFocusBlur: () => {},
-	onToggleTypewriter: () => {},
-	focusDim: false,
-	onToggleFocusDim: () => {},
-	focusDimScope: "sentence" as const,
-	onCycleDimScope: () => {},
-	zen: false,
-	onToggleZen: () => {},
-	goalStyle: "ring" as const,
+	styleCheck: null,
+	wordCount: 120,
+	readingMinutes: 1,
+	sessionWords: 0,
+	todayWords: 0,
+	streakDays: 0,
 	goalProgress: { ratio: 0, met: false, remaining: 0 },
 	goalTarget: 0,
 	goalLabel: "",
-	sessionWords: 0,
-	streakDays: 0,
-	goalConfigOpen: false,
-	onGoalConfigOpenChange: () => {},
-	wordGoalTarget: 0,
-	onWordGoalTargetChange: () => {},
-	dailyGoalTarget: 0,
-	onDailyGoalTargetChange: () => {},
-	wordGoalKind: "at-least" as const,
-	onWordGoalKindChange: () => {},
-	goalScope: "document" as const,
-	onGoalScopeChange: () => {},
-	onGoalStyleChange: () => {},
+	goalOpen: false,
+	onGoalOpenChange: () => {},
+	goalSettings: {
+		wordGoalTarget: 0,
+		setWordGoalTarget: () => {},
+		dailyGoalTarget: 0,
+		setDailyGoalTarget: () => {},
+		wordGoalKind: "at-least" as const,
+		setWordGoalKind: () => {},
+		goalScope: "document" as const,
+		setGoalScope: () => {},
+		goalStyle: "ring" as const,
+		setGoalStyle: () => {},
+	},
 };
 
 const REFUSED: BlockedWrite = {
@@ -151,8 +127,6 @@ describe("SyncStatusBar", () => {
 		expect(s.text()).not.toContain(REFUSED.message);
 
 		s.click(control);
-		// The server's own words, and the exact work at risk — the two things a
-		// one-click discard could not say.
 		expect(s.text()).toContain(REFUSED.message);
 		expect(s.text()).toContain("2 unsaved edits (1 from AI)");
 		expect(s.text()).toContain("1 saved version");
@@ -192,7 +166,7 @@ describe("SyncStatusBar", () => {
 		});
 		s.click(s.findButton("Not synced"));
 
-		expect(s.text()).toContain(STUMBLED.message);
+		expect(s.text()).not.toContain(STUMBLED.message);
 		s.click(s.findButton("Try again"));
 		expect(onRetry).toHaveBeenCalledTimes(1);
 		expect(onDiscard).not.toHaveBeenCalled();

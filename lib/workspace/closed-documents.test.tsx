@@ -31,6 +31,7 @@ vi.mock("convex/react", () => ({
 			"docNodes:listSince": server.nodes[id],
 			"versions:list": [],
 			"review:documentShareState": null,
+			"review:listSharedWithMe": [],
 		}[getFunctionName(query)];
 	},
 	useMutation: (mutation: Query) => {

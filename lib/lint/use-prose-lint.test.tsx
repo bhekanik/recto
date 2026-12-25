@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { analyze } from "./analyze";
 import { analyzeInParts } from "./in-parts";
+import type { LintWorkerMessage, LintWorkerRequest } from "./types";
 import { useProseLint } from "./use-prose-lint";
 
 const ALL = { passive: true, readability: true, adverb: true, weasel: true };
@@ -41,6 +42,27 @@ it("marks the text itself when the worker never starts", async () => {
 		await act(() => vi.advanceTimersByTimeAsync(50));
 		expect(marked).toContain("written");
 	});
+	act(() => root.unmount());
+});
+
+it("says so when the worker could not check the text", async () => {
+	class FailingWorker extends EventTarget {
+		postMessage({ id }: LintWorkerRequest) {
+			const data: LintWorkerMessage = { type: "failed", id };
+			this.dispatchEvent(new MessageEvent("message", { data }));
+		}
+		terminate() {}
+	}
+	vi.stubGlobal("Worker", FailingWorker);
+	let count: number | null = 0;
+	function Pane() {
+		count = useProseLint(() => TEXT, ALL, true, 0).count;
+		return null;
+	}
+	const root = createRoot(document.createElement("div"));
+	await act(async () => root.render(<Pane />));
+	await act(() => vi.advanceTimersByTimeAsync(1_000));
+	expect(count).toBeNull();
 	act(() => root.unmount());
 });
 

@@ -35,6 +35,31 @@ export type DiffGranularity = "word" | "line";
 /** How the history compare diff is laid out. */
 export type DiffLayout = "inline" | "side-by-side";
 
+export const SIDE_TOOLS = [
+	"outline",
+	"notes",
+	"overflow",
+	"comments",
+	"history",
+	"assist",
+] as const;
+
+export type SideTool = (typeof SIDE_TOOLS)[number];
+
+function isSideTool(value: unknown): value is SideTool {
+	return SIDE_TOOLS.some((tool) => tool === value);
+}
+
+function coerceSideTool(
+	parsed: Record<string, unknown>,
+	base: SideTool | null,
+): SideTool | null {
+	if (parsed.sideTool === null || isSideTool(parsed.sideTool)) {
+		return parsed.sideTool;
+	}
+	return parsed.outlineOpen === true ? "outline" : base;
+}
+
 /** Goal widget shape in the status bar (A/B toggle 1). */
 export type GoalStyle = "ring" | "bar";
 /** Which goal the status-bar widget tracks (A/B toggle 2). */
@@ -94,7 +119,7 @@ export type StudioSettings = {
 	/** Native browser spellcheck squigglies in the editors. */
 	spellcheck: boolean;
 	/** Persistent top formatting toolbar visibility. Device-local. */
-	topToolbar: boolean;
+	formattingToolbar: boolean;
 	/** Convert pasted rich HTML (Word/Docs/web) into canonical Markdown on paste. */
 	smartPaste: boolean;
 	/** Granularity of the history compare diff (word = prose standard). */
@@ -124,17 +149,12 @@ export type StudioSettings = {
 	focusBlur: boolean;
 	/** Fade the toolbar and status bar while typing; the pointer brings them back. */
 	quietChrome: boolean;
-	/**
-	 * Keep the notes (writing flags) panel open through jumps, Escape and
-	 * document switches — for a revision pass. Unpinned, it closes on a document switch.
-	 */
-	notesPinned: boolean;
 	/** Prose linter on/off (plan 004) — opt-in highlight-only, off by default. */
 	lint: boolean;
 	/** Per-category lint toggles (passive / readability / adverb / weasel). */
 	lintCategories: LintOptions;
-	/** Docked document-outline panel visibility (plan 005). Device-local. */
-	outlineOpen: boolean;
+	/** The tool open in the side panel, or none. Device-local. */
+	sideTool: SideTool | null;
 	/** Preview-mode render: rendered Markdown or the inbox/email preview (plan 008). */
 	previewVariant: PreviewVariant;
 	/** Master gate for all AI features (plan 009) — opt-in, OFF by default. */
@@ -155,7 +175,7 @@ export const DEFAULTS: StudioSettings = {
 	readingScale: 1,
 	// Off by default: no squiggles while drafting; ⌘; turns on a checking pass.
 	spellcheck: false,
-	topToolbar: true,
+	formattingToolbar: false,
 	// Smart paste defaults ON — pasting from Word/Docs/web should land as clean
 	// canonical Markdown, not raw style spans (plan 007).
 	smartPaste: true,
@@ -173,7 +193,6 @@ export const DEFAULTS: StudioSettings = {
 	focusBlur: false,
 	// On, as in the Mac app: while the writer is in the sentence, the chrome is not.
 	quietChrome: true,
-	notesPinned: false,
 	// Prose linter is opt-in — off by default (highlighting fights minimalism); all
 	// categories on once enabled, each individually toggleable.
 	lint: false,
@@ -183,8 +202,7 @@ export const DEFAULTS: StudioSettings = {
 		adverb: true,
 		weasel: true,
 	},
-	// Outline panel is closed by default — it docks over the canvas on demand.
-	outlineOpen: false,
+	sideTool: null,
 	// Preview mode shows the rendered Markdown by default; the email/inbox preview
 	// is opt-in (a newsletter-specific lens), toggled per device.
 	previewVariant: "rendered",
@@ -202,8 +220,8 @@ export const DEFAULTS: StudioSettings = {
  * front of them*. `appearance` answers "is this room dark right now" and already
  * defaults to following the OS, which is a per-device answer. `readingScale` is
  * calibrated against one display's size and viewing distance — a comfortable
- * 1.6× on a phone is unreadable zoom on a 27" monitor. `topToolbar` and
- * `outlineOpen` are window furniture: a phone has no room for either, and
+ * 1.6× on a phone is unreadable zoom on a 27" monitor. `formattingToolbar` and
+ * `sideTool` are window furniture: a phone has no room for either, and
  * syncing them would let a desktop session close a panel on a tablet.
  *
  * Everything else — theme, typeface, goals, focus mode, linter, AI posture —
@@ -213,8 +231,8 @@ export const DEFAULTS: StudioSettings = {
 export const DEVICE_LOCAL_KEYS = [
 	"appearance",
 	"readingScale",
-	"topToolbar",
-	"outlineOpen",
+	"formattingToolbar",
+	"sideTool",
 ] as const satisfies readonly (keyof StudioSettings)[];
 
 export type DeviceLocalKey = (typeof DEVICE_LOCAL_KEYS)[number];
@@ -289,10 +307,10 @@ export function coerceSettings(
 			typeof parsed.spellcheck === "boolean"
 				? parsed.spellcheck
 				: base.spellcheck,
-		topToolbar:
-			typeof parsed.topToolbar === "boolean"
-				? parsed.topToolbar
-				: base.topToolbar,
+		formattingToolbar:
+			typeof parsed.formattingToolbar === "boolean"
+				? parsed.formattingToolbar
+				: base.formattingToolbar,
 		smartPaste:
 			typeof parsed.smartPaste === "boolean"
 				? parsed.smartPaste
@@ -351,19 +369,12 @@ export function coerceSettings(
 			typeof parsed.quietChrome === "boolean"
 				? parsed.quietChrome
 				: base.quietChrome,
-		notesPinned:
-			typeof parsed.notesPinned === "boolean"
-				? parsed.notesPinned
-				: base.notesPinned,
 		lint: typeof parsed.lint === "boolean" ? parsed.lint : base.lint,
 		lintCategories:
 			parsed.lintCategories === undefined
 				? base.lintCategories
 				: coerceLintCategories(parsed.lintCategories),
-		outlineOpen:
-			typeof parsed.outlineOpen === "boolean"
-				? parsed.outlineOpen
-				: base.outlineOpen,
+		sideTool: coerceSideTool(parsed as Record<string, unknown>, base.sideTool),
 		previewVariant:
 			parsed.previewVariant === "email"
 				? "email"

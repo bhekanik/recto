@@ -19,11 +19,12 @@ type LintResult = {
 	bodyIssues: LintIssue[];
 	/** Same issues shifted into the full canonical string — for CodeMirror (raw/vim). */
 	docIssues: LintIssue[];
-	/** Number of issues (the status-bar count). */
-	count: number;
+	/** Number of issues (the status-bar count), or null when the check failed. */
+	count: number | null;
 };
 
 const EMPTY: LintResult = { bodyIssues: [], docIssues: [], count: 0 };
+const FAILED: LintResult = { ...EMPTY, count: null };
 const DEBOUNCE_MS = 400;
 const WORKER_START_MS = 10_000;
 
@@ -114,8 +115,9 @@ export function useProseLint(
 				isWanted,
 			);
 			if (issues && id === reqIdRef.current) apply(canonical, issues);
-		} catch {
-			return;
+		} catch (error) {
+			console.error("Style check failed", error);
+			if (id === reqIdRef.current) setResult(FAILED);
 		}
 	}, [apply]);
 
@@ -133,7 +135,8 @@ export function useProseLint(
 				({ data }: MessageEvent<LintWorkerMessage>) => {
 					clearTimeout(startTimerRef.current);
 					if (data.type === "started" || data.id !== reqIdRef.current) return;
-					apply(getMarkdownRef.current(), data.issues);
+					if (data.type === "failed") setResult(FAILED);
+					else apply(getMarkdownRef.current(), data.issues);
 				},
 			);
 			worker.addEventListener("error", giveUp);

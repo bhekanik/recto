@@ -5,7 +5,8 @@ import { ancestorChain, type DocNode, materialize } from "./materialize";
 import { applyPatch } from "./patch";
 
 export type DraftPlacement =
-	| { kind: "landed"; superseded: boolean }
+	| { kind: "landed"; superseded: false }
+	| { kind: "landed"; superseded: true; nodeId: string }
 	| { kind: "replay"; nodeId: string }
 	| { kind: "resume"; nodeId: string; baseKnown: boolean }
 	| { kind: "branch"; nodeId: string };
@@ -28,6 +29,11 @@ function pathHoldsText(
 	return false;
 }
 
+/** What reopening a document did with unsent text that the server had passed. */
+export type DraftConflict =
+	| { kind: "in-history"; nodeId: string }
+	| { kind: "restored" };
+
 export function placeDraft(args: {
 	draft: DraftRecord;
 	headNodeId: string;
@@ -47,7 +53,7 @@ export function placeDraft(args: {
 		if (nodesById.has(draft.pointerNodeId)) {
 			return headUnmoved && !headHasOtherText
 				? { kind: "replay", nodeId: draft.pointerNodeId }
-				: { kind: "landed", superseded: true };
+				: { kind: "landed", superseded: true, nodeId: draft.pointerNodeId };
 		}
 	}
 
@@ -63,7 +69,9 @@ export function placeDraft(args: {
 	const baseDepth = spine.indexOf(baseNodeId);
 	const baseText = materialize(baseNodeId, nodesById);
 	if (baseText === draft.markdown) {
-		return { kind: "landed", superseded: baseDepth === -1 };
+		return baseDepth === -1
+			? { kind: "landed", superseded: true, nodeId: baseNodeId }
+			: { kind: "landed", superseded: false };
 	}
 	const baseLandedSince = baseIndex < baseNodeIds.length - 1;
 	const wasUndoneElsewhere =

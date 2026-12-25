@@ -128,7 +128,8 @@ final class DocumentHistoryModel {
             ])
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = refusalMessage(
+                error, otherwise: "The version didn’t change. Check that you’re online, then try again.")
             return false
         }
     }
@@ -147,7 +148,8 @@ final class DocumentHistoryModel {
             let _: ConvexVoid = try await cloud.api.mutation(
                 name, args: ["documentId": .string(convexId), "versionId": .string(version.id)].merging(extra) { $1 })
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = refusalMessage(
+                error, otherwise: "The version didn’t change. Check that you’re online, then try again.")
         }
     }
 

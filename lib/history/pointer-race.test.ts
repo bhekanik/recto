@@ -3349,7 +3349,7 @@ describe("unsaved text survives (ADR-41)", () => {
 
 		expect(reopened.text).toBe(FULL);
 		expect(second.syncStatus).not.toBe("saved");
-		expect(second.sync.pendingConflict).toBe(false);
+		expect(second.sync.draftConflict).toBeNull();
 		const resent = lastCallTo(NAMES.commitEdit);
 		expect(resent?.args.markdown).toBe(FULL);
 		expect(resent?.args.expectedHeadNodeId).toBe(landed.nodeId);
@@ -3413,10 +3413,15 @@ describe("unsaved text survives (ADR-41)", () => {
 		await settle();
 
 		expect(reopened.text).toBe(REMOTE_TEXT);
-		expect(second.sync.pendingConflict).toBe(true);
 		expect(second.history.hasPendingWrites).toBe(true);
 		const branch = lastCallTo(NAMES.appendNode);
 		expect(branch?.args.parentNodeId).toBe(ROOT);
+		expect(second.sync.draftConflict).toEqual({
+			kind: "in-history",
+			nodeId: branch?.args.nodeId,
+		});
+		second.run(() => second.sync.dismissDraftConflict());
+		expect(second.sync.draftConflict).toBeNull();
 		expect(second.history.materializeAt(String(branch?.args.nodeId))).toBe(
 			"Typed on this device.",
 		);
@@ -3448,7 +3453,7 @@ describe("unsaved text survives (ADR-41)", () => {
 		await settle(600);
 
 		expect(reopened.text).toBe("A different direction.");
-		expect(second.sync.pendingConflict).toBe(false);
+		expect(second.sync.draftConflict).toBeNull();
 		expect(mutationCalls[0]?.name).toBe(NAMES.updatePointer);
 		expect(mutationCalls[0]?.args.currentNodeId).toBe(ROOT);
 		second.unmount();
@@ -3474,7 +3479,7 @@ describe("unsaved text survives (ADR-41)", () => {
 			"Autosaved elsewhere.",
 		);
 		expect(second.projectedMarkdown).toBe("Typed on this device.");
-		expect(second.sync.pendingConflict).toBe(true);
+		expect(second.sync.draftConflict).toEqual({ kind: "restored" });
 		second.unmount();
 
 		const third = mountStudio(fakeHandle());
@@ -3534,12 +3539,15 @@ describe("unsaved text survives (ADR-41)", () => {
 		await settle();
 
 		expect(reopened.text).toBe(AHEAD_TEXT);
-		expect(second.sync.pendingConflict).toBe(true);
 		expect(callsTo(NAMES.updatePointer)).toEqual([]);
 		const branch = lastCallTo(NAMES.appendNode);
 		expect(
 			branch && second.history.materializeAt(String(branch.args.nodeId)),
 		).toBe(typed ?? undefined);
+		expect(second.sync.draftConflict).toEqual({
+			kind: "in-history",
+			nodeId: branch?.args.nodeId ?? ROOT,
+		});
 		second.unmount();
 	});
 

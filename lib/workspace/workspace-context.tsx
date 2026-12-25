@@ -19,6 +19,7 @@ import type { BridgeSession } from "@/lib/bridge/coordinator";
 import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
 import { liveBridge } from "@/lib/editor/load";
 import { snapshotText } from "@/lib/editor/text-snapshot";
+import type { DraftConflict } from "@/lib/history/draft-lineage";
 import { getDeviceOrigin } from "@/lib/history/origin";
 import {
 	type BlockedWrite,
@@ -31,7 +32,9 @@ import { useReviewerHistory } from "@/lib/review/use-reviewer-history";
 import { newProjectionId, type ProjectionKind } from "@/lib/sync/draft-buffer";
 import { readTextFacts } from "@/lib/sync/text-facts";
 import { type SyncStatus, useDocumentSync } from "@/lib/sync/use-document-sync";
+import { toast } from "@/lib/ui/toast";
 import { DocumentModelRegistry } from "./document-registry";
+import { withoutLostDocuments } from "./operations";
 import { openDocumentIdsFromTree } from "./queries";
 import type { WorkspaceState } from "./types";
 import {
@@ -46,7 +49,9 @@ type PaneChange = EditorChange & { handle?: EditorHandle | null };
 export type DocumentSyncState = {
 	wordCount: number;
 	syncStatus: SyncStatus;
-	pendingConflict: boolean;
+	/** Unsent text that the server had passed, until the writer dismisses it. */
+	draftConflict: DraftConflict | null;
+	dismissDraftConflict: () => void;
 	/** Null until the history hook has decided what this document shows. */
 	markdown: string | null;
 	/**
@@ -351,7 +356,8 @@ function OwnerSyncHost({
 	stateRef.current = {
 		wordCount: sync.wordCount,
 		syncStatus: sync.syncStatus,
-		pendingConflict: sync.pendingConflict,
+		draftConflict: sync.draftConflict,
+		dismissDraftConflict: sync.dismissDraftConflict,
 		markdown: projectedMarkdown,
 		projectionGeneration,
 		hasPendingWrites: history.hasPendingWrites,
@@ -377,7 +383,7 @@ function OwnerSyncHost({
 		documentId,
 		sync.wordCount,
 		sync.syncStatus,
-		sync.pendingConflict,
+		sync.draftConflict,
 		history.hasPendingWrites,
 		history.blockedWrite,
 		// The PROJECTION, not documents.markdown: a change that only moves what
@@ -501,7 +507,8 @@ function ReviewerSyncHost({
 		// Reviewer suggestions are append-only; there is no owner-save lifecycle to
 		// surface, so show a settled status rather than the autosave states.
 		syncStatus: "saved",
-		pendingConflict: false,
+		draftConflict: null,
+		dismissDraftConflict: noopResolveBlocked,
 		markdown: shared?.markdown ?? "",
 		projectionGeneration: "reviewer",
 		hasPendingWrites: false,
@@ -545,6 +552,10 @@ export function WorkspaceProvider({
 	children: ReactNode;
 }) {
 	const documents = useQuery(api.documents.list, enabled ? {} : "skip");
+	const sharedWithMe = useQuery(
+		api.review.listSharedWithMe,
+		enabled ? {} : "skip",
+	);
 	const registryRef = useRef(new DocumentModelRegistry());
 	const registry = registryRef.current;
 	const syncStoreRef = useRef(new Map<Id<"documents">, DocumentSyncState>());
@@ -553,16 +564,58 @@ export function WorkspaceProvider({
 	const [historyVersion, setHistoryVersion] = useState(0);
 
 	const validDocumentIds = useMemo(
-		() => new Set(documents?.map((d) => d._id) ?? []),
-		[documents],
+		() =>
+			documents && sharedWithMe
+				? new Set([...documents, ...sharedWithMe].map((d) => d._id))
+				: null,
+		[documents, sharedWithMe],
 	);
 
 	const {
-		workspace,
+		workspace: storedWorkspace,
 		setWorkspace,
 		scheduleSave,
 		loading: workspaceLoading,
 	} = useWorkspacePersistence({ enabled, validDocumentIds });
+
+	const sharedTitlesRef = useRef(new Map<string, string>());
+	const knownDocumentIdsRef = useRef(new Set<string>());
+	const workspace = useMemo(
+		() =>
+			storedWorkspace && validDocumentIds
+				? withoutLostDocuments(
+						storedWorkspace,
+						knownDocumentIdsRef.current,
+						validDocumentIds,
+					)
+				: storedWorkspace,
+		[storedWorkspace, validDocumentIds],
+	);
+	useEffect(() => {
+		for (const id of validDocumentIds ?? []) {
+			knownDocumentIdsRef.current.add(id);
+		}
+		for (const { _id, title } of sharedWithMe ?? []) {
+			sharedTitlesRef.current.set(_id, title);
+		}
+		if (!workspace || !storedWorkspace || workspace === storedWorkspace) return;
+		setWorkspace(workspace);
+		scheduleSave(workspace);
+		const open = new Set(openDocumentIdsFromTree(workspace.paneTree));
+		for (const id of openDocumentIdsFromTree(storedWorkspace.paneTree)) {
+			const title = sharedTitlesRef.current.get(id);
+			if (title && !open.has(id)) {
+				toast(`"${title}" is no longer shared with you.`, "info");
+			}
+		}
+	}, [
+		workspace,
+		storedWorkspace,
+		validDocumentIds,
+		sharedWithMe,
+		setWorkspace,
+		scheduleSave,
+	]);
 
 	const [documentSwitcherOpen, setDocumentSwitcherOpen] = useState(false);
 
@@ -586,7 +639,7 @@ export function WorkspaceProvider({
 				!prev ||
 				prev.wordCount !== state.wordCount ||
 				prev.syncStatus !== state.syncStatus ||
-				prev.pendingConflict !== state.pendingConflict ||
+				prev.draftConflict !== state.draftConflict ||
 				prev.markdown !== state.markdown ||
 				// An undo can republish identical text; without this the panes never
 				// learn that their mode snapshot has been superseded.
@@ -634,7 +687,7 @@ export function WorkspaceProvider({
 		for (const [documentId, state] of syncStoreRef.current) {
 			const isNeeded =
 				state.blockedWrite !== null ||
-				state.pendingConflict ||
+				state.draftConflict !== null ||
 				state.hasUnstoredWork();
 			if (open.has(documentId) || isNeeded) continue;
 			syncStoreRef.current.delete(documentId);

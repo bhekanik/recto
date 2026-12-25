@@ -7,6 +7,11 @@ const post = (message: LintWorkerMessage) => ctx.postMessage(message);
 
 ctx.onmessage = async (event: MessageEvent<LintWorkerRequest>) => {
 	const { id, text, options } = event.data;
-	post({ type: "issues", id, issues: await analyze(text, options) });
+	try {
+		post({ type: "issues", id, issues: await analyze(text, options) });
+	} catch (error) {
+		console.error("Style check failed", error);
+		post({ type: "failed", id });
+	}
 };
 post({ type: "started" });

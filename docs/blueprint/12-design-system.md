@@ -86,7 +86,7 @@ Contrast is a hard constraint, not a preference (P6, §8). Ink levels are tuned 
 | `--color-ink-primary` on `--color-bg-surface` | ≥ 7:1 (WCAG AAA body) | Body prose is read for long stretches; it gets the strongest contrast. |
 | `--color-ink-secondary` on `--color-bg-surface` | ≥ 4.5:1 (WCAG AA) | Secondary text remains comfortably legible. |
 | `--color-ink-tertiary` on `--color-bg-surface` | ≥ 4.5:1 (WCAG AA) | Even the muted tier clears AA for normal text; "muted" never means "below threshold." |
-| Semantic colors as text/icon on their layer | ≥ 4.5:1 | Status must be legible, not just present. |
+| Semantic, accent and comment colors as text/icon on their layer | ≥ 4.5:1 | Status must be legible, not just present. Comment quotes are text in the comment color. |
 | `--color-focus-ring` against adjacent surfaces | ≥ 3:1 (WCAG non-text) | Focus indication must clear the non-text contrast minimum. |
 
 These are measured, not assumed: OKLCH lightness is perceptually uniform but is not a WCAG contrast ratio. `packages/design-tokens/tokens.test.ts` asserts every row above with `culori`, on the **raw** ratio (rounding first would let 4.496 pass a 4.5 floor), so a token change that breaks a ratio fails the build. Two things make the assertions bind:
@@ -164,6 +164,7 @@ The **editor body** (Rich text and Preview prose, and the base size for Raw/Vim)
 | Line-height | 1.6 (range 1.5–1.7) | Open enough for long-form reading |
 | Paragraph spacing | ~0.75em–1em between paragraphs | Rhythm over rules; no dividers between paragraphs |
 | Raw/Vim base size | ~16–17px monospace | Slightly tighter than reading body; monospace runs visually larger, so it is set a touch smaller for parity |
+| Raw/Vim column | 84 characters, with a `--space-4` margin on each side | The same phone margin as rich text, so the text does not move sideways when the mode changes on a phone |
 
 ### 3.4 The measure (max line length)
 
@@ -220,23 +221,24 @@ The writing surface (the pane tree) occupies essentially the entire viewport (P2
 
 ### 4.2 Minimal top affordance
 
-A single thin top region — not a toolbar. It carries only the active document's title and the entry point to the **document switcher** ([`./09-documents-workspace-split.md`](./09-documents-workspace-split.md)). It uses `--color-bg-app`, `--text-ui` ink at `--color-ink-secondary`, and no persistent formatting controls (formatting is contextual per [`./04-editor-modes.md`](./04-editor-modes.md) §2.4). It may auto-recede in focus/typewriter mode (§6.12).
+A single thin top region. The document's name sits on the left and opens the **document switcher** ([`./09-documents-workspace-split.md`](./09-documents-workspace-split.md)). On the right are the command palette, three menus (share and export, view options, account) and the side panel button. A new control goes in one of those menus or in the side panel, not in the bar ([ADR-50](./14-tech-decisions.md#adr-50--one-side-panel-and-three-menus)). The bar uses `--color-bg-app` and `--text-ui` ink at `--color-ink-secondary`. The formatting toolbar is off by default and is switched on in view options; without it, formatting is contextual per [`./04-editor-modes.md`](./04-editor-modes.md) §2.4. The bars can fade while typing (§6.12).
 
 ### 4.3 The status bar
 
-A **quiet status bar** runs along the bottom edge. It is a safety-net surface (P6) and is always present.
+A **quiet status bar** runs along the bottom edge. It is a safety-net surface (P6), shown by default.
 
 | Element | Content | Token / ink |
 |---------|---------|-------------|
-| **Word count** | Live word count, always available (D15, README §4 P7) | `--text-ui-sm`, `--color-ink-secondary`; the value rests at `--color-ink-tertiary` until hovered/focused |
-| **Per-pane mode indicator** | The active pane's mode, with Vim sub-mode where applicable (e.g. `Rich text`, `Raw Markdown`, `Vim · normal`, `Preview`) — see [`./04-editor-modes.md`](./04-editor-modes.md) §7 | `--text-ui-sm`, `--color-ink-secondary` |
-| **Saving / sync indicator** | Saved / saving / offline-unsynced state (§5) | semantic colors per §5 |
+| **Writing view** | The active pane's mode, as a switcher that names the current one | `--text-ui-sm`, `--color-ink-secondary` |
+| **Style marks** | How many marks the style check found, or that it failed; only while the check is on, and not on phones | `--text-ui-sm`, `--color-ink-tertiary` |
+| **Word count** | Live word count (D15, README §4 P7). It opens this session, today, days in a row, reading time and the word goal | `--text-ui-sm`, `--color-ink-tertiary`; secondary on hover |
+| **Sync** | Saved / saving / not synced (§5) | semantic colors per §5 |
 
-The status bar uses `--color-bg-raised` with a single `--color-line` top hairline. The **mode indicator** here is the same per-pane indicator specified in [`./04-editor-modes.md`](./04-editor-modes.md) §7; it reflects the **active pane** ([`./09-documents-workspace-split.md`](./09-documents-workspace-split.md)).
+The status bar uses `--color-bg-raised` with a single `--color-line` top hairline. It reflects the **active pane** ([`./09-documents-workspace-split.md`](./09-documents-workspace-split.md)).
 
 ### 4.4 Split panes
 
-Panes are framed by **thin dividers**, never by heavy borders or cards (P1/P3). The split layout is the nested vertical/horizontal pane tree (`react-resizable-panels`, README §6; [`./09-documents-workspace-split.md`](./09-documents-workspace-split.md)).
+Panes are framed by **thin dividers**, never by heavy borders or cards (P1/P3). With more than one pane, each has the same slim header with its document and a close button; a single pane has none. The split layout is the nested vertical/horizontal pane tree (`react-resizable-panels`, README §6; [`./09-documents-workspace-split.md`](./09-documents-workspace-split.md)).
 
 | Aspect | Treatment |
 |--------|-----------|
@@ -313,7 +315,7 @@ Each component lists its **intent** and its **states**. Components consume the t
 
 - **Intent:** Keyboard-first global actions, mode switching, and document switching (`cmdk`, README §6; [`./13-keyboard-commands.md`](./13-keyboard-commands.md)).
 - **States:** closed · opening · open (idle) · filtering (query typed) · item highlighted · empty (no matches) · executing.
-- **Treatment:** centered overlay on `--color-bg-overlay` over a subtle scrim of `--color-bg-app` at low alpha; the highlighted item is the single place the **primary accent** marks "the live thing" (`--color-accent` text or a low-alpha `--color-accent-muted` fill); `--text-ui` for items, `--text-ui-sm` for shortcut hints in `--color-ink-tertiary`. Open/close motion per §7.
+- **Treatment:** centered overlay on `--color-bg-overlay` over a subtle scrim of `--color-bg-app` at low alpha; the highlighted item is the single place the **primary accent** marks "the live thing" (`--color-accent` text or a low-alpha `--color-accent-muted` fill); `--text-ui` for items, `--text-ui-sm` for shortcut hints in `--color-ink-tertiary`. Touch screens hide shortcut hints. Open/close motion per §7.
 
 ### 6.5 Document switcher
 
@@ -333,13 +335,19 @@ Each component lists its **intent** and its **states**. Components consume the t
 - **States:** hidden (no selection) · appearing · visible (selection active) · a mark active/toggled · dismissing (selection collapses).
 - **Treatment:** a small floating bar on `--color-bg-overlay` near the selection; icons at `--color-ink-secondary`, active marks at `--color-accent`. Appears/dismisses with a brief fade+rise (§7).
 
-### 6.8 Undo-tree visualizer panel
+### 6.8 Side panel
+
+- **Intent:** The one place for tools beside a draft: Outline, Notes, Overflow, Comments, History, Assist ([ADR-50](./14-tech-decisions.md#adr-50--one-side-panel-and-three-menus)). Opening one replaces the other.
+- **States:** closed · open on one tab. `Esc` inside the panel closes it.
+- **Treatment:** one frame, one width and one close button for every tool. The draft stays editable and is not covered; on a phone the panel takes the draft's place until it is closed.
+
+### 6.8.1 Undo-tree visualizer (History tab)
 
 - **Intent:** Visualize and navigate the branching **undo tree** (the immutable `docNodes` DAG, README D8; [`./07-undo-tree.md`](./07-undo-tree.md)); navigating it is undo/redo across branches.
 - **States:** closed · revealing · open · node hovered · current node (where `documents.currentNodeId` points) · branch-point.
 - **Treatment:** a panel on `--color-bg-overlay`; the tree drawn as quiet hairlines (`--color-line`) with the **current node** marked in the primary accent and branch points distinguished by node shape, not color noise (P5). Reveal motion is a slide/expand (§7).
 
-### 6.9 Version-history panel
+### 6.9 Version history (History tab)
 
 - **Intent:** Browse tagged **versions** (auto + manual, README D9; [`./08-version-control.md`](./08-version-control.md)) and perform additive restore.
 - **States:** closed · revealing · open · version selected · comparing/diff · restoring.
@@ -350,6 +358,9 @@ Each component lists its **intent** and its **states**. Components consume the t
 - **Intent:** Confirm consequential actions (dialogs) and report transient outcomes (toasts) — e.g. export complete ([`../plan/phase-5-polish-and-export.md`](../plan/phase-5-polish-and-export.md)), restore confirmation.
 - **States (dialog):** closed · open · confirming · destructive (uses `--color-danger` only on the destructive action). **States (toast):** entering · visible · auto-dismissing · dismissed.
 - **Treatment:** dialogs on `--color-bg-overlay` over a low-alpha scrim, centered, `--radius-lg`; toasts on `--color-bg-raised` anchored bottom-trailing above the status bar; semantic color only when the toast reports success/warning/error (§2.4).
+- **Recovery:** an action that removes someone's access or work asks first and states what really happens on the server. A failed action keeps its dialog open, says what is still true and lets the writer try again. A short question, such as deleting a version or a comment or rejecting suggestions, closes first; a toast then reports a failure, and the panel behind stays open. Error toasts stay for 10 seconds and can be dismissed; other toasts leave after 3.
+- **Sharing:** Recto sends no email. After adding a person, the dialog says so and offers the document link to copy.
+- **Whole-page failures:** a page that doesn't exist and a page that crashes both use `components/recovery-page.tsx`. It says what happened in plain words and always offers "Open your documents".
 
 ### 6.11 Empty states
 

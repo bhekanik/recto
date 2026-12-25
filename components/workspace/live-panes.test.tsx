@@ -126,6 +126,7 @@ function show(...next: Pane[]) {
 				},
 				onOpenSwitcher: () => {},
 				onCreate: () => {},
+				onCompareDraft: () => {},
 				canClose: panes.length > 1,
 				onClose: () => {},
 			};

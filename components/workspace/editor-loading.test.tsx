@@ -162,6 +162,7 @@ beforeEach(async () => {
 				onFocus: noop,
 				onOpenSwitcher: noop,
 				onCreate: noop,
+				onCompareDraft: noop,
 				canClose: false,
 				onClose: noop,
 			}),

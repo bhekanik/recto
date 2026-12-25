@@ -42,6 +42,7 @@ import {
 	setCommentHighlights,
 } from "@/lib/review/comment-decorations-cm";
 import { dispatchOpenComment } from "@/lib/review/summon";
+import { askLink } from "@/lib/ui/ask";
 import type { WritingMark } from "@/lib/writing/marks";
 import {
 	setLabMarks,
@@ -86,8 +87,24 @@ type CodeMirrorEditorProps = {
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
 };
 
+const SEARCH_PHRASES = EditorState.phrases.of({
+	next: "Next",
+	previous: "Previous",
+	all: "Select all",
+	"match case": "Match case",
+	regexp: "Regular expression",
+	"by word": "Whole word",
+	replace: "Replace",
+	"replace all": "Replace all",
+	close: "Close find and replace",
+});
+
 function spellcheckAttrs(enabled: boolean): Extension {
-	return EditorView.contentAttributes.of({ spellcheck: String(enabled) });
+	return EditorView.contentAttributes.of({
+		spellcheck: String(enabled),
+		"aria-label": "Document text",
+		tabindex: "0",
+	});
 }
 
 /** Decoration marking the active sentence/paragraph so CSS can keep it bright. */
@@ -280,10 +297,16 @@ function applyCmFormat(
 			wrapInline(view, "`");
 			return;
 		case "link": {
+			if (opts?.href === undefined) {
+				void askLink().then((href) => {
+					if (href) applyCmFormat(view, "link", { href });
+					else view.focus();
+				});
+				return;
+			}
+			const { href } = opts;
 			const { from, to } = view.state.selection.main;
 			const text = view.state.sliceDoc(from, to) || "text";
-			const href = opts?.href ?? window.prompt("Link URL", "https://") ?? "";
-			if (!href) return;
 			view.dispatch({
 				changes: { from, to, insert: `[${text}](${href})` },
 				selection: { anchor: from + 1, head: from + 1 + text.length },
@@ -561,6 +584,7 @@ export const CodeMirrorEditor = forwardRef<
 			commentHighlightExtension(),
 			writingMarksExtension(),
 			search({ top: true }),
+			SEARCH_PHRASES,
 			// AFTER vimExt so vim's keymap wins in normal mode (its `/` search keeps
 			// working); the search keymap only binds panel chords (Mod-F, Enter, etc.).
 			keymap.of(searchKeymap),

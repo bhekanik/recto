@@ -99,6 +99,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "adverb-where@0.2.6": "patches/adverb-where@0.2.6.patch",
+  },
   "overrides": {
     "ws": "^8.23.0",
   },

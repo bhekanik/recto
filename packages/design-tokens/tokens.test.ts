@@ -155,6 +155,7 @@ describe("contrast", () => {
 					"danger",
 					"accent",
 					"accent-2",
+					"comment",
 				]) {
 					onEveryLayer(token, 4.5);
 				}
@@ -169,11 +170,11 @@ describe("contrast", () => {
 					4.5,
 					"on-accent on accent-muted",
 				);
+				assertRatio(v("on-accent"), v("danger"), 4.5, "on-accent on danger");
 			});
 
-			it("comment and lint marks clear non-text contrast (3:1)", () => {
+			it("lint marks clear non-text contrast (3:1)", () => {
 				for (const token of [
-					"comment",
 					"lint-passive",
 					"lint-readability",
 					"lint-adverb",
