@@ -16,6 +16,7 @@ import {
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { BridgeSession } from "@/lib/bridge/coordinator";
+import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
 import { snapshotText } from "@/lib/editor/text-snapshot";
 import { getDeviceOrigin } from "@/lib/history/origin";
 import {
@@ -38,6 +39,8 @@ import {
 	type WorkspaceActions,
 } from "./use-workspace-persistence";
 
+type PaneChange = EditorChange & { handle?: EditorHandle | null };
+
 export type DocumentSyncState = {
 	wordCount: number;
 	syncStatus: SyncStatus;
@@ -57,7 +60,7 @@ export type DocumentSyncState = {
 	retryBlockedWrite: () => void;
 	/** Discard the stuck write and everything behind it, keeping the text. */
 	resolveBlockedWrite: () => void;
-	handleEditorChange: () => void;
+	handleEditorChange: (change?: PaneChange) => void;
 	flushMarkdown: (markdown: string) => Promise<void>;
 	recordHistory: (opts?: { structural?: boolean }) => void;
 	flushHistory: () => void;
@@ -320,13 +323,16 @@ function OwnerSyncHost({
 	// One change handler feeds both the autosave and the undo-tree grouping.
 	const syncChange = sync.handleEditorChange;
 	const recordHistory = history.recordChange;
-	const handleEditorChange = useCallback(() => {
-		const handle = getEditorHandle();
-		if (!handle) return;
-		const text = snapshotText(handle);
-		syncChange(text);
-		recordHistory({ text });
-	}, [getEditorHandle, syncChange, recordHistory]);
+	const handleEditorChange = useCallback(
+		(change?: PaneChange) => {
+			const handle = change?.handle ?? getEditorHandle();
+			if (!handle) return;
+			const text = snapshotText(handle);
+			syncChange(text);
+			recordHistory({ text, structural: change?.structural });
+		},
+		[getEditorHandle, syncChange, recordHistory],
+	);
 
 	useEffect(() => {
 		if (document) {
@@ -475,9 +481,12 @@ function ReviewerSyncHost({
 	// Only a `suggester` records edits onto a branch; a `commenter` is read-only
 	// (its keystrokes are dropped, never appended — the editor stays a viewer).
 	const recordHistory = history.recordChange;
-	const handleEditorChange = useCallback(() => {
-		if (canSuggest) recordHistory();
-	}, [canSuggest, recordHistory]);
+	const handleEditorChange = useCallback(
+		(change?: PaneChange) => {
+			if (canSuggest) recordHistory({ structural: change?.structural });
+		},
+		[canSuggest, recordHistory],
+	);
 	const noopRecord = useCallback(() => {}, []);
 	const noopFlush = useCallback(() => {}, []);
 	const noopResolveBlocked = useCallback(() => {}, []);

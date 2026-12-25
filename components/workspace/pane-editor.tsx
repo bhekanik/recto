@@ -15,7 +15,11 @@ import {
 	SEARCH_EVENT,
 } from "@/lib/editor/codemirror";
 import { FORMAT_EVENT, type FormatEventDetail } from "@/lib/editor/format";
-import { createPreviewHandle, type EditorHandle } from "@/lib/editor/handle";
+import {
+	createPreviewHandle,
+	type EditorChange,
+	type EditorHandle,
+} from "@/lib/editor/handle";
 import { uploadImage } from "@/lib/editor/image-upload";
 import {
 	MilkdownEditor,
@@ -89,6 +93,11 @@ function focusEditor(handle: EditorHandle): void {
 	requestAnimationFrame(() => handle.focus());
 }
 
+function isShowing(handle: EditorHandle, markdown: string): boolean {
+	const live = handle.getCanonicalMarkdown();
+	return live === markdown || live === normalizeMarkdown(markdown);
+}
+
 /** Per-leaf editor surface; parent keys by paneId for stable mount. */
 export function PaneEditor({
 	leaf,
@@ -99,7 +108,8 @@ export function PaneEditor({
 	canClose,
 	onClose,
 }: PaneEditorProps) {
-	const { actions, registry, getDocumentHistory } = useWorkspace();
+	const { actions, registry, workspace, getDocumentHistory } = useWorkspace();
+	const activePaneId = workspace?.activePaneId ?? null;
 	const {
 		spellcheck,
 		smartPaste,
@@ -206,14 +216,25 @@ export function PaneEditor({
 	// the editor keeps owning live state. The hook debounces + runs off the typing
 	// hot path (worker, idle fallback).
 	const [changeTick, setChangeTick] = useState(0);
-	const handleEditorChange = useCallback(() => {
-		sync?.handleEditorChange();
-		setChangeTick((t) => t + 1);
-		// The Lab drops a trim proposal and moves its findings on any edit.
-		window.dispatchEvent(
-			new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
-		);
-	}, [sync, documentId]);
+	const handleEditorChange = useCallback(
+		(handle: EditorHandle | null, change?: EditorChange) => {
+			sync?.handleEditorChange({ ...change, handle });
+			setChangeTick((t) => t + 1);
+			// The Lab drops a trim proposal and moves its findings on any edit.
+			window.dispatchEvent(
+				new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
+			);
+		},
+		[sync, documentId],
+	);
+	const handleRichChange = useCallback(
+		(change: EditorChange) => handleEditorChange(richRef.current, change),
+		[handleEditorChange],
+	);
+	const handleCodeChange = useCallback(
+		() => handleEditorChange(cmRef.current),
+		[handleEditorChange],
+	);
 
 	const {
 		docIssues,
@@ -370,12 +391,20 @@ export function PaneEditor({
 		setEditorReady(false);
 	}, [documentId, sync]);
 
+	const recordEverything = useCallback((): string | null => {
+		if (!documentId) return null;
+		sync?.flushHistory();
+		const history = getDocumentHistory(documentId);
+		const headNodeId = history?.getHeadNodeId();
+		return headNodeId ? (history?.materializeAt(headNodeId) ?? null) : null;
+	}, [documentId, sync, getDocumentHistory]);
+
 	// A pane is seeded once, when it first shows a document. Whether that landed
 	// is the editor's business: it holds the seed until it can show it. From then
-	// on the active pane owns its live text, and only useDocumentSync and the
-	// history hook replace it (D11). Any OTHER pane bound to the same document (a
-	// D6 second pane) takes each later projection at most once, so a projection
-	// older than the pane's own typing can never come back over it.
+	// on the document's primary pane owns the live text, focused or not, and only
+	// useDocumentSync and the history hook replace it (D11). Any OTHER pane bound
+	// to the same document (a D6 second pane) takes a later projection only while
+	// the primary pane shows that same text: an older one never lands.
 	useEffect(() => {
 		// Null means the history hook has not decided what this document shows yet
 		// (ADR-19 V2). Seeding raw documents.markdown here is exactly how an
@@ -391,13 +420,18 @@ export function PaneEditor({
 		paneSeededRef.current = true;
 		if (paneMarkdown !== null) return; // a local mode-switch owns this pane's content
 		if (!firstSeed) {
-			if (isActive || settled === sync.projectionGeneration) return;
+			if (settled === sync.projectionGeneration) return;
+			const primary = registry.getPrimaryHandle(documentId, activePaneId);
+			if (primary === handle) return;
+			if (primary && !isShowing(primary, sync.markdown)) return;
 			// The writer may be in this pane's body or its title/subtitle header.
 			const pane = handle.getRootElement()?.closest("[data-pane-id]");
 			if (pane?.contains(document.activeElement)) return;
 		}
 
-		handle.seed(sync.markdown, { programmatic: true });
+		const isSecondPane = firstSeed && registry.isShared(documentId);
+		const recorded = isSecondPane ? recordEverything() : null;
+		handle.seed(recorded ?? sync.markdown, { programmatic: true });
 		if (!firstSeed) return;
 
 		const sel = leaf.viewState.selection;
@@ -423,8 +457,27 @@ export function PaneEditor({
 		leaf.mode,
 		leaf.viewState,
 		paneMarkdown,
-		isActive,
+		registry,
+		activePaneId,
+		recordEverything,
 	]);
+
+	const takeOverRef = useRef(() => {});
+	takeOverRef.current = () => {
+		if (!documentId || !paneSeededRef.current) return;
+		if (leaf.mode === "preview" || !registry.isShared(documentId)) return;
+		const handle = getEditorHandle();
+		const recorded = recordEverything();
+		if (!handle || recorded === null || isShowing(handle, recorded)) return;
+		const caret = handle.exportCaret();
+		handle.seed(recorded, { programmatic: true });
+		handle.importCaret(caret);
+	};
+	useEffect(() => {
+		if (!isActive) return;
+		takeOverRef.current();
+		return () => richRef.current?.reportLastEdit?.();
+	}, [isActive]);
 
 	// Capture this pane's cursor/scroll when it loses focus so cross-device resume
 	// can restore a recent caret position (blueprint 09 §4.2 — recent is enough).
@@ -496,9 +549,12 @@ export function PaneEditor({
 		(to: Mode) => {
 			if (to === leaf.mode) return;
 			const outgoing = getEditorHandle();
+			// Mode switch is a structural boundary — commit the pending undo node.
+			const saved = recordEverything() ?? markdown;
 			const live = outgoing?.getCanonicalMarkdown() ?? markdown;
-			const liveMarkdown =
-				live === normalizeMarkdown(markdown) ? markdown : live;
+			const isUntouched =
+				outgoing?.isEdited?.() === false && isShowing(outgoing, saved);
+			const liveMarkdown = isUntouched ? saved : live;
 			const caret = outgoing?.exportCaret() ?? null;
 			setPaneSnapshot({
 				markdown: liveMarkdown,
@@ -506,11 +562,17 @@ export function PaneEditor({
 			});
 			setPendingCaret(caret);
 			actions.setPaneMode(leaf.paneId, to);
-			// Mode switch is a structural boundary — commit the pending undo node.
-			sync?.flushHistory();
 			if (!outgoing?.readOnly) void sync?.flushMarkdown(liveMarkdown);
 		},
-		[actions, getEditorHandle, leaf.mode, leaf.paneId, markdown, sync],
+		[
+			actions,
+			getEditorHandle,
+			leaf.mode,
+			leaf.paneId,
+			markdown,
+			recordEverything,
+			sync,
+		],
 	);
 
 	useEffect(() => {
@@ -647,7 +709,7 @@ export function PaneEditor({
 								key={documentId}
 								ref={richRef}
 								bridgeSession={bridgeSession}
-								onChange={handleEditorChange}
+								onChange={handleRichChange}
 								onMeta={handleEditorMeta}
 								typewriter={typewriterEffective}
 								focusDim={focusDim}
@@ -665,7 +727,7 @@ export function PaneEditor({
 							ref={cmRef}
 							vimEnabled={leaf.mode === "vim"}
 							bridgeSession={bridgeSession}
-							onChange={handleEditorChange}
+							onChange={handleCodeChange}
 							onVimModeChange={setVimSubMode}
 							spellcheck={spellcheck}
 							smartPaste={smartPaste}

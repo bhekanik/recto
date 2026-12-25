@@ -36,17 +36,14 @@ vi.mock("@/lib/editor/codemirror", () => ({
 	CodeMirrorEditor: () => null,
 	SEARCH_EVENT: "search",
 }));
-vi.mock("@/lib/workspace/workspace-context", () => {
+vi.mock("@/lib/workspace/workspace-context", async () => {
+	const { DocumentModelRegistry } = await import(
+		"@/lib/workspace/document-registry"
+	);
 	const workspace = {
+		workspace: { activePaneId: "pane" },
 		actions: { setPaneViewState: () => {}, setPaneMode: () => {} },
-		registry: {
-			acquire: () => {},
-			release: () => {},
-			registerPane: () => {},
-			unregisterPane: () => {},
-			setBridge: () => {},
-			wireBridge: () => true,
-		},
+		registry: new DocumentModelRegistry(),
 		getDocumentHistory: () => null,
 	};
 	const syncFor = (documentId: string) => ({
@@ -101,6 +98,8 @@ vi.mock("@/lib/editor/milkdown", () => ({
 				if (editor.current.isReady) editor.current.text = markdown;
 			},
 			getCanonicalMarkdown: () => editor.current.text,
+			getPmView: () => null,
+			getParser: () => null,
 			getRootElement: () => null,
 			isFocused: () => true,
 			exportCaret: () => ({ offset: 0, anchor: 0, head: 0 }),

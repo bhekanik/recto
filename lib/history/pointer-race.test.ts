@@ -3621,6 +3621,21 @@ describe("unsaved text survives (ADR-41)", () => {
 		s.unmount();
 	});
 
+	it("takes back only the paste when undo follows it at once", () => {
+		const handle = fakeHandle();
+		const s = mountStudio(handle);
+		s.render(AT_ROOT);
+		s.run(() => {
+			handle.text = "Typed.";
+			s.history.recordChange();
+			handle.text = "Typed. Pasted.";
+			s.history.recordChange({ structural: true });
+			s.history.undo();
+		});
+		expect(handle.text).toBe("Typed.");
+		s.unmount();
+	});
+
 	it("clears a recovered draft that storage had no room to update", async () => {
 		saveDraft(DOC_ID, "Draft", "stored-before", {
 			kind: "draft",
