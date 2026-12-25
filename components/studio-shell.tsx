@@ -2,13 +2,21 @@
 
 import { useClerk } from "@clerk/nextjs";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
-import { Command as CommandIcon, GitBranch } from "lucide-react";
+import {
+	ChevronsUpDown,
+	Command as CommandIcon,
+	GitBranch,
+	PanelRight,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AccountMenu } from "@/components/account-menu";
 import { AiConsentDialog } from "@/components/ai/ai-consent-dialog";
 import { AiReviewPanel } from "@/components/ai/ai-review-panel";
 import { AiTransformPopover } from "@/components/ai/ai-transform-popover";
+import { AssistPanel } from "@/components/ai/assist-panel";
 import { RelatedPassagesPanel } from "@/components/ai/related-passages-panel";
+import { AskHost } from "@/components/ask-host";
 import { CommandPalette } from "@/components/command-palette";
 import { DeleteAccountDialog } from "@/components/delete-account-dialog";
 import { DocumentSwitcher } from "@/components/document-switcher";
@@ -25,16 +33,15 @@ import { OverflowPanel } from "@/components/overflow/overflow-panel";
 import { CommentsPanel } from "@/components/review/comments-panel";
 import { ReviewSurface } from "@/components/review/review-surface";
 import { ShareDialog } from "@/components/share-dialog";
+import { ShareMenu } from "@/components/share-menu";
+import { ShortcutsDialog } from "@/components/shortcuts-dialog";
+import { SidePanel } from "@/components/side-panel";
 import { SyncStatusBar } from "@/components/sync/sync-status-bar";
 import { Toaster } from "@/components/toaster";
 import { TopFormatToolbar } from "@/components/top-format-toolbar";
 import { Button } from "@/components/ui/button";
-import {
-	Popover,
-	PopoverContent,
-	PopoverTrigger,
-} from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ViewMenu } from "@/components/view-menu";
 import { RenderPaneNode } from "@/components/workspace/render-pane-node";
 import { AlternativesPanel } from "@/components/writing/alternatives-panel";
 import { FindingsPanel } from "@/components/writing/findings-panel";
@@ -43,9 +50,11 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { dispatchOpenSearch } from "@/lib/editor/codemirror";
 import {
+	EMAIL_FIELDS_EVENT,
 	HISTORY_REDO_EVENT,
 	HISTORY_UNDO_EVENT,
 	LINT_COUNT_EVENT,
+	type LintCountDetail,
 } from "@/lib/events";
 import type { ExportSource } from "@/lib/export";
 import {
@@ -54,7 +63,12 @@ import {
 } from "@/lib/handoff/document-link";
 import { openInMacApp } from "@/lib/handoff/mac-app";
 import { useDocumentDeepLink } from "@/lib/handoff/use-document-deep-link";
-import type { ActionId } from "@/lib/keyboard/actions";
+import { saveVersion } from "@/lib/history/save-version";
+import {
+	type ActionId,
+	type ActionState,
+	withShortcut,
+} from "@/lib/keyboard/actions";
 import {
 	createAppShortcutHandler,
 	dispatchFocusEditor,
@@ -66,34 +80,69 @@ import { headingsWithFlags } from "@/lib/outline/flagged-headings";
 import { useOverflowMoves } from "@/lib/overflow/use-overflow-moves";
 import { useOverflowNotes } from "@/lib/overflow/use-overflow-notes";
 import { createActionMap } from "@/lib/studio/action-map";
+import { latestDocumentId } from "@/lib/studio/latest-document";
 import { StudioSettingsProvider } from "@/lib/studio/settings-context";
+import { SIDE_TOOLS, type SideTool } from "@/lib/studio/settings-schema";
 import { useAiFeatures } from "@/lib/studio/use-ai-features";
 import { useCommentHighlights } from "@/lib/studio/use-comment-highlights";
+import { useDocumentActions } from "@/lib/studio/use-document-actions";
 import { draftKey, useFlags } from "@/lib/studio/use-flags";
 import { useIsMobile } from "@/lib/studio/use-is-mobile";
 import { useOutline } from "@/lib/studio/use-outline";
 import { useQuietChrome } from "@/lib/studio/use-quiet-chrome";
 import { useResolvedAppearance } from "@/lib/studio/use-resolved-appearance";
-import {
-	READING_SCALE_MAX,
-	READING_SCALE_MIN,
-	useStudioSettings,
-} from "@/lib/studio/use-studio-settings";
+import { useStudioSettings } from "@/lib/studio/use-studio-settings";
 import { useWritingStats } from "@/lib/studio/use-writing-stats";
 import { useZenMode } from "@/lib/studio/use-zen-mode";
 import { cn } from "@/lib/utils";
-import { findLeaf } from "@/lib/workspace/queries";
+import { countPanes, findLeaf } from "@/lib/workspace/queries";
 import {
 	getActiveLeaf,
 	useDocumentHistoryFor,
 	useWorkspace,
 	WorkspaceProvider,
 } from "@/lib/workspace/workspace-context";
+import type { ReviewPass } from "@/lib/writing/lab";
 import { readerMarkdown } from "@/lib/writing/reader";
 import { ghostRangesFor } from "@/lib/writing/state";
 import { useAlternatives } from "@/lib/writing/use-alternatives";
 import { useLab } from "@/lib/writing/use-lab";
 import { useWritingActions } from "@/lib/writing/use-writing-actions";
+
+const OWNER_ACTIONS: ReadonlySet<ActionId> = new Set([
+	"rename-document",
+	"delete-document",
+	"checkpoint",
+	"undo-tree",
+	"version-history",
+	"manage-sharing",
+	"toggle-overflow",
+	"stash-in-overflow",
+	"ghost",
+	"alternatives",
+	"edit-email-fields",
+]);
+
+const DOCUMENT_ACTIONS: ReadonlySet<ActionId> = new Set([
+	"mode-rich",
+	"mode-raw",
+	"mode-vim",
+	"mode-preview",
+	"go-to-heading",
+	"toggle-outline",
+	"undo",
+	"redo",
+	"add-flag",
+	"toggle-notes",
+	"copy-rich",
+	"copy-markdown",
+	"export-md",
+	"export-html",
+	"export-docx",
+	"find-replace",
+	"toggle-email-preview",
+	"set-goal",
+]);
 
 function StudioWorkspace() {
 	const {
@@ -107,24 +156,14 @@ function StudioWorkspace() {
 	} = useWorkspace();
 
 	const documents = useQuery(api.documents.list, {});
-	const createDocument = useMutation(api.documents.create).withOptimisticUpdate(
-		(localStore) => {
-			const current = localStore.getQuery(api.documents.list, {});
-			if (current === undefined) return;
-			const now = Date.now();
-			localStore.setQuery(api.documents.list, {}, [
-				{
-					_id: crypto.randomUUID() as Id<"documents">,
-					title: "Untitled",
-					titleMode: "derived" as const,
-					wordCount: 0,
-					updatedAt: now,
-					documentUuid: undefined,
-				},
-				...current,
-			]);
-		},
-	);
+	const sharedWithMe = useQuery(api.review.listSharedWithMe, {});
+	const documentActions = useDocumentActions();
+	const {
+		create: createDocument,
+		creating,
+		rename: renameDocument,
+		remove: removeDocument,
+	} = documentActions;
 
 	const settings = useStudioSettings();
 	const isMobile = useIsMobile();
@@ -141,16 +180,23 @@ function StudioWorkspace() {
 	}, [settings.theme]);
 
 	const [commandOpen, setCommandOpen] = useState(false);
-	const [commandScope, setCommandScope] = useState<
-		"all" | "documents" | "headings"
-	>("all");
-	const [creating, setCreating] = useState(false);
+	const [commandScope, setCommandScope] = useState<"all" | "headings">("all");
+	const [commandQuery, setCommandQuery] = useState("");
+	const openPalette = useCallback(
+		(scope: "all" | "headings" = "all", query = "") => {
+			setCommandScope(scope);
+			setCommandQuery(query);
+			setCommandOpen(true);
+		},
+		[],
+	);
+	const [shortcutsOpen, setShortcutsOpen] = useState(false);
 	const [statusVisible, setStatusVisible] = useState(true);
 	// Active pane's prose-lint issue count, fed by a window event from PaneEditor.
-	const [lintCount, setLintCount] = useState(0);
+	const [lintCount, setLintCount] = useState<number | null>(0);
 
 	useEffect(() => {
-		const onCount = (event: CustomEvent<{ count: number }>) => {
+		const onCount = (event: CustomEvent<LintCountDetail>) => {
 			setLintCount(event.detail.count);
 		};
 		window.addEventListener(LINT_COUNT_EVENT, onCount as EventListener);
@@ -178,9 +224,10 @@ function StudioWorkspace() {
 	const isMobileRef = useRef(isMobile);
 	isMobileRef.current = isMobile;
 	const activeDocId = activeLeaf?.documentId ?? null;
-	const canOpenInMacApp = isMacOSPlatform() && activeDocId !== null;
+	const isMac = isMacOSPlatform();
+	const canOpenInMacApp = isMac && activeDocId !== null;
 
-	useDocumentDeepLink({
+	const linkSettled = useDocumentDeepLink({
 		enabled: !loading && workspace !== null,
 		documents,
 		activePaneId: workspace?.activePaneId,
@@ -189,8 +236,32 @@ function StudioWorkspace() {
 		},
 	});
 	const activeSync = activeDocId ? getDocumentSync(activeDocId) : null;
+	const ownedDocument = documents?.find((d) => d._id === activeDocId);
+	const allDocuments = useMemo(
+		() => documents && [...documents, ...(sharedWithMe ?? [])],
+		[documents, sharedWithMe],
+	);
 	const activeTitle =
-		documents?.find((d) => d._id === activeDocId)?.title ?? "Untitled";
+		(ownedDocument ?? sharedWithMe?.find((d) => d._id === activeDocId))
+			?.title ?? "Untitled";
+
+	const activePaneId = workspace?.activePaneId;
+	const fallbackDocumentId =
+		latestDocumentId(documents) ?? latestDocumentId(sharedWithMe);
+	const { setPaneDocument } = actions;
+	useEffect(() => {
+		if (!linkSettled || creating || activeDocId || !activePaneId) return;
+		if (!fallbackDocumentId) return;
+		setPaneDocument(activePaneId, fallbackDocumentId);
+		dispatchFocusEditor();
+	}, [
+		linkSettled,
+		creating,
+		activeDocId,
+		activePaneId,
+		fallbackDocumentId,
+		setPaneDocument,
+	]);
 	const activeWordCount = activeSync?.wordCount ?? 0;
 
 	// Is the active document shared (owner has invited reviewers) OR shared-with-me?
@@ -210,9 +281,7 @@ function StudioWorkspace() {
 	const activeDocShared = activeShareState?.shared ?? false;
 	// The owner can manage sharing; a grantee cannot.
 	const activeDocIsOwned =
-		activeShareState === undefined || activeShareState === null
-			? true
-			: activeShareState.role === "owner";
+		ownedDocument !== undefined || activeShareState?.role === "owner";
 	const hasCurrentAiConsent =
 		aiConsent?.acceptedAt !== null && aiConsent !== undefined;
 	const effectiveAiEnabled =
@@ -240,7 +309,7 @@ function StudioWorkspace() {
 			setAiConsentError(
 				error instanceof Error
 					? error.message
-					: "Could not enable AI. Try again.",
+					: "Assist could not be turned on. Try again.",
 			);
 		} finally {
 			setAiConsentBusy(false);
@@ -275,24 +344,53 @@ function StudioWorkspace() {
 	// --- Word goals, session stats, and the cross-device streak (plan 002) ---
 	const [goalConfigOpen, setGoalConfigOpen] = useState(false);
 
-	const { sessionWords, streakDays, goalProgressValue, goalTarget, goalLabel } =
-		useWritingStats({
-			activeDocId,
-			hasActiveSync: Boolean(activeSync),
-			activeWordCount,
-			goalScope: settings.goalScope,
-			wordGoalTarget: settings.wordGoalTarget,
-			dailyGoalTarget: settings.dailyGoalTarget,
-			wordGoalKind: settings.wordGoalKind,
-		});
+	const {
+		sessionWords,
+		todayWords,
+		streakDays,
+		goalProgressValue,
+		goalTarget,
+		goalLabel,
+	} = useWritingStats({
+		activeDocId,
+		countReady:
+			activeSync != null &&
+			activeSync.markdown !== null &&
+			(activeWordCount > 0 || !activeSync.markdown.trim()),
+		activeWordCount,
+		goalScope: settings.goalScope,
+		wordGoalTarget: settings.wordGoalTarget,
+		dailyGoalTarget: settings.dailyGoalTarget,
+		wordGoalKind: settings.wordGoalKind,
+	});
 
 	const activeHistory = useDocumentHistoryFor(activeDocId);
 	const activeHistoryRef = useRef(activeHistory);
 	activeHistoryRef.current = activeHistory;
-	const [historyPanel, setHistoryPanel] = useState<{
-		open: boolean;
-		view: HistoryView;
-	}>({ open: false, view: "tree" });
+	const [historyView, setHistoryView] = useState<HistoryView>("versions");
+
+	const tools = useMemo(
+		() =>
+			SIDE_TOOLS.filter((id) => {
+				if (id === "outline" || id === "notes") return true;
+				if (id === "comments") return canComment;
+				return id === "assist" || activeDocIsOwned;
+			}),
+		[canComment, activeDocIsOwned],
+	);
+	const sideTool =
+		activeDocId && settings.sideTool && tools.includes(settings.sideTool)
+			? settings.sideTool
+			: null;
+	const { setSideTool } = settings;
+	const lastToolRef = useRef<SideTool>("outline");
+	useEffect(() => {
+		if (sideTool) lastToolRef.current = sideTool;
+	}, [sideTool]);
+
+	useEffect(() => {
+		if (isMobile || zen) setSideTool(null);
+	}, [isMobile, zen, setSideTool]);
 
 	// Read the live markdown of the active document from its primary handle.
 	const getActiveMarkdown = useCallback((): string => {
@@ -314,9 +412,11 @@ function StudioWorkspace() {
 	}, [activeDocId, workspace, registry, getActiveMarkdown]);
 
 	// --- Comments (plan 010 Phase B) ---------------------------------------
+	const openComments = useCallback(
+		() => setSideTool("comments"),
+		[setSideTool],
+	);
 	const {
-		commentsOpen,
-		setCommentsOpen,
 		commentDraft,
 		setCommentDraft,
 		focusedCommentId,
@@ -331,6 +431,7 @@ function StudioWorkspace() {
 		canComment,
 		getActiveMarkdown,
 		syncedMarkdown: activeSync?.markdown ?? "",
+		openComments,
 	});
 
 	// --- AI features (plan 009 transform + RAG, plan 011 reviewer) — gated behind
@@ -341,10 +442,8 @@ function StudioWorkspace() {
 		aiPopover,
 		setAiPopover,
 		aiReview,
-		aiReviewOpen,
-		setAiReviewOpen,
-		relatedOpen,
-		setRelatedOpen,
+		assistView,
+		setAssistView,
 		summonAiTransform,
 		runAiTransform,
 		handleReindex,
@@ -362,14 +461,7 @@ function StudioWorkspace() {
 	});
 
 	const handleCheckpoint = useCallback(() => {
-		const history = activeHistoryRef.current;
-		if (!history) return;
-		const label = window.prompt(
-			"Name this version",
-			`Checkpoint ${new Date().toLocaleString()}`,
-		);
-		if (label === null) return;
-		void history.tagVersion(label || "Checkpoint", "manual");
+		if (activeHistoryRef.current) void saveVersion(activeHistoryRef.current);
 	}, []);
 
 	// Vim u / Ctrl-r route to the model-level undo tree via these events.
@@ -385,19 +477,11 @@ function StudioWorkspace() {
 	}, []);
 
 	const handleCreate = useCallback(async () => {
-		setCreating(true);
-		try {
-			const { documentId } = await createDocument({});
-			if (workspace?.activePaneId) {
-				actions.setPaneDocument(workspace.activePaneId, documentId);
-			}
-		} finally {
-			setCreating(false);
-		}
-	}, [actions, createDocument, workspace?.activePaneId]);
+		await createDocument();
+		dispatchFocusEditor();
+	}, [createDocument]);
 
 	const { signOut } = useClerk();
-	const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 	const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
 	const handleSignOut = useCallback(async () => {
 		await signOut();
@@ -442,7 +526,7 @@ function StudioWorkspace() {
 		workspace,
 		registry,
 		syncedMarkdown: activeSync?.markdown ?? "",
-		outlinePanelOpen: settings.outlineOpen,
+		outlinePanelOpen: sideTool === "outline",
 		headingsPaletteOpen: commandOpen && commandScope === "headings",
 	});
 
@@ -452,8 +536,7 @@ function StudioWorkspace() {
 		workspace,
 		registry,
 		syncedMarkdown: activeSync?.markdown ?? "",
-		notesPinned: settings.notesPinned,
-		unpinNotes: settings.toggleNotesPinned,
+		notesOpen: sideTool === "notes",
 	});
 
 	const flaggedHeadings = useMemo(
@@ -512,7 +595,6 @@ function StudioWorkspace() {
 	// `Record<ActionId, () => void>` that both surfaces call directly — the command
 	// palette / menu and the capture-phase keyboard handler.
 	// --- Overflow (plan 026) ------------------------------------------------
-	const [overflowOpen, setOverflowOpen] = useState(false);
 	const overflowNotes = useOverflowNotes(
 		activeDocId && activeDocIsOwned ? activeDocId : null,
 	);
@@ -524,10 +606,6 @@ function StudioWorkspace() {
 		getController: () => activeHistoryRef.current,
 		notes: overflowNotes,
 	});
-	const toggleOverflow = useCallback(
-		() => setOverflowOpen((open) => !open),
-		[],
-	);
 	const stashInOverflow = useCallback(() => {
 		void overflowMoves.stash();
 	}, [overflowMoves]);
@@ -557,6 +635,93 @@ function StudioWorkspace() {
 		getController: () => activeHistoryRef.current,
 	});
 
+	const { reset: resetDraftReview, run: runDraftReview } = aiReview;
+	const { dismissReview, startReview } = lab;
+	const leaveAssist = useCallback(() => {
+		dismissReview();
+		if (assistView === "review" && aiReview.state !== "loading") {
+			resetDraftReview();
+		}
+		setAssistView("menu");
+	}, [
+		dismissReview,
+		assistView,
+		setAssistView,
+		aiReview.state,
+		resetDraftReview,
+	]);
+	const closeSidePanel = useCallback(() => {
+		if (sideTool === "assist") leaveAssist();
+		setSideTool(null);
+		setCommentDraft(null);
+		setFocusedCommentId(null);
+		dispatchFocusEditor();
+	}, [
+		sideTool,
+		leaveAssist,
+		setSideTool,
+		setCommentDraft,
+		setFocusedCommentId,
+	]);
+	const toggleTool = useCallback(
+		(tool: SideTool) => {
+			if (sideTool === tool) closeSidePanel();
+			else setSideTool(tool);
+		},
+		[sideTool, closeSidePanel, setSideTool],
+	);
+	const showHistory = useCallback(
+		(view: HistoryView) => {
+			if (sideTool === "history" && historyView === view) {
+				closeSidePanel();
+				return;
+			}
+			setHistoryView(view);
+			setSideTool("history");
+		},
+		[sideTool, historyView, closeSidePanel, setSideTool],
+	);
+	const reviewDraft = useCallback(() => {
+		dismissReview();
+		setAssistView("review");
+		setSideTool("assist");
+		if (aiReview.state !== "loading") void runDraftReview();
+	}, [
+		dismissReview,
+		setAssistView,
+		setSideTool,
+		aiReview.state,
+		runDraftReview,
+	]);
+	const findRelated = useCallback(() => {
+		dismissReview();
+		setAssistView("related");
+		setSideTool("assist");
+	}, [dismissReview, setAssistView, setSideTool]);
+	const reviewPart = useCallback(
+		(pass: ReviewPass) => {
+			setAssistView("menu");
+			setSideTool("assist");
+			startReview(pass);
+		},
+		[setAssistView, setSideTool, startReview],
+	);
+	const emailPreviewOn =
+		settings.previewVariant === "email" && activeMode === "preview";
+	const { setPreviewVariant } = settings;
+	const toggleEmailPreview = useCallback(() => {
+		setPreviewVariant(emailPreviewOn ? "rendered" : "email");
+		if (!emailPreviewOn) dispatchModeSwitch("preview");
+	}, [emailPreviewOn, setPreviewVariant]);
+	const editEmailFields = useCallback(() => {
+		dispatchModeSwitch("rich");
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() =>
+				window.dispatchEvent(new Event(EMAIL_FIELDS_EVENT)),
+			);
+		});
+	}, []);
+
 	const actionMap = useMemo(
 		() =>
 			createActionMap({
@@ -578,26 +743,33 @@ function StudioWorkspace() {
 				summonAiTransform,
 				summonAddComment,
 				addFlag: flagState.addFlag,
-				toggleNotes: flagState.toggleNotes,
-				toggleOverflow,
 				stashInOverflow,
 				toggleGhost: writingActions.toggleGhost,
 				openAlternatives: alternatives.open,
 				suggestAlternatives: lab.suggestAtCaret,
-				labReview: lab.startReview,
+				labReview: reviewPart,
 				labTrim: lab.trim,
 				effectiveAiEnabled,
 				activeDocId,
 				activeDocIsOwned,
 				canComment,
-				setCommandScope,
-				setCommandOpen,
-				setHistoryPanel,
+				goToHeading: () => openPalette("headings"),
+				openSwitcher: () => setDocumentSwitcherOpen(true),
+				renameDocument: () => {
+					if (activeDocId) void renameDocument(activeDocId, activeTitle);
+				},
+				deleteDocument: () => {
+					if (activeDocId) void removeDocument(activeDocId, activeTitle);
+				},
+				showShortcuts: () => setShortcutsOpen(true),
+				toggleTool,
+				showHistory,
+				reviewDraft,
+				findRelated,
+				toggleEmailPreview,
+				editEmailFields,
 				setShareDialogOpen,
 				setReviewOpen,
-				setCommentsOpen,
-				setAiReviewOpen,
-				setRelatedOpen,
 				setStatusVisible,
 				setZen,
 				setGoalConfigOpen,
@@ -617,24 +789,110 @@ function StudioWorkspace() {
 			summonAiTransform,
 			summonAddComment,
 			flagState.addFlag,
-			flagState.toggleNotes,
-			toggleOverflow,
 			stashInOverflow,
 			writingActions.toggleGhost,
 			alternatives.open,
 			lab.suggestAtCaret,
-			lab.startReview,
+			reviewPart,
 			lab.trim,
 			effectiveAiEnabled,
 			activeDocId,
 			activeDocIsOwned,
 			canComment,
-			setCommentsOpen,
 			setZen,
-			setAiReviewOpen,
-			setRelatedOpen,
+			openPalette,
+			setDocumentSwitcherOpen,
+			renameDocument,
+			removeDocument,
+			activeTitle,
+			toggleTool,
+			showHistory,
+			reviewDraft,
+			findRelated,
+			toggleEmailPreview,
+			editEmailFields,
 			toggleAiEnabled,
 			handOffToMac,
+		],
+	);
+
+	const paneCount = workspace ? countPanes(workspace.paneTree) : 0;
+	const isAvailable = useCallback(
+		(id: ActionId): boolean => {
+			const owned = activeDocId !== null && activeDocIsOwned;
+			if (id === "download-mac-app") return isMac;
+			if (id === "open-in-mac-app") return canOpenInMacApp;
+			if (id === "split-v" || id === "split-h") {
+				return !isMobile && activeDocId !== null;
+			}
+			if (id === "close-pane" || id === "focus-next" || id === "focus-prev") {
+				return paneCount > 1;
+			}
+			if (id === "review-surface") return canReview;
+			if (id === "add-comment" || id === "toggle-comments") return canComment;
+			if (id === "toggle-assist") return activeDocId !== null;
+			if (id === "toggle-ai") return !activeDocShared;
+			if (id.startsWith("lab-") || id.startsWith("ai-")) {
+				return effectiveAiEnabled && owned;
+			}
+			if (id === "cycle-dim-scope") return settings.focusDim;
+			if (id.startsWith("toggle-lint-")) return settings.lint;
+			if (id.startsWith("theme-")) return darkPalettes;
+			if (OWNER_ACTIONS.has(id)) return owned;
+			if (DOCUMENT_ACTIONS.has(id) || id.startsWith("format-")) {
+				return activeDocId !== null;
+			}
+			return true;
+		},
+		[
+			activeDocId,
+			activeDocIsOwned,
+			activeDocShared,
+			isMac,
+			canOpenInMacApp,
+			isMobile,
+			paneCount,
+			canReview,
+			canComment,
+			effectiveAiEnabled,
+			settings.focusDim,
+			settings.lint,
+			darkPalettes,
+		],
+	);
+	const actionState = useMemo(
+		(): ActionState => ({
+			"toggle-outline": sideTool === "outline",
+			"toggle-notes": sideTool === "notes",
+			"toggle-overflow": sideTool === "overflow",
+			"toggle-comments": sideTool === "comments",
+			"toggle-assist": sideTool === "assist",
+			"toggle-ai": settings.aiEnabled && hasCurrentAiConsent,
+			"toggle-status": statusVisible,
+			"toggle-focus": zen,
+			"toggle-font": settings.readingFont === "serif",
+			"toggle-spellcheck": settings.spellcheck,
+			"toggle-lint": settings.lint,
+			"toggle-lint-passive": settings.lintCategories.passive,
+			"toggle-lint-readability": settings.lintCategories.readability,
+			"toggle-lint-adverb": settings.lintCategories.adverb,
+			"toggle-lint-weasel": settings.lintCategories.weasel,
+			"toggle-smart-paste": settings.smartPaste,
+			"toggle-toolbar": settings.formattingToolbar,
+			"toggle-typewriter": settings.typewriter,
+			"toggle-focus-dim": settings.focusDim,
+			"toggle-focus-blur": settings.focusBlur,
+			"toggle-quiet-chrome": settings.quietChrome,
+			"cycle-dim-scope": settings.focusDimScope === "paragraph",
+			"toggle-email-preview": emailPreviewOn,
+		}),
+		[
+			sideTool,
+			settings,
+			hasCurrentAiConsent,
+			statusVisible,
+			zen,
+			emailPreviewOn,
 		],
 	);
 
@@ -658,8 +916,7 @@ function StudioWorkspace() {
 			(action) => {
 				switch (action.type) {
 					case "open-palette":
-						setCommandScope("all");
-						setCommandOpen(true);
+						openPalette();
 						return;
 					case "open-document-switcher":
 						setDocumentSwitcherOpen(true);
@@ -716,8 +973,7 @@ function StudioWorkspace() {
 						dispatchRef.current("copy-markdown");
 						return;
 					case "export":
-						setCommandScope("all");
-						setCommandOpen(true);
+						openPalette("all", "export");
 						return;
 					case "toggle-status":
 						dispatchRef.current("toggle-status");
@@ -782,7 +1038,7 @@ function StudioWorkspace() {
 		// intercepted before the browser's default (print) regardless of focus.
 		window.addEventListener("keydown", handler, true);
 		return () => window.removeEventListener("keydown", handler, true);
-	}, [actions, setDocumentSwitcherOpen, workspace]);
+	}, [actions, openPalette, setDocumentSwitcherOpen, workspace]);
 
 	if (loading || !workspace) {
 		return (
@@ -792,7 +1048,51 @@ function StudioWorkspace() {
 		);
 	}
 
-	const showEmpty = documents !== undefined && documents.length === 0;
+	const showEmpty =
+		documents?.length === 0 &&
+		sharedWithMe?.length === 0 &&
+		activeDocId === null;
+	const chooseTool = (tool: SideTool) => {
+		if (sideTool === "assist" && tool !== "assist") leaveAssist();
+		setSideTool(tool);
+	};
+	const goFromPanel = (go: () => void) => {
+		if (isMobile) setSideTool(null);
+		go();
+	};
+	const assistAvailability = !activeDocIsOwned
+		? "not-owned"
+		: activeDocShared
+			? "shared"
+			: effectiveAiEnabled
+				? "ready"
+				: "off";
+	const assistResult = lab.review ? (
+		<FindingsPanel review={lab.review} lab={lab} />
+	) : assistView === "review" && aiReview.state !== "idle" ? (
+		<AiReviewPanel
+			review={aiReview}
+			onRetry={reviewDraft}
+			onOpenReview={() => {
+				leaveAssist();
+				setSideTool("comments");
+				if (hasOpenBranches) setReviewOpen(true);
+			}}
+		/>
+	) : assistView === "related" ? (
+		<RelatedPassagesPanel
+			activeDocumentId={activeDocId}
+			getSourceMarkdown={getActiveMarkdown}
+			getQueryText={getActiveCaretSection}
+			getSourceNodeId={() => activeHistoryRef.current?.currentNodeId ?? null}
+			onOpenPassage={(documentId, charStart) =>
+				goFromPanel(() => openRelatedPassage(documentId, charStart))
+			}
+			onRefresh={handleReindex}
+		/>
+	) : null;
+	const panelOpen =
+		sideTool !== null || (activeDocIsOwned && alternatives.targets !== null);
 	const chromeHidden = zen && !chromeRevealed;
 	// Quiet chrome fades slowly out and quickly back, like the Mac app. The status
 	// bar keeps a trace: the word count and saved state are safety nets.
@@ -831,103 +1131,110 @@ function StudioWorkspace() {
 				spellCheck={settings.spellcheck}
 			>
 				<div className={topChromeClass} {...chromeHoverProps}>
-					<header className="flex h-10 shrink-0 items-center justify-between gap-[var(--space-3)] border-b border-[var(--color-line)] bg-[var(--color-bg-app)] px-[var(--space-4)]">
-						<div className="flex min-w-0 flex-1 items-center gap-[var(--space-3)]">
-							<span className="select-none font-[family-name:var(--font-app-serif)] text-[length:var(--text-ui)] font-semibold tracking-tight text-[var(--color-ink-secondary)]">
-								Recto
-							</span>
-							{!showEmpty && (
-								<>
-									<span
+					<header className="flex h-10 shrink-0 items-center justify-between gap-[var(--space-2)] border-b border-[var(--color-line)] bg-[var(--color-bg-app)] px-[var(--space-2)]">
+						<h1 className="sr-only">
+							{activeDocId ? `${activeTitle} in Recto` : "Recto"}
+						</h1>
+						<div className="flex min-w-0 flex-1 items-center gap-[var(--space-1)]">
+							{showEmpty ? (
+								<span
+									aria-hidden
+									className="select-none px-2 font-[family-name:var(--font-app-serif)] text-[length:var(--text-ui)] font-semibold tracking-tight text-[var(--color-ink-secondary)]"
+								>
+									Recto
+								</span>
+							) : (
+								<Button
+									variant="ghost"
+									size="sm"
+									title={withShortcut("Open another document", "open-document")}
+									aria-label={
+										activeDocId ? `${activeTitle}. Documents` : "Documents"
+									}
+									aria-haspopup="dialog"
+									className="min-w-0 max-w-full shrink justify-start text-[var(--color-ink-secondary)]"
+									onClick={() => setDocumentSwitcherOpen(true)}
+								>
+									<span className="min-w-0 truncate">
+										{activeDocId ? activeTitle : "Documents"}
+									</span>
+									<ChevronsUpDown
 										aria-hidden
-										className="h-3.5 w-px bg-[var(--color-line)]"
+										className="text-[var(--color-ink-tertiary)]"
 									/>
-									<button
-										type="button"
-										onClick={() => setDocumentSwitcherOpen(true)}
-										title="Switch document (⌘P)"
-										className="min-w-0 truncate text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)] transition-colors duration-[var(--motion-instant)] hover:text-[var(--color-ink-primary)]"
-									>
-										{activeTitle}
-									</button>
-									{/* Subtle indicator: this owned doc has open reviewer
-									    suggestions. Click to open the review surface. */}
-									{canReview && (
-										<button
-											type="button"
-											onClick={() => setReviewOpen(true)}
-											title={`${openBranchCount} open suggestion${
-												openBranchCount === 1 ? "" : "s"
-											} — review`}
-											aria-label="Review suggestions"
-											className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-accent-wash)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--color-accent-2)] transition-colors hover:bg-[var(--color-accent-muted)]"
-										>
-											<GitBranch aria-hidden className="size-3" />
-											{openBranchCount}
-										</button>
-									)}
-								</>
+								</Button>
+							)}
+							{canReview && (
+								<Button
+									variant="ghost"
+									size="sm"
+									className="bg-[var(--color-accent-wash)] font-normal text-[var(--color-accent-2)]"
+									aria-label={`Review ${openBranchCount} ${openBranchCount === 1 ? "suggestion" : "suggestions"}`}
+									title="Review suggestions"
+									onClick={() => setReviewOpen(true)}
+								>
+									<GitBranch aria-hidden />
+									{openBranchCount}
+									<span className="max-sm:hidden">
+										{openBranchCount === 1 ? "suggestion" : "suggestions"}
+									</span>
+								</Button>
 							)}
 						</div>
-						<div className="flex items-center gap-[var(--space-1)]">
-							<button
-								type="button"
-								onClick={() => {
-									setCommandScope("all");
-									setCommandOpen(true);
-								}}
-								title="Command palette (⌘K)"
-								aria-label="Open command palette"
-								className="inline-flex items-center gap-1.5 px-2 text-[var(--color-ink-tertiary)] transition-colors duration-[var(--motion-fast)] hover:text-[var(--color-ink-secondary)]"
+						<div className="flex shrink-0 items-center gap-0.5">
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								title={
+									isMac ? "Command palette (⌘K)" : "Command palette (Ctrl+K)"
+								}
+								aria-label="Command palette"
+								className="text-[var(--color-ink-tertiary)]"
+								onClick={() => openPalette()}
 							>
-								{/* Touch has no ⌘K — show a tappable icon; keep the hint on desktop. */}
-								<CommandIcon aria-hidden className="size-[18px] sm:hidden" />
-								<span className="recto-kbd hidden sm:inline" aria-hidden>
-									⌘K
-								</span>
-							</button>
-							{/* Account menu rather than a bare "Sign out": guideline
-							    5.1.1(v) requires in-app account deletion, and a
-							    destructive action does not belong loose in the header. */}
-							<Popover open={accountMenuOpen} onOpenChange={setAccountMenuOpen}>
-								<PopoverTrigger
-									className="px-2 text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)] transition-colors duration-[var(--motion-fast)] hover:text-[var(--color-ink-primary)]"
-									aria-label="Account"
+								<CommandIcon aria-hidden />
+							</Button>
+							{activeDocId && (
+								<>
+									<ShareMenu canShare={activeDocIsOwned} onRun={runAction} />
+									<ViewMenu
+										settings={settings}
+										darkPalettes={darkPalettes}
+										styleCheck={settings.lint ? { count: lintCount } : null}
+										statusVisible={statusVisible}
+										zen={zen}
+										canSplit={!isMobile}
+										onRun={runAction}
+									/>
+								</>
+							)}
+							<AccountMenu
+								isMac={isMac}
+								onOpenInMacApp={
+									canOpenInMacApp
+										? () => runAction("open-in-mac-app")
+										: undefined
+								}
+								onSignOut={() => void handleSignOut()}
+								onDeleteAccount={() => setDeleteAccountOpen(true)}
+							/>
+							{activeDocId && (
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label={sideTool ? "Hide side panel" : "Show side panel"}
+									title={sideTool ? "Hide side panel" : "Show side panel"}
+									aria-pressed={sideTool !== null}
+									className="text-[var(--color-ink-tertiary)] aria-pressed:text-[var(--color-ink-primary)]"
+									onClick={() => toggleTool(sideTool ?? lastToolRef.current)}
 								>
-									Account
-								</PopoverTrigger>
-								<PopoverContent
-									align="end"
-									className="w-56 gap-1 border border-[var(--color-line)] bg-[var(--color-bg-raised)] p-1"
-								>
-									<Button
-										variant="ghost"
-										size="sm"
-										className="justify-start"
-										onClick={() => {
-											setAccountMenuOpen(false);
-											void handleSignOut();
-										}}
-									>
-										Sign out
-									</Button>
-									<Button
-										variant="ghost"
-										size="sm"
-										className="justify-start text-[var(--color-danger)] hover:text-[var(--color-danger)]"
-										onClick={() => {
-											setAccountMenuOpen(false);
-											setDeleteAccountOpen(true);
-										}}
-									>
-										Delete account…
-									</Button>
-								</PopoverContent>
-							</Popover>
+									<PanelRight aria-hidden />
+								</Button>
+							)}
 						</div>
 					</header>
 
-					{!showEmpty && settings.topToolbar && (
+					{!showEmpty && settings.formattingToolbar && activeDocId && (
 						<TopFormatToolbar
 							disabled={activeMode === "preview"}
 							onUndo={() => {
@@ -942,22 +1249,119 @@ function StudioWorkspace() {
 					)}
 				</div>
 
-				<main className="flex min-h-0 flex-1 flex-col bg-[var(--color-bg-app)]">
-					{showEmpty ? (
-						<EmptyState onCreate={handleCreate} pending={creating} />
-					) : (
-						<div className="min-h-0 flex-1">
-							{/* Mobile: side-by-side splits don't fit, so render only the active
+				<div className="relative flex min-h-0 flex-1">
+					<main
+						inert={isMobile && panelOpen}
+						className="flex min-w-0 flex-1 flex-col bg-[var(--color-bg-app)]"
+					>
+						{showEmpty ? (
+							<EmptyState onCreate={handleCreate} pending={creating} />
+						) : (
+							<div className="min-h-0 flex-1">
+								{/* Mobile: side-by-side splits don't fit, so render only the active
 							    pane full-screen. The split tree still persists and returns on a
 							    wider viewport; panes are reachable via "Focus next/prev pane". */}
-							<RenderPaneNode
-								node={isMobile && activeLeaf ? activeLeaf : workspace.paneTree}
-								onOpenSwitcher={() => setDocumentSwitcherOpen(true)}
-								onCreate={() => void handleCreate()}
-							/>
-						</div>
-					)}
-				</main>
+								<RenderPaneNode
+									node={
+										isMobile && activeLeaf ? activeLeaf : workspace.paneTree
+									}
+									onOpenSwitcher={() => setDocumentSwitcherOpen(true)}
+									onCreate={() => void handleCreate()}
+								/>
+							</div>
+						)}
+					</main>
+					<SidePanel
+						tool={sideTool}
+						tools={tools}
+						task={
+							alternatives.targets && activeDocIsOwned
+								? {
+										title: "Wordings",
+										body: (
+											<AlternativesPanel
+												key={JSON.stringify(alternatives.targets)}
+												alternatives={alternatives}
+												suggest={effectiveAiEnabled ? lab.suggest : undefined}
+												suggesting={lab.busy?.kind === "suggest"}
+											/>
+										),
+										onClose: () => {
+											alternatives.restore();
+											alternatives.close();
+											dispatchFocusEditor();
+										},
+									}
+								: null
+						}
+						onToolChange={chooseTool}
+						onClose={closeSidePanel}
+						bodies={{
+							outline: (
+								<OutlinePanel
+									headings={outline}
+									flaggedHeadings={flaggedHeadings}
+									onJumpToHeading={(index) =>
+										goFromPanel(() => {
+											jumpToHeading(index);
+											dispatchFocusEditor();
+										})
+									}
+								/>
+							),
+							notes: (
+								<NotesPanel
+									flags={flagState.flags}
+									onGoTo={(index) =>
+										goFromPanel(() => flagState.goToFlag(index))
+									}
+									onResolve={flagState.resolveFlag}
+								/>
+							),
+							overflow: (
+								<OverflowPanel
+									notes={overflowNotes}
+									onMoveIntoDraft={(from, text) =>
+										void overflowMoves.moveIntoDraft(from, text)
+									}
+								/>
+							),
+							comments: activeDocId && (
+								<CommentsPanel
+									key={activeDocId}
+									documentId={activeDocId}
+									isOwner={activeDocIsOwned}
+									draft={commentDraft}
+									focusedCommentId={focusedCommentId}
+									onClearFocusedComment={() => setFocusedCommentId(null)}
+									onClearDraft={() => setCommentDraft(null)}
+									onJumpToComment={(anchor) =>
+										goFromPanel(() => jumpToComment(anchor))
+									}
+								/>
+							),
+							history: activeDocId && (
+								<HistoryPanel
+									key={activeDocId}
+									documentId={activeDocId}
+									view={historyView}
+									onViewChange={setHistoryView}
+								/>
+							),
+							assist: (
+								<AssistPanel
+									availability={assistAvailability}
+									busy={lab.busy !== null}
+									reviewFirst={settings.aiTransformMode === "pending"}
+									result={assistResult}
+									onBack={leaveAssist}
+									onReviewFirstChange={settings.toggleAiTransformMode}
+									onRun={runAction}
+								/>
+							),
+						}}
+					/>
+				</div>
 
 				{!showEmpty && activeDocIsOwned && effectiveAiEnabled && (
 					<LabBar lab={lab} />
@@ -967,99 +1371,20 @@ function StudioWorkspace() {
 					<div className={bottomChromeClass} {...chromeHoverProps}>
 						<SyncStatusBar
 							sync={activeSync}
-							onOpenInMacApp={
-								canOpenInMacApp
-									? () => dispatchRef.current("open-in-mac-app")
-									: undefined
-							}
+							mode={activeMode}
+							onModeChange={dispatchModeSwitch}
+							styleCheck={settings.lint ? { count: lintCount } : null}
 							wordCount={activeSync.wordCount}
 							readingMinutes={readingTimeMinutes(activeSync.wordCount)}
-							mode={activeMode}
-							onModeChange={(m) => dispatchModeSwitch(m)}
-							theme={settings.theme}
-							onCycleTheme={() => {
-								settings.cycleTheme();
-								dispatchFocusEditor();
-							}}
-							appearance={settings.appearance}
-							onCycleAppearance={() => {
-								settings.cycleAppearance();
-								dispatchFocusEditor();
-							}}
-							resolvedAppearance={resolvedAppearance}
-							readingFont={settings.readingFont}
-							onToggleFont={() => {
-								settings.toggleReadingFont();
-								dispatchFocusEditor();
-							}}
-							readingScale={settings.readingScale}
-							onZoomIn={() => {
-								settings.zoomIn();
-								dispatchFocusEditor();
-							}}
-							onZoomOut={() => {
-								settings.zoomOut();
-								dispatchFocusEditor();
-							}}
-							onZoomReset={() => {
-								settings.zoomReset();
-								dispatchFocusEditor();
-							}}
-							canZoomIn={settings.readingScale < READING_SCALE_MAX}
-							canZoomOut={settings.readingScale > READING_SCALE_MIN}
-							spellcheck={settings.spellcheck}
-							onToggleSpellcheck={() => {
-								settings.toggleSpellcheck();
-								dispatchFocusEditor();
-							}}
-							lint={settings.lint}
-							onToggleLint={() => {
-								settings.toggleLint();
-								dispatchFocusEditor();
-							}}
-							lintCount={lintCount}
-							typewriter={settings.typewriter}
-							onToggleTypewriter={() => {
-								settings.toggleTypewriter();
-								dispatchFocusEditor();
-							}}
-							focusDim={settings.focusDim}
-							onToggleFocusDim={() => {
-								settings.toggleFocusDim();
-								dispatchFocusEditor();
-							}}
-							focusBlur={settings.focusBlur}
-							onToggleFocusBlur={() => {
-								settings.toggleFocusBlur();
-								dispatchFocusEditor();
-							}}
-							focusDimScope={settings.focusDimScope}
-							onCycleDimScope={() => {
-								settings.cycleFocusDimScope();
-								dispatchFocusEditor();
-							}}
-							zen={zen}
-							onToggleZen={() => {
-								setZen((v) => !v);
-								dispatchFocusEditor();
-							}}
-							goalStyle={settings.goalStyle}
+							sessionWords={sessionWords}
+							todayWords={todayWords}
+							streakDays={streakDays}
 							goalProgress={goalProgressValue}
 							goalTarget={goalTarget}
 							goalLabel={goalLabel}
-							sessionWords={sessionWords}
-							streakDays={streakDays}
-							goalConfigOpen={goalConfigOpen}
-							onGoalConfigOpenChange={setGoalConfigOpen}
-							wordGoalTarget={settings.wordGoalTarget}
-							onWordGoalTargetChange={settings.setWordGoalTarget}
-							dailyGoalTarget={settings.dailyGoalTarget}
-							onDailyGoalTargetChange={settings.setDailyGoalTarget}
-							wordGoalKind={settings.wordGoalKind}
-							onWordGoalKindChange={settings.setWordGoalKind}
-							goalScope={settings.goalScope}
-							onGoalScopeChange={settings.setGoalScope}
-							onGoalStyleChange={settings.setGoalStyle}
+							goalOpen={goalConfigOpen}
+							onGoalOpenChange={setGoalConfigOpen}
+							goalSettings={settings}
 						/>
 					</div>
 				)}
@@ -1068,88 +1393,30 @@ function StudioWorkspace() {
 					open={commandOpen}
 					onOpenChange={setCommandOpen}
 					scope={commandScope}
-					documents={documents}
+					initialQuery={commandQuery}
+					documents={allDocuments}
 					headings={outline}
-					aiEnabled={effectiveAiEnabled}
-					canManageSharing={activeDocId !== null && activeDocIsOwned}
-					canReview={activeDocId !== null && canReview}
-					canComment={canComment}
-					darkPalettesAvailable={darkPalettes}
-					onRunAction={(id) => dispatchRef.current(id)}
+					state={actionState}
+					isAvailable={isAvailable}
+					onRunAction={runAction}
 					onOpenDocument={(id) => {
-						if (workspace?.activePaneId) {
-							actions.setPaneDocument(workspace.activePaneId, id);
-						}
-					}}
-					onJumpToHeading={(i) => {
-						jumpToHeading(i);
+						actions.setPaneDocument(workspace.activePaneId, id);
 						dispatchFocusEditor();
 					}}
-					canOpenInMacApp={canOpenInMacApp}
+					onJumpToHeading={(index) => {
+						jumpToHeading(index);
+						dispatchFocusEditor();
+					}}
 				/>
 
 				<DocumentSwitcher
 					open={documentSwitcherOpen}
-					onOpenChange={(open) => {
-						setDocumentSwitcherOpen(open);
-						if (!open) dispatchFocusEditor();
-					}}
+					onOpenChange={setDocumentSwitcherOpen}
+					canSplit={!isMobile}
+					documentActions={documentActions}
 				/>
 
-				{activeDocId && (
-					<HistoryPanel
-						documentId={activeDocId}
-						open={historyPanel.open}
-						view={historyPanel.view}
-						onViewChange={(view) =>
-							setHistoryPanel((prev) => ({ ...prev, view }))
-						}
-						onClose={() => {
-							setHistoryPanel((prev) => ({ ...prev, open: false }));
-							dispatchFocusEditor();
-						}}
-					/>
-				)}
-
-				{!showEmpty && flagState.notesOpen && (
-					<NotesPanel
-						flags={flagState.flags}
-						pinned={settings.notesPinned}
-						onTogglePin={settings.toggleNotesPinned}
-						onGoTo={flagState.goToFlag}
-						onResolve={flagState.resolveFlag}
-						onClose={() => {
-							flagState.setNotesOpen(false);
-							dispatchFocusEditor();
-						}}
-					/>
-				)}
-
-				{!showEmpty && overflowOpen && activeDocIsOwned && (
-					<OverflowPanel
-						notes={overflowNotes}
-						onMoveIntoDraft={(from, text) => {
-							void overflowMoves.moveIntoDraft(from, text);
-						}}
-						onClose={() => {
-							setOverflowOpen(false);
-							dispatchFocusEditor();
-						}}
-					/>
-				)}
-
-				{!showEmpty && activeDocIsOwned && alternatives.targets && (
-					<AlternativesPanel
-						key={JSON.stringify(alternatives.targets)}
-						alternatives={alternatives}
-						suggest={effectiveAiEnabled ? lab.suggest : undefined}
-						suggesting={lab.busy?.kind === "suggest"}
-					/>
-				)}
-
-				{!showEmpty && activeDocIsOwned && effectiveAiEnabled && lab.review && (
-					<FindingsPanel review={lab.review} lab={lab} />
-				)}
+				<ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
 
 				{flagState.draft && (
 					<FlagNoteField
@@ -1157,22 +1424,6 @@ function StudioWorkspace() {
 						draft={flagState.draft}
 						onSave={flagState.saveNote}
 						onClose={flagState.closeDraft}
-					/>
-				)}
-
-				{!showEmpty && (
-					<OutlinePanel
-						open={settings.outlineOpen}
-						headings={outline}
-						flaggedHeadings={flaggedHeadings}
-						onJumpToHeading={(i) => {
-							jumpToHeading(i);
-							dispatchFocusEditor();
-						}}
-						onClose={() => {
-							settings.setOutlineOpen(false);
-							dispatchFocusEditor();
-						}}
 					/>
 				)}
 
@@ -1208,80 +1459,27 @@ function StudioWorkspace() {
 					/>
 				)}
 
-				{activeDocId && canComment && (
-					<CommentsPanel
-						documentId={activeDocId}
-						open={commentsOpen}
-						isOwner={activeDocIsOwned}
-						draft={commentDraft}
-						focusedCommentId={focusedCommentId}
-						onClearFocusedComment={() => setFocusedCommentId(null)}
-						onClearDraft={() => setCommentDraft(null)}
-						onJumpToComment={(anchor) => {
-							jumpToComment(anchor);
+				{effectiveAiEnabled && (
+					<AiTransformPopover
+						open={aiPopover.open}
+						onOpenChange={(open) => {
+							setAiPopover((p) => ({ ...p, open }));
+							if (!open) {
+								aiTransform.reset();
+								dispatchFocusEditor();
+							}
 						}}
-						onClose={() => {
-							setCommentsOpen(false);
-							setCommentDraft(null);
-							setFocusedCommentId(null);
-							dispatchFocusEditor();
-						}}
+						selection={aiPopover.selection}
+						state={aiTransform.state}
+						onRun={runAiTransform}
+						onAccept={aiTransform.accept}
+						onReject={aiTransform.reject}
+						onCancel={aiTransform.cancel}
+						onReconcile={() => void aiTransform.reconcile()}
 					/>
 				)}
 
-				{effectiveAiEnabled && (
-					<>
-						<AiTransformPopover
-							open={aiPopover.open}
-							onOpenChange={(open) => {
-								setAiPopover((p) => ({ ...p, open }));
-								if (!open) {
-									aiTransform.reset();
-									dispatchFocusEditor();
-								}
-							}}
-							selection={aiPopover.selection}
-							state={aiTransform.state}
-							onRun={runAiTransform}
-							onAccept={aiTransform.accept}
-							onReject={aiTransform.reject}
-							onCancel={aiTransform.cancel}
-							onReconcile={() => void aiTransform.reconcile()}
-						/>
-						<AiReviewPanel
-							open={aiReviewOpen}
-							review={aiReview}
-							onClose={() => {
-								setAiReviewOpen(false);
-								dispatchFocusEditor();
-							}}
-							onOpenReview={() => {
-								setAiReviewOpen(false);
-								// Surface the AI feedback where human feedback lives: the
-								// comments panel for comments (Phase A), and the review surface
-								// for the AI suggestion branch (Phase B). The review surface
-								// (owner-only) sits on top; the comments panel underneath.
-								setCommentsOpen(true);
-								if (activeDocId && activeDocIsOwned) setReviewOpen(true);
-							}}
-						/>
-						<RelatedPassagesPanel
-							open={relatedOpen}
-							activeDocumentId={activeDocId}
-							getSourceMarkdown={getActiveMarkdown}
-							getQueryText={getActiveCaretSection}
-							getSourceNodeId={() =>
-								activeHistoryRef.current?.currentNodeId ?? null
-							}
-							onOpenPassage={openRelatedPassage}
-							onClose={() => {
-								setRelatedOpen(false);
-								dispatchFocusEditor();
-							}}
-						/>
-					</>
-				)}
-
+				<AskHost />
 				<Toaster />
 				{macNudgeOpen && <MacAppNudge onClose={closeMacNudge} />}
 				<AiConsentDialog
@@ -1305,7 +1503,8 @@ export function StudioShell() {
 
 	useEffect(() => {
 		if (!authLoading && !isAuthenticated) {
-			router.replace("/login");
+			const here = encodeURIComponent(window.location.href);
+			router.replace(`/login?redirect_url=${here}`);
 		}
 	}, [authLoading, isAuthenticated, router]);
 

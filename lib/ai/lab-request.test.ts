@@ -73,7 +73,7 @@ describe("a Lab request", () => {
 		expect(await runLabRequest(running, call)).toEqual({
 			status: "failed",
 			message:
-				"The last request on this document has not finished. If it never finishes, you can start again about half an hour after it began.",
+				"Assist is still working on this document. If it never finishes, you can start again about half an hour after it began.",
 		});
 		expect(call).not.toHaveBeenCalled();
 
@@ -88,7 +88,7 @@ describe("a Lab request", () => {
 		const unclaimed = deps({ acknowledge: async () => false });
 		expect(await runLabRequest(unclaimed, async () => ({}))).toEqual({
 			status: "failed",
-			message: "The Lab's result could not be claimed. Try again.",
+			message: "The result could not be loaded. Try again.",
 		});
 		const unsynced = deps({ source: async () => ({ error: "Not synced." }) });
 		const call = vi.fn();
@@ -106,20 +106,20 @@ describe("a Lab request", () => {
 			"The document changed while the request started. Try again.",
 		);
 		expect(explainLabError(refused("ai_rate_limited"))).toBe(
-			"Too many AI requests. Wait a minute and try again.",
+			"Too many requests. Wait a minute and try again.",
 		);
 		expect(explainLabError(refused("ai_credential_required"))).toBe(
 			"server words",
 		);
 		expect(explainLabError(new Error("socket"))).toBe(
-			"The Lab could not finish. Try again.",
+			"Assist could not finish. Try again.",
 		);
 		const outcome = await runLabRequest(deps(), async () => {
 			throw refused("document_shared");
 		});
 		expect(outcome).toEqual({
 			status: "failed",
-			message: "AI is off on shared documents.",
+			message: "Assist is off on shared documents.",
 		});
 	});
 });

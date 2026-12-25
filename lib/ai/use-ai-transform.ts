@@ -298,7 +298,7 @@ function unknownOutcome(partial = ""): AiTransformState {
 		status: "outcome-unknown",
 		partial,
 		error:
-			"The provider may have processed this request. The result was not applied. Check AI usage before deciding whether to start another. If it never finishes, you can start again about half an hour after it began.",
+			"This request may have finished, but the result was not applied. It may still count towards your usage if you run it again. If it never finishes, you can start again about half an hour after it began.",
 		awaitingDecision: false,
 	};
 }
@@ -511,7 +511,7 @@ export function useAiTransform(args: {
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
 				const token = await getToken({ template: "convex" });
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
-				if (!token) throw new Error("Sign in to use AI");
+				if (!token) throw new Error("Sign in to use Assist");
 				if (
 					!snapshotMatchesCurrent(input.snapshot, controller, getDocMarkdown())
 				) {
@@ -617,7 +617,10 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error: error instanceof Error ? error.message : "AI request failed",
+					error:
+						error instanceof Error
+							? error.message
+							: "The rewrite failed. Try again.",
 				});
 				return;
 			}

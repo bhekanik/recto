@@ -38,7 +38,8 @@ const savedWorkspace = {
 const answers: Record<string, unknown> = {
 	"workspaces:getForDevice": savedWorkspace,
 	"workspaces:get": null,
-	"documents:list": [{ _id: DOC_ID }],
+	"documents:list": [],
+	"review:listSharedWithMe": [{ _id: DOC_ID, title: "Shared" }],
 	"review:documentShareState": { role: "suggester", shared: true },
 	"review:getReviewerDocument": { markdown: SHARED, baseNodeId: "base" },
 };

@@ -36,13 +36,13 @@ export type LabRequestDeps = {
 };
 
 const STILL_RUNNING =
-	"The last request on this document has not finished. If it never finishes, you can start again about half an hour after it began.";
-const UNCLAIMED = "The Lab's result could not be claimed. Try again.";
+	"Assist is still working on this document. If it never finishes, you can start again about half an hour after it began.";
+const UNCLAIMED = "The result could not be loaded. Try again.";
 
 /** The server's refusals, in words the writer can act on (`AIClient.explain`). */
 export function explainLabError(error: unknown): string {
 	if (!(error instanceof ConvexError)) {
-		return "The Lab could not finish. Try again.";
+		return "Assist could not finish. Try again.";
 	}
 	const data: unknown = error.data;
 	const code =
@@ -55,14 +55,14 @@ export function explainLabError(error: unknown): string {
 		"message" in data &&
 		typeof data.message === "string"
 			? data.message
-			: "The Lab could not finish. Try again.";
+			: "Assist could not finish. Try again.";
 	switch (code) {
 		case "document_shared":
-			return "AI is off on shared documents.";
+			return "Assist is off on shared documents.";
 		case "document_changed":
 			return "The document changed while the request started. Try again.";
 		case "ai_rate_limited":
-			return "Too many AI requests. Wait a minute and try again.";
+			return "Too many requests. Wait a minute and try again.";
 		case "request_in_progress":
 		case "request_outcome_unknown":
 			return STILL_RUNNING;

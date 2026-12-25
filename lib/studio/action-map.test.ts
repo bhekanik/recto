@@ -16,7 +16,7 @@ function makeDeps(overrides: Partial<ActionMapDeps> = {}): ActionMapDeps {
 	const redo = vi.fn();
 	return {
 		settings: {
-			toggleOutline: vi.fn(),
+			toggleLint: vi.fn(),
 			toggleAiEnabled: vi.fn(),
 			toggleAiTransformMode: vi.fn(),
 			toggleLintCategory: vi.fn(),
@@ -26,12 +26,11 @@ function makeDeps(overrides: Partial<ActionMapDeps> = {}): ActionMapDeps {
 			zoomReset: vi.fn(),
 			toggleSpellcheck: vi.fn(),
 			toggleSmartPaste: vi.fn(),
-			toggleTopToolbar: vi.fn(),
+			toggleFormattingToolbar: vi.fn(),
 			toggleTypewriter: vi.fn(),
 			toggleFocusDim: vi.fn(),
 			toggleFocusBlur: vi.fn(),
 			toggleQuietChrome: vi.fn(),
-			toggleNotesPinned: vi.fn(),
 			cycleFocusDimScope: vi.fn(),
 			togglePreviewVariant: vi.fn(),
 			toggleGoalStyle: vi.fn(),
@@ -59,8 +58,6 @@ function makeDeps(overrides: Partial<ActionMapDeps> = {}): ActionMapDeps {
 		summonAiTransform: vi.fn(),
 		summonAddComment: vi.fn(),
 		addFlag: vi.fn(),
-		toggleNotes: vi.fn(),
-		toggleOverflow: vi.fn(),
 		stashInOverflow: vi.fn(),
 		toggleGhost: vi.fn(),
 		openAlternatives: vi.fn(),
@@ -71,14 +68,19 @@ function makeDeps(overrides: Partial<ActionMapDeps> = {}): ActionMapDeps {
 		activeDocId: "doc1" as ActionMapDeps["activeDocId"],
 		activeDocIsOwned: true,
 		canComment: true,
-		setCommandScope: vi.fn(),
-		setCommandOpen: vi.fn(),
-		setHistoryPanel: vi.fn(),
+		goToHeading: vi.fn(),
+		openSwitcher: vi.fn(),
+		renameDocument: vi.fn(),
+		deleteDocument: vi.fn(),
+		showShortcuts: vi.fn(),
+		toggleTool: vi.fn(),
+		showHistory: vi.fn(),
+		reviewDraft: vi.fn(),
+		findRelated: vi.fn(),
+		toggleEmailPreview: vi.fn(),
+		editEmailFields: vi.fn(),
 		setShareDialogOpen: vi.fn(),
 		setReviewOpen: vi.fn(),
-		setCommentsOpen: vi.fn(),
-		setAiReviewOpen: vi.fn(),
-		setRelatedOpen: vi.fn(),
 		setStatusVisible: vi.fn(),
 		setZen: vi.fn(),
 		setGoalConfigOpen: vi.fn(),
@@ -132,7 +134,7 @@ describe("createActionMap", () => {
 		expect(deps.openFindReplace).toHaveBeenCalledTimes(1);
 
 		map["toggle-outline"]();
-		expect(deps.settings.toggleOutline).toHaveBeenCalledTimes(1);
+		expect(deps.toggleTool).toHaveBeenCalledWith("outline");
 
 		map["theme-aurora"]();
 		expect(deps.settings.setTheme).toHaveBeenCalledWith("aurora");
@@ -148,6 +150,8 @@ describe("createActionMap", () => {
 		map["toggle-transform-mode"]();
 		expect(deps.settings.toggleAiTransformMode).toHaveBeenCalledTimes(1);
 
+		map["toggle-lint"]();
+		expect(deps.settings.toggleLint).toHaveBeenCalledTimes(1);
 		map["toggle-lint-passive"]();
 		expect(deps.settings.toggleLintCategory).toHaveBeenCalledWith("passive");
 		map["toggle-lint-readability"]();
@@ -197,15 +201,13 @@ describe("createActionMap", () => {
 		}
 	});
 
-	it("flags: drop one, toggle the notes panel, pin it", () => {
+	it("flags: drop one, show the notes", () => {
 		const deps = makeDeps();
 		const map = createActionMap(deps);
 		map["add-flag"]();
 		map["toggle-notes"]();
-		map["toggle-notes-pin"]();
 		expect(deps.addFlag).toHaveBeenCalledTimes(1);
-		expect(deps.toggleNotes).toHaveBeenCalledTimes(1);
-		expect(deps.settings.toggleNotesPinned).toHaveBeenCalledTimes(1);
+		expect(deps.toggleTool).toHaveBeenCalledWith("notes");
 	});
 
 	it("Format actions fire the toolbar's command at the active editor", () => {
@@ -252,23 +254,16 @@ describe("createActionMap", () => {
 		expect(redo).toHaveBeenCalledTimes(1);
 
 		map["undo-tree"]();
-		expect(deps.setHistoryPanel).toHaveBeenCalledWith({
-			open: true,
-			view: "tree",
-		});
+		expect(deps.showHistory).toHaveBeenCalledWith("tree");
 		map["version-history"]();
-		expect(deps.setHistoryPanel).toHaveBeenCalledWith({
-			open: true,
-			view: "versions",
-		});
+		expect(deps.showHistory).toHaveBeenCalledWith("versions");
 	});
 
 	it("go-to-heading opens the headings palette scope", () => {
 		const deps = makeDeps();
 		const map = createActionMap(deps);
 		map["go-to-heading"]();
-		expect(deps.setCommandScope).toHaveBeenCalledWith("headings");
-		expect(deps.setCommandOpen).toHaveBeenCalledWith(true);
+		expect(deps.goToHeading).toHaveBeenCalledTimes(1);
 	});
 
 	it("mode actions dispatch the SWITCH_MODE_EVENT", () => {
@@ -300,9 +295,9 @@ describe("createActionMap", () => {
 		const deps = makeDeps({ isMobile: false });
 		const map = createActionMap(deps);
 		map["split-v"]();
-		expect(deps.actions.splitActivePane).toHaveBeenCalledWith("vertical");
-		map["split-h"]();
 		expect(deps.actions.splitActivePane).toHaveBeenCalledWith("horizontal");
+		map["split-h"]();
+		expect(deps.actions.splitActivePane).toHaveBeenCalledWith("vertical");
 	});
 
 	it("AI actions are gated behind effectiveAiEnabled", () => {
@@ -313,8 +308,8 @@ describe("createActionMap", () => {
 		offMap["ai-related"]();
 		offMap["ai-reindex"]();
 		expect(off.summonAiTransform).not.toHaveBeenCalled();
-		expect(off.setAiReviewOpen).not.toHaveBeenCalled();
-		expect(off.setRelatedOpen).not.toHaveBeenCalled();
+		expect(off.reviewDraft).not.toHaveBeenCalled();
+		expect(off.findRelated).not.toHaveBeenCalled();
 		expect(off.handleReindex).not.toHaveBeenCalled();
 
 		const on = makeDeps({ effectiveAiEnabled: true });
@@ -324,8 +319,8 @@ describe("createActionMap", () => {
 		onMap["ai-related"]();
 		onMap["ai-reindex"]();
 		expect(on.summonAiTransform).toHaveBeenCalledTimes(1);
-		expect(on.setAiReviewOpen).toHaveBeenCalledWith(true);
-		expect(on.setRelatedOpen).toHaveBeenCalledWith(true);
+		expect(on.reviewDraft).toHaveBeenCalledTimes(1);
+		expect(on.findRelated).toHaveBeenCalledTimes(1);
 		expect(on.handleReindex).toHaveBeenCalledTimes(1);
 	});
 
@@ -334,14 +329,14 @@ describe("createActionMap", () => {
 		const offMap = createActionMap(off);
 		offMap["toggle-comments"]();
 		offMap["add-comment"]();
-		expect(off.setCommentsOpen).not.toHaveBeenCalled();
+		expect(off.toggleTool).not.toHaveBeenCalled();
 		expect(off.summonAddComment).not.toHaveBeenCalled();
 
 		const on = makeDeps({ canComment: true });
 		const onMap = createActionMap(on);
 		onMap["toggle-comments"]();
 		onMap["add-comment"]();
-		expect(on.setCommentsOpen).toHaveBeenCalledTimes(1);
+		expect(on.toggleTool).toHaveBeenCalledWith("comments");
 		expect(on.summonAddComment).toHaveBeenCalledTimes(1);
 	});
 
@@ -389,12 +384,12 @@ describe("createActionMap", () => {
 		const owned = makeDeps({ activeDocIsOwned: true });
 		createActionMap(owned)["toggle-overflow"]();
 		createActionMap(owned)["stash-in-overflow"]();
-		expect(owned.toggleOverflow).toHaveBeenCalledTimes(1);
+		expect(owned.toggleTool).toHaveBeenCalledWith("overflow");
 		expect(owned.stashInOverflow).toHaveBeenCalledTimes(1);
 		const shared = makeDeps({ activeDocIsOwned: false });
 		createActionMap(shared)["toggle-overflow"]();
 		createActionMap(shared)["stash-in-overflow"]();
-		expect(shared.toggleOverflow).not.toHaveBeenCalled();
+		expect(shared.toggleTool).not.toHaveBeenCalled();
 		expect(shared.stashInOverflow).not.toHaveBeenCalled();
 	});
 	it("copies the source for Copy Markdown and the reader's text for other exports", async () => {
@@ -450,19 +445,32 @@ describe("createActionMap", () => {
 		}
 	});
 
-	it("files the Lab under AI with the Mac app's ids and labels", () => {
-		const lab = ACTIONS.filter(
-			(a) => a.id.startsWith("lab-") || a.id === "ai-alternatives",
+	it("keeps history, renaming and deleting to the owner", () => {
+		const run = (deps: ActionMapDeps) => {
+			const map = createActionMap(deps);
+			map["version-history"]();
+			map["undo-tree"]();
+			map["rename-document"]();
+			map["delete-document"]();
+		};
+		const reviewer = makeDeps({ activeDocIsOwned: false });
+		run(reviewer);
+		expect(reviewer.showHistory).not.toHaveBeenCalled();
+		expect(reviewer.renameDocument).not.toHaveBeenCalled();
+		expect(reviewer.deleteDocument).not.toHaveBeenCalled();
+		const owner = makeDeps();
+		run(owner);
+		expect(owner.showHistory).toHaveBeenCalledTimes(2);
+		expect(owner.renameDocument).toHaveBeenCalledTimes(1);
+		expect(owner.deleteDocument).toHaveBeenCalledTimes(1);
+	});
+
+	it("names no internal words in any palette label", () => {
+		const internal =
+			/\btoggle\b|\bmode\b|\blint\b|\blab\b|\bpane\b|checkpoint|index|transform|\bAI\b/i;
+		const labels = ACTIONS.filter((a) => a.inPalette !== false).flatMap((a) =>
+			a.toggle ? [a.label, a.toggle.whenOn, a.toggle.whenOff] : [a.label],
 		);
-		expect(lab.map((a) => [a.id, a.label, a.section])).toEqual([
-			["ai-alternatives", "AI alternatives for selection", "AI"],
-			["lab-opening", "Lab: improve the opening", "AI"],
-			["lab-clarity", "Lab: find confusing passages", "AI"],
-			["lab-voice", "Lab: check voice and phrasing", "AI"],
-			["lab-trim-10", "Lab: slight trim", "AI"],
-			["lab-trim-20", "Lab: tighten more", "AI"],
-			["lab-trim-30", "Lab: even sharper", "AI"],
-			["lab-trim-50", "Lab: cut in half", "AI"],
-		]);
+		expect(labels.filter((label) => internal.test(label))).toEqual([]);
 	});
 });
