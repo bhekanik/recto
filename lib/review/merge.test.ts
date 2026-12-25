@@ -134,6 +134,19 @@ describe("mergeBranch", () => {
 		expect(conflicted).toBeGreaterThan(500);
 	});
 
+	it("marks a line change that would take out a repeated line the owner added", () => {
+		const current = "Intro.\nDraft: Thanks.\nThanks.\n";
+		const merge = mergeBranch(
+			"Intro.\nDraft: Thanks.\n",
+			current,
+			"Intro.\nFinal:\nThanks.\n",
+		);
+		expect(merge.markdown).toBe("Intro.\nFinal:\nThanks.\nThanks.\n");
+		expect(
+			conflictHunks(diffRuns(current, merge.markdown, "line"), merge),
+		).toEqual([0, 1]);
+	});
+
 	it("does not move a suggestion onto the next sentence when the owner deleted its own", () => {
 		const { conflicts } = mergeBranch(
 			"The cat sat. The dog sat. The cow sat.",

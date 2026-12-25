@@ -353,6 +353,12 @@ function BranchDiff({
 		accepted,
 	]);
 
+	const conflictNotice = describeConflicts({
+		count: conflicts.size,
+		ownerEdited: diff?.hasConflicts ?? false,
+		perHunk,
+	});
+
 	return (
 		<div className="border-t border-[var(--color-line)]">
 			<div className="flex shrink-0 items-center gap-[var(--space-2)] px-[var(--space-3)] py-1.5 text-[0.6875rem] text-[var(--color-ink-tertiary)]">
@@ -360,10 +366,11 @@ function BranchDiff({
 					granularity={granularity}
 					layout={layout}
 					perHunk={perHunk}
+					wordsUnavailable={wordsUnavailable}
 					onToggleGranularity={onToggleGranularity}
 					onToggleLayout={onToggleLayout}
 				/>
-				{(hunkCount > 1 || conflicts.size > 0) && (
+				{(hunkCount > 1 || conflicts.size > 0 || diff?.hasConflicts) && (
 					<>
 						<span aria-hidden>·</span>
 						<button
@@ -395,16 +402,9 @@ function BranchDiff({
 					</AlertDescription>
 				</Alert>
 			)}
-			{conflicts.size > 0 && (
+			{conflictNotice && (
 				<Alert>
-					<AlertDescription>
-						{conflicts.size === 1
-							? "1 change replaces text you also edited."
-							: `${conflicts.size} changes replace text you also edited.`}{" "}
-						{perHunk
-							? "Your version stays unless you accept the change."
-							: "Review each change to choose which version to keep."}
-					</AlertDescription>
+					<AlertDescription>{conflictNotice}</AlertDescription>
 				</Alert>
 			)}
 
@@ -454,10 +454,40 @@ function BranchDiff({
 	);
 }
 
+function describeConflicts({
+	count,
+	ownerEdited,
+	perHunk,
+}: {
+	count: number;
+	ownerEdited: boolean;
+	perHunk: boolean;
+}): string | null {
+	if (count === 0) {
+		return ownerEdited && !perHunk
+			? "These suggestions touch text you also edited. Review each change to accept them."
+			: null;
+	}
+	if (!ownerEdited) {
+		if (!perHunk) return null;
+		return count === 1
+			? "1 change needs your choice. Your version stays unless you accept the change."
+			: `${count} changes need your choice. Your version stays unless you accept them.`;
+	}
+	const summary =
+		count === 1
+			? "1 change replaces text you also edited."
+			: `${count} changes replace text you also edited.`;
+	return perHunk
+		? `${summary} Your version stays unless you accept the change.`
+		: `${summary} Review each change to choose which version to keep.`;
+}
+
 type DiffRunsToggleInlineProps = {
 	granularity: "word" | "line";
 	layout: "inline" | "side-by-side";
 	perHunk: boolean;
+	wordsUnavailable: boolean;
 	onToggleGranularity: () => void;
 	onToggleLayout: () => void;
 };
@@ -473,6 +503,7 @@ function DiffRunsToggleInline({
 	granularity,
 	layout,
 	perHunk,
+	wordsUnavailable,
 	onToggleGranularity,
 	onToggleLayout,
 }: DiffRunsToggleInlineProps) {
@@ -481,7 +512,8 @@ function DiffRunsToggleInline({
 			<button
 				type="button"
 				onClick={onToggleGranularity}
-				className="transition-colors hover:text-[var(--color-ink-primary)]"
+				disabled={wordsUnavailable}
+				className="transition-colors enabled:hover:text-[var(--color-ink-primary)] disabled:opacity-50"
 			>
 				{granularity === "word" ? "Word" : "Line"} diff
 			</button>

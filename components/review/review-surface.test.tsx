@@ -52,15 +52,17 @@ describe("the review surface", () => {
 			word: [1],
 			line: [0],
 		},
+		hasConflicts = true,
+		branchMarkdown = "One and theirs.",
 	) {
 		convex.branches = [
 			{ _id: "branch", reviewerName: "Ada", nodeCount: 1, updatedAt: 0 },
 		];
 		convex.diff = {
 			currentMarkdown: "Uno and mine.",
-			branchMarkdown: "One and theirs.",
+			branchMarkdown,
 			conflictHunks,
-			hasConflicts: true,
+			hasConflicts,
 			mergeable: true,
 			reviewed,
 		};
@@ -130,5 +132,22 @@ describe("the review surface", () => {
 				acceptedConflicts: [0],
 			}),
 		);
+	});
+
+	it("lets the owner accept a draft whose conflicts leave the text as it is", async () => {
+		await show({ word: [], line: [] }, true, "One and mine.");
+		await press("Review each change");
+		await press("Accept all");
+		expect(convex.mutate).toHaveBeenLastCalledWith(
+			"review:acceptHunks",
+			expect.objectContaining({ acceptedHunks: [0], acceptedConflicts: [] }),
+		);
+	});
+
+	it("does not say the owner edited text they never touched", async () => {
+		await show({ word: null, line: [0] }, false);
+		expect(document.body.textContent).not.toContain("you also edited");
+		await press("Review each change");
+		expect(document.body.textContent).toContain("1 change needs your choice.");
 	});
 });

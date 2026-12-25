@@ -303,6 +303,7 @@ export function conflictHunks(runs: DiffRun[], merge: BranchMerge): number[] {
 		}
 		let first = -1;
 		let last = -1;
+		let movesOwnerEdit = false;
 		for (let i = nextKept; i < kept.length; i++) {
 			const span = kept[i];
 			if (!span || span.current >= at.current) break;
@@ -311,11 +312,16 @@ export function conflictHunks(runs: DiffRun[], merge: BranchMerge): number[] {
 			} else if (span.merged - span.current === from.merged - from.current) {
 				if (first < 0) first = Math.max(from.current, span.current);
 				last = Math.min(at.current, span.current + span.length);
+				movesOwnerEdit = false;
+			} else if (span.ownerEdit) {
+				if (first < 0) dropsOwnerEdit = true;
+				else movesOwnerEdit = true;
 			}
 		}
 		if (first < 0) continue;
 		const shift = from.merged - from.current;
 		closeGap({ current: first, merged: first + shift });
+		dropsOwnerEdit = movesOwnerEdit;
 		start = { current: last, merged: last + shift };
 	}
 	closeGap(at);
