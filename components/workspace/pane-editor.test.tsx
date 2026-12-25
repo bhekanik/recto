@@ -4,6 +4,7 @@ import {
 	forwardRef,
 	useEffect,
 	useImperativeHandle,
+	useRef,
 	useState,
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -22,9 +23,8 @@ class FakeEditor {
 	seeds: string[] = [];
 	isEdited = false;
 	carets: number[] = [];
-	readonly scroller = Object.assign(document.createElement("div"), {
-		scrollTop: 0,
-	});
+	readonly scroller = document.createElement("div");
+	readonly surface = this.scroller.appendChild(document.createElement("div"));
 	onChange: () => void = () => {};
 
 	constructor(private readonly show: (markdown: string) => string) {}
@@ -47,10 +47,10 @@ class FakeEditor {
 			getPmView: () => (studio.isViewLive ? {} : null),
 			getParser: () => null,
 			getCmView: () => null,
-			getRootElement: () => this.scroller,
+			getRootElement: () => this.surface,
 			isFocused: () => false,
 			focus: () => {},
-			exportCaret: () => ({ offset: 0, anchor: 0, head: 0 }),
+			exportCaret: () => ({ offset: 7, anchor: 7, head: 7 }),
 			importCaret: ({ head }: CaretPosition) => {
 				if (studio.isViewLive) this.carets.push(head);
 			},
@@ -93,12 +93,14 @@ function fakeEditorComponent(
 ) {
 	return forwardRef(function Fake({ onChange }: { onChange: () => void }, ref) {
 		const [editor] = useState(() => new FakeEditor(show));
+		const host = useRef<HTMLDivElement>(null);
 		editor.onChange = onChange;
 		useEffect(() => {
 			editors.push(editor);
+			host.current?.append(editor.scroller);
 		}, [editor]);
 		useImperativeHandle(ref, () => editor.handle());
-		return null;
+		return createElement("div", { ref: host });
 	});
 }
 vi.mock("@/lib/editor/codemirror", () => ({
@@ -114,7 +116,9 @@ vi.mock("@/lib/workspace/workspace-context", async () => {
 	);
 	const registry = new DocumentModelRegistry();
 	const actions = {
-		setPaneViewState: () => {},
+		setPaneViewState: (_: string, viewState: PaneViewState) => {
+			studio.viewState = viewState;
+		},
 		setPaneMode: (paneId: string, mode: string) => studio.setMode(paneId, mode),
 	};
 	const history = {
@@ -190,6 +194,11 @@ function changeElsewhere(markdown: string) {
 	studio.typed = markdown;
 	studio.head = markdown;
 	publish(markdown);
+}
+
+function makeScrollable({ scroller }: FakeEditor) {
+	scroller.style.overflowY = "auto";
+	Object.defineProperty(scroller, "scrollHeight", { value: 1000 });
 }
 
 async function render() {
@@ -329,11 +338,22 @@ it("goes back to the saved place once a slow editor shows the text", async () =>
 	studio.isViewLive = false;
 	studio.viewState = { selection: { anchor: 5, head: 5 }, scrollTop: 0.5 };
 	const { rich } = await open("One two.\n", "rich");
-	Object.defineProperty(rich(0).scroller, "scrollHeight", { value: 1000 });
+	makeScrollable(rich(0));
 	expect(rich(0).carets).toEqual([]);
 
 	studio.isViewLive = true;
 	await render();
 	expect(rich(0).carets).toEqual([5]);
 	expect(rich(0).scroller.scrollTop).toBe(500);
+});
+
+it("saves how far the page around the editor was scrolled", async () => {
+	const { rich } = await open("One two.\n", "rich");
+	makeScrollable(rich(0));
+	rich(0).scroller.scrollTop = 250;
+	rich(0).surface.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+	expect(studio.viewState).toEqual({
+		selection: { anchor: 7, head: 7 },
+		scrollTop: 0.25,
+	});
 });

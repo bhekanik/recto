@@ -207,17 +207,17 @@ export function closePane(
 	return { tree: newTree, activePaneId: nextActive };
 }
 
-/** Rebind a leaf's document; reset viewState. */
+/** Rebind a leaf's document; reset viewState unless it already shows it. */
 export function setPaneDocument(
 	tree: PaneTree,
 	paneId: string,
 	documentId: Id<"documents"> | null,
 ): PaneTree {
-	return updateLeaf(tree, paneId, (leaf) => ({
-		...leaf,
-		documentId,
-		viewState: { ...DEFAULT_VIEW_STATE },
-	}));
+	return updateLeaf(tree, paneId, (leaf) =>
+		leaf.documentId === documentId
+			? leaf
+			: { ...leaf, documentId, viewState: { ...DEFAULT_VIEW_STATE } },
+	);
 }
 
 /** Record a leaf's mode. */
