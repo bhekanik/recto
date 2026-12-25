@@ -1,5 +1,10 @@
 const KEY = "recto:device-origin";
+const SUGGESTION_ORIGIN = /^(review:.*|ai:review:\S+)$/;
 let cached: string | null = null;
+
+export function isSuggestionOrigin(origin: string | undefined): boolean {
+	return origin !== undefined && SUGGESTION_ORIGIN.test(origin);
+}
 
 /**
  * A stable per-device id used as docNodes.origin (provenance + origin-guard,
