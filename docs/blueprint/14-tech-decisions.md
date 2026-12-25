@@ -1146,23 +1146,31 @@ Three more paths lost text. All tabs shared one draft per document, so the last 
 
 ### Decision
 
-1. **A draft records where it was typed.** `baseNodeIds` holds the node under the text, then the ancestors the server had not confirmed, newest first. `serverHeadNodeIds` holds the confirmed head and the moves this client had sent. No clock takes part.
+1. **A draft records where it was typed.** `baseNodeIds` holds the node under the text, then the ancestors the server had not confirmed, newest first. `serverHeadNodeIds` holds the confirmed head, then every node this client had sent and not seen confirmed, including those sent before the document was last reopened. No clock takes part.
 2. **`placeDraft` compares those ids with the tree.** The result is one of:
 
    | Result | When | What happens |
    |---|---|---|
    | landed | the tree already holds the text or the move | the draft is retired |
-   | replay | an undo or redo the server never took | the move is sent again |
+   | replay | an undo or redo the server never took, on a head nobody else has changed | the move is sent again |
    | resume | the head is still the one this client knew | the text opens as an unsaved draft on its base |
-   | branch | another writer moved the head | the text becomes a node under its base, the document stays on the head, and the writer is told |
+   | branch | another writer moved the head, undid this writer's commit, or saved other text on a head the draft would leave | the text becomes a node under its base, the document stays on the head, and the writer is told |
 
-   A draft in the old format, or one whose base is not in the loaded history, resumes on the current head unless the head's own ancestry already contains its text.
-3. **A branch uses `docNodes.append`.** It never moves the pointer. The node id is the draft's own id, so a retry cannot add the text twice. The stored copy goes only after the server answers.
-4. **Each tab has its own draft slot.** A tab holds a Web Lock for its lifetime. A draft whose tab holds no lock is recovered by the next tab that opens the document. A live tab's draft is never read or moved. Without Web Locks a client cannot tell which tabs are open, so it leaves other tabs' drafts alone.
-5. **Storage is best effort.** Every read and write is guarded. When a write fails, the save, the history and the close warning still run, and the writer is told once.
-6. **The Rich editor reports its last edit when it closes** and on `pagehide`.
+   A draft in the old format, or one whose base is not in the loaded history, resumes on the current head unless the head's own ancestry already contains its text. An undo or redo in the old format names no head, so it is never sent again. The writer is told.
+3. **A branch uses `docNodes.append`.** It never moves the pointer. The node id is the draft's own id, so a retry cannot add the text twice. The stored copy goes only after the server accepts it. If the server refuses, the node leaves the history panel, and the next open tries again.
+4. **Each tab has its own draft slot.** A tab holds a Web Lock for its lifetime. A draft whose tab holds no lock is recovered by the next tab that opens the document. A live tab's draft is never read or moved. Without Web Locks a client cannot tell which tabs are open, so it leaves other tabs' drafts alone. A tab takes a new id only when another page holds its lock for more than a second. Any other lock error leaves the id, and so the draft, in place.
+5. **Storage is best effort.** Every read and write is guarded. When a write fails, the save, the history and the close warning still run, and the writer is told once. A recovered draft that cannot move to its own key stays where it is until the server has it, and newer text does not replace it. If the writer switches documents while the newest text has no stored copy, the queued writes are still sent.
+6. **The Rich editor reports its last edit before anything reads or replaces its text.** That covers an undo, a version tag, a mode switch, a document switch, the close warning, `pagehide` and any text the app puts in the editor. Text the app puts there is not reported as typing.
+7. **A draft is retired only when a confirmed node holds its text.** `updateMarkdown` puts the text in `documents.markdown`, and the next write from any device replaces it. So that save alone does not remove the stored copy or show "Saved".
+8. **Text saved on the head without a node is never covered silently.** Another device can save text there before it makes a node. If this device also holds a draft for that head, the saved text becomes a node first, the draft opens on top of it, and the writer is told. The node id comes from the document's `updatedAt`, so opening the document again does not add a second node.
 
-A write that an earlier host for this document had sent can land after the document reopens. It is the writer's own, so the client moves the head back to the text on screen and does not adopt the late one.
+A write that an earlier host for this document had sent can land after the document reopens. It is the writer's own, so the client moves the head back to the text on screen and does not adopt the late one. This also holds after an undo.
+
+### Drafts from the version before tab slots
+
+The version before this one kept one draft per document, under `recto:draft:<documentId>`. A tab on that version can still be open and still writing there, and it holds no lock. So the new version copies that draft and leaves the original. `recto:legacy-draft:<documentId>` records which draft was copied, so it comes back once. If the old tab writes newer text, the next open recovers that too. The original is removed at the first open that is at least a week after it was written.
+
+A writer who closed the old tab a minute before the upgrade gets the text back at the next open, because nothing has marked it as copied.
 
 ### Who can see a draft
 
@@ -1177,9 +1185,11 @@ Drafts are keyed by document and tab, not by account. Recovery starts only when 
 
 ### Consequences
 
-- `pendingConflict` is set when a draft becomes a branch. No component renders it yet; a toast tells the writer.
+- `pendingConflict` is set when a draft becomes a branch or opens over other saved text. No component renders it yet; a toast tells the writer.
 - A draft for a document its owner deleted stays in storage. The client cannot tell it from another account's draft.
 - The draft holds the document's text, not the state of an open alternative.
+- The client cannot tell whose unconfirmed text is saved on a head. If this device saved it, the writer can see a notice about their own earlier text.
+- A new tab can recover the draft of an old-version tab that is still open. Both tabs then hold the text, and the later one to save becomes a branch.
 
 ### References
 
@@ -1218,7 +1228,7 @@ In Raw and Vim, each key turned the whole document into canonical Markdown twice
 - The word count changes at a pause, or about every 5 s of unbroken typing. It no longer changes on every key.
 - A node leaves out its snapshot when the patch and the snapshot together would not fit in one row. A later node takes the snapshot. A single patch over the limit is still refused, as before: the text stays in the crash copy and the document shows as not synced.
 - Rich mode still serializes when Milkdown reports a change. Sync and history now share that result.
-- `updateMarkdown` can still send text beside a commit in two cases. In Rich, the editor can hold words that Milkdown has not reported yet. In any mode, an edit that changes nothing in the canonical text, such as a space at the end of a line, can arrive while a commit is in flight. Both saves are safe, because the server refuses one that names a head it does not have.
+- `updateMarkdown` can still send text beside a commit in one case: an edit that changes nothing in the canonical text, such as a space at the end of a line, arrives while a commit is in flight. That save is safe, because the server refuses one that names a head it does not have.
 - The outline, the flags list and the hidden preview still parse the whole document after each commit. A key that lands on that work can wait for it.
 
 ### References

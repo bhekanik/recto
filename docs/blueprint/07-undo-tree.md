@@ -94,7 +94,7 @@ documents: {
 Key invariants:
 
 - **Immutable + append-only.** A node, once written, is never mutated or deleted as part of normal editing. Editing always *appends* a new node. (Retention pruning, §8, is the only deletion, and it is a background, branch-level operation — never an in-place edit of a node's content.)
-- **`nodeId` is a client-generated ULID.** ULIDs are lexicographically sortable by creation time and globally unique, so two devices generating nodes offline will never collide and will sort sensibly. We use `crypto.randomUUID()`/ULID per the stack table in [`README.md`](./README.md) §6 — no extra dependency.
+- **`nodeId` is a client-generated ULID.** ULIDs are lexicographically sortable by creation time and globally unique, so two devices generating nodes offline will never collide and will sort sensibly. We use `crypto.randomUUID()`/ULID per the stack table in [`README.md`](./README.md) §6 — no extra dependency. Two kinds of node take a fixed id instead, so that a retry cannot add the same text twice: a recovered draft uses the draft's own id, and text another device saved without a node uses `autosave-<updatedAt>` ([ADR-41](./14-tech-decisions.md#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree)).
 - **The DAG is in fact a tree** for a single document: each node has exactly one `parentNodeId`. (We retain the term "DAG" from the README; in practice it is a rooted tree with potential multiple children per node — branches.)
 - **`patch` is relative to the parent's materialized state**, not to an absolute base. This is what makes union-merge across devices conflict-free (§7).
 
@@ -156,9 +156,11 @@ In a tree, "undo", "redo", and "switch branch" are the same operation: **move `d
 | User action | Pointer move |
 |-------------|--------------|
 | **Undo** (`u`) | move to `parentNodeId` |
-| **Redo** (`Ctrl-r`) | move to a child of the current node — if there are several children, the **most recently created** one by default (Vim's behaviour), with branch-switch UI to pick another. Suggestions (`origin` starting `review:` or `ai:review:`) are never a redo target |
+| **Redo** (`Ctrl-r`) | move to a child of the current node — if there are several children, the **most recently created** one by default (Vim's behaviour), with branch-switch UI to pick another. Suggestions (`origin` of `review:<user>` or `ai:review:<model>`) are never a redo target |
 | **Switch branch** | move to *any* node in the tree (sibling, distant ancestor/descendant) — chosen from the visualizer (§9) |
 | **Restore a version** | handled by [`08-version-control.md`](./08-version-control.md) — *not* a pointer move into existing history; it **forks forward** by appending a new node. Do not conflate it with branch-switch. |
+
+Each of these first turns open text into a node, including words the Rich editor has not reported yet. No move drops text the writer has just typed.
 
 ### 5.1 Materializing a node's state
 
