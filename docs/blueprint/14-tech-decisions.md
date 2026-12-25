@@ -36,6 +36,7 @@
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
 | [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
 | [ADR-46](#adr-46--typing-costs-one-serialization-per-pause) | Typing costs one serialization per pause | D8, D11, D15 |
+| [ADR-48](#adr-48--a-request-that-never-settles-frees-its-text-after-31-minutes) | A request that never settles frees its text after 31 minutes | — |
 
 ---
 
@@ -602,6 +603,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
 | ADR-41 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-46 | D8, D11, D15 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
+| ADR-48 | — | [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md), [`../../plans/026-writing-alternatives-and-lab.md`](../../plans/026-writing-alternatives-and-lab.md) |
 
 ---
 
@@ -1236,3 +1238,45 @@ In Raw and Vim, each key turned the whole document into canonical Markdown twice
 ### References
 
 - [`10-sync-persistence.md`](./10-sync-persistence.md) §2, §6 · [`07-undo-tree.md`](./07-undo-tree.md) §5
+
+---
+
+## ADR-48 — A request that never settles frees its text after 31 minutes
+
+**Status:** Accepted (2026-12-25).
+
+### Context
+
+One transform, one review and one Lab run at a time may hold a source node. The hold prevents a second charge for the same text while the first result is still possible. A run whose action was killed, or whose provider connection dropped, stays in `reserved`, `provider_started` or `outcome_unknown`. Only `reserved` could be cancelled. For the other two, only an edit to the draft released the text.
+
+A review also makes up to eight provider calls. The consent, sharing and deletion checks ran before the first call only, so a review kept sending the draft after the writer withdrew consent.
+
+### Decision
+
+**An unsettled run holds its text for 31 minutes** (`AI_RUN_LIFETIME_MS` in `convex/ai/limits.ts`). The time starts at `providerStartedAt`, or at the reservation if no call started. Convex stops an action after 30 minutes, and every provider call runs inside one action. The other minute is the margin. The SDK timeout is not the limit. It is 10 minutes for each call, it covers only the wait for response headers, and a review makes several calls.
+
+**Age is checked when a row is read or a run is reserved.** `latestRecoverable` stops returning the old run, and `begin` releases it when the writer starts another. `cancel`, which the web's **Check status** button calls, also releases it. A mutation always reads the current time, so a screen that stays open past the limit needs no reload.
+
+**Release does not settle the run.** A released run keeps its status and gets `acknowledgedAt`, so a late settlement still records its usage and output. The result of a released run is never applicable. It cannot change the draft, add comments or replace a newer run. A `reserved` run becomes `cancelled`, because no provider call started.
+
+**One request id is never billed twice.** Only a run that did not reach the provider can restart under its own id.
+
+**Each provider call in a review needs permission.** `authorizeNextCall` checks the whole run boundary again: consent, the same acceptance that the run started with, no share, no document or account deletion, and an unchanged draft. A refusal marks the run `failed` with the reason and releases the text. Usage from the earlier calls stays recorded. Transform, Lab and embedding runs make one call, which `markProviderStarted` already guards.
+
+### Alternatives rejected
+
+- **A scheduled job that settles old runs.** Every path that a stopped run blocks reads the row first, so the age check is enough.
+- **Release `outcome_unknown` at once.** The provider may still be charging for the first request.
+- **Mark old runs `failed`.** A late settlement would find a closed run and lose its usage.
+
+### Consequences
+
+- A request that has already left for the provider cannot be called back. If the writer withdraws consent during a call, the provider still has that request. Its usage is recorded and its result is not applied.
+- A stopped run can hold its text for up to 31 minutes. An edit still releases it sooner.
+- A stopped run still counts against the request rate limit. It has no `aiUsage` row when its cost is unknown, so the usage summary does not include it.
+- If Convex raises its action limit, `CONVEX_ACTION_LIMIT_MS` must follow.
+- Embedding requests use a fixed id for each text. A run that reached the provider and never settled still blocks that id until the text changes.
+
+### References
+
+- [Convex limits: execution time](https://docs.convex.dev/production/state/limits#execution-time-and-scheduling) · [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §8 · `convex/ai/runs.ts` · `convex/ai/review.ts`
