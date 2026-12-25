@@ -66,6 +66,7 @@ public actor InMemoryTransport: RectoTransport {
   private var gateWaiters: [CheckedContinuation<Void, Never>] = []
   private var gateIsOpen = false
   public private(set) var delayedCallsStarted = 0
+  private var failingBodyReads: [String: Int] = [:]
   private var bodyReadWaiters: [CheckedContinuation<Void, Never>] = []
   private var bodyReadsAreDelayed = false
   public private(set) var delayedBodyReadsStarted = 0
@@ -114,6 +115,10 @@ public actor InMemoryTransport: RectoTransport {
     await withCheckedContinuation { continuation in
       gateWaiters.append(continuation)
     }
+  }
+
+  public func failBodyReads(documentId: String, count: Int) {
+    failingBodyReads[documentId] = count
   }
 
   public func delayBodyReads() { bodyReadsAreDelayed = true }
@@ -486,6 +491,10 @@ public actor InMemoryTransport: RectoTransport {
 
   public func getDocument(documentId: String) async throws -> RemoteDocument? {
     await awaitBodyReadGate()
+    if let remaining = failingBodyReads[documentId], remaining > 0 {
+      failingBodyReads[documentId] = remaining - 1
+      throw TransportFault.offline
+    }
     guard let document = documents[documentId] else { return nil }
     return RemoteDocument(
       id: document.id, title: document.title, titleMode: document.titleMode,
