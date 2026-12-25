@@ -285,6 +285,13 @@
 		white-space: nowrap;
 	}
 
+	@media (hover: none) and (pointer: coarse) {
+		.recto-kbd,
+		.recto-key-hint {
+			display: none;
+		}
+	}
+
 	@keyframes recto-fade-in {
 		from {
 			opacity: 0;
