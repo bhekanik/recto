@@ -1982,7 +1982,7 @@ describe("studio sync + history contract", () => {
 		// owns the pending id it will later be acknowledged against.
 		s.type("A, saved by this host");
 		s.run(() => {
-			void s.sync.flushMarkdown("A, saved by this host");
+			void s.sync.flushMarkdown();
 		});
 		const save = mutationCalls.find(
 			(c) => !c.settled && c.name === NAMES.updateMarkdown,
@@ -3135,7 +3135,7 @@ describe("studio sync + history contract", () => {
 		// state would still name the root.
 		s.run(() => {
 			s.history.flush();
-			void s.sync.flushMarkdown(TYPED);
+			void s.sync.flushMarkdown();
 		});
 
 		const newHead = s.history.currentNodeId;
@@ -3596,7 +3596,7 @@ describe("unsaved text survives (ADR-41)", () => {
 		};
 		s.run(() => {
 			s.history.flush();
-			void s.sync.flushMarkdown(live);
+			void s.sync.flushMarkdown();
 		});
 
 		const [first] = callsTo(NAMES.commitEdit).map(sentNode);
@@ -3606,6 +3606,135 @@ describe("unsaved text survives (ADR-41)", () => {
 		expect(loadDraft(DOC_ID)?.markdown).toBe(live);
 		expect(lastCallTo(NAMES.commitEdit)?.args.markdown).toBe(live);
 		s.unmount();
+	});
+
+	it("leaves a document nobody typed in alone when Rich would format it differently", async () => {
+		const saved = "- one\n- two\n";
+		const formatted = "* one\n\n* two\n";
+		dagRows = [rootNode(saved)];
+		const handle = fakeHandle();
+		handle.getCanonicalMarkdown = () =>
+			handle.text === saved ? formatted : handle.text;
+		const s = mountStudio(handle);
+		s.render({ ...AT_ROOT, markdown: saved, markdownHeadNodeId: ROOT });
+		await settle();
+		s.run(() => {
+			s.history.flush();
+			void s.sync.flushMarkdown();
+		});
+		await settle();
+
+		expect(mutationCalls).toEqual([]);
+		expect(s.syncStatus).toBe("saved");
+		expect(loadDraft(DOC_ID)).toBeNull();
+		const unload = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(unload);
+		expect(unload.defaultPrevented).toBe(false);
+
+		s.type("- one\n- two\n- three\n");
+		await settle(600);
+		expect(lastCallTo(NAMES.commitEdit)?.args.markdown).toBe(
+			"- one\n- two\n- three\n",
+		);
+		s.unmount();
+	});
+
+	it("keeps an undo as it was when the writer switches mode before the server answers", async () => {
+		const saved = "- one\n- two\n";
+		const formatted = "* one\n\n* two\n";
+		const child: HistoryNode = { ...localNode(), snapshot: LOCAL_TEXT };
+		dagRows = [rootNode(saved), child];
+		const handle = fakeHandle();
+		handle.getCanonicalMarkdown = () =>
+			handle.text === saved ? formatted : handle.text;
+		const s = mountStudio(handle);
+		s.render(serverAt(child, LOCAL_TEXT));
+		await settle();
+		mutationCalls.length = 0;
+		s.run(() => s.history.undo());
+		const undone = loadDraft(DOC_ID);
+		s.run(() => {
+			s.history.flush();
+			void s.sync.flushMarkdown();
+		});
+		await settle();
+
+		expect(loadDraft(DOC_ID)).toEqual(undone);
+		expect(
+			mutationCalls.map((call) => call.args.markdown).filter(Boolean),
+		).not.toContain(formatted);
+		s.unmount();
+	});
+
+	it("saves the text on screen when Rich has not reported the last words", async () => {
+		const handle = Object.assign(fakeHandle(), { reportLastEdit: () => {} });
+		const s = mountStudio(handle);
+		s.render(AT_ROOT);
+		await settle();
+		s.type("First.");
+		const live = "First. Last words.";
+		handle.text = live;
+		handle.reportLastEdit = () => {
+			handle.reportLastEdit = () => {};
+			s.type(live);
+		};
+		s.run(() => void s.sync.flushSync());
+
+		expect(lastCallTo(NAMES.updateMarkdown)?.args.markdown).toBe(live);
+		s.unmount();
+	});
+
+	it("keeps another device's later move to a node this device once queued", async () => {
+		const child = localNode();
+		const grandchild: HistoryNode = {
+			...remoteNode(),
+			parentNodeId: child.nodeId,
+			createdAt: 3,
+		};
+		dagRows = [rootNode(), child, grandchild];
+		const first = mountStudio(fakeHandle());
+		first.render(serverAt(grandchild, REMOTE_TEXT));
+		first.run(() => first.history.undo());
+		first.run(() => first.history.undo());
+		expect(loadDraft(DOC_ID)?.serverHeadNodeIds).toContain(child.nodeId);
+		first.unmount();
+		mutationCalls.length = 0;
+
+		const second = mountStudio(fakeHandle());
+		second.render(serverAt(grandchild, REMOTE_TEXT));
+		await settle();
+		await settleSavesAhead();
+		const atRoot = {
+			...AT_ROOT,
+			updatedAt: SERVER_CLOCK_AHEAD + 1,
+			pointerRevision: 3,
+			markdownHeadNodeId: ROOT,
+		};
+		await respond(
+			NAMES.updatePointer,
+			{
+				applied: true,
+				currentNodeId: ROOT,
+				updatedAt: atRoot.updatedAt,
+				pointerRevision: 3,
+			},
+			{ server: atRoot },
+		);
+		await settle();
+		mutationCalls.length = 0;
+
+		second.type("New from the start.");
+		await settle(600);
+		await settleSavesAhead();
+		await respond(NAMES.commitEdit, {
+			committed: false,
+			diverged: true,
+			remoteHeadNodeId: child.nodeId,
+			remotePointerRevision: 4,
+		});
+
+		expect(callsTo(NAMES.updatePointer)).toEqual([]);
+		second.unmount();
 	});
 
 	it("records text typed straight after an undo", async () => {

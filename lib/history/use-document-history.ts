@@ -492,6 +492,9 @@ export function useDocumentHistory(args: {
 		earlierHostNodeIdsRef.current.delete(nodeId);
 		earlierHostCommitIdsRef.current.delete(nodeId);
 		if (revision < confirmedPointerRevisionRef.current) return;
+		if (revision > confirmedPointerRevisionRef.current) {
+			earlierHostNodeIdsRef.current = new Set(earlierHostCommitIdsRef.current);
+		}
 		confirmedPointerRevisionRef.current = revision;
 		confirmedHeadNodeIdRef.current = nodeId;
 	}, []);

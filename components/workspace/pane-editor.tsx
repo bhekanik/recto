@@ -562,7 +562,7 @@ export function PaneEditor({
 			});
 			setPendingCaret(caret);
 			actions.setPaneMode(leaf.paneId, to);
-			if (!outgoing?.readOnly) void sync?.flushMarkdown(liveMarkdown);
+			if (!outgoing?.readOnly) void sync?.flushMarkdown();
 		},
 		[
 			actions,

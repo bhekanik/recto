@@ -1166,7 +1166,9 @@ Three more paths lost text. All tabs shared one draft per document, so the last 
 7. **A draft is retired only when a confirmed node holds its text.** `updateMarkdown` puts the text in `documents.markdown`, and the next write from any device replaces it. So that save alone does not remove the stored copy or show "Saved".
 8. **Text saved on the head without a node is never covered silently.** Another device can save text there before it makes a node. If this device also holds a draft for that head, the saved text becomes a node first, the draft opens on top of it, and the writer is told. The node id comes from the document's `updatedAt`, so opening the document again does not add a second node.
 
-A write that an earlier host for this document had sent can land after the document reopens. It is the writer's own, so the client moves the head back to the text on screen and does not adopt the late one. This also holds after an undo.
+A write that an earlier host for this document had sent can land after the document reopens. It is the writer's own, so the client moves the head back to the text on screen and does not adopt the late one. This also holds after an undo. For a move to a node that already existed, it holds only until the head next moves. After that, the same move is another device's choice and it stands.
+
+A save sends only an edit that an editor reported. Rich can write the same document in a different Markdown style, so its text alone is not proof of an edit.
 
 ### Drafts from the version before tab slots
 

@@ -163,8 +163,8 @@ function publish(markdown: string) {
 			studio.typed = change?.handle?.getCanonicalMarkdown() ?? "";
 		},
 		flushHistory: commit,
-		flushMarkdown: async (text: string) => {
-			studio.store = text;
+		flushMarkdown: async () => {
+			studio.store = studio.typed;
 		},
 	};
 }

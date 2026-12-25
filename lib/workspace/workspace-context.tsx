@@ -61,7 +61,7 @@ export type DocumentSyncState = {
 	/** Discard the stuck write and everything behind it, keeping the text. */
 	resolveBlockedWrite: () => void;
 	handleEditorChange: (change?: PaneChange) => void;
-	flushMarkdown: (markdown: string) => Promise<void>;
+	flushMarkdown: () => Promise<void>;
 	recordHistory: (opts?: { structural?: boolean }) => void;
 	flushHistory: () => void;
 };
