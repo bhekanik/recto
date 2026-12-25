@@ -29,7 +29,9 @@ import { useReviewerHistory } from "@/lib/review/use-reviewer-history";
 import { newProjectionId, type ProjectionKind } from "@/lib/sync/draft-buffer";
 import { readTextFacts } from "@/lib/sync/text-facts";
 import { type SyncStatus, useDocumentSync } from "@/lib/sync/use-document-sync";
+import { toast } from "@/lib/ui/toast";
 import { DocumentModelRegistry } from "./document-registry";
+import { withoutLostDocuments } from "./operations";
 import { openDocumentIdsFromTree } from "./queries";
 import type { WorkspaceState } from "./types";
 import {
@@ -540,6 +542,10 @@ export function WorkspaceProvider({
 	children: ReactNode;
 }) {
 	const documents = useQuery(api.documents.list, enabled ? {} : "skip");
+	const sharedWithMe = useQuery(
+		api.review.listSharedWithMe,
+		enabled ? {} : "skip",
+	);
 	const registryRef = useRef(new DocumentModelRegistry());
 	const registry = registryRef.current;
 	const syncStoreRef = useRef(new Map<Id<"documents">, DocumentSyncState>());
@@ -548,16 +554,58 @@ export function WorkspaceProvider({
 	const [historyVersion, setHistoryVersion] = useState(0);
 
 	const validDocumentIds = useMemo(
-		() => new Set(documents?.map((d) => d._id) ?? []),
-		[documents],
+		() =>
+			documents && sharedWithMe
+				? new Set([...documents, ...sharedWithMe].map((d) => d._id))
+				: null,
+		[documents, sharedWithMe],
 	);
 
 	const {
-		workspace,
+		workspace: storedWorkspace,
 		setWorkspace,
 		scheduleSave,
 		loading: workspaceLoading,
 	} = useWorkspacePersistence({ enabled, validDocumentIds });
+
+	const sharedTitlesRef = useRef(new Map<string, string>());
+	const knownDocumentIdsRef = useRef(new Set<string>());
+	const workspace = useMemo(
+		() =>
+			storedWorkspace && validDocumentIds
+				? withoutLostDocuments(
+						storedWorkspace,
+						knownDocumentIdsRef.current,
+						validDocumentIds,
+					)
+				: storedWorkspace,
+		[storedWorkspace, validDocumentIds],
+	);
+	useEffect(() => {
+		for (const id of validDocumentIds ?? []) {
+			knownDocumentIdsRef.current.add(id);
+		}
+		for (const { _id, title } of sharedWithMe ?? []) {
+			sharedTitlesRef.current.set(_id, title);
+		}
+		if (!workspace || !storedWorkspace || workspace === storedWorkspace) return;
+		setWorkspace(workspace);
+		scheduleSave(workspace);
+		const open = new Set(openDocumentIdsFromTree(workspace.paneTree));
+		for (const id of openDocumentIdsFromTree(storedWorkspace.paneTree)) {
+			const title = sharedTitlesRef.current.get(id);
+			if (title && !open.has(id)) {
+				toast(`"${title}" is no longer shared with you.`, "info");
+			}
+		}
+	}, [
+		workspace,
+		storedWorkspace,
+		validDocumentIds,
+		sharedWithMe,
+		setWorkspace,
+		scheduleSave,
+	]);
 
 	const [documentSwitcherOpen, setDocumentSwitcherOpen] = useState(false);
 

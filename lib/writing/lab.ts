@@ -14,17 +14,17 @@ import type { Range, Scope } from "./targets";
 export type LabCut = { from: number; to: number; reason: string };
 
 export const TRIM_PRESETS = [
-	{ target: 10, label: "Slight trim" },
-	{ target: 20, label: "Tighten more" },
-	{ target: 30, label: "Even sharper" },
-	{ target: 50, label: "Cut in half" },
+	{ target: 10, label: "Shorten by a tenth" },
+	{ target: 20, label: "Shorten by a fifth" },
+	{ target: 30, label: "Shorten by a third" },
+	{ target: 50, label: "Shorten by half" },
 ] as const;
 
 export type TrimTarget = (typeof TRIM_PRESETS)[number]["target"];
 
 export function trimLabel(target: number): string {
 	return (
-		TRIM_PRESETS.find((preset) => preset.target === target)?.label ?? "Trim"
+		TRIM_PRESETS.find((preset) => preset.target === target)?.label ?? "Shorten"
 	);
 }
 
@@ -179,7 +179,7 @@ export function cutting(
 // MARK: - Review passes
 
 export const REVIEW_PASSES = [
-	{ pass: "opening", label: "Improve the opening" },
+	{ pass: "opening", label: "Review the opening" },
 	{ pass: "clarity", label: "Find confusing passages" },
 	{ pass: "voice", label: "Check voice and phrasing" },
 ] as const;

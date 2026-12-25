@@ -22,15 +22,16 @@ test("email preview renders subject, preheader, and body", async ({ page }) => {
 	await gotoStudio(page);
 	await createDocument(page, TITLE);
 
-	await page.getByLabel("Newsletter subject line").fill(SUBJECT);
-	const previewField = page.getByLabel("Newsletter preview text");
+	await runPaletteAction(page, "Add an email subject…");
+	await page.getByLabel("Email subject line").fill(SUBJECT);
+	const previewField = page.getByLabel("Email preview text");
 	await previewField.fill(PREHEADER);
 	// Enter in a header field commits into the body — then type some content.
 	await previewField.press("Enter");
 	await page.keyboard.type(BODY);
 
 	await switchMode(page, "preview");
-	await runPaletteAction(page, "Toggle email/inbox preview");
+	await runPaletteAction(page, "Preview as an email");
 
 	// Scope to the visible preview pane — the raw lens (hidden via opacity/inert)
 	// also carries these strings as frontmatter text.

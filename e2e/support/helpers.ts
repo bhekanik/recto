@@ -19,10 +19,10 @@ export async function gotoStudio(page: Page): Promise<void> {
 	// Bot-detection bypass for the FAPI calls clerk-js makes from the browser.
 	await setupClerkTestingToken({ page });
 	await page.goto("/");
-	// Signed-in landmark: the shell banner's "Sign out" button renders in every
+	// Signed-in landmark: the header's "Account" button renders in every
 	// authenticated state (empty workspace, unbound pane, open document);
 	// signed-out visits get client-redirected to /login instead.
-	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible({
+	await expect(page.getByRole("button", { name: "Account" })).toBeVisible({
 		timeout: 60_000,
 	});
 }
@@ -35,7 +35,7 @@ export async function openPalette(page: Page): Promise<void> {
 	).toBeVisible();
 }
 
-/** Run a palette action by its visible label (e.g. "Toggle typewriter scrolling"). */
+/** Run a palette action by its visible label (e.g. "Turn on typewriter scrolling"). */
 export async function runPaletteAction(
 	page: Page,
 	label: string,
@@ -91,14 +91,22 @@ export async function deleteDocumentByTitle(
 	await page.keyboard.press("ControlOrMeta+p");
 	const switcher = page.getByRole("dialog", { name: "Document switcher" });
 	await expect(switcher).toBeVisible();
-	const pattern = new RegExp(`^Delete (${escapeRegExp(title)}|Untitled)$`);
-	const target = switcher.getByRole("button", { name: pattern }).first();
+	const row = switcher
+		.getByRole("option", {
+			name: new RegExp(`^(${escapeRegExp(title)}|Untitled)(\\s|$)`),
+		})
+		.first();
 	// The switcher lists a created doc immediately (optimistic insert), so at
 	// least one row must be here; give the first match a moment to render.
-	await expect(target).toBeAttached({ timeout: 10_000 });
-	for (let i = 0; i < 20 && (await target.count()) > 0; i++) {
-		page.once("dialog", (dialog) => void dialog.accept());
-		await target.click();
+	await expect(row).toBeAttached({ timeout: 10_000 });
+	for (let i = 0; i < 20 && (await row.count()) > 0; i++) {
+		// A row shows its actions once it is the selected one.
+		await row.hover();
+		await switcher.getByRole("button", { name: /^Delete / }).click();
+		const question = page.getByRole("alertdialog");
+		await question.getByRole("button", { name: "Delete" }).click();
+		await expect(question).toBeHidden();
+		await expect(switcher).toBeVisible();
 		await page.waitForTimeout(400);
 	}
 	await page.keyboard.press("Escape");
@@ -111,10 +119,10 @@ export async function switchMode(
 ): Promise<void> {
 	const label =
 		mode === "rich"
-			? "Switch to Rich text"
+			? "Write in rich text"
 			: mode === "raw"
-				? "Switch to Raw Markdown"
-				: "Switch to Preview";
+				? "Write in Markdown"
+				: "Preview";
 	await runPaletteAction(page, label);
 }
 

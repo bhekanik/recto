@@ -10,13 +10,9 @@ import { parseMarkdown } from "@/lib/markdown/parse";
 import type { LintCategory, LintIssue, LintOptions } from "./types";
 
 /**
- * write-good is loaded lazily (not a top-level import) on purpose: its transitive
- * dependency `adverb-where` builds a RegExp from a template-literal concatenation
- * at module-eval, and Turbopack's production SSR minifier corrupts that string
- * ("Invalid regular expression: Unterminated group" during prerender). Deferring
- * the import to first call keeps the module out of the SSR-evaluated graph; it
- * still runs fine unminified in the worker, the tests, and dev. retext is
- * SSR-safe and stays a top-level import.
+ * write-good is loaded lazily so its word lists cost nothing until a check runs.
+ * Its dependency `adverb-where` is patched (`patches/`): the production minifier
+ * broke the RegExp it built from a template literal, and the check never ran.
  */
 type WriteGood = typeof import("write-good")["default"];
 let writeGoodPromise: Promise<WriteGood> | null = null;

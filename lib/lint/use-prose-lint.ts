@@ -5,17 +5,19 @@ import { useDebouncedCallback } from "use-debounce";
 
 import { splitFrontmatter } from "@/lib/markdown";
 import type { LintIssue, LintOptions } from "./types";
+import type { LintResponse } from "./worker";
 
 type LintResult = {
 	/** Issues with offsets into the body — for Milkdown (rich) via text re-search. */
 	bodyIssues: LintIssue[];
 	/** Same issues shifted into the full canonical string — for CodeMirror (raw/vim). */
 	docIssues: LintIssue[];
-	/** Number of issues (the status-bar count). */
-	count: number;
+	/** Number of issues (the status-bar count), or null when the check failed. */
+	count: number | null;
 };
 
 const EMPTY: LintResult = { bodyIssues: [], docIssues: [], count: 0 };
+const FAILED: LintResult = { ...EMPTY, count: null };
 const DEBOUNCE_MS = 400;
 
 type AnalyzeFn = typeof import("./analyze")["analyze"];
@@ -143,11 +145,15 @@ export function useProseLint(
 		cancelIdleRef.current?.();
 		cancelIdleRef.current = scheduleIdle(() => {
 			if (id !== reqIdRef.current) return;
-			void loadAnalyze().then(async (analyze) => {
-				const issues = await analyze(body, opts);
-				if (id !== reqIdRef.current) return;
-				apply(canonical, issues);
-			});
+			void loadAnalyze()
+				.then((analyze) => analyze(body, opts))
+				.then((issues) => {
+					if (id === reqIdRef.current) apply(canonical, issues);
+				})
+				.catch((error: unknown) => {
+					console.error("Style check failed", error);
+					if (id === reqIdRef.current) setResult(FAILED);
+				});
 		});
 	}, DEBOUNCE_MS);
 
@@ -155,15 +161,18 @@ export function useProseLint(
 	useEffect(() => {
 		const worker = workerRef.current;
 		if (!worker) return;
-		const onMessage = (
-			event: MessageEvent<{ id: number; issues: LintIssue[] }>,
-		) => {
+		const onMessage = (event: MessageEvent<LintResponse>) => {
 			if (event.data.id !== reqIdRef.current) return;
+			if ("failed" in event.data) {
+				setResult(FAILED);
+				return;
+			}
 			apply(getMarkdownRef.current(), event.data.issues);
 		};
 		const onError = () => {
 			// Worker failed at runtime — degrade to the main thread from here on.
 			workerBrokenRef.current = true;
+			run();
 		};
 		worker.addEventListener("message", onMessage);
 		worker.addEventListener("error", onError);
@@ -171,7 +180,7 @@ export function useProseLint(
 			worker.removeEventListener("message", onMessage);
 			worker.removeEventListener("error", onError);
 		};
-	}, [apply]);
+	}, [apply, run]);
 
 	// Re-analyze on edits (debounced) and whenever enable/options change. When the
 	// linter is off, clear immediately so highlights vanish the moment it's toggled.
