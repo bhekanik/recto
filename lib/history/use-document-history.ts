@@ -78,6 +78,8 @@ export type HistoryController = {
 	 * which would send the autosave CAS the previous head.
 	 */
 	getHeadNodeId: () => string | null;
+	/** The text of the last node. After `flush()` that is every reported edit. */
+	getRecordedText: () => string | null;
 	/**
 	 * Writes this device has produced that the server has not confirmed — queued,
 	 * or sent and still outstanding. A manual version tag creates no pending
@@ -1560,6 +1562,10 @@ export function useDocumentHistory(args: {
 		() => (pendingRemotePointerRef.current ? null : headNodeIdRef.current),
 		[],
 	);
+	const getRecordedText = useCallback(
+		() => controllerRef.current?.currentMarkdown ?? null,
+		[],
+	);
 	const getDraftLineage = useCallback((): DraftLineage | null => {
 		const headNodeId = headNodeIdRef.current;
 		const confirmedHead = confirmedHeadNodeIdRef.current;
@@ -2045,6 +2051,7 @@ export function useDocumentHistory(args: {
 		tagVersion,
 		materializeAt,
 		getHeadNodeId,
+		getRecordedText,
 		getDraftLineage,
 		isCommitted,
 		hasPendingWrites: pendingWriteCount + restoringCount > 0,

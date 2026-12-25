@@ -47,6 +47,7 @@ import {
 } from "@/lib/review/summon";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { useIsMobile } from "@/lib/studio/use-is-mobile";
+import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import {
 	activePaneSnapshot,
@@ -76,6 +77,8 @@ const CONVEX_SITE_URL = (
 		".convex.site",
 	)
 ).replace(/\/$/, "");
+
+const CATCH_UP_DELAY_MS = 100;
 
 type PaneEditorProps = {
 	leaf: PaneLeaf;
@@ -144,6 +147,7 @@ export function PaneEditor({
 		richRef.current?.setMeta(meta);
 	}, []);
 
+	const documentId = leaf.documentId;
 	// Image paste/drop (plan 008) — upload to Convex storage, then the editor's
 	// paste/drop handler (CodeMirror or Milkdown) inserts a canonical image. The
 	// URL resolve happens inside an event handler, so use the imperative client
@@ -152,14 +156,37 @@ export function PaneEditor({
 	// owns them before answering. Splitting those two steps across the network
 	// is what left files unattributed (ADR-21).
 	const { getToken } = useAuth();
-	const handleUploadImage = useCallback(
-		(file: File | Blob) =>
-			uploadImage({
+	const showRecordedRef = useRef(() => {});
+	const activePaneIdRef = useRef(activePaneId);
+	activePaneIdRef.current = activePaneId;
+	const uploadInto = useCallback(
+		async (editor: { current: EditorHandle | null }, file: File | Blob) => {
+			const image = await uploadImage({
 				file,
 				siteUrl: CONVEX_SITE_URL,
 				getToken: () => getToken({ template: "convex" }),
-			}),
-		[getToken],
+			});
+			const live =
+				documentId &&
+				registry.getPrimaryHandle(documentId, activePaneIdRef.current);
+			if (!live || live !== editor.current) {
+				const message =
+					"Image not added because you moved to another view. Add it again.";
+				toast(message, "error");
+				throw new Error(message);
+			}
+			showRecordedRef.current();
+			return image;
+		},
+		[documentId, getToken, registry],
+	);
+	const handleRichImage = useCallback(
+		(file: File | Blob) => uploadInto(richRef, file),
+		[uploadInto],
+	);
+	const handleCodeImage = useCallback(
+		(file: File | Blob) => uploadInto(cmRef, file),
+		[uploadInto],
 	);
 
 	// Milkdown reports frontmatter on every seed. While the writer is editing the
@@ -170,7 +197,6 @@ export function PaneEditor({
 		setHeaderMeta(meta);
 	}, []);
 
-	const documentId = leaf.documentId;
 	const sync = useDocumentSyncFor(documentId);
 	const documents = useQuery(api.documents.list, documentId ? {} : "skip");
 	const meta = documents?.find((d) => d._id === documentId);
@@ -393,18 +419,51 @@ export function PaneEditor({
 
 	const recordEverything = useCallback((): string | null => {
 		if (!documentId) return null;
+		getEditorHandle()?.reportLastEdit?.();
 		sync?.flushHistory();
-		const history = getDocumentHistory(documentId);
-		const headNodeId = history?.getHeadNodeId();
-		return headNodeId ? (history?.materializeAt(headNodeId) ?? null) : null;
-	}, [documentId, sync, getDocumentHistory]);
+		return getDocumentHistory(documentId)?.getRecordedText() ?? null;
+	}, [documentId, sync, getDocumentHistory, getEditorHandle]);
+
+	showRecordedRef.current = () => {
+		if (!paneSeededRef.current || leaf.mode === "preview") return;
+		const handle = getEditorHandle();
+		const recorded = recordEverything();
+		if (!handle || recorded === null || isShowing(handle, recorded)) return;
+		const caret = handle.exportCaret();
+		handle.seed(recorded, { programmatic: true });
+		handle.importCaret(caret);
+	};
+
+	const followProjectionRef = useRef((): boolean => true);
+	followProjectionRef.current = () => {
+		if (!documentId || !sync || sync.markdown === null) return true;
+		const handle = getEditorHandle();
+		const isSettled =
+			settledProjectionRef.current === sync.projectionGeneration;
+		if (!isSettled && handle && paneMarkdown === null) {
+			const primary = registry.getPrimaryHandle(documentId, activePaneId);
+			if (primary === handle) {
+				if (!isActive && !isShowing(handle, sync.markdown)) {
+					showRecordedRef.current();
+				}
+			} else {
+				if (primary && !isShowing(primary, sync.markdown)) return false;
+				// The writer may be in this pane's body or its title/subtitle header.
+				const pane = handle.getRootElement()?.closest("[data-pane-id]");
+				if (pane?.contains(document.activeElement)) return false;
+				handle.seed(sync.markdown, { programmatic: true });
+			}
+		}
+		settledProjectionRef.current = sync.projectionGeneration;
+		return true;
+	};
 
 	// A pane is seeded once, when it first shows a document. Whether that landed
 	// is the editor's business: it holds the seed until it can show it. From then
-	// on the document's primary pane owns the live text, focused or not, and only
-	// useDocumentSync and the history hook replace it (D11). Any OTHER pane bound
-	// to the same document (a D6 second pane) takes a later projection only while
-	// the primary pane shows that same text: an older one never lands.
+	// on the active pane owns the live text, and only useDocumentSync and the
+	// history hook replace it (D11). Any OTHER pane bound to the same document
+	// follows the projection, but only while the primary pane shows that same
+	// text: an older one never lands, and a skipped one is tried again.
 	useEffect(() => {
 		// Null means the history hook has not decided what this document shows yet
 		// (ADR-19 V2). Seeding raw documents.markdown here is exactly how an
@@ -414,25 +473,30 @@ export function PaneEditor({
 		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 		if (!handle) return;
 
-		const settled = settledProjectionRef.current;
-		settledProjectionRef.current = sync.projectionGeneration;
-		const firstSeed = !paneSeededRef.current;
-		paneSeededRef.current = true;
-		if (paneMarkdown !== null) return; // a local mode-switch owns this pane's content
-		if (!firstSeed) {
-			if (settled === sync.projectionGeneration) return;
-			const primary = registry.getPrimaryHandle(documentId, activePaneId);
-			if (primary === handle) return;
-			if (primary && !isShowing(primary, sync.markdown)) return;
-			// The writer may be in this pane's body or its title/subtitle header.
-			const pane = handle.getRootElement()?.closest("[data-pane-id]");
-			if (pane?.contains(document.activeElement)) return;
+		if (paneSeededRef.current) {
+			if (followProjectionRef.current()) return;
+			let timer: ReturnType<typeof setTimeout>;
+			const stop = () => {
+				clearTimeout(timer);
+				window.removeEventListener(EDITOR_CHANGE_EVENT, followSoon);
+			};
+			const followSoon = () => {
+				clearTimeout(timer);
+				timer = setTimeout(() => {
+					if (followProjectionRef.current()) stop();
+				}, CATCH_UP_DELAY_MS);
+			};
+			window.addEventListener(EDITOR_CHANGE_EVENT, followSoon);
+			followSoon();
+			return stop;
 		}
 
-		const isSecondPane = firstSeed && registry.isShared(documentId);
-		const recorded = isSecondPane ? recordEverything() : null;
+		paneSeededRef.current = true;
+		settledProjectionRef.current = sync.projectionGeneration;
+		if (paneMarkdown !== null) return; // a local mode-switch owns this pane's content
+
+		const recorded = registry.isShared(documentId) ? recordEverything() : null;
 		handle.seed(recorded ?? sync.markdown, { programmatic: true });
-		if (!firstSeed) return;
 
 		const sel = leaf.viewState.selection;
 		const scrollFraction = leaf.viewState.scrollTop;
@@ -458,24 +522,12 @@ export function PaneEditor({
 		leaf.viewState,
 		paneMarkdown,
 		registry,
-		activePaneId,
 		recordEverything,
 	]);
 
-	const takeOverRef = useRef(() => {});
-	takeOverRef.current = () => {
-		if (!documentId || !paneSeededRef.current) return;
-		if (leaf.mode === "preview" || !registry.isShared(documentId)) return;
-		const handle = getEditorHandle();
-		const recorded = recordEverything();
-		if (!handle || recorded === null || isShowing(handle, recorded)) return;
-		const caret = handle.exportCaret();
-		handle.seed(recorded, { programmatic: true });
-		handle.importCaret(caret);
-	};
 	useEffect(() => {
 		if (!isActive) return;
-		takeOverRef.current();
+		showRecordedRef.current();
 		return () => richRef.current?.reportLastEdit?.();
 	}, [isActive]);
 
@@ -554,7 +606,7 @@ export function PaneEditor({
 			const live = outgoing?.getCanonicalMarkdown() ?? markdown;
 			const isUntouched =
 				outgoing?.isEdited?.() === false && isShowing(outgoing, saved);
-			const liveMarkdown = isUntouched ? saved : live;
+			const liveMarkdown = outgoing?.readOnly || isUntouched ? saved : live;
 			const caret = outgoing?.exportCaret() ?? null;
 			setPaneSnapshot({
 				markdown: liveMarkdown,
@@ -708,15 +760,15 @@ export function PaneEditor({
 							<MilkdownEditor
 								key={documentId}
 								ref={richRef}
-								bridgeSession={bridgeSession}
-								onChange={handleRichChange}
+								bridgeSession={leaf.mode === "rich" ? bridgeSession : null}
+								onChange={leaf.mode === "rich" ? handleRichChange : undefined}
 								onMeta={handleEditorMeta}
 								typewriter={typewriterEffective}
 								focusDim={focusDim}
 								focusDimScope={focusDimScope}
 								focusBlur={focusBlur}
 								smartPaste={smartPaste}
-								onUploadImage={handleUploadImage}
+								onUploadImage={handleRichImage}
 								className="milkdown"
 							/>
 						</div>
@@ -726,8 +778,8 @@ export function PaneEditor({
 							key={documentId}
 							ref={cmRef}
 							vimEnabled={leaf.mode === "vim"}
-							bridgeSession={bridgeSession}
-							onChange={handleCodeChange}
+							bridgeSession={isCode ? bridgeSession : null}
+							onChange={isCode ? handleCodeChange : undefined}
 							onVimModeChange={setVimSubMode}
 							spellcheck={spellcheck}
 							smartPaste={smartPaste}
@@ -735,7 +787,7 @@ export function PaneEditor({
 							focusDim={focusDim}
 							focusDimScope={focusDimScope}
 							focusBlur={focusBlur}
-							onUploadImage={handleUploadImage}
+							onUploadImage={handleCodeImage}
 							className={`codemirror ${surfaceClass} font-[family-name:var(--font-mono)] text-[length:var(--text-body)]`}
 						/>
 					</div>

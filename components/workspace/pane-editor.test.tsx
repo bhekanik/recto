@@ -113,6 +113,7 @@ vi.mock("@/lib/workspace/workspace-context", async () => {
 		nodes: [],
 		getHeadNodeId: () => "head",
 		materializeAt: () => studio.head,
+		getRecordedText: () => studio.head,
 	};
 	const getDocumentHistory = () => history;
 	return {
