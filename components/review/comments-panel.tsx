@@ -139,18 +139,22 @@ export function CommentsPanel({
 		[setResolved],
 	);
 
+	const listRef = useRef<HTMLDivElement>(null);
 	const deleteComment = useCallback(
 		async (comment: CommentRow, replies: number) => {
-			if (replies > 0) {
-				const sure = await askConfirm({
-					title: "Delete this comment?",
-					description: `Its ${replies === 1 ? "reply is" : `${replies} replies are`} deleted too. You can't undo this.`,
-					confirm: "Delete comment",
-				});
-				if (!sure) return;
-			}
-			removeComment({ commentId: comment._id }).catch(() =>
-				toast("The comment was not deleted. Try again.", "error"),
+			const repliesNote =
+				replies === 0
+					? ""
+					: `Its ${replies === 1 ? "reply is" : `${replies} replies are`} deleted too. `;
+			const sure = await askConfirm({
+				title: "Delete this comment?",
+				description: `${repliesNote}You can't undo this.`,
+				confirm: "Delete comment",
+			});
+			if (!sure) return;
+			removeComment({ commentId: comment._id }).then(
+				() => listRef.current?.focus(),
+				() => toast("The comment was not deleted. Try again.", "error"),
 			);
 		},
 		[removeComment],
@@ -258,7 +262,11 @@ export function CommentsPanel({
 				</div>
 			)}
 
-			<div className="px-[var(--space-2)] py-[var(--space-2)]">
+			<div
+				ref={listRef}
+				tabIndex={-1}
+				className="px-[var(--space-2)] py-[var(--space-2)] outline-none"
+			>
 				{comments === undefined ? (
 					<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 						Loading…

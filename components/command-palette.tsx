@@ -178,6 +178,21 @@ function PaletteBody({
 	}, [scope, searching, query, headingItems, commands, documentItems]);
 
 	const visible = groups.filter(({ items }) => items.length > 0);
+	const unavailable = useMemo(
+		() =>
+			rankMatches(
+				query,
+				ACTIONS.filter(
+					(def) => def.inPalette !== false && !isAvailable(def.id),
+				).map((def) => ({
+					kind: "command" as const,
+					label: actionLabel(def, state),
+					aliases: [def.label, ...(def.aliases ?? [])],
+					section: def.section,
+				})),
+			)[0],
+		[query, isAvailable, state],
+	);
 	const first = visible[0]?.items[0]?.key ?? "";
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new query puts the selection back on the best match
 	useEffect(() => {
@@ -213,7 +228,9 @@ function PaletteBody({
 				>
 					{scope === "headings" && !searching
 						? "This document has no headings yet."
-						: `Nothing matches "${query.trim()}".`}
+						: scope === "all" && unavailable
+							? `"${unavailable.label.replace("…", "")}" is not available right now.`
+							: `Nothing matches "${query.trim()}".`}
 				</p>
 			)}
 			<Command.List
