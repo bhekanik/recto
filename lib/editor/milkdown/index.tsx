@@ -28,7 +28,6 @@ import {
 	wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
 import { gfm, toggleStrikethroughCommand } from "@milkdown/preset-gfm";
-import { Slice } from "@milkdown/prose/model";
 import {
 	Plugin,
 	PluginKey,
@@ -76,7 +75,7 @@ import { caretSectionRange } from "./caret-section";
 import { canonicalCommonmark } from "./commonmark";
 import { flagPlugin, milkdownFlagEditing } from "./flags";
 import { lintPlugin, setLintMeta } from "./lint-plugin";
-import { withoutUnsafeContent } from "./outside-content";
+import { sliceToInsert, withoutUnsafeContent } from "./outside-content";
 import { replaceMarkdownSelection } from "./replace-selection";
 import { SelectionToolbarView } from "./selection-toolbar-view";
 import { SlashMenuView } from "./slash-menu-view";
@@ -424,7 +423,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 								);
 								return true;
 							}
-							if (!smartPasteRef.current) return false;
+							if (
+								!smartPasteRef.current ||
+								view.state.selection.$from.parent.type.spec.code
+							)
+								return false;
 							const html = event.clipboardData?.getData("text/html");
 							if (!html) return false; // no rich content — default paste
 							const md = markdownFromHtml(html);
@@ -440,9 +443,8 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 							// Insert the parsed slice at the current selection. This is a
 							// normal user edit (no programmaticRef / BRIDGE_META), so the
 							// markdownUpdated listener forwards it to sync automatically.
-							const { from, to } = view.state.selection;
-							const tr = view.state.tr.replaceWith(from, to, doc.content);
-							view.dispatch(tr);
+							const tr = view.state.tr.replaceSelection(sliceToInsert(doc));
+							view.dispatch(tr.scrollIntoView());
 							return true;
 						},
 						handleDrop: (view, event) => {
@@ -478,7 +480,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 							if (!md.trim()) return true;
 							const dropped = parserRef.current?.(md);
 							if (!dropped) return false;
-							const slice = Slice.maxOpen(dropped.content, false);
+							const slice = sliceToInsert(dropped);
 							const at = dropPoint(doc, pos, slice) ?? pos;
 							const tr = view.state.tr.replaceRange(at, at, slice);
 							const end = tr.doc.resolve(tr.mapping.map(at));

@@ -212,6 +212,47 @@ describe("smart paste in Rich mode", () => {
 		expect(dom.innerHTML).not.toContain("javascript:");
 	});
 
+	it.each([
+		[
+			"words into a sentence",
+			"Start text.\n",
+			6,
+			"<p>ed</p>",
+			"Started text.\n",
+		],
+		["a heading into an empty document", "", 1, "<h2>Head</h2>", "## Head\n"],
+		[
+			"two paragraphs into a sentence",
+			"Start text.\n",
+			6,
+			"<p>ed.</p><p>Two</p>",
+			"Started.\n\nTwo text.\n",
+		],
+		[
+			"a heading and a list at the end of a sentence",
+			"Start text.\n",
+			12,
+			"<h2>Head</h2><ul><li>a</li><li>b</li></ul>",
+			"Start text.\n\n## Head\n\n- a\n- b\n",
+		],
+		[
+			"words into a code block",
+			"```\nab\n```\n",
+			2,
+			"<p><b>x</b></p>",
+			"```\naxb\n```\n",
+		],
+	])("pastes %s without extra lines", async (_, saved, at, html, result) => {
+		const { handle } = await mount(saved);
+		const { state } = view(handle);
+		view(handle).dispatch(
+			state.tr.setSelection(TextSelection.create(state.doc, at)),
+		);
+		paste(handle, html, html.replace(/<[^>]+>/g, ""));
+		expect(handle.getCanonicalMarkdown()).toBe(result);
+		expect(view(handle).state.selection.empty).toBe(true);
+	});
+
 	it("drops outside HTML where it lands, without its code", async () => {
 		const { handle } = await mount("Edit here.\n");
 		pointAt(handle, 6);

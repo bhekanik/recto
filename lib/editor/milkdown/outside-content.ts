@@ -26,3 +26,14 @@ export function withoutUnsafeContent(slice: Slice): Slice {
 	};
 	return new Slice(clean(slice.content), slice.openStart, slice.openEnd);
 }
+
+export function sliceToInsert({ content, childCount }: Node): Slice {
+	const joins = (block: Node | null) =>
+		block?.type.name === "paragraph" ||
+		(childCount === 1 && block?.type.name === "heading");
+	return new Slice(
+		content,
+		joins(content.firstChild) ? 1 : 0,
+		joins(content.lastChild) ? 1 : 0,
+	);
+}
