@@ -2,16 +2,23 @@
 
 Measured with `e2e/quality/measure.mjs`. See [rubric.md](rubric.md) for what each number means.
 
-| Dimension | Baseline `b7fccdf` |
-|---|---|
-| 1 Calm | 1.6 (35 controls at rest) |
-| 2 One place for side tools | 4.3 |
-| 3 Reach | 5.0 |
-| 4 Find | 3.8 |
-| 5 Honest signals | 5.0 |
-| 6 Open and write | 6.0 |
-| 7 Plain names | 0.0 (42 of 106) |
-| 8 Accessible | 0.0 (36) |
-| 9 Phone | 6.7 |
-| 10 Core journeys | 5.5 |
-| **Overall** | **3.8** |
+| Dimension | Baseline `b7fccdf` | Round 1 | Round 2 | Round 3, two checks added | Round 4 | Round 5, merged |
+|---|---|---|---|---|---|---|
+| 1 Calm | 1.6 (35 controls at rest) | 10 (12) | 10 (12) | 10 (12) | 10 (12) | 10 (12) |
+| 2 One place for side tools | 4.3 | 10 | 10 | 10 | 10 | 10 |
+| 3 Reach | 5.0 | 10 | 10 | 10 | 10 | 10 |
+| 4 Find | 3.8 | 10 | 10 | 10 | 10 | 10 |
+| 5 Honest signals | 5.0 (3 of 6) | 10 (6 of 6) | 10 (6 of 6) | 10 (7 of 7) | 10 (7 of 7) | 10 (7 of 7) |
+| 6 Open and write | 6.0 | 10 | 10 | 10 | 10 | 10 |
+| 7 Plain names | 0.0 (42 of 106) | 10 (0 of 98) | 10 (0 of 98) | 10 (0 of 98) | 10 (0 of 98) | 10 (0 of 98) |
+| 8 Accessible | 0.0 (36) | 10 (0) | 10 (0) | 10 (0) | 10 (0) | 10 (0) |
+| 9 Phone | 6.7 | 10 | 10 | 10 | 10 | 10 |
+| 10 Core journeys | 5.5 (6 of 11) | 10 (11 of 11) | 10 (11 of 11) | 9.2 (11 of 12) | 9.2 (11 of 12) | 10 (12 of 12) |
+| **Overall** | **3.8** | **10** | **10** | **9.9** | **9.9** | **10** |
+
+- The first run of round 1 scored 8.9: the script stopped in dimension 5 and found two accessibility faults. The column shows the run after both were fixed.
+- The two checks added in round 3 were not run on the baseline.
+- The check that fails in rounds 3 and 4 is "Switch views the moment you stop typing". It has two causes, both already in `b7fccdf`:
+  - In a new document, body text typed within about half a second of the title was wiped when the title was saved, even without a view switch. PRs #89 and #95 fix this.
+  - A view switch recorded history before the last words were reported, so Preview showed an older copy. This branch fixes it in `switchMode`. The check now reads Preview as well.
+- Round 5 is this branch merged locally with main `155e785`, PR #89 (`aa458be`) and PR #95 (`04757c4`). The four local browser specs also pass on that build: smoke, focus-mode, email-preview and image-roundtrip. **Until #89 and #95 are on main, this branch alone does not reach 10.**

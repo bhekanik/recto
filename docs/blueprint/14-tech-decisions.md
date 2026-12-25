@@ -34,6 +34,8 @@
 | [ADR-18](#adr-18--shadcn-ui-is-the-component-system-compose-dont-reinvent) | shadcn/ui is the component system; compose, don't reinvent | D13, P3 |
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
+| [ADR-50](#adr-50--one-side-panel-and-three-menus) | One side panel and three menus | P2, P3 |
+| [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
 
 ---
 
@@ -1127,3 +1129,60 @@ And deleting the Clerk user does not cover it: Clerk's own Sign in with Apple gu
 
 - [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §4.1, §10 · [`03-data-model.md`](./03-data-model.md) §1.2, §3.4–§3.6 · [`10-sync-persistence.md`](./10-sync-persistence.md) §8 · [`11-clipboard-export.md`](./11-clipboard-export.md)
 - [App Store Review Guideline 5.1.1(v)](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) · [Apple TN3194 — Handling account deletions and revoking tokens for Sign in with Apple](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple) · [Clerk Backend API — Delete user](https://clerk.com/docs/reference/backend-api/tag/Users#operation/DeleteUser)
+
+---
+
+## ADR-50 — One side panel and three menus
+
+**Status:** Accepted (2026-12-25).
+
+### Context
+
+Each feature had added its own button and its own panel. With one document open at 1440×900 the app showed 35 controls. Six side tools used different frames; some covered the text or the status bar, and several could be open together. The measured baseline is in [`../quality/scores.md`](../quality/scores.md).
+
+### Decision
+
+- Outline, Notes, Overflow, Comments, History and Assist are tabs of one **side panel** (`components/side-panel.tsx`). One is open at a time, the draft stays editable, and nothing is covered on a desktop.
+- The top bar holds the document name, the command palette, three menus (**share and export**, **view options**, **account**) and the side panel button. Settings live in view options.
+- The formatting toolbar is **off by default** and can be switched on in view options. Selecting text still shows the contextual toolbar.
+- With more than one pane, every pane has the same slim header with a close button. A single pane has none.
+- When access to an open document ends, it closes in every pane and a message says so (`withoutLostDocuments` in `lib/workspace/operations.ts`).
+
+### Alternatives rejected
+
+- **Remove features to reach a calm screen.** Rejected — the features are used; their placement was the problem.
+- **Let several side tools stay open.** Rejected — it brings back the narrow text column and the question of which panel owns the space.
+- **Keep the formatting toolbar on.** Rejected as a default — it is a row of controls that the slash menu, Markdown shortcuts and selection toolbar already cover.
+
+### Consequences
+
+- A new side tool is a new tab. A new setting is a row in view options. Neither adds a control to the bar.
+- `e2e/quality/measure.mjs` counts the controls at rest and checks every side tool for the shared frame, so a change that breaks this lowers the score.
+- The Mac app keeps its own layout.
+
+---
+
+## ADR-51 — Commands are named for what the writer gets
+
+**Status:** Accepted (2026-12-25).
+
+### Context
+
+42 of 106 commands used internal words: toggle, mode, lint, Lab, visualizer, checkpoint, pane, preheader. A plain search such as "shorten" or "word count" found nothing, or put the wrong command first.
+
+### Decision
+
+- A label says what the writer gets: "Write in Markdown", "Save a version…", "Open side by side". A command that opens a question ends in "…". A setting is named for the thing it controls and shows whether it is on.
+- The old names stay as search aliases, so nobody has to relearn them.
+- Labels name the job, not the technology behind it. **Assist** covers the model-backed tools; the consent dialog still says what is sent and to whom.
+- Search ranks the start of a label first, then aliases, then the section name (`lib/keyboard/palette-search.ts`).
+
+### Alternatives rejected
+
+- **Fuzzy matching.** Rejected — it matched scattered letters and put unrelated commands above the right one.
+- **Rename the code as well.** Rejected — action ids and settings keys are stored and shared with the Mac app; only the words on screen change.
+
+### Consequences
+
+- The Mac app still uses the old names. See [`../issues/mac-app-command-names.md`](../issues/mac-app-command-names.md).
+- The blueprint keeps the architecture terms (pane, mode, checkpoint).

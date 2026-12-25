@@ -1,6 +1,6 @@
 # Compare wordings with alternatives
 
-Put the caret in a word of a library draft, or select a passage, and press Control-Shift-A. You can also choose `Alternatives for selection` in the command palette or the Review menu. The alternatives panel opens beside the draft.
+Put the caret in a word of a library draft, or select a passage, and press Control-Shift-A. On the Mac you can also choose `Alternatives for selection` in the command palette or the Review menu. The alternatives panel opens beside the draft.
 
 Choose `Word`, `Sentence` or `Paragraph` at the top of the panel to work on the word, sentence or paragraph around the caret. A selection opens as a word when it is one word and as a sentence when it spans several; a passage that already has alternatives opens on its own scope. Type another wording into `Add a wording` and press Return. The passage gets an underline, and the first wording in the list is your original. Add as many wordings as you like.
 
@@ -12,6 +12,6 @@ The underline is quiet while the passage shows its original and takes the accent
 
 Keeping a wording, adding one and removing one are each a single Undo. Undo and the history panel bring back the wordings together with the text they belong to. Typing before or after a passage moves its alternatives with it. Typing inside it edits the wording on show. An edit that cuts across the passage's edge keeps the wordings but hides the underline, so Recto never rewrites text it can no longer find exactly.
 
-Alternatives sync with the draft to your other Macs. The web app underlines them the same way and has the same panel: `Alternatives for selection` in the command palette, or Control-Shift-A on a Mac (Alt+Shift+A elsewhere). In Rich mode on the web, a selection must be text that appears once in the draft; for repeated text, select it in Raw. `Suggest with AI` in the web panel, or `AI alternatives for selection` (Control-Shift-G on a Mac, Alt+Shift+G elsewhere), asks for AI wordings there too. Exports and copies contain only the wording on show. Alternatives are not available for standalone Markdown files.
+Alternatives sync with the draft to your other Macs. The web app underlines them the same way and has the same panel: choose `Try other wordings` in the command palette, or press Control-Shift-A on a Mac (Alt+Shift+A elsewhere). In rich text on the web, a selection must be text that appears once in the draft; for repeated text, select it in the Markdown view. With Assist on, `Suggest wordings` in the panel, in the Assist tab or with Control-Shift-G on a Mac (Alt+Shift+G elsewhere) asks for other wordings. On the web, a light bulb marks a suggested wording. Exports and copies contain only the wording on show. Alternatives are not available for standalone Markdown files.
 
 [Return to the macOS app guide](../../apple/RectoApp/README.md).
