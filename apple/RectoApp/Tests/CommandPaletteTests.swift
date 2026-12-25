@@ -291,6 +291,37 @@ struct CommandPaletteControllerTests {
         #expect(documents?.items[6].detail == .text("1,234 w"))
     }
 
+    @Test("a command that can't run says why, and offers the command that fixes it")
+    func blockedCommands() {
+        func search(_ query: String, _ editor: EditorHostController?, _ settings: StudioSettings) -> PaletteModel {
+            let sections = CommandPaletteController.sections(settings: settings, library: PaletteLibrary(), editor: editor)
+            let model = PaletteModel(
+                sections: sections,
+                blocked: CommandPaletteController.blocked(
+                    missingFrom: sections, settings: settings, library: PaletteLibrary(), editor: editor),
+                run: { _ in }, close: {})
+            model.query = query
+            return model
+        }
+        let light = settings(systemAppearance: .light)
+        let dawn = search("dawn", nil, light)
+        #expect(dawn.notice == "“Use Dawn colours” isn’t available now. This colour theme is for dark mode only.")
+        #expect(dawn.visibleItems.map(\.id) == ["appearance-dark"])
+        #expect(search("italic", nil, light).notice?.hasSuffix("No document is open.") == true)
+
+        let file = EditorHostController(settings: light)
+        let shorten = search("shorten", file, light)
+        #expect(shorten.notice?.hasSuffix("It needs a document from your Recto library.") == true)
+        #expect(shorten.selectedItem == nil)
+        file.cloud = CloudDocumentContext(api: UnusedAPI(), convexId: nil)
+        #expect(search("export word", file, light).notice?.hasSuffix("This document hasn’t synced yet.") == true)
+
+        let nonsense = search("zzz", file, light)
+        #expect(nonsense.notice == "Nothing matches “zzz”.")
+        #expect(!nonsense.hasMatches)
+        #expect(search("outline", file, light).notice == nil)
+    }
+
     @Test("Open in web app appears in Documents only when the handoff is available")
     func openInWebGatedByHandoff() {
         let available = PaletteLibrary(isSignedIn: true, documents: [

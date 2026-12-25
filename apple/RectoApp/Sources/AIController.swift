@@ -434,7 +434,7 @@ final class AIController {
     func beginTransform(on range: NSRange) {
         let storage = storage()
         guard range.length > 0 else {
-            errorMessage = "Select some text to transform."
+            errorMessage = "Select the text to rewrite."
             return
         }
         let text = (storage.markdown as NSString).substring(with: range)
