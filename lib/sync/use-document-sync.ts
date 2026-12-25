@@ -89,7 +89,7 @@ type UseDocumentSyncResult = {
 	pendingConflict: boolean;
 	handleEditorChange: (text?: TextSnapshot) => void;
 	flushSync: () => Promise<void>;
-	flushMarkdown: (markdown: string) => Promise<void>;
+	flushMarkdown: () => Promise<void>;
 	getCurrentMarkdown: () => string;
 	/** Called by the history hook once it has projected remote state (R3). */
 	acceptRemoteProjection: (
@@ -343,18 +343,12 @@ export function useDocumentSync({
 	> => {
 		if (!documentId) return "skipped";
 
-		const editorRef = getEditorHandleRef.current();
-		const text =
-			pendingTextRef.current ?? (editorRef && snapshotText(editorRef));
-		// History can publish the saved projection before Milkdown registers its
-		// handle. No source means there is nothing to save; treating it as an empty
-		// editor erased the document during reload. An intentional empty draft is
-		// still represented by either the handle or pendingTextRef as "".
+		getEditorHandleRef.current()?.reportLastEdit?.();
+		const text = pendingTextRef.current;
 		if (text === null) return "skipped";
 		const markdown = text.toCanonical();
 		const words = readTextFacts(markdown).wordCount;
 		setWordCount(words);
-		pendingTextRef.current = text;
 
 		const expected = expectedUpdatedAtRef.current;
 		if (expected === 0) return "skipped";
@@ -492,19 +486,10 @@ export function useDocumentSync({
 	const flushRef = useRef(flush);
 	flushRef.current = flush;
 
-	const flushMarkdown = useCallback(
-		async (markdown: string) => {
-			debouncedSave.cancel();
-			if (pendingTextRef.current?.toCanonical() !== markdown) {
-				pendingTextRef.current = new TextSnapshot(markdown);
-				if (pendingProjectionRef.current !== null) {
-					setPending({ id: newProjectionId(), kind: "draft", markdown });
-				}
-			}
-			await flush();
-		},
-		[debouncedSave, flush, setPending],
-	);
+	const flushMarkdown = useCallback(async () => {
+		debouncedSave.cancel();
+		await flush();
+	}, [debouncedSave, flush]);
 
 	const flushSync = useCallback(async () => {
 		debouncedSave.cancel();

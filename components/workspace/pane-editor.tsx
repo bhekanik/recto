@@ -540,7 +540,7 @@ export function PaneEditor({
 			actions.setPaneMode(leaf.paneId, to);
 			// Mode switch is a structural boundary — commit the pending undo node.
 			sync?.flushHistory();
-			if (!outgoing?.readOnly) void sync?.flushMarkdown(liveMarkdown);
+			if (!outgoing?.readOnly) void sync?.flushMarkdown();
 		},
 		[actions, getEditorHandle, leaf.mode, leaf.paneId, markdown, sync],
 	);
