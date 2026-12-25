@@ -256,23 +256,54 @@ public actor RectoStore {
     }
   }
 
-  /// Documents whose queue is held for one of `reasons`, oldest first.
+  /// Documents whose queue is held with nobody left to release it, oldest first.
   ///
   /// A provisional barrier belongs to the reconciliation that follows the job
   /// which wrote it; a crash in between leaves one with no owner, and nothing
   /// else ever looks at a blocked document. `start()` sweeps them.
-  public func documentsBlocked(byReasons reasons: [QueueBlockReason]) throws -> [String] {
-    guard !reasons.isEmpty else { return [] }
-    return try writer.read { db in
-      let placeholders = databaseQuestionMarks(count: reasons.count)
+  public func documentsNeedingReconciliation() throws -> [String] {
+    try writer.read { db in
+      let provisional = QueueBlockReason.provisional.map(\.rawValue)
       return try String.fetchAll(
         db,
         sql: """
           SELECT localId FROM documents
-          WHERE queueBlockedReason IN (\(placeholders)) AND deletedAt IS NULL
+          WHERE deletedAt IS NULL AND (
+            queueBlockedReason IN (\(databaseQuestionMarks(count: provisional.count)))
+            OR (queueBlockedReason = 'diverged' AND syncState <> 'diverged')
+          )
           ORDER BY updatedAt
           """,
-        arguments: StatementArguments(reasons.map(\.rawValue)))
+        arguments: StatementArguments(provisional))
+    }
+  }
+
+  public func restoreAbandonedResolutions(except active: Set<String>) throws -> Bool {
+    try writer.write { db in
+      let abandoned = try DocumentRecord
+        .filter(Column("queueBlockedReason") == QueueBlockReason.resolving.rawValue)
+        .fetchAll(db)
+        .filter { !active.contains($0.localId) }
+      for var document in abandoned {
+        document.queueBlockedReason =
+          (document.syncState == .diverged ? QueueBlockReason.diverged : .commitRejected).rawValue
+        try document.update(db, columns: ["queueBlockedReason"])
+      }
+      return !abandoned.isEmpty
+    }
+  }
+
+  public func releaseProvisionalBarrier(documentLocalId: String) throws -> Bool {
+    try writer.write { db in
+      let provisional = QueueBlockReason.provisional.map(\.rawValue)
+      try db.execute(
+        sql: """
+          UPDATE documents SET queueBlockedReason = NULL
+          WHERE localId = ?
+            AND queueBlockedReason IN (\(databaseQuestionMarks(count: provisional.count)))
+          """,
+        arguments: StatementArguments([documentLocalId] + provisional))
+      return db.changesCount > 0
     }
   }
 
@@ -498,10 +529,11 @@ public actor RectoStore {
 
   /// Move the head to an existing node (undo, redo, navigate, adopt-remote).
   ///
-  /// `expectedHeadNodeId` is a compare-and-set. Two windows share one session
-  /// actor but that actor suspends at every `await`, so a navigation that
-  /// materialized its target can find the head already moved by a keystroke from
-  /// the other window; moving it anyway would strand the newer node's queued job.
+  /// `expectedHeadNodeId` and `expectedDraftRevision` are a compare-and-set. Two
+  /// windows share one session actor but that actor suspends at every `await`, so
+  /// a navigation that materialized its target can find the head already moved, or
+  /// new text in the draft; moving anyway would strand the newer node's queued job
+  /// or delete that text.
   @discardableResult
   public func moveHead(
     documentLocalId: String,
@@ -510,6 +542,7 @@ public actor RectoStore {
     wordCount: Int,
     title: String? = nil,
     expectedHeadNodeId: String?,
+    expectedDraftRevision: Int? = nil,
     job: OutboxJob?,
     clearDivergence: Bool = false,
     overflowLeaving: [String] = [],
@@ -524,6 +557,10 @@ public actor RectoStore {
         if let expectedHeadNodeId, document.localHeadNodeId != expectedHeadNodeId {
           throw StoreError.headMoved(
             expected: expectedHeadNodeId, actual: document.localHeadNodeId)
+        }
+        if let expectedDraftRevision, document.draftRevision != expectedDraftRevision {
+          throw StoreError.staleGeneration(
+            expected: expectedDraftRevision, actual: document.draftRevision)
         }
         guard
           var node = try DocNodeRecord.fetchOne(
@@ -927,6 +964,7 @@ public actor RectoStore {
         }
         guard document.localHeadNodeId == observedLocalHeadNodeId,
           !document.hasLocalDraft,
+          (remotePointerRevision ?? .infinity) >= (document.remotePointerRevision ?? 0),
           try OutboxJob.filter(Column("documentLocalId") == documentLocalId).fetchCount(db) == 0
         else { return nil }
         guard
@@ -1002,6 +1040,26 @@ public actor RectoStore {
     }
   }
 
+  public struct PendingDraft: Sendable {
+    public var node: DocNodeRecord
+    public var markdown: String
+    public var job: OutboxJob
+
+    public init(node: DocNodeRecord, markdown: String, job: OutboxJob) {
+      self.node = node
+      self.markdown = markdown
+      self.job = job
+    }
+  }
+
+  private static func keep(_ draft: PendingDraft?, _ db: Database, now: Double) throws {
+    guard var draft else { return }
+    draft.node.materialized = draft.markdown
+    draft.node.materializedAt = now
+    try draft.node.save(db)
+    try draft.job.insert(db)
+  }
+
   /// Rewrite the queue of a branch that is no longer the head.
   ///
   /// Commits become node-only uploads (`docNodes.append`) so the text survives
@@ -1030,6 +1088,7 @@ public actor RectoStore {
   public func resolveKeepingRemote(
     documentLocalId: String,
     expecting: ResolutionExpectation,
+    draft: PendingDraft? = nil,
     markdown: String,
     wordCount: Int,
     title: String? = nil,
@@ -1049,6 +1108,7 @@ public actor RectoStore {
           throw StoreError.nodeNotFound(document: documentLocalId, node: remoteHeadNodeId)
         }
 
+        try Self.keep(draft, db, now: now)
         try Self.demoteBranchJobs(db, documentLocalId: documentLocalId)
 
         node.materialized = markdown
@@ -1088,6 +1148,7 @@ public actor RectoStore {
   public func resolveKeepingLocal(
     documentLocalId: String,
     expecting: ResolutionExpectation,
+    draft: PendingDraft? = nil,
     remoteMarkdown: String,
     remoteWordCount: Int,
     rebasedNode: DocNodeRecord,
@@ -1111,6 +1172,7 @@ public actor RectoStore {
           throw StoreError.nodeNotFound(document: documentLocalId, node: remoteHeadNodeId)
         }
 
+        try Self.keep(draft, db, now: now)
         try Self.demoteBranchJobs(db, documentLocalId: documentLocalId)
 
         base.materialized = remoteMarkdown
@@ -1500,29 +1562,35 @@ public actor RectoStore {
     try writer.write { db in
       _ = try OutboxJob.deleteOne(db, key: id)
       try db.execute(
-        sql: "UPDATE documents SET queueBlockedReason = ? WHERE localId = ?",
+        sql: """
+          UPDATE documents
+          SET queueBlockedReason =
+            CASE queueBlockedReason WHEN 'resolving' THEN 'resolving' ELSE ? END
+          WHERE localId = ?
+          """,
         arguments: [reason, documentLocalId])
     }
   }
 
-  public func skipRefusedNode(
-    documentLocalId: String, refusedNodeId: String, observedQueue: [OutboxJob],
+  public func rewriteRefusedQueue(
+    documentLocalId: String, observedQueue: [OutboxJob],
     queue: [OutboxJob], reparented: [DocNodeRecord]
   ) throws -> Bool {
     try writer.write { db in
       guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId),
-        document.localHeadNodeId != refusedNodeId,
         try OutboxJob.filter(Column("documentLocalId") == documentLocalId)
           .order(Column("id")).fetchAll(db) == observedQueue
       else { return false }
-      let kept = Set(queue.map(\.id))
-      for job in observedQueue where !kept.contains(job.id) { _ = try job.delete(db) }
-      for job in queue { try job.update(db) }
+      for job in observedQueue { _ = try job.delete(db) }
+      for var job in queue {
+        job.id = nil
+        try job.insert(db)
+      }
       for node in reparented {
         try node.update(db, columns: ["parentNodeId", "patch", "writing"])
       }
-      if document.syncState == .failed {
-        document.syncState = .pending
+      if document.syncState != .diverged {
+        document.syncState = queue.contains { $0.lastError != nil } ? .failed : .pending
         try document.update(db, columns: ["syncState"])
       }
       return true
@@ -1577,9 +1645,12 @@ public actor RectoStore {
       _ = try OutboxJob.deleteOne(db, key: jobId)
 
       document.syncState = .diverged
-      document.remoteHeadNodeId = remoteHeadNodeId
-      document.divergedRemoteHeadNodeId = remoteHeadNodeId
-      if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
+      let isOlder = (remotePointerRevision ?? .infinity) < (document.remotePointerRevision ?? 0)
+      if !isOlder || document.remoteHeadNodeId == nil {
+        document.remoteHeadNodeId = remoteHeadNodeId
+        if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
+      }
+      document.divergedRemoteHeadNodeId = document.remoteHeadNodeId
       document.queueBlockedReason = QueueBlockReason.diverged.rawValue
       try document.update(db)
     }
@@ -1616,7 +1687,7 @@ public actor RectoStore {
 
   public func setSyncState(
     documentLocalId: String,
-    _ state: SyncState,
+    _ state: SyncState?,
     remoteHeadNodeId: String? = nil,
     remoteUpdatedAt: Double? = nil,
     remotePointerRevision: Double? = nil,
@@ -1626,17 +1697,104 @@ public actor RectoStore {
       guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId) else {
         throw StoreError.documentNotFound(documentLocalId)
       }
-      document.syncState = state
-      // A divergence and its barrier are one fact; writing them separately is
-      // what let a restart drain past an unresolved conflict.
-      if state == .diverged { document.queueBlockedReason = QueueBlockReason.diverged.rawValue }
-      if let remoteHeadNodeId { document.remoteHeadNodeId = remoteHeadNodeId }
-      if let remoteUpdatedAt { document.remoteUpdatedAt = remoteUpdatedAt }
-      if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
-      if let divergedRemoteHeadNodeId {
-        document.divergedRemoteHeadNodeId = divergedRemoteHeadNodeId
+      if let remoteUpdatedAt {
+        document.remoteUpdatedAt = max(document.remoteUpdatedAt ?? remoteUpdatedAt, remoteUpdatedAt)
+      }
+      let keepsConflict = document.syncState == .diverged && state != .diverged
+      let isOlder = (remotePointerRevision ?? .infinity) < (document.remotePointerRevision ?? 0)
+      if !keepsConflict, !isOlder {
+        if let state { document.syncState = state }
+        // A divergence and its barrier are one fact; writing them separately is
+        // what let a restart drain past an unresolved conflict.
+        if state == .diverged { document.queueBlockedReason = QueueBlockReason.diverged.rawValue }
+        if let remoteHeadNodeId { document.remoteHeadNodeId = remoteHeadNodeId }
+        if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
+        if let divergedRemoteHeadNodeId {
+          document.divergedRemoteHeadNodeId = divergedRemoteHeadNodeId
+        }
       }
       try document.update(db)
+    }
+  }
+
+  public func markSyncedIfSettled(documentLocalId: String) throws -> Bool {
+    try writer.write { db in
+      guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId),
+        document.syncState == .pending || document.syncState == .syncing,
+        // Only once the heads actually agree. A rejected pointer move leaves them
+        // apart, and calling that "synced" is the lie the badge exists to avoid.
+        document.remoteHeadNodeId == nil || document.remoteHeadNodeId == document.localHeadNodeId,
+        try OutboxJob.filter(Column("documentLocalId") == documentLocalId).fetchCount(db) == 0
+      else { return false }
+      document.syncState = .synced
+      try document.update(db)
+      return true
+    }
+  }
+
+  public func recordServerCopy(
+    documentLocalId: String, headNodeId: String, updatedAt: Double, pointerRevision: Double
+  ) throws -> Bool {
+    try writer.write { db in
+      guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId),
+        document.localHeadNodeId == headNodeId,
+        document.divergedRemoteHeadNodeId == nil,
+        pointerRevision >= (document.remotePointerRevision ?? 0)
+      else { return false }
+      document.remoteHeadNodeId = headNodeId
+      document.remoteUpdatedAt = max(document.remoteUpdatedAt ?? updatedAt, updatedAt)
+      document.remotePointerRevision = pointerRevision
+      try document.update(db)
+      return true
+    }
+  }
+
+  public enum ReconciledHead: Sendable {
+    case inSync
+    case pending
+    case diverged
+  }
+
+  public func recordReconciledHead(
+    observed: DocumentRecord, _ head: ReconciledHead, remoteHeadNodeId: String,
+    remoteUpdatedAt: Double, remotePointerRevision: Double?
+  ) throws -> DocumentRecord? {
+    try writer.write { db in
+      guard var document = try DocumentRecord.fetchOne(db, key: observed.localId) else {
+        throw StoreError.documentNotFound(observed.localId)
+      }
+      guard document.localHeadNodeId == observed.localHeadNodeId,
+        document.remotePointerRevision == observed.remotePointerRevision,
+        document.divergedRemoteHeadNodeId == observed.divergedRemoteHeadNodeId,
+        document.queueBlockedReason == observed.queueBlockedReason
+      else { return nil }
+
+      let queue = try OutboxJob.filter(Column("documentLocalId") == observed.localId).fetchAll(db)
+      let barrier = document.queueBlockedReason.flatMap(QueueBlockReason.init(rawValue:))
+      let conflictStands =
+        head == .diverged
+        || (head == .pending && document.divergedRemoteHeadNodeId == remoteHeadNodeId)
+      document.remoteHeadNodeId = remoteHeadNodeId
+      document.remoteUpdatedAt = max(document.remoteUpdatedAt ?? remoteUpdatedAt, remoteUpdatedAt)
+      if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
+      document.divergedRemoteHeadNodeId = conflictStands ? remoteHeadNodeId : nil
+      if conflictStands {
+        document.syncState = .diverged
+        if barrier != .resolving { document.queueBlockedReason = QueueBlockReason.diverged.rawValue }
+      } else {
+        if queue.contains(where: { $0.lastError != nil }) {
+          document.syncState = .failed
+        } else if head == .inSync, queue.isEmpty, !document.hasLocalDraft {
+          document.syncState = .synced
+        } else {
+          document.syncState = .pending
+        }
+        if barrier == .diverged || barrier?.isProvisional == true {
+          document.queueBlockedReason = nil
+        }
+      }
+      try document.update(db)
+      return document
     }
   }
 

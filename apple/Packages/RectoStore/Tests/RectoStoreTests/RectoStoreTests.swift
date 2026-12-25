@@ -563,6 +563,32 @@ struct StoreTransactionTests {
     return store
   }
 
+  @Test("a late reply neither closes a conflict nor takes the server's position back")
+  func lateReply() async throws {
+    let store = try await seeded()
+    try await store.setSyncState(
+      documentLocalId: "doc-1", .pending, remoteHeadNodeId: "newer", remoteUpdatedAt: 20,
+      remotePointerRevision: 5)
+    try await store.setSyncState(
+      documentLocalId: "doc-1", .syncing, remoteHeadNodeId: "older", remoteUpdatedAt: 10,
+      remotePointerRevision: 4)
+    let newer = try #require(try await store.document(localId: "doc-1"))
+    #expect(newer.remoteHeadNodeId == "newer")
+    #expect(newer.remoteUpdatedAt == 20)
+    #expect(newer.remotePointerRevision == 5)
+
+    try await store.setSyncState(
+      documentLocalId: "doc-1", .diverged, remotePointerRevision: 6,
+      divergedRemoteHeadNodeId: "theirs")
+    try await store.setSyncState(
+      documentLocalId: "doc-1", .syncing, remotePointerRevision: 7,
+      divergedRemoteHeadNodeId: .some(nil))
+    let conflict = try #require(try await store.document(localId: "doc-1"))
+    #expect(conflict.syncState == .diverged)
+    #expect(conflict.divergedRemoteHeadNodeId == "theirs")
+    #expect(conflict.remotePointerRevision == 6)
+  }
+
   @Test("moveHead refuses when the head moved under it")
   func moveHeadCAS() async throws {
     let store = try await seeded()
@@ -903,13 +929,14 @@ struct MigrationTests {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let url = directory.appending(path: "recto.sqlite")
 
+    let drafts = ["web", "typed", "caret", "queued", "conflict", "held"]
     var hasStamp = false
     var hasIngress = false
     do {
       let pool = try RectoStore.openAtSchemaVersion(url: url, target: version)
       (hasStamp, hasIngress) = try await pool.write { db in
         let columns = Set(try db.columns(in: "documents").map(\.name))
-        for id in ["web", "typed", "caret", "queued", "conflict"] {
+        for id in drafts {
           try db.execute(
             sql: """
               INSERT INTO documents
@@ -929,6 +956,10 @@ struct MigrationTests {
               (documentLocalId, kind, clientMutationId, payload, nextAttemptAt, createdAt)
             VALUES ('queued', 'draftSave', 'QUEUED', '{}', 0, 0)
             """)
+        if columns.contains("queueBlockedReason") {
+          try db.execute(
+            sql: "UPDATE documents SET queueBlockedReason = 'resolving' WHERE localId = 'held'")
+        }
         if columns.contains("remoteMarkdownHeadNodeId") {
           try db.execute(sql: "UPDATE documents SET remoteMarkdownHeadNodeId = 'root'")
         }
@@ -944,14 +975,14 @@ struct MigrationTests {
     }
 
     let store = try RectoStore(url: url)
-    for id in ["web", "typed", "caret", "queued", "conflict"] {
+    for id in drafts {
       let document = try #require(try await store.document(localId: id))
       #expect(document.displayMarkdown == "head and more")
-      if id == "web", hasStamp {
+      if id == "web", hasStamp, hasIngress {
         #expect(document.holdsServerDraft)
         #expect(document.syncState == .synced)
         #expect(document.remoteUpdatedAt == nil, "the next library read fetches the body again")
-      } else if id != "typed" || hasIngress || !hasStamp {
+      } else {
         #expect(document.hasLocalDraft, "\(id) must stay local work")
         #expect(document.remoteUpdatedAt == 7)
       }

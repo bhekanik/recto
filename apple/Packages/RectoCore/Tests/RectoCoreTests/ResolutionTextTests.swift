@@ -99,6 +99,77 @@ struct ResolutionTextTests {
     #expect(try await mac.store.document(localId: localId)?.syncState != .diverged)
   }
 
+  @Test("a choice overtaken by a newer conflict leaves the draft and the queue as they were",
+    arguments: [true, false])
+  func overtakenChoice(keepingLocal: Bool) async throws {
+    let (server, mac, session, localId) = try await diverged()
+    try await session.applyLocalChange(markdown: "one mac last words", selection: nil)
+    let queue = try await mac.store.pendingJobs(documentLocalId: localId)
+    let other = try await mac.createLocalDocument(title: "other")
+    await mac.sync.drainNow()
+    await server.delayCalls()
+    _ = try await DocumentLibrary(store: mac.store, sync: nil, origin: "mac")
+      .renameDocument(localId: other, title: "slow")
+    let draining = Task { await mac.sync.drainNow() }
+    for _ in 0..<1_000 where await server.delayedCallsStarted == 0 {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+
+    let resolving = Task { try await resolve(session, keepingLocal: keepingLocal) }
+    for _ in 0..<1_000
+    where try await mac.store.document(localId: localId)?.queueBlockedReason != "resolving" {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let seen = try #require(try await mac.store.document(localId: localId))
+    let newer = try await server.commitFromOtherClient(
+      documentId: try #require(seen.convexId),
+      parentNodeId: try #require(seen.divergedRemoteHeadNodeId), markdown: "one web again")
+    try await mac.sync.reconcileHead(localId: localId)
+    await server.releaseDelayedCalls()
+    await draining.value
+    await #expect(throws: StoreError.resolutionRaced(localId)) { try await resolving.value }
+
+    let after = try #require(try await mac.store.document(localId: localId))
+    #expect(after.draftMarkdown == "one mac last words")
+    #expect(after.localHeadNodeId == seen.localHeadNodeId)
+    #expect(after.queueBlockedReason == QueueBlockReason.diverged.rawValue)
+    #expect(after.divergedRemoteHeadNodeId == newer)
+    #expect(try await mac.store.pendingJobs(documentLocalId: localId) == queue)
+
+    try await resolve(session, keepingLocal: keepingLocal)
+    #expect(
+      await session.currentState?.markdown
+        == (keepingLocal ? "one mac last words" : "one web again"))
+  }
+
+  @Test("a choice cut off by a crash asks again after the relaunch, or lets the queue go",
+    arguments: [true, false])
+  func abandonedChoiceRecovers(conflictStands: Bool) async throws {
+    let (server, mac, session, localId) = try await diverged()
+    if !conflictStands {
+      try await resolve(session, keepingLocal: true)
+      await mac.sync.drainNow()
+      try await session.applyLocalChange(markdown: "one mac later", selection: nil, structural: true)
+    }
+    try await mac.store.setQueueBlocked(documentLocalId: localId, reason: "resolving")
+
+    let relaunched = SyncEngine(store: mac.store, transport: server, origin: "mac")
+    await relaunched.start()
+    for _ in 0..<400
+    where try await mac.store.document(localId: localId)?.queueBlockedReason == "resolving" {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let document = try #require(try await mac.store.document(localId: localId))
+    #expect(
+      document.queueBlockedReason == (conflictStands ? QueueBlockReason.diverged.rawValue : nil))
+    if !conflictStands {
+      await relaunched.drainNow()
+      #expect(
+        await server.documents[try #require(document.convexId)]?.markdown == "one mac later")
+    }
+    await relaunched.stop()
+  }
+
   @Test("a choice made against text that has moved on changes nothing and says so")
   func racedChoiceChangesNothing() async throws {
     let (_, mac, _, localId) = try await diverged()

@@ -44,6 +44,7 @@ public actor InMemoryTransport: RectoTransport {
     /// `ConvexError` carrying `{code, message}`. A terminal code must park the
     /// job, not retry it forever.
     case refused(ServerRefusal)
+    case headlessDivergence
   }
 
   public private(set) var documents: [String: Document] = [:]
@@ -172,6 +173,7 @@ public actor InMemoryTransport: RectoTransport {
     /// caller says it committed onto — a mis-parented node must never enter the
     /// DAG, because nothing downstream could materialize it.
     case misparentedNode
+    case rowOverOneMebibyte
   }
 
   // MARK: - Seeding
@@ -289,6 +291,10 @@ public actor InMemoryTransport: RectoTransport {
   public func commitEdit(_ request: CommitEditRequest) async throws -> CommitEditResponse {
     try applyPreFault()
     commitAttempts.append(request.clientMutationId)
+    if faults.first == .headlessDivergence {
+      _ = takeFault()
+      return CommitEditResponse(committed: false, headNodeId: nil, updatedAt: nil, diverged: true)
+    }
     guard var document = documents[request.documentId] else { throw TransportFault.documentNotFound }
 
     // The node's parent and the head the caller claims to have committed onto
@@ -372,6 +378,9 @@ public actor InMemoryTransport: RectoTransport {
     try applyPreFault()
     guard documents[documentId] != nil else { throw TransportFault.documentNotFound }
     guard !(nodes[documentId] ?? []).contains(where: { $0.nodeId == node.nodeId }) else { return }
+    guard node.patch.utf8.count + (node.snapshot?.utf8.count ?? 0) < 1_048_576 else {
+      throw TransportFault.rowOverOneMebibyte
+    }
     nodes[documentId, default: []].append(
       RemoteNode(
         nodeId: node.nodeId, parentNodeId: node.parentNodeId, patch: node.patch,
@@ -493,12 +502,13 @@ public actor InMemoryTransport: RectoTransport {
   }
 
   public func getDocument(documentId: String) async throws -> RemoteDocument? {
+    let answer = documents[documentId]
     await awaitBodyReadGate()
     if let remaining = failingBodyReads[documentId], remaining > 0 {
       failingBodyReads[documentId] = remaining - 1
       throw TransportFault.offline
     }
-    guard let document = documents[documentId] else { return nil }
+    guard let document = answer else { return nil }
     return RemoteDocument(
       id: document.id, title: document.title, titleMode: document.titleMode,
       markdown: document.markdown,
@@ -581,8 +591,23 @@ public actor InMemoryTransport: RectoTransport {
     notifyDocumentSubscribers()
   }
 
+  private var loginWaiters: [CheckedContinuation<Void, Never>] = []
+  private var loginIsDelayed = false
+
+  public func delayLogin() { loginIsDelayed = true }
+
+  public func releaseLogin() {
+    loginIsDelayed = false
+    let waiters = loginWaiters
+    loginWaiters.removeAll()
+    for waiter in waiters { waiter.resume() }
+  }
+
   public func loginFromCache() async -> Bool {
     loginCount += 1
+    if loginIsDelayed {
+      await withCheckedContinuation { loginWaiters.append($0) }
+    }
     return true
   }
 

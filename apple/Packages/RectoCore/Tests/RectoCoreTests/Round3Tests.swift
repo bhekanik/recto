@@ -232,7 +232,6 @@ struct Round3Tests {
     #expect(!queued.contains { $0.kind == .draftSave })
     #expect(!queued.contains { $0.kind == .pointerMove })
 
-    await mac.sync.releaseDocument(localId: localId)
     await mac.sync.drainNow()
     #expect(
       try await server.getDocument(documentId: seeded.documentId)?.markdown == "ours two draft")

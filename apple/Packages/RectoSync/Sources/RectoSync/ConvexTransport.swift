@@ -245,24 +245,24 @@ public actor ConvexTransport: RectoTransport {
   /// convex-swift has no one-shot query call — a query is always a subscription
   /// (issue #20, no cache either). A single read takes the first value and
   /// cancels, which the publisher's `receiveCancel` turns into an unsubscribe.
-  private func firstValue<T: Sendable>(_ stream: AsyncThrowingStream<T, any Error>) async throws
-    -> T?
+  static func firstValue<T: Sendable>(_ stream: AsyncThrowingStream<T, any Error>) async throws
+    -> T
   {
     for try await value in stream { return value }
-    return nil
+    try Task.checkCancellation()
+    throw RemoteCallError(code: nil, message: "The server closed a read without an answer.")
   }
 
   public func getDocument(documentId: String) async throws -> RemoteDocument? {
-    try await firstValue(
+    try await Self.firstValue(
       stream(
         client.subscribe(
           to: ConvexFunction.documentsGet, with: ["documentId": documentId],
           yielding: RemoteDocument?.self)))
-      ?? nil
   }
 
   public func listNodes(documentId: String, sinceCreatedAt: Double?) async throws -> [RemoteNode] {
-    try await firstValue(nodesStream(documentId: documentId, sinceCreatedAt: sinceCreatedAt)) ?? []
+    try await Self.firstValue(nodesStream(documentId: documentId, sinceCreatedAt: sinceCreatedAt))
   }
 
   public func createDocument(title: String, documentUuid: String) async throws

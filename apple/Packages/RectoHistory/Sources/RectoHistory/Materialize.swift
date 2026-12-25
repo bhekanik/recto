@@ -92,8 +92,7 @@ public func depthSinceSnapshot(_ nodeId: String, _ nodesById: [String: DocNode])
 public func ancestorChain(_ nodeId: String, _ nodesById: [String: DocNode]) -> Set<String> {
   var chain: Set<String> = []
   var current = nodesById[nodeId]
-  while let node = current {
-    chain.insert(node.nodeId)
+  while let node = current, chain.insert(node.nodeId).inserted {
     guard let parentId = node.parentNodeId else { break }
     current = nodesById[parentId]
   }

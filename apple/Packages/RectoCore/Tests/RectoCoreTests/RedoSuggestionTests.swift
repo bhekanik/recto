@@ -6,7 +6,7 @@ import Testing
 
 @testable import RectoCore
 
-@Suite("redo stays out of suggestions")
+@Suite("undo and redo stay out of suggestions")
 struct RedoSuggestionTests {
   private func openWithNewerChild(origin: String) async throws -> (
     session: DocumentSession, suggestion: String
@@ -54,5 +54,37 @@ struct RedoSuggestionTests {
     try await session.navigate(to: suggestion)
     #expect(await session.currentState?.canRedo == false)
     #expect(try await !session.redo(), "a suggestion's descendants are out of reach too")
+
+    let onTop = try #require(await session.historyNodes().first { $0.parentNodeId == suggestion })
+    try await session.navigate(to: onTop.nodeId)
+    #expect(await session.currentState?.canUndo == true)
+    #expect(try await session.undo())
+    #expect(await session.currentState?.markdown == "mine", "undo steps past the suggestion")
+  }
+
+  @Test("undo has nothing to offer when only suggestions are below")
+  func canUndoAgrees() async throws {
+    let mac = try Harness(
+      directory: Harness.makeDirectory(), transport: InMemoryTransport(), origin: "mac")
+    let localId = "only-suggestions"
+    try await mac.store.save(
+      DocumentRecord(
+        localId: localId, title: "t", markdown: "mine", wordCount: 1, localHeadNodeId: "head",
+        updatedAt: 1, createdAt: 1))
+    try await mac.store.mergeRemoteNodes(
+      documentLocalId: localId,
+      nodes: [
+        DocNodeRecord(
+          documentLocalId: localId, nodeId: "root", parentNodeId: nil, patch: "{}",
+          snapshot: "theirs", origin: "review:user_1", createdAt: 1),
+        DocNodeRecord(
+          documentLocalId: localId, nodeId: "head", parentNodeId: "root",
+          patch: computePatch("theirs", "mine").encoded, origin: "mac", createdAt: 2),
+      ])
+    let session = DocumentSession(
+      documentLocalId: localId, store: mac.store, sync: nil, origin: "mac", schedulesTimers: false)
+    try await session.open()
+    #expect(await session.currentState?.canUndo == false)
+    #expect(try await !session.undo())
   }
 }

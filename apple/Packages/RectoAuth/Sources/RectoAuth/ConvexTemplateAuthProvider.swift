@@ -133,7 +133,10 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
   public func loginFromCache(onIdToken: @Sendable @escaping (String?) -> Void) async throws
     -> String
   {
-    try await authenticate(onIdToken: onIdToken, reason: "loginFromCache")
+    if let syncedSessionID, activeSessionID() != syncedSessionID {
+      throw RectoAuthError.noActiveSession
+    }
+    return try await authenticate(onIdToken: onIdToken, reason: "loginFromCache")
   }
 
   /// Must not throw when there is nothing to sign out of.
@@ -226,6 +229,7 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
     }
 
     logger.info("clerk session became active; logging Convex in from cache")
+    syncedSessionID = nil
     guard await runCachedLogin() else {
       // Deliberately record NOTHING. Writing the id first and ignoring the
       // result meant one transient token or network failure left Convex

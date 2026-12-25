@@ -1,11 +1,11 @@
 import Foundation
 import RectoHistory
 import RectoStore
-import RectoSync
 import RectoSyncTesting
 import Testing
 
 @testable import RectoCore
+@testable import RectoSync
 
 @Suite("text the server refuses as too large")
 struct RefusedTextTests {
@@ -23,6 +23,19 @@ struct RefusedTextTests {
   }
 
   private func refused() async throws -> Context {
+    let context = try await opened()
+    await context.server.inject([.refused(ServerRefusal(code: .tooLarge, message: "too big"))])
+    try await context.session.applyLocalChange(
+      markdown: "one HUGE", selection: nil, structural: true)
+    await context.mac.sync.drainNow()
+    #expect(try await context.mac.store.document(localId: context.localId)?.syncState == .failed)
+    return Context(
+      server: context.server, mac: context.mac, session: context.session,
+      localId: context.localId, documentId: context.documentId,
+      refused: try #require(await context.session.currentState?.head))
+  }
+
+  private func opened() async throws -> Context {
     let server = InMemoryTransport()
     let seeded = await server.seedDocument(title: "refused")
     _ = try await server.commitFromOtherClient(
@@ -34,13 +47,95 @@ struct RefusedTextTests {
       documentLocalId: localId, store: mac.store, sync: mac.sync, origin: "mac",
       schedulesTimers: false)
     try await session.open()
-    await server.inject([.refused(ServerRefusal(code: .tooLarge, message: "too big"))])
-    try await session.applyLocalChange(markdown: "one HUGE", selection: nil, structural: true)
-    await mac.sync.drainNow()
-    #expect(try await mac.store.document(localId: localId)?.syncState == .failed)
     return Context(
       server: server, mac: mac, session: session, localId: localId,
-      documentId: seeded.documentId, refused: try #require(await session.currentState?.head))
+      documentId: seeded.documentId, refused: "")
+  }
+
+  @Test("an undo the server refuses does not hold back the edit after it")
+  func refusedUndo() async throws {
+    let context = try await opened()
+    let session = context.session
+    try await session.applyLocalChange(markdown: "one two", selection: nil, structural: true)
+    try await session.applyLocalChange(markdown: "one two three", selection: nil, structural: true)
+    await context.mac.sync.drainNow()
+    await context.server.inject([.refused(ServerRefusal(code: .tooLarge, message: "too big"))])
+    #expect(try await session.undo())
+    await context.mac.sync.drainNow()
+    #expect(try await context.mac.store.document(localId: context.localId)?.syncState == .failed)
+    let undone = try #require(await session.currentState?.head)
+
+    try await session.applyLocalChange(markdown: "one two small", selection: nil, structural: true)
+    await context.mac.sync.drainNow()
+
+    let remote = try await context.remote()
+    #expect(remote.markdown == "one two small")
+    #expect(remote.wordCount == 3)
+    #expect(
+      await context.server.nodes[context.documentId]?
+        .first { $0.nodeId == remote.currentNodeId }?.parentNodeId == undone)
+    let local = try #require(try await context.mac.store.document(localId: context.localId))
+    #expect(local.syncState == .synced)
+    #expect(local.divergedRemoteHeadNodeId == nil)
+    #expect(try await context.mac.store.pendingJobs(documentLocalId: context.localId).isEmpty)
+  }
+
+  @Test("a draft the server refuses holds back neither a rename nor the draft after it")
+  func refusedDraft() async throws {
+    let context = try await opened()
+    await context.server.inject([.refused(ServerRefusal(code: .tooLarge, message: "too big"))])
+    try await context.session.applyLocalChange(markdown: "one HUGE", selection: nil)
+    await context.session.writeDraft(markdown: "one HUGE", selection: nil)
+    await context.mac.sync.drainNow()
+    _ = try await DocumentLibrary(store: context.mac.store, sync: nil, origin: "mac")
+      .renameDocument(localId: context.localId, title: "renamed")
+    await context.mac.sync.drainNow()
+    #expect(try await context.remote().title == "renamed")
+    #expect(try await context.mac.store.document(localId: context.localId)?.syncState == .failed)
+
+    await context.session.writeDraft(markdown: "one small", selection: nil)
+    for _ in 0..<100
+    where try await !context.mac.store.pendingJobs(documentLocalId: context.localId).isEmpty {
+      await context.mac.sync.drainNow()
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(try await context.remote().markdown == "one small")
+    #expect(try await context.mac.store.pendingJobs(documentLocalId: context.localId).isEmpty)
+    #expect(try await context.mac.store.document(localId: context.localId)?.syncState == .synced)
+  }
+
+  @Test("a losing branch too large for one row does not hold back the kept text")
+  func oversizedBranch() async throws {
+    let context = try await opened()
+    _ = try await context.server.commitFromOtherClient(
+      documentId: context.documentId, parentNodeId: try await context.remote().currentNodeId,
+      markdown: "one web")
+    try await context.session.applyLocalChange(markdown: "one mac", selection: nil, structural: true)
+    await context.mac.sync.drainNow()
+    let huge = String(repeating: "x", count: 1_100_000)
+    try await context.session.applyLocalChange(markdown: huge, selection: nil, structural: true)
+    let hugeNode = try #require(await context.session.currentState?.head)
+    try await context.session.resolveDivergenceKeepingRemote()
+    try await context.session.applyLocalChange(
+      markdown: "one web, mine", selection: nil, structural: true)
+    await context.mac.sync.drainNow()
+
+    #expect(try await context.remote().markdown == "one web, mine")
+    #expect(try await context.mac.store.pendingJobs(documentLocalId: context.localId).isEmpty)
+    #expect(try await context.session.markdown(at: hugeNode) == huge)
+  }
+
+  @Test("an undo back to refused text sends the text before it, with that text's word count")
+  func rewrittenUndoCountsItsOwnText() async throws {
+    let context = try await refused()
+    try await context.session.applyLocalChange(markdown: "one b c", selection: nil, structural: true)
+    #expect(try await context.session.undo())
+    try await context.session.applyLocalChange(markdown: "one d", selection: nil, structural: true)
+    for _ in 0..<10 where try await context.remote().pointerRevision < 3 {
+      _ = await context.mac.sync.drainOneJob(localId: context.localId)
+    }
+    #expect(try await context.remote().markdown == "one")
+    #expect(try await context.remote().wordCount == 1)
   }
 
   @Test("later edits reach the server in order and the refused text stays in the history")

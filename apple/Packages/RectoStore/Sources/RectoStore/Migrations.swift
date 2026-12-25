@@ -195,6 +195,11 @@ enum Migrations {
       try db.alter(table: "documents") { t in
         t.add(column: "editorIngressRevision", .integer)
       }
+      try db.execute(
+        sql: """
+          UPDATE documents SET editorIngressRevision = draftRevision
+          WHERE draftMarkdown IS NOT NULL
+          """)
     }
 
     migrator.registerMigration(v6) { db in
@@ -270,6 +275,8 @@ enum Migrations {
           WHERE draftMarkdown IS NOT NULL
             AND editorIngressRevision IS NULL
             AND draftSelectionAnchor IS NULL
+            AND draftSelectionHead IS NULL
+            AND queueBlockedReason IS NULL
             AND remoteMarkdownHeadNodeId = localHeadNodeId
             AND syncState <> 'diverged'
             AND NOT EXISTS (SELECT 1 FROM outbox WHERE documentLocalId = documents.localId)

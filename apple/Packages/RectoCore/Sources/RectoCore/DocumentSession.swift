@@ -56,34 +56,7 @@ public enum RectoWordCount {
   /// anything but JavaScript's `\s`, per code point as a JS regex sees them.
   /// Over-counts Markdown syntax, so it is a stand-in until W8 lands — never the
   /// long-term answer for a number the server stores.
-  ///
-  /// The synced editor calls this on every keystroke, so it walks scalars
-  /// rather than splitting into `Character`s (grapheme breaking, plus an array
-  /// of every word just to count it).
-  public static let plainText: @Sendable (String) -> Int = { text in
-    var count = 0
-    var inWord = false
-    for scalar in text.unicodeScalars {
-      if isJavaScriptWhitespace(scalar) {
-        inWord = false
-      } else if !inWord {
-        inWord = true
-        count += 1
-      }
-    }
-    return count
-  }
-
-  /// ECMAScript `\s`: WhiteSpace plus LineTerminator. Not Unicode's
-  /// White_Space: JS adds U+FEFF and leaves out U+0085.
-  static func isJavaScriptWhitespace(_ scalar: Unicode.Scalar) -> Bool {
-    switch scalar.value {
-    case 0x09...0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
-      true
-    default:
-      false
-    }
-  }
+  public static let plainText: @Sendable (String) -> Int = plainTextWordCount
 }
 
 /// One open document (plan 023 §4.3, D-N2).
@@ -312,7 +285,6 @@ public actor DocumentSession {
 
   public var currentState: DocumentState? {
     guard let document else { return nil }
-    let head = nodesById[document.localHeadNodeId]
     return DocumentState(
       localId: document.localId,
       convexId: document.convexId,
@@ -329,7 +301,7 @@ public actor DocumentSession {
           baseNodeId: ConflictResolver.commonAncestor(
             document.localHeadNodeId, $0, in: nodesById))
       },
-      canUndo: head?.parentNodeId != nil || controller?.hasPendingDraft == true
+      canUndo: undoTarget(from: document.localHeadNodeId) != nil || controller?.hasPendingDraft == true
         || document.holdsServerDraft,
       canRedo: redoTarget(from: document.localHeadNodeId) != nil,
       writing: liveWriting)
@@ -671,6 +643,26 @@ public actor DocumentSession {
     at timestamp: Double
   ) async throws -> DocumentRecord
   {
+    let staged = try stage(
+      commit, includeDerivedTitle: includeDerivedTitle, origin: origin, live: live, at: timestamp)
+    let persisted = try await store.commit(
+      documentLocalId: documentLocalId, node: staged.draft.node, markdown: commit.markdown,
+      wordCount: staged.words, title: staged.title,
+      preserveQueuedDraftJob: !includeDerivedTitle,
+      retainNewerEditorIngress: retainNewerEditorIngress,
+      expectedHeadNodeId: base, expectedDraftRevision: expectedDraftRevision,
+      overflowMove: overflowMove, job: staged.draft.job, now: timestamp)
+    writingByNode[commit.nodeId] = staged.writing
+    liveWritingHead = commit.nodeId
+    return persisted
+  }
+
+  private func stage(
+    _ commit: GroupCommit, includeDerivedTitle: Bool = true, origin: String? = nil,
+    live: WritingState? = nil, at timestamp: Double
+  ) throws -> (
+    draft: RectoStore.PendingDraft, writing: WritingState, words: Int, title: String?
+  ) {
     let origin = origin ?? self.origin
     let writing = try nodeWriting(for: commit, live: live)
     let words = countWords(commit.markdown)
@@ -695,17 +687,7 @@ public actor DocumentSession {
         title: title, writing: writing.explicit?.encoded
       ).encoded,
       createdAt: timestamp)
-
-    let persisted = try await store.commit(
-      documentLocalId: documentLocalId, node: node, markdown: commit.markdown, wordCount: words,
-      title: title,
-      preserveQueuedDraftJob: !includeDerivedTitle,
-      retainNewerEditorIngress: retainNewerEditorIngress,
-      expectedHeadNodeId: base, expectedDraftRevision: expectedDraftRevision,
-      overflowMove: overflowMove, job: job, now: timestamp)
-    writingByNode[commit.nodeId] = writing.state
-    liveWritingHead = commit.nodeId
-    return persisted
+    return (.init(node: node, markdown: commit.markdown, job: job), writing.state, words, title)
   }
 
   // MARK: - Writing state
@@ -911,16 +893,16 @@ public actor DocumentSession {
 
   // MARK: - Navigation
 
-  /// Move to the parent node. Returns false at the root.
+  /// Move to the parent node, past any suggestion. Returns false at the root, and
+  /// when new text arrived while the move was prepared: the text stays.
   @discardableResult
   public func undo() async throws -> Bool {
-    try await withTransition {
-      try requireWritable()
+    try await moving {
       try await performFlush(claimingServerDraft: true)
-      guard let document, let parent = nodesById[document.localHeadNodeId]?.parentNodeId,
-        nodesById[parent] != nil
-      else { return false }
-      try await performNavigate(to: parent)
+      guard let document, let target = undoTarget(from: document.localHeadNodeId) else {
+        return false
+      }
+      try await performNavigate(to: target)
       return true
     }
   }
@@ -929,8 +911,7 @@ public actor DocumentSession {
   /// behaviour, and the web's.
   @discardableResult
   public func redo() async throws -> Bool {
-    try await withTransition {
-      try requireWritable()
+    try await moving {
       try await performFlush()
       guard let document, let target = redoTarget(from: document.localHeadNodeId) else {
         return false
@@ -940,11 +921,41 @@ public actor DocumentSession {
     }
   }
 
-  /// Jump anywhere in the DAG. A pointer move: it never grows the tree.
-  public func navigate(to nodeId: String) async throws {
+  /// Jump anywhere in the DAG. A pointer move: it never grows the tree. Returns
+  /// false when new text arrived while the move was prepared: the text stays.
+  @discardableResult
+  public func navigate(to nodeId: String) async throws -> Bool {
+    try await moving {
+      try await performNavigate(to: nodeId)
+      return true
+    }
+  }
+
+  private func moving(_ move: () async throws -> Bool) async throws -> Bool {
     try await withTransition {
       try requireWritable()
-      try await performNavigate(to: nodeId)
+      try await followStore()
+      if let document, document.hasLocalDraft, let draft = document.draftMarkdown,
+        controller.map({ !Self.sameText($0.draft, draft) }) == true
+      {
+        try await rebuildControllerFromStore()
+      }
+      while true {
+        do {
+          return try await move()
+        } catch let error as StoreError {
+          switch error {
+          case .staleGeneration, .headMoved, .parentMismatch: break
+          default: throw error
+          }
+          try await rebuildControllerFromStore()
+          publish()
+          if let document, document.hasLocalDraft {
+            scheduleIdleCommit(generation: document.draftRevision)
+            return false
+          }
+        }
+      }
     }
   }
 
@@ -964,7 +975,8 @@ public actor DocumentSession {
       try await reload()
       editorTitleLaneOwnsDraft = self.document?.editorIngressRevision != nil
     }
-    guard let base = document?.localHeadNodeId else { return }
+    guard let base = document?.localHeadNodeId, let draftRevision = document?.draftRevision
+    else { return }
 
     let markdown = try await store.materializedMarkdown(
       documentLocalId: documentLocalId, nodeId: nodeId)
@@ -987,13 +999,14 @@ public actor DocumentSession {
       ).encoded,
       createdAt: timestamp)
 
-    // Materializing suspended. If the head moved in that window the move is
-    // stale, and applying it would strand the newer node's queued commit.
+    // Materializing suspended. If the head or the draft changed in that window the
+    // move is stale: applying it would strand the newer node's queued commit, or
+    // delete text the user typed after asking for it.
     let path = overflowPath(from: base, to: nodeId)
     let moved = try await store.moveHead(
       documentLocalId: documentLocalId, to: nodeId, markdown: markdown, wordCount: words,
       title: title,
-      expectedHeadNodeId: base, job: job,
+      expectedHeadNodeId: base, expectedDraftRevision: draftRevision, job: job,
       overflowLeaving: path.leaving, overflowEntering: path.entering, now: timestamp)
     lastOrderedIngressGeneration = max(lastOrderedIngressGeneration, moved.draftRevision)
     controller?.setCurrent(
@@ -1084,12 +1097,18 @@ public actor DocumentSession {
       nodesById[remoteHead] != nil
     else { return }
 
-    // Hold the queue so the transaction cannot rewrite a row that is in flight.
-    let shouldRelease = await sync?.beginExclusiveQueue(localId: documentLocalId) ?? false
     do {
+      // Hold the queue so the transaction cannot rewrite a row that is in flight.
+      try await sync?.beginExclusiveQueue(localId: documentLocalId)
       try await rebuildControllerFromStore()
-      try await performFlush(claimingServerDraft: true)
-      guard let document else { throw StoreError.documentNotFound(documentLocalId) }
+      guard let document, var staged = controller else {
+        throw StoreError.documentNotFound(documentLocalId)
+      }
+      if document.holdsServerDraft {
+        staged.restorePendingDraft(markdown: document.displayMarkdown, selection: nil, now: now())
+      }
+      let pending = staged.flush()
+      let draft = try pending.map { try stage($0, at: now()).draft }
 
       // Everything the choice was made against. Materializing suspends, and
       // another client can advance to a different head in that window; applying
@@ -1105,8 +1124,11 @@ public actor DocumentSession {
       let remoteWords = countWords(remoteMarkdown)
 
       if keepingLocal {
-        let localMarkdown = try await store.materializedMarkdown(
-          documentLocalId: documentLocalId, nodeId: document.localHeadNodeId)
+        let localMarkdown =
+          if let pending { pending.markdown } else {
+            try await store.materializedMarkdown(
+              documentLocalId: documentLocalId, nodeId: document.localHeadNodeId)
+          }
         let timestamp = now()
         let nodeId = ulid()
         let patch = computePatch(remoteMarkdown, localMarkdown)
@@ -1128,39 +1150,27 @@ public actor DocumentSession {
           createdAt: timestamp)
 
         try await store.resolveKeepingLocal(
-          documentLocalId: documentLocalId, expecting: expectation,
+          documentLocalId: documentLocalId, expecting: expectation, draft: draft,
           remoteMarkdown: remoteMarkdown, remoteWordCount: remoteWords,
           rebasedNode: node, rebasedMarkdown: localMarkdown, rebasedWordCount: words,
           title: title,
           rebasedJob: job, now: timestamp)
       } else {
         try await store.resolveKeepingRemote(
-          documentLocalId: documentLocalId, expecting: expectation,
+          documentLocalId: documentLocalId, expecting: expectation, draft: draft,
           markdown: remoteMarkdown, wordCount: remoteWords,
           title: derivedTitle(for: remoteMarkdown), now: now())
       }
     } catch {
-      await sync?.endExclusiveQueue(localId: documentLocalId, release: shouldRelease)
+      await sync?.endExclusiveQueue(localId: documentLocalId)
       try? await rebuildControllerFromStore()
       publish()
-      switch error {
-      case StoreError.staleGeneration, StoreError.headMoved:
-        throw StoreError.resolutionRaced(documentLocalId)
-      default:
-        throw error
-      }
+      throw error
     }
-    await sync?.endExclusiveQueue(localId: documentLocalId, release: shouldRelease)
-
-    try await reload()
-    if let settled = self.document {
-      let markdown = try await store.materializedMarkdown(
-        documentLocalId: documentLocalId, nodeId: settled.localHeadNodeId)
-      controller?.setCurrent(
-        nodeId: settled.localHeadNodeId, markdown: markdown,
-        depthSinceSnapshot: depthSinceSnapshot(settled.localHeadNodeId, nodesById))
-    }
-    await sync?.releaseDocument(localId: documentLocalId)
+    await sync?.endExclusiveQueue(localId: documentLocalId)
+    idleTask?.cancel()
+    draftTask?.cancel()
+    try await rebuildControllerFromStore()
     publish()
     await sync?.requestDrain()
   }
@@ -1181,12 +1191,17 @@ public actor DocumentSession {
       return
     }
     do {
-      try await reload()
+      try await followStore()
     } catch {
       logger.error(
         "reload after a sync event failed: \(error.localizedDescription, privacy: .public)")
       return
     }
+    publish()
+  }
+
+  private func followStore() async throws {
+    try await reload()
     // A remote head adoption re-materialized the head under us; the controller
     // has to be repositioned or the next commit would patch against stale text.
     if !isRepositioning, let document, controller?.currentNodeId != document.localHeadNodeId,
@@ -1199,7 +1214,6 @@ public actor DocumentSession {
         nodeId: document.localHeadNodeId, markdown: markdown,
         depthSinceSnapshot: depthSinceSnapshot(document.localHeadNodeId, nodesById))
     }
-    publish()
   }
 
   private func reload() async throws {
@@ -1229,6 +1243,16 @@ public actor DocumentSession {
       expectedDraftRevision: revision,
       title: title,
       job: job)
+  }
+
+  private func undoTarget(from nodeId: String) -> String? {
+    var visited: Set = [nodeId]
+    var parent = nodesById[nodeId]?.parentNodeId
+    while let id = parent, let node = nodesById[id], visited.insert(id).inserted {
+      if !isSuggestion(id) { return id }
+      parent = node.parentNodeId
+    }
+    return nil
   }
 
   private func redoTarget(from nodeId: String) -> String? {

@@ -247,6 +247,31 @@ struct ColdSessionRestorationTests {
   }
 
   @MainActor
+  @Test("re-authentication during a drain never logs in as the session Clerk moved on to")
+  func reauthenticationKeepsItsSession() async throws {
+    let provider = ConvexTemplateAuthProvider()
+    let session = ActiveSession("session-A")
+    provider.activeSessionID = { session.id }
+    provider.cachedLogin = { true }
+    #expect(await provider.syncActiveSession())
+    await #expect(throws: RectoAuthError.clerkNotLoaded, "the same session may log in again") {
+      _ = try await provider.loginFromCache { _ in }
+    }
+
+    session.id = "session-B"
+    await #expect(throws: RectoAuthError.noActiveSession) {
+      _ = try await provider.loginFromCache { _ in }
+    }
+    provider.cachedLogin = {
+      do { _ = try await provider.loginFromCache { _ in } } catch {
+        return error as? RectoAuthError == .clerkNotLoaded
+      }
+      return true
+    }
+    #expect(await provider.syncActiveSession(), "the owner of the switch still logs in")
+  }
+
+  @MainActor
   @Test("a session event superseded during login never publishes the stale user")
   func eventSupersededDuringLogin() async throws {
     let store = try RectoStore.inMemory()

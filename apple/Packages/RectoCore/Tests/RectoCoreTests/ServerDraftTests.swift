@@ -84,6 +84,37 @@ struct ServerDraftTests {
     #expect(await reopened.currentState?.markdown == "one two")
   }
 
+  @Test("a move sees a web draft that arrived just before it", arguments: ["undo", "redo", "jump"])
+  func moveSeesTheNewestDraft(_ move: String) async throws {
+    let context = try await seeded("one")
+    let session = DocumentSession(
+      documentLocalId: context.localId, store: context.mac.store, sync: nil, origin: "mac",
+      schedulesTimers: false)
+    try await session.open()
+    try await session.applyLocalChange(markdown: "one mac", selection: nil, structural: true)
+    #expect(try await session.undo())
+    for job in try await context.mac.store.pendingJobs(documentLocalId: context.localId) {
+      try await context.mac.store.completeJob(id: try #require(job.id))
+    }
+    #expect(
+      try await context.mac.store.adoptServerDraft(
+        documentLocalId: context.localId, markdown: "one web", wordCount: 2,
+        stampedHeadNodeId: context.head, remoteUpdatedAt: .greatestFiniteMagnitude))
+
+    switch move {
+    case "undo": #expect(try await session.undo())
+    case "redo": #expect(try await session.redo())
+    default:
+      let root = try #require(await session.historyNodes().first { $0.parentNodeId == nil })
+      try await session.navigate(to: root.nodeId)
+    }
+    var texts: [String] = []
+    for node in await session.historyNodes() {
+      texts.append(try await session.markdown(at: node.nodeId))
+    }
+    #expect(texts.contains("one web"))
+  }
+
   @Test("an open window follows the web, and the first local edit makes the text local")
   func openWindowFollowsThenOwns() async throws {
     let context = try await seeded("one")
