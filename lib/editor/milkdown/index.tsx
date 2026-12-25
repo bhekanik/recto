@@ -408,8 +408,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			if (!edit) return;
 			unreportedEditRef.current = null;
 			// The bus carries the whole document (body + this pane's frontmatter).
-			bridgeSessionRef.current?.handleRichUpdate(readDocumentRef.current());
-			onChangeRef.current?.(edit);
+			try {
+				bridgeSessionRef.current?.handleRichUpdate(readDocumentRef.current());
+			} finally {
+				onChangeRef.current?.(edit);
+			}
 		}, []);
 
 		useEditor((root) => {

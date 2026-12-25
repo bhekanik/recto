@@ -71,7 +71,7 @@ vi.mock("@/lib/workspace/workspace-context", async () => {
 });
 
 const { PaneEditor } = await import("./pane-editor");
-const { SWITCH_MODE_EVENT } = await import("@/lib/events");
+const { EDITOR_CHANGE_EVENT, SWITCH_MODE_EVENT } = await import("@/lib/events");
 
 let root: Root;
 let panes: Pane[];
@@ -340,6 +340,48 @@ describe("a document open in two panes", () => {
 		await wait(500);
 		expect([textIn("1"), textIn("2")]).toEqual(["OneA.\n", "OneA.\n"]);
 	});
+
+	it("catches up when the focus leaves it", async () => {
+		addDocument("a", "One.\n");
+		await open(pane("1"), pane("2"));
+		const { pmView } = editorsOf("2");
+		pmView.dom.focus();
+		type("1", "One", "A");
+		await wait(900);
+		expect(textIn("2")).toBe("One.\n");
+		pmView.dom.blur();
+		await wait(300);
+		expect(textIn("2")).toBe("OneA.\n");
+	});
+
+	it("catches up while another document is being edited", async () => {
+		addDocument("a", "One.\n");
+		await open(pane("1"), pane("2"));
+		type("1", "One", "A");
+		await wait(690);
+		type("1", "OneA", "B");
+		await wait(100);
+		const { pmView } = editorsOf("1");
+		pmView.dispatch(pmView.state.tr.delete(5, 6));
+		for (let i = 0; i < 12; i++) {
+			window.dispatchEvent(
+				new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId: "b" } }),
+			);
+			await wait(50);
+		}
+		expect(textIn("2")).toBe("OneA.\n");
+	});
+
+	it("keeps the caret of the pane that follows", async () => {
+		addDocument("a", "First words.\n\nSecond paragraph.\n");
+		await open(pane("1", "raw"), pane("2", "raw"));
+		const { cmView } = editorsOf("2");
+		cmView.dispatch({ selection: { anchor: 20 } });
+		type("1", "words.", "!");
+		await wait(900);
+		expect(textIn("2")).toBe("First words.!\n\nSecond paragraph.\n");
+		expect(cmView.state.selection.main.head).toBe(20);
+	});
 });
 
 describe("an image that finishes uploading", () => {
@@ -383,5 +425,51 @@ describe("an image that finishes uploading", () => {
 		await wait(50);
 		expect(doc.saved).toContain(`![photo](${PHOTO.url})`);
 		expect(studio.toasts).toEqual([]);
+	});
+
+	it.each([
+		"1",
+		"2",
+	])("lands in pane %s of two while the writer is in another document", async (paneId) => {
+		addDocument("b", "Other.\n");
+		const doc = addDocument("a", "Hello.\n");
+		await open(pane("1"), pane("2"), pane("3", "rich", "b"));
+		await clickAndLook(paneId);
+		pasteImage(paneId);
+		await clickAndLook("3");
+		studio.finishUpload(PHOTO);
+		await wait(50);
+		expect(doc.saved).toContain(`![photo](${PHOTO.url})`);
+		expect(studio.toasts).toEqual([]);
+	});
+
+	it("lands in a pane that was not active when the file came", async () => {
+		const doc = addDocument("a", "Hello.\n");
+		await open(pane("1"), pane("2"));
+		pasteImage("2");
+		await wait(20);
+		studio.finishUpload(PHOTO);
+		await wait(50);
+		expect(doc.saved).toContain(`![photo](${PHOTO.url})`);
+		expect(studio.activePaneId).toBe("2");
+		expect(studio.toasts).toEqual([]);
+	});
+
+	it.each([
+		"rich",
+		"raw",
+	] as const)("tells the writer when the %s pane left the document and came back", async (mode) => {
+		addDocument("b", "Beta.\n");
+		const doc = addDocument("a", "Alpha.\n");
+		await open(pane("1", mode));
+		pasteImage("1");
+		show(pane("1", mode, "b"));
+		await wait(200);
+		show(pane("1", mode));
+		await wait(200);
+		studio.finishUpload(PHOTO);
+		await wait(100);
+		expect(doc.saved).toBe("Alpha.\n");
+		expect(studio.toasts).toHaveLength(1);
 	});
 });

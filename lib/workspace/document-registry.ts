@@ -73,6 +73,11 @@ export class DocumentModelRegistry {
 		return (this.entries.get(documentId)?.registrations.size ?? 0) > 1;
 	}
 
+	isEditing(documentId: Id<"documents">, paneId: string | null): boolean {
+		const pane = this.entries.get(documentId)?.registrations.get(paneId ?? "");
+		return pane !== undefined && pane.mode !== "preview";
+	}
+
 	getBridge(documentId: Id<"documents">): BridgeSession | null {
 		return this.entries.get(documentId)?.bridge ?? null;
 	}

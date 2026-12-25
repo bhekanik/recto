@@ -159,17 +159,29 @@ export function PaneEditor({
 	const showRecordedRef = useRef(() => {});
 	const activePaneIdRef = useRef(activePaneId);
 	activePaneIdRef.current = activePaneId;
+	const onFocusRef = useRef(onFocus);
+	onFocusRef.current = onFocus;
 	const uploadInto = useCallback(
 		async (editor: { current: EditorHandle | null }, file: File | Blob) => {
+			const surface = editor.current?.getRootElement();
+			if (activePaneIdRef.current !== leaf.paneId) onFocusRef.current();
 			const image = await uploadImage({
 				file,
 				siteUrl: CONVEX_SITE_URL,
 				getToken: () => getToken({ template: "convex" }),
 			});
-			const live =
-				documentId &&
-				registry.getPrimaryHandle(documentId, activePaneIdRef.current);
-			if (!live || live !== editor.current) {
+			const shown = modeRef.current === "rich" ? richRef : cmRef;
+			const isShown =
+				modeRef.current !== "preview" &&
+				shown === editor &&
+				surface &&
+				editor.current?.getRootElement() === surface;
+			const activeId = activePaneIdRef.current;
+			const isWritingElsewhere =
+				activeId !== leaf.paneId &&
+				documentId !== null &&
+				registry.isEditing(documentId, activeId);
+			if (!isShown || isWritingElsewhere) {
 				const message =
 					"Image not added because you moved to another view. Add it again.";
 				toast(message, "error");
@@ -178,7 +190,7 @@ export function PaneEditor({
 			showRecordedRef.current();
 			return image;
 		},
-		[documentId, getToken, registry],
+		[documentId, getToken, leaf.paneId, registry],
 	);
 	const handleRichImage = useCallback(
 		(file: File | Blob) => uploadInto(richRef, file),
@@ -451,7 +463,11 @@ export function PaneEditor({
 				// The writer may be in this pane's body or its title/subtitle header.
 				const pane = handle.getRootElement()?.closest("[data-pane-id]");
 				if (pane?.contains(document.activeElement)) return false;
-				handle.seed(sync.markdown, { programmatic: true });
+				if (!isShowing(handle, sync.markdown)) {
+					const caret = handle.exportCaret();
+					handle.seed(sync.markdown, { programmatic: true });
+					handle.importCaret(caret);
+				}
 			}
 		}
 		settledProjectionRef.current = sync.projectionGeneration;
@@ -478,7 +494,8 @@ export function PaneEditor({
 			let timer: ReturnType<typeof setTimeout>;
 			const stop = () => {
 				clearTimeout(timer);
-				window.removeEventListener(EDITOR_CHANGE_EVENT, followSoon);
+				window.removeEventListener(EDITOR_CHANGE_EVENT, followAfterEdit);
+				window.removeEventListener("focusout", followSoon);
 			};
 			const followSoon = () => {
 				clearTimeout(timer);
@@ -486,7 +503,12 @@ export function PaneEditor({
 					if (followProjectionRef.current()) stop();
 				}, CATCH_UP_DELAY_MS);
 			};
-			window.addEventListener(EDITOR_CHANGE_EVENT, followSoon);
+			const followAfterEdit = (event: Event) => {
+				if (!(event instanceof CustomEvent)) return;
+				if (event.detail.documentId === documentId) followSoon();
+			};
+			window.addEventListener(EDITOR_CHANGE_EVENT, followAfterEdit);
+			window.addEventListener("focusout", followSoon);
 			followSoon();
 			return stop;
 		}

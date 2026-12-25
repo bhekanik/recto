@@ -98,6 +98,7 @@ function setYamlKey(
 	yaml: string,
 	key: string,
 	value: string,
+	values: YamlMap,
 	eol: string,
 ): string {
 	const entry = value.trim()
@@ -107,11 +108,14 @@ function setYamlKey(
 	const isKey = new RegExp(`^(['"]?)${key}\\1\\s*:`);
 	const start = lines.findIndex((line) => isKey.test(line));
 	if (start < 0) return key === "title" ? entry + yaml : yaml + entry;
-	const isBlockScalar = /:\s*[|>][-+\d]*\s*(#.*)?\s*$/.test(lines[start] ?? "");
-	const belongsToKey = isBlockScalar ? /\S/ : /^\s*[^\s#]/;
+	const field = { [key]: values[key] };
 	let end = start + 1;
-	for (let i = end; /^\s/.test(lines[i] ?? ""); i++) {
-		if (belongsToKey.test(lines[i] ?? "")) end = i + 1;
+	for (let last = end; last <= lines.length; last++) {
+		if (sameYaml(parseYaml(lines.slice(start, last).join("")), field)) {
+			end = last;
+			break;
+		}
+		if (!/^[\s-]/.test(lines[last] ?? "")) break;
 	}
 	return [...lines.slice(0, start), entry, ...lines.slice(end)].join("");
 }
@@ -148,7 +152,7 @@ export function composeFrontmatter(
 	const wanted = { ...values };
 	let next = yaml;
 	for (const key of changed) {
-		next = setYamlKey(next, key, meta[key], eol);
+		next = setYamlKey(next, key, meta[key], values, eol);
 		if (meta[key].trim()) wanted[key] = meta[key];
 		else delete wanted[key];
 	}

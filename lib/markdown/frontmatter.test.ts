@@ -203,6 +203,25 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 		).toBe("---\n# mine\ntitle: New\n---\n\nBody.\n");
 	});
 
+	it.each([
+		["title: &t |\n  line 1\n  # part of it\n", ""],
+		["title: !!str >-\n  line 1\n\n  # part of it\n", ""],
+		['title: "line 1\n  # inside quotes"\n', ""],
+		["title: 'it''s\n  # inside quotes'\n", ""],
+		["title: one\n  two\n", "  # a note\n"],
+		["title: |\n  line 1\n", " # a note\n"],
+		["title: |2\n   line 1\n", " # a note\n"],
+		["title:\n- a\n- b\n", "# a note\n"],
+		["title: # a note\n  one\n", ""],
+	])("replaces all of a field and nothing after it: %j then %j", (field, after) => {
+		const { meta, body, frontmatter } = splitFrontmatter(
+			`---\n${field}${after}other: 1\n---\n\nBody.\n`,
+		);
+		expect(
+			composeFrontmatter({ ...meta, title: "New" }, body, frontmatter),
+		).toBe(`---\ntitle: New\n${after}other: 1\n---\n\nBody.\n`);
+	});
+
 	it("keeps every key when a block's layout can't be edited by line", () => {
 		const { meta, body, frontmatter } = splitFrontmatter(
 			"---\n{ title: Old, tags: [a, b] }\n---\n\nBody.\n",

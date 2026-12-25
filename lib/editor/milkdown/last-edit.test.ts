@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
+import { BridgeSession } from "@/lib/bridge/coordinator";
 import { loadDraft } from "@/lib/sync/draft-buffer";
 import { createMemoryStorage } from "@/lib/sync/memory-storage";
 import { useDocumentSync } from "@/lib/sync/use-document-sync";
@@ -17,7 +18,7 @@ vi.mock("convex/react", () => ({
 const DOC_ID = "doc1" as Id<"documents">;
 const SAVED = "It was not a large market.\n";
 
-async function openInRich() {
+async function openInRich(bridgeSession?: BridgeSession) {
 	const registry = new DocumentModelRegistry();
 	const richRef = createRef<MilkdownEditorHandle>();
 	let onChange = () => {};
@@ -48,6 +49,7 @@ async function openInRich() {
 		}, []);
 		return createElement(MilkdownEditor, {
 			ref: richRef,
+			bridgeSession,
 			onChange: () => onChange(),
 		});
 	}
@@ -108,6 +110,20 @@ describe("the last words typed in Rich", () => {
 			window.dispatchEvent(new Event("pagehide"));
 		});
 		expect(loadDraft(DOC_ID)?.markdown).toContain("RELOADED");
+		editor.close();
+	});
+
+	it("reach the stored draft when the Raw pane can't show them", async () => {
+		const session = new BridgeSession(SAVED);
+		vi.spyOn(session, "handleRichUpdate").mockImplementation(() => {
+			throw new Error("the Raw pane is gone");
+		});
+		const editor = await openInRich(session);
+		vi.useFakeTimers();
+		editor.type(" KEPT");
+		expect(() => vi.runOnlyPendingTimers()).toThrow("the Raw pane is gone");
+		vi.useRealTimers();
+		expect(loadDraft(DOC_ID)?.markdown).toContain("KEPT");
 		editor.close();
 	});
 

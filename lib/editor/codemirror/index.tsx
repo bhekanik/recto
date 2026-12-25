@@ -464,11 +464,14 @@ export const CodeMirrorEditor = forwardRef<
 			);
 			if (programmatic || programmaticRef.current) return;
 			isEditedRef.current = true;
-			bridgeSessionRef.current?.handleRawUpdate(
-				update.state.doc.toString(),
-				false,
-			);
-			onChangeRef.current?.();
+			try {
+				bridgeSessionRef.current?.handleRawUpdate(
+					update.state.doc.toString(),
+					false,
+				);
+			} finally {
+				onChangeRef.current?.();
+			}
 		});
 
 		const extensions: Extension[] = [
