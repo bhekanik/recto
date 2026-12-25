@@ -11,6 +11,7 @@ struct HistoryPanel: View {
     let settings: StudioSettings
     let theme: RectoEditorTheme
     @Binding var view: HistoryView?
+    @State private var deletion: RemoteVersion?
 
     private static let width: CGFloat = 360
 
@@ -28,6 +29,16 @@ struct HistoryPanel: View {
             get: { history.errorMessage != nil }, set: { if !$0 { history.errorMessage = nil } }
         )) {} message: {
             Text(history.errorMessage ?? "")
+        }
+        .confirmationDialog(
+            "Delete this version?",
+            isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
+            titleVisibility: .visible,
+            presenting: deletion
+        ) { version in
+            Button("Delete version", role: .destructive) { Task { await history.remove(version) } }
+        } message: { version in
+            Text("“\(version.label)” is removed. Your current text doesn’t change. Without its version, Recto can clear this point from the history later.")
         }
     }
 
@@ -163,7 +174,7 @@ struct HistoryPanel: View {
                         }
                     }
                 }
-                Button("Delete") { Task { await history.remove(version) } }
+                Button("Delete…") { deletion = version }
             }
             .buttonStyle(.link)
             .font(.system(size: 11))

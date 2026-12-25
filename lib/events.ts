@@ -8,6 +8,7 @@
 
 /** PaneEditor → studio-shell: the active pane's prose-lint issue count. */
 export const LINT_COUNT_EVENT = "recto:lint-count";
+export type LintCountDetail = { count: number | null };
 
 /** CodeMirror (vim u) → studio-shell: route to the model-level undo tree. */
 export const HISTORY_UNDO_EVENT = "recto:history-undo";
@@ -23,6 +24,9 @@ export const FOCUS_EDITOR_EVENT = "recto:focus-editor";
 
 /** Workspace persistence → PaneEditor: move focus into the now-active pane. */
 export const FOCUS_PANE_EVENT = "recto:focus-pane";
+
+/** Studio-shell → active DocumentHeader: show and focus the email subject. */
+export const EMAIL_FIELDS_EVENT = "recto:email-fields";
 
 /** Studio-shell → active PaneEditor: the Lab's cuts and findings to draw. */
 export const LAB_MARKS_EVENT = "recto:lab-marks";

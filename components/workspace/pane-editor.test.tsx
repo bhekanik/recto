@@ -12,8 +12,8 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { normalizeMarkdown } from "@/lib/markdown";
-import type { Mode } from "@/lib/modes/types";
-import type { PaneLeaf } from "@/lib/workspace/types";
+import type { CaretPosition, Mode } from "@/lib/modes/types";
+import type { PaneLeaf, PaneViewState } from "@/lib/workspace/types";
 
 const DOC = "d" as Id<"documents">;
 
@@ -21,6 +21,10 @@ class FakeEditor {
 	text = "";
 	seeds: string[] = [];
 	isEdited = false;
+	carets: number[] = [];
+	readonly scroller = Object.assign(document.createElement("div"), {
+		scrollTop: 0,
+	});
 	onChange: () => void = () => {};
 
 	constructor(private readonly show: (markdown: string) => string) {}
@@ -40,14 +44,16 @@ class FakeEditor {
 			},
 			isEdited: () => this.isEdited,
 			getCanonicalMarkdown: () => this.text,
-			getPmView: () => null,
+			getPmView: () => (studio.isViewLive ? {} : null),
 			getParser: () => null,
 			getCmView: () => null,
-			getRootElement: () => null,
+			getRootElement: () => this.scroller,
 			isFocused: () => false,
 			focus: () => {},
 			exportCaret: () => ({ offset: 0, anchor: 0, head: 0 }),
-			importCaret: () => {},
+			importCaret: ({ head }: CaretPosition) => {
+				if (studio.isViewLive) this.carets.push(head);
+			},
 			setMeta: () => {},
 			setLintIssues: () => {},
 			setCommentHighlights: () => {},
@@ -65,6 +71,8 @@ const studio = vi.hoisted(() => ({
 	store: "",
 	activePaneId: "1",
 	generation: 0,
+	isViewLive: true,
+	viewState: { selection: null, scrollTop: 0 } as PaneViewState,
 	setMode: (_paneId: string, _mode: string) => {},
 	sync: {} as Record<string, unknown>,
 }));
@@ -142,6 +150,8 @@ beforeEach(() => {
 	studio.rich.length = 0;
 	studio.raw.length = 0;
 	studio.activePaneId = "1";
+	studio.isViewLive = true;
+	studio.viewState = { selection: null, scrollTop: 0 };
 	studio.setMode = (paneId, mode) => {
 		modes[Number(paneId) - 1] = mode as Mode;
 	};
@@ -192,7 +202,7 @@ async function render() {
 					paneId,
 					documentId: DOC,
 					mode,
-					viewState: { selection: null, scrollTop: 0 },
+					viewState: studio.viewState,
 				};
 				const noop = () => {};
 				return createElement(PaneEditor, {
@@ -202,6 +212,7 @@ async function render() {
 					onFocus: noop,
 					onOpenSwitcher: noop,
 					onCreate: noop,
+					onCompareDraft: noop,
 					canClose: false,
 					onClose: noop,
 				});
@@ -307,4 +318,22 @@ it("changes nothing when Raw was only looked at", async () => {
 	await switchActivePaneTo("rich");
 	expect(rich(0).text).toBe("* one\n");
 	expect(studio.store).toBe("* one\n");
+});
+
+it("opens at the top when no place is saved", async () => {
+	const { rich } = await open("One two.\n", "rich");
+	expect(rich(0).carets).toEqual([0]);
+});
+
+it("goes back to the saved place once a slow editor shows the text", async () => {
+	studio.isViewLive = false;
+	studio.viewState = { selection: { anchor: 5, head: 5 }, scrollTop: 0.5 };
+	const { rich } = await open("One two.\n", "rich");
+	Object.defineProperty(rich(0).scroller, "scrollHeight", { value: 1000 });
+	expect(rich(0).carets).toEqual([]);
+
+	studio.isViewLive = true;
+	await render();
+	expect(rich(0).carets).toEqual([5]);
+	expect(rich(0).scroller.scrollTop).toBe(500);
 });

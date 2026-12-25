@@ -4,11 +4,13 @@ import { useAuth } from "@clerk/nextjs";
 import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { DraftConflictNotice } from "@/components/sync/draft-conflict-notice";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DocumentHeader } from "@/components/workspace/document-header";
 import { EmptyPaneBound } from "@/components/workspace/empty-pane";
 import { PaneShell } from "@/components/workspace/pane-shell";
 import { api } from "@/convex/_generated/api";
+import type { Id } from "@/convex/_generated/dataModel";
 import {
 	CodeMirrorEditor,
 	type CodeMirrorEditorHandle,
@@ -32,8 +34,10 @@ import {
 	FOCUS_PANE_EVENT,
 	LAB_MARKS_EVENT,
 	LINT_COUNT_EVENT,
+	type LintCountDetail,
 	SWITCH_MODE_EVENT,
 } from "@/lib/events";
+import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import { useProseLint } from "@/lib/lint/use-prose-lint";
 import {
 	type DocumentMeta,
@@ -80,12 +84,18 @@ const CONVEX_SITE_URL = (
 
 const CATCH_UP_DELAY_MS = 100;
 
+export type CompareDraft = (
+	documentId: Id<"documents">,
+	nodeId: string,
+) => void;
+
 type PaneEditorProps = {
 	leaf: PaneLeaf;
 	isActive: boolean;
 	onFocus: () => void;
 	onOpenSwitcher: () => void;
 	onCreate: () => void;
+	onCompareDraft: CompareDraft;
 	/** Whether this pane can be closed (more than one pane open). */
 	canClose: boolean;
 	onClose: () => void;
@@ -108,6 +118,7 @@ export function PaneEditor({
 	onFocus,
 	onOpenSwitcher,
 	onCreate,
+	onCompareDraft,
 	canClose,
 	onClose,
 }: PaneEditorProps) {
@@ -211,8 +222,11 @@ export function PaneEditor({
 
 	const sync = useDocumentSyncFor(documentId);
 	const documents = useQuery(api.documents.list, documentId ? {} : "skip");
-	const meta = documents?.find((d) => d._id === documentId);
-	const title = meta?.title ?? "Untitled";
+	const sharedWithMe = useQuery(api.review.listSharedWithMe, {});
+	const title =
+		[...(documents ?? []), ...(sharedWithMe ?? [])].find(
+			(d) => d._id === documentId,
+		)?.title ?? "Untitled";
 
 	const paneMarkdown = activePaneSnapshot(
 		paneSnapshot,
@@ -300,7 +314,7 @@ export function PaneEditor({
 		if (!isActive) return;
 		window.dispatchEvent(
 			new CustomEvent(LINT_COUNT_EVENT, {
-				detail: { count: lint ? lintCount : 0 },
+				detail: { count: lint ? lintCount : 0 } satisfies LintCountDetail,
 			}),
 		);
 	}, [isActive, lint, lintCount]);
@@ -474,6 +488,32 @@ export function PaneEditor({
 		return true;
 	};
 
+	const restoreFrameRef = useRef(0);
+	const viewStateRef = useRef(leaf.viewState);
+	viewStateRef.current = leaf.viewState;
+	const restoreView = useCallback((handle: EditorHandle) => {
+		const { selection, scrollTop } = viewStateRef.current;
+		const { anchor, head } = selection ?? { anchor: 0, head: 0 };
+		const restoreWhenShown = () => {
+			if (!richRef.current?.getPmView() && !cmRef.current?.getCmView()) {
+				restoreFrameRef.current = requestAnimationFrame(restoreWhenShown);
+				return;
+			}
+			handle.importCaret({ offset: head, anchor, head });
+			const root = handle.getRootElement();
+			if (root && scrollTop > 0) {
+				const max = Math.max(0, root.scrollHeight - root.clientHeight);
+				root.scrollTop = scrollTop * max;
+			}
+		};
+		restoreFrameRef.current = requestAnimationFrame(restoreWhenShown);
+	}, []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another document or mode brings another editor
+	useEffect(
+		() => () => cancelAnimationFrame(restoreFrameRef.current),
+		[documentId, leaf.mode],
+	);
+
 	// A pane is seeded once, when it first shows a document. Whether that landed
 	// is the editor's business: it holds the seed until it can show it. From then
 	// on the active pane owns the live text, and only useDocumentSync and the
@@ -520,31 +560,16 @@ export function PaneEditor({
 		const recorded = registry.isShared(documentId) ? recordEverything() : null;
 		handle.seed(recorded ?? sync.markdown, { programmatic: true });
 
-		const sel = leaf.viewState.selection;
-		const scrollFraction = leaf.viewState.scrollTop;
-		requestAnimationFrame(() => {
-			if (sel) {
-				handle.importCaret({
-					offset: sel.head,
-					anchor: sel.anchor,
-					head: sel.head,
-				});
-			}
-			const root = handle.getRootElement();
-			if (root && scrollFraction > 0) {
-				const max = Math.max(0, root.scrollHeight - root.clientHeight);
-				root.scrollTop = scrollFraction * max;
-			}
-		});
+		restoreView(handle);
 	}, [
 		editorReady,
 		documentId,
 		sync,
 		leaf.mode,
-		leaf.viewState,
 		paneMarkdown,
 		registry,
 		recordEverything,
+		restoreView,
 	]);
 
 	useEffect(() => {
@@ -764,6 +789,21 @@ export function PaneEditor({
 			onFocus={onFocus}
 			canClose={canClose}
 			onClose={onClose}
+			notice={
+				<DraftConflictNotice
+					conflict={sync?.draftConflict ?? null}
+					onCompare={(nodeId) => {
+						if (!documentId) return;
+						onFocus();
+						onCompareDraft(documentId, nodeId);
+					}}
+					onDismiss={() => {
+						sync?.dismissDraftConflict();
+						onFocus();
+						dispatchFocusEditor();
+					}}
+				/>
+			}
 		>
 			{loading ? (
 				<Skeleton className="m-[var(--space-4)] min-h-[30vh] rounded-[var(--radius-lg)]" />

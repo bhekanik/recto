@@ -52,7 +52,7 @@ test("typewriter scrolling keeps the caret line vertically centered", async ({
 	const offRatio = await caretViewportRatio(page);
 	expect(offRatio).toBeGreaterThan(0.6);
 
-	await runPaletteAction(page, "Toggle typewriter scrolling");
+	await runPaletteAction(page, "Turn on typewriter scrolling");
 	// Re-anchor the caret at the document end: the palette round-trip does not
 	// reliably restore focus to CodeMirror, and an unfocused editor draws no
 	// cursor element to measure. The caret move also triggers the typewriter's

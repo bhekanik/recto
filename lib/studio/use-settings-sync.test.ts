@@ -239,8 +239,8 @@ describe("useSettingsSync", () => {
 				...latest,
 				appearance: "light",
 				readingScale: 1.2,
-				topToolbar: false,
-				outlineOpen: true,
+				formattingToolbar: false,
+				sideTool: "outline",
 			}),
 		);
 		flushDebounce();
