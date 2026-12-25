@@ -94,6 +94,10 @@ export class GroupingController {
 		return this.parentNodeId;
 	}
 
+	get currentMarkdown(): string {
+		return this.parentMarkdown;
+	}
+
 	/**
 	 * Whether local input exists that no node has captured yet. Callers use this
 	 * to avoid re-projecting remote state over text the writer just produced.
@@ -189,6 +193,14 @@ export class GroupingController {
 		return true;
 	}
 
+	commitAs(nodeId: string, markdown: string): void {
+		this.flush();
+		if (markdown === this.parentMarkdown) return;
+		this.closedText = markdown;
+		this.draft = new TextSnapshot(markdown);
+		this.commitNode(markdown, null, nodeId);
+	}
+
 	private closeDraft(): void {
 		this.cancelIdle();
 		if (!this.isDraftOpen) return;
@@ -208,7 +220,11 @@ export class GroupingController {
 		this.commitNode(markdown, next.selection);
 	}
 
-	private commitNode(markdown: string, selection: NodeSelection): void {
+	private commitNode(
+		markdown: string,
+		selection: NodeSelection,
+		nodeId: string = ulid(),
+	): void {
 		const patch = encodePatch(computePatch(this.parentMarkdown, markdown));
 		this.depthSinceSnapshot += 1;
 		const takeSnapshot =
@@ -218,7 +234,7 @@ export class GroupingController {
 		if (takeSnapshot) this.depthSinceSnapshot = 0;
 
 		const commit: GroupCommit = {
-			nodeId: ulid(),
+			nodeId,
 			parentNodeId: this.parentNodeId,
 			patch,
 			snapshot,

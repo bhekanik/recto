@@ -7,6 +7,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { snapshotText, type TextSnapshot } from "@/lib/editor/text-snapshot";
+import { normalizeMarkdown } from "@/lib/markdown";
 import { caretAtOffset } from "@/lib/modes/caret";
 import {
 	type DraftLineage,
@@ -119,6 +120,8 @@ export type HistoryController = {
 
 export type DocumentHistory = HistoryController & {
 	getDraftLineage: () => DraftLineage | null;
+	/** Whether the current node holds `markdown` and the server confirmed it. */
+	isCommitted: (markdown: string) => boolean;
 };
 
 const AUTO_VERSION_MS = 120_000; // tag an auto version ~2min after activity settles
@@ -1330,13 +1333,8 @@ export function useDocumentHistory(args: {
 		startLocalMove,
 	]);
 
-	// Suppress grouping while a navigation re-projects state into the editor, so
-	// undo/redo/branch-switch never grow the tree (they are pointer moves).
-	const navigatingRef = useRef(false);
-
 	const recordChange = useCallback(
 		(opts?: { structural?: boolean; text?: TextSnapshot }) => {
-			if (navigatingRef.current) return;
 			editorIdleRef.current = false;
 			markEditorIdle();
 			try {
@@ -1359,6 +1357,7 @@ export function useDocumentHistory(args: {
 	);
 
 	const flush = useCallback(() => {
+		getHandleRef.current()?.reportLastEdit?.();
 		controllerRef.current?.flush();
 	}, []);
 
@@ -1369,7 +1368,7 @@ export function useDocumentHistory(args: {
 			const map = nodesById;
 			if (!map.has(nodeId)) return;
 			// Commit any pending draft so we branch from a real node, not mid-edit.
-			controller?.flush();
+			flush();
 
 			let markdown: string;
 			try {
@@ -1378,7 +1377,6 @@ export function useDocumentHistory(args: {
 				return;
 			}
 
-			navigatingRef.current = true;
 			const handle = getHandleRef.current();
 			handle?.seed(markdown, { programmatic: true });
 			const node = map.get(nodeId);
@@ -1391,10 +1389,6 @@ export function useDocumentHistory(args: {
 			}
 			controller?.setCurrent(nodeId, markdown);
 			setPointer(nodeId);
-			// Release the guard after the async re-seed cascade (idle-rehydrate, etc.).
-			window.setTimeout(() => {
-				navigatingRef.current = false;
-			}, 200);
 			const projectionId = newProjectionId();
 			const moveToken = startLocalMove(nodeId, markdown, projectionId);
 			// A navigation changes no text, so a later content match cannot prove
@@ -1417,6 +1411,7 @@ export function useDocumentHistory(args: {
 		[
 			documentId,
 			enqueue,
+			flush,
 			nodesById,
 			publishProjection,
 			setPointer,
@@ -1429,12 +1424,12 @@ export function useDocumentHistory(args: {
 		// Flush FIRST: an open draft (typed text, or a draft rescued from another
 		// device) becomes a node here, and that node is what we undo from. Reading
 		// the pointer before the flush would step back one level too far.
-		controllerRef.current?.flush();
+		flush();
 		const map = nodesByIdRef.current;
 		const node = map.get(currentNodeIdRef.current ?? "");
 		const parent = node?.parentNodeId;
 		if (parent && map.has(parent)) navigateTo(parent);
-	}, [navigateTo]);
+	}, [flush, navigateTo]);
 
 	const redo = useCallback(() => {
 		const id = currentNodeIdRef.current;
@@ -1447,7 +1442,7 @@ export function useDocumentHistory(args: {
 	const tagVersion = useCallback(
 		async (label: string, kind: "auto" | "manual" = "manual") => {
 			if (!documentId) return;
-			controllerRef.current?.flush();
+			flush();
 			// Re-read after the flush: it may have just turned an open draft into
 			// the node the writer actually means to tag.
 			const id = currentNodeIdRef.current;
@@ -1463,7 +1458,7 @@ export function useDocumentHistory(args: {
 				versionKind: kind,
 			});
 		},
-		[documentId, enqueue],
+		[documentId, enqueue, flush],
 	);
 
 	// Additive restore (D9): fork forward — seed the version's materialized state
@@ -1479,13 +1474,13 @@ export function useDocumentHistory(args: {
 			} catch {
 				return;
 			}
-			controller.flush();
+			flush();
 			const handle = getHandleRef.current();
 			handle?.seed(markdown, { programmatic: true });
 			controller.record(markdown, null, { structural: true });
 			controller.flush();
 		},
-		[nodesById],
+		[flush, nodesById],
 	);
 
 	// Commit a programmatic full-document replacement as a child node (plan 009 —
@@ -1502,7 +1497,7 @@ export function useDocumentHistory(args: {
 			// node tagged as an ordinary device edit — and, because `before` was
 			// read ahead of the flush, an AI result identical to the current text
 			// still looked like it had committed something.
-			controller.flush();
+			flush();
 			const before = controller.currentNodeId;
 			if (opts?.origin) originOverrideRef.current = opts.origin;
 			const handle = getHandleRef.current();
@@ -1514,14 +1509,14 @@ export function useDocumentHistory(args: {
 			if (after === before) originOverrideRef.current = null;
 			return after === before ? null : after;
 		},
-		[],
+		[flush],
 	);
 
 	const commitWriting = useCallback(
 		(writing: string, markdown?: string): string | null => {
 			const controller = controllerRef.current;
 			if (!controller) return null;
-			controller.flush();
+			flush();
 			const before = controller.currentNodeId;
 			writingOverrideRef.current = writing;
 			const handle = getHandleRef.current();
@@ -1537,7 +1532,7 @@ export function useDocumentHistory(args: {
 			if (after === before) writingOverrideRef.current = null;
 			return after === before ? null : after;
 		},
-		[],
+		[flush],
 	);
 
 	/**
@@ -1569,6 +1564,7 @@ export function useDocumentHistory(args: {
 			baseNodeIds,
 			serverHeadNodeIds: [
 				confirmedHead,
+				...earlierHostNodeIdsRef.current,
 				...unansweredNodeIdsRef.current,
 				...outboxRef.current.flatMap((entry) =>
 					entry.kind === "pointer" ? [entry.nodeId] : [],
@@ -1580,6 +1576,18 @@ export function useDocumentHistory(args: {
 		() => controllerRef.current?.hasPendingDraft ?? false,
 		[],
 	);
+	const isCommitted = useCallback((markdown: string) => {
+		const controller = controllerRef.current;
+		if (!controller || controller.hasPendingDraft) return false;
+		if (unansweredNodeIdsRef.current.has(controller.currentNodeId)) {
+			return false;
+		}
+		const committed = controller.currentMarkdown;
+		return (
+			committed === markdown ||
+			normalizeMarkdown(committed) === normalizeMarkdown(markdown)
+		);
+	}, []);
 
 	/**
 	 * The writer's way out of a refused write. Everything queued goes — the
@@ -1798,6 +1806,7 @@ export function useDocumentHistory(args: {
 
 		// Never re-project over text the tree has not captured: those keystrokes
 		// exist nowhere else yet.
+		getHandleRef.current()?.reportLastEdit?.();
 		if (controllerRef.current?.hasPendingDraft) return false;
 		// Nor over work the server has not answered. Once a draft closes into a
 		// node, hasPendingDraft goes quiet while that node may still be stuck
@@ -1816,7 +1825,6 @@ export function useDocumentHistory(args: {
 		// projection conditional on it, or a preview pane would sit on stale text
 		// forever waiting for an editor it does not have.
 		const handle = getHandleRef.current();
-		navigatingRef.current = true;
 		if (handle && !handle.readOnly) {
 			const caretBefore = handle.exportCaret().head;
 			handle.seed(editorText, { programmatic: true });
@@ -1839,9 +1847,6 @@ export function useDocumentHistory(args: {
 		// next move it makes genuinely follows this revision. Same rule as above —
 		// only a queued remote move is a pointer fact.
 		if (queued) confirmHead(queued.revision, queued.nodeId);
-		window.setTimeout(() => {
-			navigatingRef.current = false;
-		}, 200);
 
 		// The sync hook must accept what is ON SCREEN as the new baseline, or it
 		// will flush the projected text back as though the writer had typed it —
@@ -1996,6 +2001,7 @@ export function useDocumentHistory(args: {
 		materializeAt,
 		getHeadNodeId,
 		getDraftLineage,
+		isCommitted,
 		hasPendingWrites: pendingWriteCount + restoringCount > 0,
 		blockedWrite,
 		retryBlockedWrite,

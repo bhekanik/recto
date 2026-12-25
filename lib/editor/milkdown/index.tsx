@@ -39,6 +39,7 @@ import { $prose, callCommand, getMarkdown, replaceAll } from "@milkdown/utils";
 import type { EditorView as PMEditorView } from "prosemirror-view";
 import {
 	forwardRef,
+	useCallback,
 	useEffect,
 	useImperativeHandle,
 	useLayoutEffect,
@@ -498,6 +499,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				)
 				.config((ctx) => {
 					ctx.get(listenerCtx).markdownUpdated((_ctx, md, prevMd) => {
+						const wasTyped = unreportedEditRef.current;
 						unreportedEditRef.current = false;
 						if (programmaticRef.current) return;
 						if (md !== prevMd) {
@@ -505,7 +507,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 							bridgeSessionRef.current?.handleRichUpdate(
 								composeFrontmatter(metaRef.current, md, extraRef.current),
 							);
-							onChangeRef.current?.();
+							if (wasTyped) onChangeRef.current?.();
 						}
 					});
 				});
@@ -533,21 +535,24 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			}
 		}, [typewriter, focusDim, focusDimScope, focusBlur]);
 
+		const reportLastEdit = useCallback(() => {
+			if (!unreportedEditRef.current) return;
+			unreportedEditRef.current = false;
+			onChangeRef.current?.();
+		}, []);
+
 		useLayoutEffect(() => {
-			const reportLastEdit = () => {
-				if (!unreportedEditRef.current) return;
-				unreportedEditRef.current = false;
-				onChangeRef.current?.();
-			};
 			window.addEventListener("pagehide", reportLastEdit);
 			return () => {
 				window.removeEventListener("pagehide", reportLastEdit);
 				reportLastEdit();
 			};
-		}, []);
+		}, [reportLastEdit]);
 
 		useImperativeHandle(ref, () => ({
+			reportLastEdit,
 			seed(markdown: string, opts?: { programmatic?: boolean }) {
+				reportLastEdit();
 				// Peel off frontmatter: ProseMirror only renders the body; the header
 				// inputs reflect title/subtitle via onMeta.
 				const { meta, extra, body } = splitFrontmatter(markdown);

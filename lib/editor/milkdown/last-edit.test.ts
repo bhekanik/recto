@@ -64,6 +64,8 @@ async function openInRich() {
 	await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
 
 	return {
+		seed: (markdown: string) =>
+			act(() => richRef.current?.seed(markdown, { programmatic: true })),
 		type(text: string) {
 			const view = richRef.current?.getPmView();
 			if (!view) throw new Error("editor is not ready");
@@ -98,6 +100,32 @@ describe("the last words typed in Rich", () => {
 		});
 		expect(loadDraft(DOC_ID)?.markdown).toContain("RELOADED");
 		editor.close();
+	});
+
+	it("are warned about when the page is closed at once", async () => {
+		const editor = await openInRich();
+		localStorage.setItem = () => {
+			throw new DOMException("full", "QuotaExceededError");
+		};
+		editor.type(" CLOSED");
+		const closing = new Event("beforeunload", { cancelable: true });
+		act(() => {
+			window.dispatchEvent(closing);
+		});
+		expect(closing.defaultPrevented).toBe(true);
+		editor.close();
+	});
+
+	it("are reported before other text replaces them, and only then", async () => {
+		const editor = await openInRich();
+		editor.type(" REPLACED");
+		editor.seed("Text from history.\n");
+		expect(loadDraft(DOC_ID)?.markdown).toContain("REPLACED");
+
+		localStorage.clear();
+		await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+		editor.close();
+		expect(loadDraft(DOC_ID)).toBeNull();
 	});
 
 	it("are not invented when the writer typed nothing", async () => {

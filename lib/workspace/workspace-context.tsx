@@ -183,6 +183,10 @@ function OwnerSyncHost({
 		() => historyApiRef.current?.hasPendingDraft() ?? false,
 		[],
 	);
+	const getIsCommitted = useCallback(
+		(markdown: string) => historyApiRef.current?.isCommitted(markdown) ?? false,
+		[],
+	);
 	const reconcileRemote = useCallback(
 		() => historyApiRef.current?.reconcileRemote() ?? false,
 		[],
@@ -199,6 +203,7 @@ function OwnerSyncHost({
 		getCurrentHeadNodeId,
 		getDraftLineage,
 		getHasPendingDraft,
+		getIsCommitted,
 		reconcileRemote,
 	});
 

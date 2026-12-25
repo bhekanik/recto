@@ -74,6 +74,8 @@ type UseDocumentSyncArgs = {
 	getDraftLineage?: () => DraftLineage | null;
 	/** Local keystrokes the undo tree has not captured yet (history hook). */
 	getHasPendingDraft?: () => boolean;
+	/** Whether a node the server confirmed holds this text. */
+	getIsCommitted?: (markdown: string) => boolean;
 	/**
 	 * Ask the history hook to project the server's undo-tree state into the
 	 * editor. Returns false when it deferred, in which case this hook must not
@@ -148,6 +150,7 @@ export function useDocumentSync({
 	getCurrentHeadNodeId,
 	getDraftLineage,
 	getHasPendingDraft,
+	getIsCommitted,
 	reconcileRemote,
 }: UseDocumentSyncArgs): UseDocumentSyncResult {
 	const updateMarkdown = useMutation(api.documents.updateMarkdown);
@@ -321,151 +324,153 @@ export function useDocumentSync({
 		[documentId],
 	);
 
-	const performFlush = useCallback(
-		async (
-			markdownOverride?: string,
-		): Promise<"done" | "skipped" | "retry"> => {
-			if (!documentId) return "skipped";
-
-			const editorRef = getEditorHandleRef.current();
-			const held = pendingTextRef.current;
-			let text = editorRef ? snapshotText(editorRef) : held;
-			if (markdownOverride !== undefined) {
-				text =
-					held?.isSerialized && held.toCanonical() === markdownOverride
-						? held
-						: new TextSnapshot(markdownOverride);
-			}
-			// History can publish the saved projection before Milkdown registers its
-			// handle. No source means there is nothing to save; treating it as an empty
-			// editor erased the document during reload. An intentional empty draft is
-			// still represented by either the handle or pendingTextRef as "".
-			if (text === null) return "skipped";
-			const markdown = text.toCanonical();
-			const words = readTextFacts(markdown).wordCount;
-			setWordCount(words);
-			pendingTextRef.current = text;
-
-			const expected = expectedUpdatedAtRef.current;
-			if (expected === 0) return "skipped";
-
-			// R1: without a head there is no compare-and-set, and a headless write
-			// would land under whichever branch currently owns the document. The
-			// draft stays dirty; workspace-context re-flushes once history hydrates.
-			if (getCurrentHeadNodeId && getCurrentHeadNodeId() === null) {
-				setSyncStatus("unsynced");
-				return "skipped";
-			}
-
-			// The text already matches what the server holds, so there is nothing
-			// to write. That proves a TEXT draft was reverted; it proves nothing
-			// about a pointer move, because two nodes can carry identical markdown
-			// and retiring pointer work here lost an undo the server never took.
-			if (markdown === lastFlushedMarkdownRef.current) {
-				const pending = pendingProjectionRef.current;
-				// Only a plain autosaved DRAFT. A node commit is a separate fact —
-				// the tree gained a node — that an identical body says nothing about,
-				// and retiring it here reported an unsaved node as saved.
-				if (pending && pending.kind === "draft") {
-					retirePending(pending.id, ["draft"]);
-				} else if (!pending) {
-					pendingTextRef.current = null;
-					setSyncStatus("saved");
-				}
-				return "done";
-			}
-
-			// Claim identity only now, with a write actually going out. Creating it
-			// earlier marked the document dirty on every no-op flush, which left a
-			// pending id nothing would ever acknowledge.
-			const pending: PendingProjection = pendingProjectionRef.current ?? {
-				id: newProjectionId(),
-				kind: "draft",
-				markdown,
-			};
-			if (pendingProjectionRef.current === null) setPending(pending);
-			const projectionId = pending.id;
-			setSyncStatus("saving");
-
-			try {
-				const derivedTitle =
-					!isManualTitle && deriveTitle ? deriveTitle(markdown) : undefined;
-				const result = await updateMarkdown({
-					documentId,
-					markdown,
-					wordCount: words,
-					expectedUpdatedAt: expected,
-					title: derivedTitle,
-					expectedHeadNodeId: getCurrentHeadNodeId?.() ?? undefined,
-				});
-
-				if (result.headMoved) {
-					// Another device owns the head now. Retrying would republish this
-					// draft on top of their branch, detaching documents.markdown from
-					// documents.currentNodeId.
-					//
-					// The draft deliberately stays DIRTY. Only a completed projection
-					// clears it (acceptRemoteProjection): dropping it here would
-					// discard the writer's text before anything had replaced it.
-					setSyncStatus("unsynced");
-					return "done";
-				}
-
-				if (result.stale) {
-					observeServerRevision(result.updatedAt, null);
-					return "retry";
-				}
-
-				observeServerRevision(result.updatedAt, markdown);
-				// Only retire what this write actually carried, and only if what it
-				// carried was a plain text draft. The writer may have typed on while
-				// it was in flight, and that text is still unsaved.
+	/**
+	 * Retire a text draft the server now holds in `documents.markdown`. That
+	 * field is replaced by the next write from any device, so the draft is kept
+	 * until a confirmed node holds its text too.
+	 */
+	const retireDraft = useCallback(
+		(projectionId: string, markdown: string) => {
+			const pending = pendingProjectionRef.current;
+			if (pending?.id !== projectionId || pending.kind !== "draft") return;
+			if (getIsCommitted?.(markdown) ?? true) {
 				retirePending(projectionId, ["draft"]);
-				return "done";
-			} catch {
-				setSyncStatus("unsynced");
-				return "done";
-			}
-		},
-		[
-			documentId,
-			deriveTitle,
-			getCurrentHeadNodeId,
-			isManualTitle,
-			observeServerRevision,
-			retirePending,
-			setPending,
-			updateMarkdown,
-		],
-	);
-
-	const runFlush = useCallback(
-		async (markdownOverride?: string) => {
-			if (flushInFlightRef.current) {
-				pendingFlushAfterInFlightRef.current = true;
 				return;
 			}
-
-			flushInFlightRef.current = true;
-			try {
-				do {
-					pendingFlushAfterInFlightRef.current = false;
-					let outcome = await performFlush(markdownOverride);
-					markdownOverride = undefined;
-					while (outcome === "retry") {
-						outcome = await performFlush();
-					}
-				} while (pendingFlushAfterInFlightRef.current);
-			} finally {
-				flushInFlightRef.current = false;
-			}
+			setSyncStatus("unsynced");
+			if (getHasPendingDraft?.()) debouncedSaveRef.current();
 		},
-		[performFlush],
+		[getHasPendingDraft, getIsCommitted, retirePending],
 	);
 
+	const performFlush = useCallback(async (): Promise<
+		"done" | "skipped" | "retry"
+	> => {
+		if (!documentId) return "skipped";
+
+		const editorRef = getEditorHandleRef.current();
+		const text =
+			pendingTextRef.current ?? (editorRef && snapshotText(editorRef));
+		// History can publish the saved projection before Milkdown registers its
+		// handle. No source means there is nothing to save; treating it as an empty
+		// editor erased the document during reload. An intentional empty draft is
+		// still represented by either the handle or pendingTextRef as "".
+		if (text === null) return "skipped";
+		const markdown = text.toCanonical();
+		const words = readTextFacts(markdown).wordCount;
+		setWordCount(words);
+		pendingTextRef.current = text;
+
+		const expected = expectedUpdatedAtRef.current;
+		if (expected === 0) return "skipped";
+
+		// R1: without a head there is no compare-and-set, and a headless write
+		// would land under whichever branch currently owns the document. The
+		// draft stays dirty; workspace-context re-flushes once history hydrates.
+		if (getCurrentHeadNodeId && getCurrentHeadNodeId() === null) {
+			setSyncStatus("unsynced");
+			return "skipped";
+		}
+
+		// The text already matches what the server holds, so there is nothing
+		// to write. That proves a TEXT draft was reverted; it proves nothing
+		// about a pointer move, because two nodes can carry identical markdown
+		// and retiring pointer work here lost an undo the server never took.
+		if (markdown === lastFlushedMarkdownRef.current) {
+			const pending = pendingProjectionRef.current;
+			// Only a plain autosaved DRAFT. A node commit is a separate fact —
+			// the tree gained a node — that an identical body says nothing about,
+			// and retiring it here reported an unsaved node as saved.
+			if (pending) {
+				retireDraft(pending.id, markdown);
+			} else if (!pending) {
+				pendingTextRef.current = null;
+				setSyncStatus("saved");
+			}
+			return "done";
+		}
+
+		// Claim identity only now, with a write actually going out. Creating it
+		// earlier marked the document dirty on every no-op flush, which left a
+		// pending id nothing would ever acknowledge.
+		const pending: PendingProjection = pendingProjectionRef.current ?? {
+			id: newProjectionId(),
+			kind: "draft",
+			markdown,
+		};
+		if (pendingProjectionRef.current === null) setPending(pending);
+		const projectionId = pending.id;
+		setSyncStatus("saving");
+
+		try {
+			const derivedTitle =
+				!isManualTitle && deriveTitle ? deriveTitle(markdown) : undefined;
+			const result = await updateMarkdown({
+				documentId,
+				markdown,
+				wordCount: words,
+				expectedUpdatedAt: expected,
+				title: derivedTitle,
+				expectedHeadNodeId: getCurrentHeadNodeId?.() ?? undefined,
+			});
+
+			if (result.headMoved) {
+				// Another device owns the head now. Retrying would republish this
+				// draft on top of their branch, detaching documents.markdown from
+				// documents.currentNodeId.
+				//
+				// The draft deliberately stays DIRTY. Only a completed projection
+				// clears it (acceptRemoteProjection): dropping it here would
+				// discard the writer's text before anything had replaced it.
+				setSyncStatus("unsynced");
+				return "done";
+			}
+
+			if (result.stale) {
+				observeServerRevision(result.updatedAt, null);
+				return "retry";
+			}
+
+			observeServerRevision(result.updatedAt, markdown);
+			// Only retire what this write actually carried, and only if what it
+			// carried was a plain text draft. The writer may have typed on while
+			// it was in flight, and that text is still unsaved.
+			retireDraft(projectionId, markdown);
+			return "done";
+		} catch {
+			setSyncStatus("unsynced");
+			return "done";
+		}
+	}, [
+		documentId,
+		deriveTitle,
+		getCurrentHeadNodeId,
+		isManualTitle,
+		observeServerRevision,
+		retireDraft,
+		setPending,
+		updateMarkdown,
+	]);
+
 	const flush = useCallback(async () => {
-		await runFlush();
-	}, [runFlush]);
+		if (flushInFlightRef.current) {
+			pendingFlushAfterInFlightRef.current = true;
+			return;
+		}
+
+		flushInFlightRef.current = true;
+		try {
+			do {
+				pendingFlushAfterInFlightRef.current = false;
+				let outcome = await performFlush();
+				while (outcome === "retry") {
+					outcome = await performFlush();
+				}
+			} while (pendingFlushAfterInFlightRef.current);
+		} finally {
+			flushInFlightRef.current = false;
+		}
+	}, [performFlush]);
 
 	const saveInBackground = useCallback(() => {
 		if (getHasPendingDraft?.()) {
@@ -495,9 +500,15 @@ export function useDocumentSync({
 	const flushMarkdown = useCallback(
 		async (markdown: string) => {
 			debouncedSave.cancel();
-			await runFlush(markdown);
+			if (pendingTextRef.current?.toCanonical() !== markdown) {
+				pendingTextRef.current = new TextSnapshot(markdown);
+				if (pendingProjectionRef.current !== null) {
+					setPending({ id: newProjectionId(), kind: "draft", markdown });
+				}
+			}
+			await flush();
 		},
-		[debouncedSave, runFlush],
+		[debouncedSave, flush, setPending],
 	);
 
 	const flushSync = useCallback(async () => {
@@ -562,6 +573,7 @@ export function useDocumentSync({
 			);
 			recoveredRef.current = current;
 			keptDraftsRef.current = kept;
+			lastStoredIdRef.current = current?.projectionId ?? null;
 			expectedUpdatedAtRef.current = serverUpdatedAt ?? 0;
 			lastWrittenUpdatedAtRef.current = serverUpdatedAt ?? 0;
 			lastHandledServerUpdatedAtRef.current = serverUpdatedAt ?? 0;
@@ -679,6 +691,12 @@ export function useDocumentSync({
 			// Whatever the write carried: this IS that write's own acknowledgement,
 			// which is the only thing entitled to speak for any of the three.
 			retirePending(settled.projectionId, ["draft", "commit", "pointer"]);
+			if (
+				pendingProjectionRef.current?.kind === "draft" &&
+				!debouncedSaveRef.current.isPending()
+			) {
+				debouncedSaveRef.current();
+			}
 		},
 		[observeServerRevision, retirePending],
 	);
@@ -687,6 +705,10 @@ export function useDocumentSync({
 		() => pendingProjectionRef.current?.id ?? null,
 		[],
 	);
+	const getIsBackedUp = useCallback(() => {
+		const pending = pendingProjectionRef.current;
+		return pending === null || pending.id === lastStoredIdRef.current;
+	}, []);
 
 	/**
 	 * The history hook has projected a recovered local draft. It is UNSAVED — the
@@ -817,6 +839,7 @@ export function useDocumentSync({
 
 	useEffect(() => {
 		function onBeforeUnload(e: BeforeUnloadEvent) {
+			getEditorHandleRef.current()?.reportLastEdit?.();
 			if (pendingTextRef.current !== null || flushInFlightRef.current) {
 				e.preventDefault();
 				e.returnValue = "";
