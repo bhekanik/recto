@@ -483,6 +483,11 @@ function mountStudio(
 			() => historyApiRef.current?.hasPendingDraft() ?? false,
 			[],
 		);
+		const getIsCommitted = useCallback(
+			(markdown: string) =>
+				historyApiRef.current?.isCommitted(markdown) ?? false,
+			[],
+		);
 		const reconcileRemote = useCallback(
 			() => historyApiRef.current?.reconcileRemote() ?? false,
 			[],
@@ -497,6 +502,7 @@ function mountStudio(
 			getCurrentHeadNodeId,
 			getDraftLineage,
 			getHasPendingDraft,
+			getIsCommitted,
 			reconcileRemote,
 			deriveTitle: titleOf,
 		});
@@ -3445,6 +3451,201 @@ describe("unsaved text survives (ADR-41)", () => {
 			"Autosaved elsewhere.",
 		);
 		expect(second.projectedMarkdown).toBe("Typed on this device.");
+		expect(second.sync.pendingConflict).toBe(true);
+		second.unmount();
+
+		const third = mountStudio(fakeHandle());
+		third.render({
+			...AT_ROOT,
+			markdown: "Autosaved elsewhere.",
+			updatedAt: SERVER_CLOCK_AHEAD,
+		});
+		await settle();
+		const nodeIds = callsTo(NAMES.commitEdit)
+			.filter(({ args }) => args.markdown === "Autosaved elsewhere.")
+			.map((call) => sentNode(call).nodeId);
+		expect(nodeIds).toHaveLength(2);
+		expect(new Set(nodeIds).size).toBe(1);
+		third.unmount();
+	});
+
+	it("keeps a recovered draft in storage until a confirmed node holds it", async () => {
+		const first = mountStudio(fakeHandle());
+		first.render(AT_ROOT);
+		first.type(TYPED);
+		first.unmount();
+		mutationCalls.length = 0;
+
+		const second = mountStudio(fakeHandle());
+		second.render(AT_ROOT);
+		await settle(0);
+		await respond(NAMES.updateMarkdown, OK_SAVE);
+		expect(second.syncStatus).not.toBe("saved");
+		expect(loadDraft(DOC_ID)?.markdown).toBe(TYPED);
+
+		await settle(600);
+		const node = sentNode(lastCallTo(NAMES.commitEdit));
+		await ackHeadCommit(node.nodeId, TYPED, 2_000, 2, [rootNode(), node]);
+		expect(second.syncStatus).toBe("saved");
+		expect(loadDraft(DOC_ID)).toBeNull();
+		second.unmount();
+	});
+
+	it.each([
+		{ after: "an unsent undo", typed: null },
+		{ after: "text typed after an unsent undo", typed: "New direction." },
+	])("shows another device's newer autosave instead of replacing it with $after", async ({
+		typed,
+	}) => {
+		dagRows = [rootNode(), localNode()];
+		const first = mountStudio(fakeHandle());
+		first.render(serverAt(localNode(), LOCAL_TEXT));
+		first.run(() => first.history.undo());
+		if (typed) first.type(typed);
+		first.unmount();
+		mutationCalls.length = 0;
+
+		const reopened = fakeHandle();
+		const second = mountStudio(reopened);
+		second.render(serverAt(localNode(), AHEAD_TEXT));
+		await settle();
+
+		expect(reopened.text).toBe(AHEAD_TEXT);
+		expect(second.sync.pendingConflict).toBe(true);
+		expect(callsTo(NAMES.updatePointer)).toEqual([]);
+		const branch = lastCallTo(NAMES.appendNode);
+		expect(
+			branch && second.history.materializeAt(String(branch.args.nodeId)),
+		).toBe(typed ?? undefined);
+		second.unmount();
+	});
+
+	it("does not let a write from before the switch reverse an undo", async () => {
+		const first = mountStudio(fakeHandle());
+		first.render(AT_ROOT);
+		first.type(TYPED);
+		await settle(600);
+		const late = sentNode(lastCallTo(NAMES.commitEdit));
+		first.run(() => first.history.undo());
+		first.unmount();
+		mutationCalls.length = 0;
+
+		const reopened = fakeHandle();
+		const second = mountStudio(reopened);
+		second.render(AT_ROOT);
+		await settle();
+		expect(loadDraft(DOC_ID)?.serverHeadNodeIds).toContain(late.nodeId);
+		await settleSavesAhead();
+		await respond(
+			NAMES.updatePointer,
+			{
+				applied: true,
+				currentNodeId: ROOT,
+				updatedAt: 1_600,
+				pointerRevision: 2,
+			},
+			{ server: { ...AT_ROOT, updatedAt: 1_600, pointerRevision: 2 } },
+		);
+
+		dagRows = [rootNode(), late];
+		second.render({ ...serverAt(late, TYPED), pointerRevision: 3 });
+		await settle(2_500);
+
+		expect(reopened.text).toBe("");
+		const move = lastCallTo(NAMES.updatePointer);
+		expect(move?.args.currentNodeId).toBe(ROOT);
+		expect(move?.args.expectedPointerRevision).toBe(3);
+		second.unmount();
+	});
+
+	it("shows recovered text the server refused as kept here, not as history", async () => {
+		const first = mountStudio(fakeHandle());
+		first.render(AT_ROOT);
+		first.type("Typed on this device.");
+		first.unmount();
+		mutationCalls.length = 0;
+
+		dagRows = [rootNode(), remoteNode()];
+		const second = mountStudio(fakeHandle());
+		second.render(serverAt(remoteNode(), REMOTE_TEXT));
+		await settle();
+		const nodeId = lastCallTo(NAMES.appendNode)?.args.nodeId;
+		await settleSavesAhead();
+		await refuseNext(NAMES.appendNode);
+
+		expect(second.history.hasPendingWrites).toBe(false);
+		expect(second.history.nodes.map((node) => node.nodeId)).not.toContain(
+			nodeId,
+		);
+		expect(window.localStorage.length).toBe(1);
+		second.unmount();
+	});
+
+	it("saves the words Rich had not reported when the writer leaves it", async () => {
+		const handle = Object.assign(fakeHandle(), { reportLastEdit: () => {} });
+		const s = mountStudio(handle);
+		s.render(AT_ROOT);
+		s.type("First.");
+		await settle(600);
+		const live = "First. Last words.";
+		handle.text = live;
+		handle.reportLastEdit = () => {
+			handle.reportLastEdit = () => {};
+			s.type(live);
+		};
+		s.run(() => {
+			s.history.flush();
+			void s.sync.flushMarkdown(live);
+		});
+
+		const [first] = callsTo(NAMES.commitEdit).map(sentNode);
+		if (!first) throw new Error("the first sentence was not committed");
+		await ackHeadCommit(first.nodeId, "First.", 2_000, 2, [rootNode(), first]);
+		expect(s.syncStatus).not.toBe("saved");
+		expect(loadDraft(DOC_ID)?.markdown).toBe(live);
+		expect(lastCallTo(NAMES.commitEdit)?.args.markdown).toBe(live);
+		s.unmount();
+	});
+
+	it("records text typed straight after an undo", async () => {
+		dagRows = [rootNode(), localNode()];
+		const s = mountStudio(fakeHandle());
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+		s.run(() => s.history.undo());
+		s.type("New direction.");
+		s.run(() => s.history.flush());
+		expect(s.history.materializeAt(s.history.currentNodeId ?? "")).toBe(
+			"New direction.",
+		);
+		s.unmount();
+	});
+
+	it("clears a recovered draft that storage had no room to update", async () => {
+		const first = mountStudio(fakeHandle());
+		first.render(AT_ROOT);
+		first.type("Older words.");
+		first.unmount();
+		mutationCalls.length = 0;
+
+		window.localStorage.setItem = () => {
+			throw new DOMException("full", "QuotaExceededError");
+		};
+		const second = mountStudio(fakeHandle());
+		second.render(AT_ROOT);
+		await settle(0);
+		second.type(TYPED);
+		await settle(600);
+		const dag = [rootNode()];
+		for (const text of ["Older words.", TYPED]) {
+			await settleSavesAhead();
+			const node = sentNode(lastCallTo(NAMES.commitEdit));
+			dag.push(node);
+			const revision = dag.length;
+			await ackHeadCommit(node.nodeId, text, 2_000 + revision, revision, dag);
+		}
+		await settle();
+		expect(second.syncStatus).toBe("saved");
+		expect(window.localStorage.length).toBe(0);
 		second.unmount();
 	});
 
@@ -3496,6 +3697,18 @@ describe("unsaved text survives (ADR-41)", () => {
 		expect(other.seeds).toEqual([]);
 		expect(loadDraft(DOC_ID)?.markdown).toBe("Private words.");
 		second.unmount();
+	});
+
+	it("redoes a transform whose own instruction starts with review:", async () => {
+		dagRows = [
+			rootNode(),
+			{ ...localNode(), origin: "ai:review: make it shorter" },
+		];
+		const s = mountStudio(fakeHandle());
+		s.render(AT_ROOT);
+		s.run(() => s.history.redo());
+		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
+		s.unmount();
 	});
 
 	it("SEC-1: redo returns to the owner's edit, never into a suggestion", async () => {

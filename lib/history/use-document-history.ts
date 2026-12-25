@@ -484,13 +484,16 @@ export function useDocumentHistory(args: {
 	// queued pointer move compares against — see the pointer send in pumpOutbox.
 	const confirmedPointerRevisionRef = useRef(0);
 	const confirmedHeadNodeIdRef = useRef<string | null>(null);
+	const unansweredNodeIdsRef = useRef(new Set<string>());
+	const earlierHostNodeIdsRef = useRef(new Set<string>());
+	const earlierHostCommitIdsRef = useRef(new Set<string>());
 	const confirmHead = useCallback((revision: number, nodeId: string) => {
+		earlierHostNodeIdsRef.current.delete(nodeId);
+		earlierHostCommitIdsRef.current.delete(nodeId);
 		if (revision < confirmedPointerRevisionRef.current) return;
 		confirmedPointerRevisionRef.current = revision;
 		confirmedHeadNodeIdRef.current = nodeId;
 	}, []);
-	const unansweredNodeIdsRef = useRef(new Set<string>());
-	const earlierHostNodeIdsRef = useRef(new Set<string>());
 	const [restoringCount, setRestoringCount] = useState(0);
 	// Armed only by an explicit Retry that the server asked us to delay
 	// (`retryAfter`). Never an automatic retry loop.
@@ -562,6 +565,7 @@ export function useDocumentHistory(args: {
 		confirmedHeadNodeIdRef.current = null;
 		unansweredNodeIdsRef.current.clear();
 		earlierHostNodeIdsRef.current.clear();
+		earlierHostCommitIdsRef.current.clear();
 		setRestoringCount(0);
 		if (retryTimerRef.current !== null) {
 			window.clearTimeout(retryTimerRef.current);
@@ -1116,6 +1120,8 @@ export function useDocumentHistory(args: {
 						setRestoringCount((count) => count - 1);
 					})
 					.catch(() => {
+						setLocalNodes((prev) => prev.filter((n) => n.nodeId !== nodeId));
+						setRestoringCount((count) => count - 1);
 						toast(
 							"Couldn't save some recovered text. It is still kept in this browser.",
 							"error",
@@ -1176,18 +1182,36 @@ export function useDocumentHistory(args: {
 
 		// Local input outranks anything from the server: keystrokes that landed
 		// before the DAG resolved, or a draft recovered from storage.
+		getHandleRef.current()?.reportLastEdit?.();
 		const pending = pendingRecordRef.current;
 		pendingRecordRef.current = null;
 		const recovered = getRecoveredDraft?.() ?? null;
+		// Opening is the first thing this device has seen, so there is no earlier
+		// baseline for the server to be newer than.
+		const savedDraft = map.has(serverCurrentNodeId)
+			? trustedServerDraft({
+					headNodeId: serverCurrentNodeId,
+					materialized: materialize(serverCurrentNodeId, map),
+					serverMarkdown,
+					serverMarkdownHeadNodeId,
+					isNewerThanBaseline: true,
+				})
+			: null;
 		const placement = recovered
 			? placeDraft({
 					draft: recovered,
 					headNodeId: serverCurrentNodeId,
 					nodesById: map,
+					headHasOtherText:
+						savedDraft !== null && savedDraft !== recovered.markdown,
 				})
 			: null;
-		earlierHostNodeIdsRef.current = new Set(
-			recovered?.serverHeadNodeIds?.slice(1),
+		const earlierHostNodeIds = (recovered?.serverHeadNodeIds ?? [])
+			.slice(1)
+			.filter((nodeId) => nodeId !== serverCurrentNodeId);
+		earlierHostNodeIdsRef.current = new Set(earlierHostNodeIds);
+		earlierHostCommitIdsRef.current = new Set(
+			earlierHostNodeIds.filter((nodeId) => !map.has(nodeId)),
 		);
 
 		// A pointer move the server never confirmed, restored from storage.
@@ -1204,10 +1228,16 @@ export function useDocumentHistory(args: {
 		if (placement?.kind === "branch") keepRecoveredDraft?.();
 		const restoredBranches = restoreKeptDrafts(serverCurrentNodeId, map);
 		const superseded = placement?.kind === "landed" && placement.superseded;
-		if (restoredBranches || superseded || resumed?.baseKnown === false) {
+		const localInput =
+			pending?.text.toCanonical() ??
+			(resumed && recovered ? recovered.markdown : null);
+		const coversSavedDraft =
+			savedDraft !== null && localInput !== null && localInput !== savedDraft;
+		const coversSavedText = coversSavedDraft || resumed?.baseKnown === false;
+		if (restoredBranches || superseded || coversSavedText) {
 			onDraftConflict?.();
 			toast(
-				resumed?.baseKnown === false
+				coversSavedText
 					? "Restored your unsaved text. Undo to see the saved version."
 					: "This document changed since you last typed here. Your earlier text is in History.",
 				"info",
@@ -1273,27 +1303,13 @@ export function useDocumentHistory(args: {
 			});
 		}
 
-		const localInput =
-			pending?.text.toCanonical() ??
-			(resumed && recovered ? recovered.markdown : null);
-
-		// Opening is the first thing this device has seen, so there is no earlier
-		// baseline for the server to be newer than.
-		const serverDraft = trustedServerDraft({
-			headNodeId,
-			materialized: rootMarkdown,
-			serverMarkdown,
-			serverMarkdownHeadNodeId,
-			isNewerThanBaseline: true,
-		});
-
-		if (resumed && serverDraft !== null && serverDraft !== localInput) {
-			controller.record(serverDraft, null, { structural: true });
+		if (coversSavedDraft) {
+			controller.commitAs(`autosave-${serverUpdatedAt ?? 0}`, savedDraft);
 		}
 
-		const shown = localInput ?? serverDraft ?? rootMarkdown;
+		const shown = localInput ?? savedDraft ?? rootMarkdown;
 		if (editorText !== shown) handle?.seed(shown, { programmatic: true });
-		if (shown !== rootMarkdown) {
+		if (shown !== controller.currentMarkdown) {
 			// An OPEN draft on the node, not silent editor text: undo, a version
 			// tag or an AI replacement all flush first, so this text becomes a real
 			// child node instead of being dropped by the navigation.
@@ -1906,6 +1922,34 @@ export function useDocumentHistory(args: {
 			pendingRemotePointerRef.current = null;
 			return;
 		}
+		// A commit an earlier host of this document sent has only now landed. It
+		// is this writer's own older work, so the head goes back to where they are.
+		const currentId = currentNodeIdRef.current;
+		if (
+			currentId !== null &&
+			currentId !== serverCurrentNodeId &&
+			earlierHostCommitIdsRef.current.has(serverCurrentNodeId)
+		) {
+			confirmHead(serverPointerRevision, serverCurrentNodeId);
+			pendingRemotePointerRef.current = null;
+			const markdown = materialize(currentId, nodesByIdRef.current);
+			const projectionId = newProjectionId();
+			const moveToken = startLocalMove(currentId, markdown, projectionId);
+			if (!hasPendingDraft() && getPendingProjectionId?.() == null) {
+				publishProjection(markdown, "local", 0, projectionId, {
+					kind: "pointer",
+					pointerNodeId: currentId,
+				});
+			}
+			enqueue({
+				kind: "pointer",
+				moveToken,
+				projectionId,
+				nodeId: currentId,
+				markdown,
+			});
+			return;
+		}
 		// Queue EVERY observation, including one naming the head we are already on:
 		// a newer revision pointing back at our own head is how a queued pointer
 		// that has since been superseded gets cleared. Filtering those out left
@@ -1918,10 +1962,16 @@ export function useDocumentHistory(args: {
 	}, [
 		serverCurrentNodeId,
 		serverPointerRevision,
+		confirmHead,
+		enqueue,
+		getPendingProjectionId,
+		hasPendingDraft,
 		nodesById,
+		publishProjection,
 		queueRemotePointer,
 		reconcileRemote,
 		reconcileTick,
+		startLocalMove,
 	]);
 
 	// A projection deferred for want of a writable editor (preview-only pane) has

@@ -146,5 +146,16 @@ describe("placeDraft", () => {
 			kind: "landed",
 			superseded: true,
 		});
+		expect(place(undo)).toEqual({ kind: "landed", superseded: true });
+	});
+
+	it("branches a draft whose commit landed and was then undone elsewhere", () => {
+		const draft = {
+			markdown: "One. Two. More.",
+			baseNodeIds: ["mine", "root"],
+		};
+		expect(
+			place({ ...draft, serverHeadNodeIds: ["root", "mine"] }, "root"),
+		).toEqual({ kind: "branch", nodeId: "mine" });
 	});
 });
