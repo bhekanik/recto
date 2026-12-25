@@ -152,7 +152,7 @@ export type DiscardSummary = {
  */
 export type BlockedWrite = {
 	kind: "commit" | "pointer";
-	/** The server's own message, shown to the writer verbatim. */
+	/** Shown to the writer only when `code` is `too_large`. */
 	message: string;
 	terminal: boolean;
 	/** The server's refusal code, when it classified the failure. */
