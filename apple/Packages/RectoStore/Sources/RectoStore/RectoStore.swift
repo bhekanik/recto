@@ -1756,8 +1756,13 @@ public actor RectoStore {
         pointerRevision >= (document.remotePointerRevision ?? 0)
       else { return false }
       document.remoteHeadNodeId = headNodeId
-      document.remoteUpdatedAt = max(document.remoteUpdatedAt ?? updatedAt, updatedAt)
-      document.remotePointerRevision = pointerRevision
+      // A queued move checks this revision, and `adoptServerDraft` this time.
+      // Recording them now would let the move overwrite a server draft that
+      // this device has not taken in.
+      if try OutboxJob.filter(Column("documentLocalId") == documentLocalId).fetchCount(db) == 0 {
+        document.remoteUpdatedAt = max(document.remoteUpdatedAt ?? updatedAt, updatedAt)
+        document.remotePointerRevision = pointerRevision
+      }
       try document.update(db)
       return true
     }
@@ -1790,8 +1795,11 @@ public actor RectoStore {
         head == .diverged
         || (head == .pending && document.divergedRemoteHeadNodeId == remoteHeadNodeId)
       document.remoteHeadNodeId = remoteHeadNodeId
-      document.remoteUpdatedAt = max(document.remoteUpdatedAt ?? remoteUpdatedAt, remoteUpdatedAt)
-      if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
+      // The same rule as in `recordServerCopy`.
+      if head != .inSync || queue.isEmpty {
+        document.remoteUpdatedAt = max(document.remoteUpdatedAt ?? remoteUpdatedAt, remoteUpdatedAt)
+        if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
+      }
       document.divergedRemoteHeadNodeId = conflictStands ? remoteHeadNodeId : nil
       if conflictStands {
         document.syncState = .diverged

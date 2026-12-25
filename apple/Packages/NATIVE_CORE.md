@@ -202,6 +202,10 @@ advanced — would be told `diverged` instead of getting its original answer.
   `clientMutationId`, and the server keeps the last one it applied
   (`documents.lastPointerMove`). The position alone proves nothing: another
   device can make the same undo.
+- **A queued move keeps the revision it was made on.** If the heads match but the
+  outbox still has jobs, the store does not record the server's newer revision or
+  time (`recordServerCopy`, `recordReconciledHead`). Otherwise a queued move passes
+  the server's check and overwrites a draft that the Mac has not taken in.
 - **Job kinds.** `commitEdit` sends node + head together; `appendNode` sends the
   node ALONE through `docNodes.append` — what a commit becomes when its branch
   loses a divergence, so the text is preserved without contesting the pointer.

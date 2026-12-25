@@ -1308,9 +1308,6 @@ public actor SyncEngine: SyncControlling {
           // `markNodesSynced` still has to happen: the node did land.
           try await store.markNodesSynced(
             documentLocalId: document.localId, nodeIds: [request.nodeId])
-          try await store.setSyncState(
-            documentLocalId: document.localId, nil,
-            remotePointerRevision: remotePointerRevision)
           return .completedAndBlock(reason: .commitRejected, reconcile: true)
         }
         let nodesById = indexNodes(

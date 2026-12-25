@@ -110,4 +110,66 @@ struct LostReplyTests {
     #expect(await server.documents[seeded.documentId]?.currentNodeId == one)
     #expect(await server.documents[seeded.documentId]?.markdown == "one, and a web draft")
   }
+
+  /// Every case ends with the Mac on the head where the web typed a draft, with
+  /// an older move to that head still queued. The draft must survive on the
+  /// server and reach the Mac.
+  @Test(
+    "keeps a web draft on the head that a queued move points at",
+    arguments: [QueuedMoves.undoRedo, .undoRedoAfterRefresh, .commitThenMove])
+  func queuedMoveKeepsWebDraft(_ moves: QueuedMoves) async throws {
+    let server = InMemoryTransport()
+    let seeded = await server.seedDocument(title: "same-head")
+    let one = try await server.commitFromOtherClient(
+      documentId: seeded.documentId, parentNodeId: seeded.rootNodeId, markdown: "one")
+    let two = try await server.commitFromOtherClient(
+      documentId: seeded.documentId, parentNodeId: one, markdown: "two")
+    func moveOnWeb(to nodeId: String, _ markdown: String) async throws -> Double {
+      let revision = try #require(await server.documents[seeded.documentId]?.pointerRevision)
+      let move = try await server.updateCurrentNodeId(
+        documentId: seeded.documentId, currentNodeId: nodeId, markdown: markdown, wordCount: 1,
+        updatedAt: 0, expectedPointerRevision: revision)
+      #expect(move.applied)
+      return try #require(move.updatedAt)
+    }
+    if moves == .commitThenMove { _ = try await moveOnWeb(to: one, "one") }
+
+    let mac = try Harness(directory: Harness.makeDirectory(), transport: server, origin: "mac")
+    try await mac.sync.mirrorLibrary(await server.summaries())
+    let localId = try #require(try await mac.store.documents().first?.localId)
+    let session = DocumentSession(
+      documentLocalId: localId, store: mac.store, sync: mac.sync, origin: "mac",
+      schedulesTimers: false)
+    try await session.open()
+    if moves == .commitThenMove {
+      try await session.applyLocalChange(markdown: "one, on the Mac", selection: nil, structural: true)
+      #expect(try await session.navigate(to: two))
+    } else {
+      #expect(try await session.undo())
+      #expect(try await session.redo())
+      _ = try await moveOnWeb(to: one, "one")
+    }
+
+    let movedAt = try await moveOnWeb(to: two, "two")
+    let draft = "two, and a web draft"
+    let saved = try await server.updateMarkdown(
+      documentId: seeded.documentId, markdown: draft, wordCount: 5,
+      expectedUpdatedAt: movedAt, expectedHeadNodeId: two, title: nil)
+    #expect(!saved.stale && !saved.headMoved)
+    if moves == .undoRedoAfterRefresh {
+      try await mac.sync.mirrorLibrary(await server.summaries())
+    }
+
+    await mac.sync.drainNow()
+    #expect(await server.documents[seeded.documentId]?.markdown == draft)
+    let local = try #require(try await mac.store.document(localId: localId))
+    #expect(local.localHeadNodeId == two)
+    #expect(local.displayMarkdown == draft)
+    #expect(local.syncState == .synced)
+    #expect(try await mac.store.pendingJobs(documentLocalId: localId).isEmpty)
+  }
+
+  enum QueuedMoves: CaseIterable {
+    case undoRedo, undoRedoAfterRefresh, commitThenMove
+  }
 }
