@@ -22,7 +22,7 @@ struct WindowSettingsTab: View {
             }
 
             Section {
-                toggle("Quiet chrome while typing", caption: "Fade the toolbar and status bar as you type; move the pointer to bring them back.",
+                toggle("Fade the bars while typing", caption: "Fade the toolbar and status bar as you type; move the pointer to bring them back.",
                        symbol: "eye.slash", isOn: $settings.quietChrome, command: "toggle-quiet-chrome")
             } header: {
                 Text("While you write")
