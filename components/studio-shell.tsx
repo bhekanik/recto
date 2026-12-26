@@ -45,8 +45,6 @@ import { ViewMenu } from "@/components/view-menu";
 import { EditorLoading } from "@/components/workspace/editor-loading";
 import { RenderPaneNode } from "@/components/workspace/render-pane-node";
 import { AlternativesPanel } from "@/components/writing/alternatives-panel";
-import { FindingsPanel } from "@/components/writing/findings-panel";
-import { LabBar } from "@/components/writing/lab-bar";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { dispatchOpenSearch } from "@/lib/editor/codemirror";
@@ -111,6 +109,7 @@ import {
 	WorkspaceProvider,
 } from "@/lib/workspace/workspace-context";
 import type { ReviewPass } from "@/lib/writing/lab";
+import { assistResults } from "@/lib/writing/load";
 import { readerMarkdown } from "@/lib/writing/reader";
 import { ghostRangesFor } from "@/lib/writing/state";
 import { useAlternatives } from "@/lib/writing/use-alternatives";
@@ -642,6 +641,19 @@ function StudioWorkspace() {
 		alternatives,
 	});
 	const canUseLab = effectiveAiEnabled && activeDocIsOwned;
+	const resultsUi = useLazyModule(assistResults);
+	const isLabBusy = lab.busy !== null;
+	useEffect(() => {
+		if (!canUseLab) return;
+		assistResults.load().catch((error: unknown) => {
+			console.warn("The Assist results did not load", error);
+			if (isLabBusy)
+				toast(
+					"Assist did not load. Check your connection, then try again.",
+					"error",
+				);
+		});
+	}, [canUseLab, isLabBusy]);
 	const rewriteIssue = (issue: Issue) => {
 		if (!activeCheck?.surface?.reveal(issue.id, true)) return;
 		lab.suggestAtCaret();
@@ -1165,7 +1177,9 @@ function StudioWorkspace() {
 				: "off";
 	const assistResult =
 		lab.review && !lab.review.walk ? (
-			<FindingsPanel review={lab.review} lab={lab} />
+			resultsUi ? (
+				<resultsUi.FindingsPanel review={lab.review} lab={lab} />
+			) : null
 		) : assistView === "review" && aiReview.state !== "idle" ? (
 			<AiReviewPanel
 				review={aiReview}
@@ -1477,9 +1491,7 @@ function StudioWorkspace() {
 					/>
 				</div>
 
-				{!showEmpty && activeDocIsOwned && effectiveAiEnabled && (
-					<LabBar lab={lab} />
-				)}
+				{!showEmpty && canUseLab && resultsUi && <resultsUi.LabBar lab={lab} />}
 
 				{!showEmpty && (statusVisible || hasSaveFailed) && activeSync && (
 					<div className={bottomChromeClass} {...chromeHoverProps}>
