@@ -50,6 +50,17 @@ function pending(owner: PendingAiCommit["controller"]): PendingAiCommit {
 }
 
 describe("AI transform rejection ownership", () => {
+	it.each([
+		["in another form", "A *first* line.\n", true],
+		["with other words", "A *second* line.\n", false],
+	])("goes back to a draft that was saved %s: %s", (_how, source, isMade) => {
+		const navigateTo = vi.fn();
+		const owner = controller({ headNodeId: "ai-result", source, navigateTo });
+		const shown = { ...pending(owner), sourceMarkdown: "A _first_ line.\n" };
+		expect(rejectAiCommit(shown, documentId, owner, aiMarkdown)).toBe(isMade);
+		expect(navigateTo).toHaveBeenCalledTimes(isMade ? 1 : 0);
+	});
+
 	it("allows immediate rejection before rendered history catches up", () => {
 		const commitProgrammatic = () => "ai-result";
 		const staleNavigations: string[] = [];

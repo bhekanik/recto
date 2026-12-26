@@ -19,6 +19,7 @@ import type * as ai_errors from "../ai/errors.js";
 import type * as ai_lab from "../ai/lab.js";
 import type * as ai_langsmithSmoke from "../ai/langsmithSmoke.js";
 import type * as ai_limits from "../ai/limits.js";
+import type * as ai_normalForm from "../ai/normalForm.js";
 import type * as ai_provider from "../ai/provider.js";
 import type * as ai_request from "../ai/request.js";
 import type * as ai_review from "../ai/review.js";
@@ -72,6 +73,7 @@ declare const fullApi: ApiFromModules<{
   "ai/lab": typeof ai_lab;
   "ai/langsmithSmoke": typeof ai_langsmithSmoke;
   "ai/limits": typeof ai_limits;
+  "ai/normalForm": typeof ai_normalForm;
   "ai/provider": typeof ai_provider;
   "ai/request": typeof ai_request;
   "ai/review": typeof ai_review;
