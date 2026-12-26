@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
-import type { EditorHandle } from "@/lib/editor/handle";
+import { createPreviewHandle, type EditorHandle } from "@/lib/editor/handle";
 
 vi.mock("convex/react", () => ({ useMutation: () => async () => null }));
 
@@ -13,14 +13,12 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 it("undoes one change when undo comes straight after typing", () => {
 	let text = "";
-	const handle = {
-		getCanonicalMarkdown: () => text,
-		exportCaret: () => ({ offset: 0, anchor: 0, head: 0 }),
-		importCaret: () => {},
-		seed: (markdown: string) => {
+	const handle: EditorHandle = {
+		...createPreviewHandle(() => text),
+		seed: (markdown) => {
 			text = markdown;
 		},
-	} as unknown as EditorHandle;
+	};
 	let history: ReturnType<typeof useReviewerHistory> | null = null;
 	const Reviewer = () => {
 		history = useReviewerHistory({
