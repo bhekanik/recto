@@ -1,3 +1,4 @@
+import { TextSelection } from "@milkdown/prose/state";
 import { type ComponentProps, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -473,5 +474,60 @@ describe("an image that finishes uploading", () => {
 		await wait(100);
 		expect(doc.saved).toBe("Alpha.\n");
 		expect(studio.toasts).toHaveLength(1);
+	});
+});
+
+describe("the caret when the mode changes", () => {
+	const TEXT =
+		"---\ntitle: A long enough title\n---\n\n# Alpha head\n\nBravo **charlie** delta.\n\n- echo\n- foxtrot\n\n| golf | hotel |\n| --- | --- |\n| india | juliet |\n\nKilo [lima](https://example.com) mike\n";
+	const words =
+		"Alpha head Bravo charlie delta. echo foxtrot india juliet lima mike".split(
+			" ",
+		);
+
+	function richPlaceAfter(word: string): number {
+		const { pmView } = editorsOf("1");
+		let at = -1;
+		pmView.state.doc.descendants((node, pos) => {
+			const index = node.text?.indexOf(word) ?? -1;
+			if (index >= 0) at = pos + index + word.length;
+		});
+		return at;
+	}
+
+	it.each(words)("stays after %s from Rich to Raw and back", async (word) => {
+		addDocument("a", TEXT);
+		await open(pane("1"));
+		const { pmView, cmView } = editorsOf("1");
+		const inRich = richPlaceAfter(word);
+		pmView.dispatch(
+			pmView.state.tr.setSelection(
+				TextSelection.create(pmView.state.doc, inRich),
+			),
+		);
+		switchModeTo("raw");
+		await vi.waitFor(() =>
+			expect(
+				cmView.state.sliceDoc(0, cmView.state.selection.main.head),
+			).toMatch(new RegExp(`${word.replace(".", "\\.")}(\\]\\(.*\\))?$`)),
+		);
+		switchModeTo("rich");
+		await wait(100);
+		expect(pmView.state.selection.head).toBe(inRich);
+	});
+
+	it("survives a look at the preview", async () => {
+		addDocument("a", TEXT);
+		await open(pane("1", "raw"));
+		const { pmView, cmView } = editorsOf("1");
+		cmView.dispatch({
+			selection: { anchor: TEXT.indexOf("foxtrot") + "foxtrot".length },
+		});
+		switchModeTo("preview");
+		await wait(100);
+		switchModeTo("rich");
+		await vi.waitFor(() =>
+			expect(pmView.state.selection.head).toBe(richPlaceAfter("foxtrot")),
+		);
 	});
 });

@@ -650,7 +650,8 @@ export function WorkspaceProvider({
 				// learn that their mode snapshot has been superseded.
 				prev.projectionGeneration !== state.projectionGeneration ||
 				prev.hasPendingWrites !== state.hasPendingWrites ||
-				prev.blockedWrite !== state.blockedWrite
+				prev.blockedWrite !== state.blockedWrite ||
+				prev.retryOpen !== state.retryOpen
 			) {
 				setSyncVersion((v) => v + 1);
 			}
