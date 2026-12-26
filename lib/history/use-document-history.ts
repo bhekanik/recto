@@ -1789,18 +1789,25 @@ export function useDocumentHistory(args: {
 
 		// Move onto the server's head. The editor is deliberately NOT re-seeded:
 		// the whole point is that the writer keeps what they were looking at.
-		const serverHead = serverCurrentNodeId ?? currentNodeIdRef.current;
-		const map = nodesByIdRef.current;
+		const serverHead = serverCurrentNodeId ?? confirmedHeadNodeIdRef.current;
 		if (!serverHead) return;
-		// A head this window already stands on has no row. Any other is on its way.
-		const isGone = serverHead === confirmedHeadNodeIdRef.current;
-		if (!map.has(serverHead) && !isGone) return;
-		const headText = readText(serverHead, map);
+		const headText = readText(serverHead, nodesByIdRef.current);
 		const serverText = headText ?? serverMarkdown ?? "";
 		const controller = controllerRef.current;
+		// Preview has no editor to ask, and the mode switch committed its text.
+		const onScreen =
+			getHandleRef.current()?.getCanonicalMarkdown() ??
+			controller?.heldMarkdown ??
+			controller?.currentMarkdown ??
+			serverText;
 		confirmHead(serverPointerRevision ?? 0, serverHead);
-		if (headText === null) holdDraft(serverHead, null, serverText);
-		else controller?.setCurrent(serverHead, headText);
+		// The server's text can be what was refused, so it is not sent again when
+		// the screen shows other text.
+		if (headText === null && onScreen === serverText) {
+			holdDraft(serverHead, null, serverText);
+		} else {
+			controller?.setCurrent(serverHead, headText);
+		}
 		setPointer(serverHead);
 		headNodeIdRef.current = serverHead;
 		pendingRemotePointerRef.current = null;
@@ -1811,8 +1818,6 @@ export function useDocumentHistory(args: {
 		// projection pending: the button cleared the blocked state, the document
 		// stayed unsynced, and the next reload replayed the very move the writer
 		// had just discarded.
-		const onScreen =
-			getHandleRef.current()?.getCanonicalMarkdown() ?? serverText;
 		ownWordsRef.current = { text: onScreen, own: [] };
 		if (onScreen === serverText) {
 			// Nothing is unsaved: the server's head IS what is on screen. Publish it

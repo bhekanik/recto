@@ -127,14 +127,21 @@ export class GroupingController {
 		return this.draft?.typed === this.closedText ? null : this.draft;
 	}
 
-	/** Reposition the controller after a navigation/restore (no commit). */
-	setCurrent(nodeId: string, markdown: string, depthSinceSnapshot = 0): void {
+	/**
+	 * Reposition the controller after a navigation/restore (no commit).
+	 * `markdown` is null when the node's text cannot be read.
+	 */
+	setCurrent(
+		nodeId: string,
+		markdown: string | null,
+		depthSinceSnapshot = 0,
+	): void {
 		this.dispose();
 		this.parentNodeId = nodeId;
 		this.parentMarkdown = markdown;
 		this.closed = [];
 		this.closedText = markdown;
-		this.draft = new TextSnapshot(markdown);
+		this.draft = markdown === null ? null : new TextSnapshot(markdown);
 		this.draftSelection = null;
 		this.isDraftHeld = false;
 		this.lastChangeAt = 0;

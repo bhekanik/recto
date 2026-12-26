@@ -5611,7 +5611,7 @@ describe("two windows were both typed in", () => {
 			const stored = await acceptAll();
 			expect(
 				stored.slice(2).map(({ nodeId }) => s.history.materializeAt(nodeId)),
-			).toEqual(["Real text.\n", "Draft. Mine.\n"]);
+			).toEqual(["Draft. Mine.\n"]);
 			s.unmount();
 		});
 
@@ -6026,27 +6026,8 @@ describe("two windows were both typed in", () => {
 			expect(handle.text).toBe("Late text. Mine.\n");
 			await settle(600);
 			await acceptAll();
-			expect(textsAfter(s.history, 1)).toEqual([
-				"Late text.\n",
-				"Late text. Mine.\n",
-			]);
+			expect(textsAfter(s.history, 1)).toEqual(["Late text. Mine.\n"]);
 			expect(s.syncStatus).toBe("saved");
-			s.unmount();
-		});
-
-		it("does not take another window's new head for a lost one when the writer gives up a write", async () => {
-			const { s, handle } = open("Start.\n");
-			s.type("Start. Mine.\n");
-			await settle(600);
-			await settleSavesAhead();
-			await refuseNext(NAMES.commitEdit, "Too large", "too_large");
-			const theirs = serverAt(THEIRS, "Start. Theirs.\n", 2);
-			s.render(theirs);
-			s.run(() => s.history.resolveBlockedWrite());
-			await settle(600);
-			expect(s.history.currentNodeId).not.toBe(THEIRS);
-			expect(handle.text).toBe("Start. Mine.\n");
-			expect(commits()).toHaveLength(1);
 			s.unmount();
 		});
 	});
@@ -6107,6 +6088,135 @@ describe("two windows were both typed in", () => {
 			await settle();
 			expect(reopened.text === edited).toBe(true);
 			expect(callsSince(marker, NAMES.commitEdit)).toEqual([]);
+			s.unmount();
+		});
+	});
+
+	describe("when the writer gives up a write", () => {
+		const CUT_OFF = "01CUTOFFNODE0000000000000";
+		const cutOff = {
+			...node(CUT_OFF, "deleted", ""),
+			snapshot: undefined,
+		};
+
+		it.each([
+			["cannot be read", [cutOff], "Short.\n"],
+			["has no row", [], "Short.\n"],
+			["cannot be read, and the text is empty", [cutOff], ""],
+		])("sends only the text on the screen when the head %s", async (_name, rows, kept) => {
+			dagRows = [rootNode("Draft.\n"), ...rows];
+			const handle = fakeHandle();
+			const s = mountStudio(handle);
+			s.render(serverAt(CUT_OFF, "Server text.\n", 2));
+			await settle();
+			s.type("Server text. Edited.\n");
+			await settle(600);
+			await settleSavesAhead();
+			await refuseNext(NAMES.commitEdit, "Too large", "too_large");
+			s.type(kept);
+			const sent = commits().length;
+
+			s.run(() => s.history.resolveBlockedWrite());
+			expect(commits()).toHaveLength(sent);
+			await settle(600);
+			expect(
+				commits()
+					.slice(sent)
+					.map(({ markdown }) => markdown),
+			).toEqual([kept]);
+			expect(sentNode(sent)).toMatchObject({
+				parentNodeId: CUT_OFF,
+				snapshot: kept,
+				patch: JSON.stringify({ from: 0, to: 0, insert: "" }),
+			});
+			await acceptAll();
+			await settle();
+			expect(handle.text).toBe(kept);
+			expect(s.syncStatus).toBe("saved");
+			expect(s.history.blockedWrite).toBeNull();
+			s.unmount();
+		});
+
+		it("keeps the text while the document itself is not loaded", async () => {
+			const mine = "Start. Mine.\n";
+			const { s, handle } = open("Start.\n");
+			s.type(mine);
+			await settle(600);
+			await settleSavesAhead();
+			await refuseNext(NAMES.commitEdit, "Too large", "too_large");
+			s.render(undefined);
+			s.run(() => s.history.resolveBlockedWrite());
+			await settle(600);
+			expect(sentNode(1)).toMatchObject({
+				parentNodeId: ROOT,
+				snapshot: mine,
+			});
+			expect(commits()[1]?.expectedHeadNodeId).toBe(ROOT);
+			s.render(serverAt(ROOT, "Start.\n", 1));
+			await acceptAll();
+			await settle();
+			expect(handle.text).toBe(mine);
+			expect(s.syncStatus).toBe("saved");
+			s.unmount();
+		});
+
+		it("keeps the text while the document is open in Preview", async () => {
+			const mine = "Start. Mine.\n";
+			dagRows = [rootNode("Start.\n")];
+			const handle = fakeHandle();
+			let isEditing = true;
+			const s = mountStudio(handle, { isHandleReady: () => isEditing });
+			s.render(serverAt(ROOT, "Start.\n", 1));
+			s.type(mine);
+			await settle(600);
+			await settleSavesAhead();
+			await refuseNext(NAMES.commitEdit, "Too large", "too_large");
+			isEditing = false;
+			s.render(serverAt(ROOT, "Start.\n", 1));
+			s.run(() => s.history.resolveBlockedWrite());
+			await settle(600);
+			expect(loadDraft(DOC_ID)?.markdown).toBe(mine);
+			expect(commits()[1]).toMatchObject({ markdown: mine });
+			expect(sentNode(1).parentNodeId).toBe(ROOT);
+			await acceptAll();
+			await settle();
+			expect(s.projectedMarkdown).toBe(mine);
+			expect(s.syncStatus).toBe("saved");
+			s.unmount();
+		});
+
+		it.each([
+			["nothing more is typed", false],
+			["an edit is taken back", true],
+		])("keeps the text when the new head has not loaded and %s", async (_name, isTakenBack) => {
+			const mine = "Start. Mine.\n";
+			const theirs = node(THEIRS, ROOT, "Start. Theirs.\n");
+			const { s, handle } = open("Start.\n");
+			s.type(mine);
+			await settle(600);
+			await settleSavesAhead();
+			await refuseNext(NAMES.commitEdit, "Too large", "too_large");
+			s.render(serverAt(THEIRS, "Start. Theirs.\n", 2));
+			s.run(() => s.history.resolveBlockedWrite());
+			if (isTakenBack) {
+				s.type(`${mine}x`);
+				s.type(mine);
+			}
+			await settle();
+			expect(loadDraft(DOC_ID)?.markdown).toBe(mine);
+
+			dagRows = [...(dagRows ?? []), theirs];
+			s.render(serverAt(THEIRS, "Start. Theirs.\n", 2));
+			await untilJoined();
+			expect(handle.text).toBe(mine);
+			const stored = await acceptAll();
+			await settle();
+			expect(
+				stored.map((row) => materializeOnServer(row.nodeId, stored)),
+			).toEqual(["Start.\n", "Start. Theirs.\n", mine]);
+			expect(stored.at(-1)?.parentNodeId).toBe(THEIRS);
+			expect(s.syncStatus).toBe("saved");
+			expect(loadDraft(DOC_ID)).toBeNull();
 			s.unmount();
 		});
 	});
