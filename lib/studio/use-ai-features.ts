@@ -123,19 +123,32 @@ export function useAiFeatures({
 	});
 	const activeDocIdRef = useRef(activeDocId);
 	activeDocIdRef.current = activeDocId;
-	const isSavingForReviewRef = useRef(false);
+	const isAiEnabledRef = useRef(effectiveAiEnabled);
+	isAiEnabledRef.current = effectiveAiEnabled;
+	const savingForReviewRef = useRef(new Set<Id<"documents"> | null>());
 	const runReview = aiReview.run;
 	const reviewSavedText = useCallback(async () => {
-		if (isSavingForReviewRef.current) return;
-		if (getController()?.getHeldText() != null) {
-			isSavingForReviewRef.current = true;
-			getController()?.flush();
+		const saving = savingForReviewRef.current;
+		if (saving.has(activeDocId)) return;
+		if (getController()?.getHeldText() != null) getController()?.flush();
+		const isUnsaved = () => getController()?.hasQueuedWrites() ?? false;
+		if (isUnsaved()) {
+			const isWanted = () =>
+				activeDocIdRef.current === activeDocId && isAiEnabledRef.current;
 			const deadline = Date.now() + SAVE_WAIT_MS;
-			do {
+			saving.add(activeDocId);
+			while (isWanted() && isUnsaved() && Date.now() < deadline) {
 				await new Promise((resolve) => window.setTimeout(resolve, 100));
-			} while (getController()?.hasQueuedWrites() && Date.now() < deadline);
-			isSavingForReviewRef.current = false;
-			if (activeDocIdRef.current !== activeDocId) return;
+			}
+			saving.delete(activeDocId);
+			if (!isWanted()) return;
+			if (isUnsaved()) {
+				toast(
+					"The review did not start because your text is not saved yet. Check your connection, then try again.",
+					"error",
+				);
+				return;
+			}
 		}
 		await runReview();
 	}, [activeDocId, getController, runReview]);
