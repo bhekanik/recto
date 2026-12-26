@@ -1,6 +1,8 @@
 import type { GenericActionCtx } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type OpenAI from "openai";
+import { proseOf } from "../../lib/markdown/frontmatter";
+import { parseMarkdown } from "../../lib/markdown/parse";
 import { internal } from "../_generated/api";
 import type { DataModel, Id } from "../_generated/dataModel";
 import { action } from "../_generated/server";
@@ -68,13 +70,15 @@ export function locateCuts(
 	return { cuts: placed.map(({ cut }) => cut), dropped };
 }
 
+const proseStart = (source: string) =>
+	proseOf(parseMarkdown(source), source).children[0]?.position?.start.offset ??
+	source.length;
+
 function place<T extends ProposedCut>(
 	source: string,
 	proposed: readonly T[],
 ): { placed: { cut: LabCut; item: T }[]; dropped: number } {
-	const frontmatterEnd = source.startsWith("---\n")
-		? source.indexOf("\n---", 4) + 4
-		: 0;
+	const frontmatterEnd = proseStart(source);
 	const placed: { cut: LabCut; item: T }[] = [];
 	let dropped = 0;
 	for (const item of proposed) {
@@ -643,19 +647,20 @@ For every other group, answer these in order, each in one plain sentence under 1
 At most sixty groups. Inside JSON strings, escape double quotes. Reply with JSON only: {"groups":[{"metaphors":[{"text":"exact phrase","before":"up to six words immediately before it in the draft","worn":false}],"feeling":"…","picture":"…","real":"…","doubt":"…","holds":true}]}`,
 };
 
-/** The first paragraph after frontmatter and title headings: what an opening replaces. */
+/** The first paragraph after frontmatter, title headings and rules: what an opening replaces. */
 export function openingRange(
 	source: string,
 ): { from: number; to: number } | undefined {
-	let index = source.startsWith("---\n") ? source.indexOf("\n---", 4) + 4 : 0;
+	let index = proseStart(source);
+	if (source[index] === "\uFEFF") index += 1;
 	const lines = source.slice(index).split("\n");
 	for (const line of lines) {
-		if (line.trim().length === 0 || /^#{1,6}\s/.test(line)) {
+		if (line.trim().length === 0 || /^(#{1,6}\s|---\s*$)/.test(line)) {
 			index += line.length + 1;
 			continue;
 		}
-		const end = source.indexOf("\n\n", index);
-		const to = end === -1 ? source.length : end;
+		const length = source.slice(index).search(/\r?\n\r?\n/);
+		const to = length === -1 ? source.length : index + length;
 		return { from: index, to: source.slice(0, to).trimEnd().length };
 	}
 	return undefined;
@@ -741,9 +746,7 @@ function findPhrase(
 
 function placeMetaphors(source: string, proposed: readonly ProposedMetaphor[]) {
 	const text = comparable(source);
-	const bodyStart = source.startsWith("---\n")
-		? source.indexOf("\n---", 4) + 4
-		: 0;
+	const bodyStart = proseStart(source);
 	const placed: { from: number; to: number; item: ProposedMetaphor }[] = [];
 	let after = bodyStart;
 	for (const item of proposed) {

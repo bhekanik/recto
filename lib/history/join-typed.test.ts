@@ -48,6 +48,13 @@ describe("both insertions at one place stay, the other window's first", () => {
 			"Six&#x20;\n",
 			"Two\n\nSix&#x20;\n",
 		],
+		[
+			"two lines around a paragraph",
+			"One: a.\n\nTwo.\n",
+			"---\n\nOne: a.\n\nTwo.\n",
+			"One: a.\n\n---\n\nTwo.\n",
+			"---\n\nOne: a.\n\n---\n\nTwo.\n",
+		],
 		["whole emoji", "Hi\n", "Hi 👋🏽\n", "Hi 👩‍💻\n", "Hi 👋🏽 👩‍💻\n"],
 		[
 			"Japanese, with no space",
@@ -186,9 +193,9 @@ describe("this window's text stays whole and the notice is due", () => {
 		],
 		[
 			"two lines that would make a paragraph frontmatter",
-			"One.\n\nTwo.\n",
-			"---\n\nOne.\n\nTwo.\n",
-			"One.\n\n---\n\nTwo.\n",
+			"preview: One.\n\nTwo.\n",
+			"---\n\npreview: One.\n\nTwo.\n",
+			"preview: One.\n\n---\n\nTwo.\n",
 		],
 		["an accent", "cafe\n", "cafes\n", "cafe\u0301\n"],
 		[

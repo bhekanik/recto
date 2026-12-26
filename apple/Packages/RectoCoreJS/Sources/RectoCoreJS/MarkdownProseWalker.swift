@@ -10,7 +10,11 @@ extension MarkdownProse {
 
         init(markdown: String) {
             source = Array(markdown.utf16)
-            lines = Self.splitLines(source)
+            var lines = Self.splitLines(source)
+            if source.first == 0xFEFF, let first = lines.first {
+                lines[0] = first.replacingContentStart(with: 1)
+            }
+            self.lines = lines
         }
 
         func run() -> (prose: String, headings: [OutlineHeading], firstParagraph: String?) {
@@ -654,17 +658,21 @@ private struct BlockScanner {
             || footnoteDefinition(in: line) != nil
     }
 
-    private func exactText(_ line: SourceLine, _ text: String) -> Bool {
-        slice(line.contentStart..<line.end).elementsEqual(text.utf16)
+    private func isFrontmatterFence(_ line: SourceLine) -> Bool {
+        let text = slice(line.contentStart..<line.end)
+        return text.starts(with: "---".utf16) && text.dropFirst(3).allSatisfy(isSpaceOrTab)
     }
 
-    /// An opening YAML fence is ordinary markdown when EOF arrives first.
-    /// remark-frontmatter backtracks in that case instead of consuming the file.
+    /// An opening YAML fence is ordinary markdown when EOF arrives first, or when
+    /// the block is not a header (`MarkdownHeader`).
     private func closingFrontmatterIndex() -> Int? {
-        guard lines.first.map({ exactText($0, "---") }) == true else { return nil }
-        return lines.indices.dropFirst().first(where: {
-            exactText(lines[$0], "---") || exactText(lines[$0], "...")
-        })
+        guard lines.first.map(isFrontmatterFence) == true else { return nil }
+        guard let closing = lines.indices.dropFirst().first(where: {
+            isFrontmatterFence(lines[$0])
+        }) else { return nil }
+        let yaml = slice(lines[0].endingEnd..<lines[closing].start)
+        return MarkdownHeader.read(String(decoding: yaml, as: UTF16.self)).kind == .header
+            ? closing : nil
     }
 
     private func isBlank(_ line: SourceLine) -> Bool {

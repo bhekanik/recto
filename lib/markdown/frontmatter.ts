@@ -68,6 +68,24 @@ function parseYaml(value: string): YamlMap | null {
 	}
 }
 
+const startsBlank = (yaml: string) => /^[^\S\r\n]*[\r\n]/.test(yaml);
+
+/**
+ * The values of a `---` block that is a header, or null when the block is text.
+ * A header is a YAML mapping that holds one of Recto's fields or starts right
+ * under its `---`. With a blank line first, "Note: buy milk" is a passage
+ * between two rules.
+ */
+function parseHeader(yaml: string): YamlMap | null {
+	const values = parseYaml(yaml);
+	const isPassage =
+		values !== null &&
+		yaml.trim() !== "" &&
+		startsBlank(yaml) &&
+		!META_KEYS.some((key) => Object.hasOwn(values, key));
+	return isPassage ? null : values;
+}
+
 function metaFrom(values: YamlMap): DocumentMeta {
 	return {
 		title: toStringField(values.title),
@@ -79,16 +97,16 @@ function metaFrom(values: YamlMap): DocumentMeta {
 
 /**
  * Split Markdown into its header fields, its frontmatter and its body.
- * `frontmatter + body` is always the input. A `---` block that isn't a YAML
- * mapping (a scene between two rules, a header with a syntax error) is part of
- * the body, so an editor shows it instead of hiding text it can't read.
+ * `frontmatter + body` is always the input. A `---` block that isn't a header
+ * (a passage between two rules, a header with a syntax error) is part of the
+ * body, so an editor shows it instead of hiding the writer's text.
  */
 export function splitFrontmatter(markdown: string): SplitDocument {
 	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
 	const first = markdown.startsWith("---", bom)
 		? parseMarkdown(markdown.slice(bom)).children[0]
 		: undefined;
-	const values = first?.type === "yaml" ? parseYaml(first.value) : null;
+	const values = first?.type === "yaml" ? parseHeader(first.value) : null;
 	const end = values ? bom + (first?.position?.end.offset ?? 0) : 0;
 	const blankLines = /^(?:[^\S\r\n]*(?:\r\n?|\n))*/.exec(markdown.slice(end));
 	const bodyStart = end + (blankLines?.[0].length ?? 0);
@@ -109,11 +127,22 @@ export function bodyOf(root: Root, markdown: string): Root {
 	if (first?.type !== "yaml") return root;
 	const known = bodies.get(root);
 	if (known) return known;
-	const body = parseYaml(first.value)
+	const body = parseHeader(first.value)
 		? { ...root, children }
 		: bodyParser.parse(markdown);
 	bodies.set(root, body);
 	return body;
+}
+
+/**
+ * `root` without its frontmatter, also when that has a syntax error. A title or
+ * an opening is looked for here. `root` must be the parsed `markdown`.
+ */
+export function proseOf(root: Root, markdown: string): Root {
+	const [first, ...children] = root.children;
+	return first?.type === "yaml" && !startsBlank(first.value)
+		? { ...root, children }
+		: bodyOf(root, markdown);
 }
 
 export function parseBody(markdown: string): Root {
@@ -186,5 +215,6 @@ export function composeFrontmatter(
 		next = dump(wanted, { lineWidth: -1 }).replaceAll("\n", eol);
 	}
 	if (!next.trim() || next.trim() === "{}") return body;
+	if (!parseHeader(next)) next = next.replace(/^\s*[\r\n]/, "");
 	return `${open}${next}${body ? close + beforeBody : `---${eol}`}${body}`;
 }

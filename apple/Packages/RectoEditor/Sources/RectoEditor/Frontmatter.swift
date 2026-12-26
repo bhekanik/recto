@@ -45,25 +45,40 @@ nonisolated public struct Frontmatter: Sendable, Equatable {
     /// Parse the leading frontmatter block, or `nil` when the document does not
     /// open with one.
     ///
-    /// A block must start at offset 0 with a line that is exactly `---`, and
-    /// end at the next line that is exactly `---` or `...`. An unterminated
+    /// A block must start at offset 0, or after a byte order mark, with a
+    /// `---` line, and end at the next `---` or `...` line. Spaces and tabs may
+    /// follow either line but not come before it. `...` stays an end here while
+    /// the engine hides such a block: only the header view then shows its title
+    /// (`docs/issues/mac-editor-hides-an-opening-passage.md`). An unterminated
     /// opener is not frontmatter — it is a thematic break followed by text,
     /// which is what a reader typing `---` at the top of an empty document has.
+    ///
+    /// A block that starts with a blank line and holds none of the header's own
+    /// keys is a passage between two rules, as in `lib/markdown/frontmatter.ts`.
     public static func parse(_ markdown: String) -> Frontmatter? {
         let ns = markdown as NSString
         guard ns.length >= 4 else { return nil }
         let firstLine = ns.lineRange(for: NSRange(location: 0, length: 0))
-        guard trimmed(ns, firstLine) == "---" else { return nil }
+        let mark = ns.hasPrefix("\u{FEFF}") ? 1 : 0
+        let opening = NSRange(location: mark, length: firstLine.length - mark)
+        guard fence(ns, opening) == "---" else { return nil }
 
         var cursor = NSMaxRange(firstLine)
+        let startsBlank = cursor < ns.length
+            && trimmed(ns, ns.lineRange(for: NSRange(location: cursor, length: 0))).isEmpty
+        var isPassage = false
         var fields: [Field] = []
         while cursor < ns.length {
             let line = ns.lineRange(for: NSRange(location: cursor, length: 0))
             let text = trimmed(ns, line)
-            if text == "---" || text == "..." {
+            if ["---", "..."].contains(fence(ns, line)) {
+                if isPassage, !fields.contains(where: { headerKeys.contains($0.key) }) {
+                    return nil
+                }
                 return Frontmatter(range: NSRange(location: 0, length: NSMaxRange(line)),
                                    fields: fields)
             }
+            if !text.isEmpty, startsBlank { isPassage = true }
             // Indented lines belong to the value above (a sequence or a nested
             // mapping); the header shows neither, so they are skipped rather
             // than mis-read as top-level keys.
@@ -82,8 +97,16 @@ nonisolated public struct Frontmatter: Sendable, Equatable {
         return nil
     }
 
+    private static let headerKeys: Set = ["title", "subtitle", "subject", "preview"]
+
     private static func trimmed(_ ns: NSString, _ range: NSRange) -> String {
         ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The line without the spaces after it. Spaces before it stay.
+    private static func fence(_ ns: NSString, _ range: NSRange) -> String {
+        let text = trimmed(ns, range)
+        return ns.substring(with: range).hasPrefix(text) ? text : ""
     }
 
     private static func unquoted(_ value: String) -> String {

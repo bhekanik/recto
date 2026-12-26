@@ -180,7 +180,7 @@ now render:
 | Ordered numbers | Renumbered visually only — the string keeps what the writer typed. |
 | Tables | Cached bitmap over collapsed source; the pipes come back when the caret enters. |
 | Code | Fenced with ``` or `~~~`, and four-column indented. |
-| Frontmatter | Collapsed out of the body entirely; `Frontmatter.parse` gives the header its fields. |
+| Frontmatter | Collapsed out of the body entirely; `Frontmatter.parse` gives the header its fields. The engine also collapses an opening passage between two rules, which `Frontmatter.parse` reads as text ([issue](../../../docs/issues/mac-editor-hides-an-opening-passage.md)). |
 | Links | Inline with titles, reference (full, collapsed, shortcut) with their definition lines hidden, and autolinks with the angle brackets hidden. |
 | Images | `![alt](url)` with the URL and title hidden. Rendering with a caption is stage 2. |
 | Footnotes | `[^id]` as a superscript carrying a `.footnoteID` attribute; `[^id]: …` as a definition block. |

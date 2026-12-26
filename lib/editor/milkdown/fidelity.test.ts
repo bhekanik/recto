@@ -7,11 +7,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { computePatch, encodePatch } from "@/lib/history/patch";
-import { normalizeMarkdown } from "@/lib/markdown";
+import {
+	countWords,
+	normalizeMarkdown,
+	splitFrontmatter,
+} from "@/lib/markdown";
 import { CORPUS_CASES } from "@/lib/markdown/corpus/cases";
 import { ghosting } from "@/lib/writing/edits";
 import { readerMarkdown } from "@/lib/writing/reader";
 import { emptyWritingState, ghostRangesFor } from "@/lib/writing/state";
+import header from "@/packages/editor-fixtures/header.json";
 import { MilkdownEditor, type MilkdownEditorHandle } from ".";
 
 const LISTENER_WAIT = 260;
@@ -104,6 +109,32 @@ describe("Rich mode keeps the document", () => {
 				saved.replace("Edit here", "Edit here now"),
 			);
 		}
+	});
+
+	it.each(
+		header.cases.filter(({ isHeader }) => !isHeader),
+	)("shows $name, and keeps it through typing and a change of view", async ({
+		markdown,
+	}) => {
+		const passage = normalizeMarkdown(markdown);
+		const saved = `${passage}\nEdit here.\n`;
+		const { handle } = await mount(saved);
+		const words = /[A-Z][^\r\n]*/.exec(passage)?.[0] ?? "";
+		expect(view(handle).state.doc.textContent).toContain(words);
+
+		typeAfter(handle, "Edit here", " now");
+		const typed = `${passage}\nEdit here now.\n`;
+		expect(handle.getCanonicalMarkdown()).toBe(typed);
+
+		const raw = normalizeMarkdown(typed);
+		expect(raw).toBe(typed);
+		handle.seed(raw, { programmatic: true });
+		expect(view(handle).state.doc.textContent).toContain(words);
+		typeAfter(handle, words, "!");
+		const edited = handle.getCanonicalMarkdown();
+		expect(edited).toContain(`${words}!`);
+		expect(splitFrontmatter(edited).body).toBe(edited);
+		expect(countWords(edited)).toBe(countWords(typed));
 	});
 
 	it.each(

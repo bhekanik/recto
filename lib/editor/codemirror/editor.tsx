@@ -62,6 +62,7 @@ import {
 } from "@/lib/writing/writing-decorations-cm";
 import { checksExtension, codeMirrorChecks } from "./checks";
 import { codeMirrorFlagEditing, flagHighlight } from "./flags";
+import { keepCharactersWholeInVim } from "./vim-characters";
 
 export type CodeMirrorEditorHandle = EditorHandle & {
 	setVimEnabled: (enabled: boolean) => void;
@@ -408,6 +409,8 @@ type VimApi = {
 		extra: object,
 	) => void;
 };
+
+keepCharactersWholeInVim();
 
 // Route Vim's normal-mode u / Ctrl-r to the model-level undo tree (blueprint 07
 // §6, phase-4 E3) instead of CM6's linear history. Done once, globally.

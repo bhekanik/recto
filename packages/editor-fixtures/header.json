@@ -1,0 +1,180 @@
+{
+	"_source": "Hand-written. Whether the `---` block that opens a document is its header (blueprint 06 §4.3). Read by lib/markdown/frontmatter.test.ts and the Swift header tests.",
+	"cases": [
+		{
+			"name": "a note between two rules",
+			"markdown": "---\n\nNote: buy milk\n\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "Note: buy milk"
+		},
+		{
+			"name": "a sentence that starts with a colon phrase",
+			"markdown": "---\n\nHe said this: run.\n\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 6,
+			"title": "He said this: run."
+		},
+		{
+			"name": "two lines with colons between two rules",
+			"markdown": "---\n\nName: Ana\nPlace: Accra\n\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 6,
+			"title": "Name: Ana\nPlace: Accra"
+		},
+		{
+			"name": "a scene between two rules",
+			"markdown": "---\n\nAn opening scene.\n\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "An opening scene."
+		},
+		{
+			"name": "a passage with a capital Title",
+			"markdown": "---\n\nTitle: My story\n\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "Title: My story"
+		},
+		{
+			"name": "a passage with title: inside a value",
+			"markdown": "---\n\nbook: 'title: one'\n\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "book: 'title: one'"
+		},
+		{
+			"name": "a passage under a line of spaces",
+			"markdown": "---\n  \t\nNote: buy milk\n\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "Note: buy milk"
+		},
+		{
+			"name": "a passage with Windows line ends",
+			"markdown": "---\r\n\r\nNote: buy milk\r\n\r\n---\r\n\r\nBody text.\r\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "Note: buy milk"
+		},
+		{
+			"name": "a passage with the closing rule directly under it",
+			"markdown": "---\n\nNote: buy milk\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "Note: buy milk"
+		},
+		{
+			"name": "a passage above a heading",
+			"markdown": "---\n\nNote: buy milk\n\n---\n\n# Chapter one\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "Chapter one"
+		},
+		{
+			"name": "a note with no blank lines",
+			"markdown": "---\nNote: buy milk\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Body text."
+		},
+		{
+			"name": "Obsidian dates",
+			"markdown": "---\ndate created: 2026-01-15\ndate modified: 2026-01-16\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Body text."
+		},
+		{
+			"name": "a layout key",
+			"markdown": "---\nlayout: post\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Body text."
+		},
+		{
+			"name": "a title under a blank line",
+			"markdown": "---\n\ntitle: My book\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "My book"
+		},
+		{
+			"name": "a preview under a blank line, after another key",
+			"markdown": "---\n\nlayout: post\npreview: Soon\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Body text."
+		},
+		{
+			"name": "a header with Windows line ends",
+			"markdown": "---\r\ndate created: 2026-01-15\r\n---\r\n\r\nBody text.\r\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Body text."
+		},
+		{
+			"name": "an empty block",
+			"markdown": "---\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Body text."
+		},
+		{
+			"name": "a block of blank lines",
+			"markdown": "---\n\n\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Body text."
+		},
+		{
+			"name": "a header after a byte order mark",
+			"markdown": "\uFEFF---\ntitle: Hi\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Hi"
+		},
+		{
+			"name": "a passage after a byte order mark",
+			"markdown": "\uFEFF---\n\nNote: buy milk\n\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "Note: buy milk"
+		},
+		{
+			"name": "three dots, which do not end a header",
+			"markdown": "---\ntitle: Hi\n...\n\nBody text.\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "title: Hi\n..."
+		},
+		{
+			"name": "spaces and tabs after the rules",
+			"markdown": "---  \ntitle: Hi\n--- \t\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Hi"
+		},
+		{
+			"name": "spaces before the first rule",
+			"markdown": "  ---\ntitle: Hi\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 4,
+			"title": "Body text."
+		},
+		{
+			"name": "spaces before the last rule",
+			"markdown": "---\ntitle: Hi\n  ---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 4,
+			"title": "title: Hi"
+		},
+		{
+			"name": "an object as the title",
+			"markdown": "---\ntitle:\n  toString: 1\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "[object Object]"
+		}
+	]
+}

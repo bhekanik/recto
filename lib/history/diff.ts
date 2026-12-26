@@ -1,4 +1,5 @@
 import { diffWordsWithSpace, diffLines as jsDiffLines } from "diff";
+import { splitFrontmatter } from "../markdown/frontmatter";
 import { isSuggestionOrigin } from "./origin";
 
 export type DiffLine = { type: "add" | "del" | "same"; text: string };
@@ -31,10 +32,8 @@ export function diffRuns(
 export function withoutUnchangedFrontmatter(runs: DiffRun[]): DiffRun[] {
 	const [first, ...rest] = runs;
 	if (first?.type !== "same") return runs;
-	const block = /^---\n[\s\S]*?\n---(?:\n+|$)/.exec(first.text);
-	return block
-		? [{ ...first, text: first.text.slice(block[0].length) }, ...rest]
-		: runs;
+	const { frontmatter, body } = splitFrontmatter(first.text);
+	return frontmatter.trim() ? [{ ...first, text: body }, ...rest] : runs;
 }
 
 /**

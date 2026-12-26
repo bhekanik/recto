@@ -18,7 +18,7 @@ import {
 } from "./cut-marks";
 import { bodyOf } from "./frontmatter";
 import { readTree } from "./parse";
-import { charactersIn, textOf } from "./visible-text";
+import { charactersIn, readVisible, textOf } from "./visible-text";
 
 type Block = Range & { kind: string; start: number; code: string | null };
 type Unit = Range & {
@@ -43,7 +43,16 @@ type Splice = {
 	edits: Edit[];
 	split: number;
 };
+type Rules = {
+	isVerbatim?: boolean;
+	/** The marks around the range must still hold all of the new text. */
+	isHeld?: boolean;
+};
 
+const ESCAPED_OR_SPECIAL =
+	/\\[!-/:-@[-`{-~]|&(?:#x?[\da-f]+|[a-z][a-z\d]*);|[\\`*_~[\]<|]/gi;
+const ESCAPED_OR_EMPHASIS = /\\[\s\S]|[*_]/g;
+const BLOCK_MARK = /^ {0,3}(?:#{1,6}|[-*+>]|\d{1,9}[.)])[ \t]/;
 const DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m;
 const BLANK_LINE = /\n[ \t]*\r?\n/;
 const BLANK_LINE_AT_END = /\n[ \t]*\r?\n$/;
@@ -251,12 +260,38 @@ function splitsCharacter({ shown }: Reading, markdown: string, at: number) {
 	);
 }
 
+function holds(
+	old: Reading,
+	written: Reading,
+	selected: Range,
+	inserted: Range,
+): boolean {
+	const around = ({ root, markdown }: Reading, range: Range) => {
+		const { starts, shared } = marksCutBy(root, markdown, range);
+		return starts.slice(0, shared).map(({ key, from, content, to }) => {
+			const end = markdown.length - to;
+			return [key, from, content.from - from, end].join(" ");
+		});
+	};
+	const now = around(written, inserted);
+	const added = written.shown.filter(
+		({ from, to }) => inserted.from <= from && to <= inserted.to,
+	);
+	return (
+		around(old, selected).every((mark, index) => mark === now[index]) &&
+		added.every(
+			({ text, marks }) =>
+				!/<link.*<link/.test(marks) && !/^html (?!\s*<!--)/.test(text),
+		)
+	);
+}
+
 function spliceIn(
 	markdown: string,
 	definitions: string,
 	selected: Range,
 	text: string,
-	isVerbatim: boolean,
+	{ isVerbatim = false, isHeld = false }: Rules,
 ): Splice | null {
 	const old = read(markdown);
 	if (
@@ -269,13 +304,14 @@ function spliceIn(
 		markdown,
 		selected,
 	);
-	const readings = readingsOf(text, definitions, isInCode);
+	const all = readingsOf(text, definitions, isInCode);
+	const readings = isHeld && isInCode ? all.slice(-1) : all;
 	const canEncode = text && isInText && !isVerbatim;
 	const inserts = [text, ...(canEncode ? encodedEnds(text) : [])];
 	const isExact = range.from === selected.from && range.to === selected.to;
 	if (isVerbatim && !isExact) return null;
 	const tried = new Set<string>();
-	const levels = isInText ? shared : 0;
+	const levels = isInText && !isHeld ? shared : 0;
 	for (let split = 0; split <= levels; split++)
 		for (const mark of [(one: Mark) => one, withStars]) {
 			const marksIn = (marks: Mark[]) =>
@@ -299,7 +335,11 @@ function spliceIn(
 					const written = applied(plain, joins);
 					if (tried.has(written)) continue;
 					tried.add(written);
-					if (isSound(old, read(written), range, text, isInText, readings))
+					const now = read(written);
+					if (
+						isSound(old, now, range, text, isInText, readings) &&
+						(!isHeld || holds(old, now, range, follow(inserted, joins)))
+					)
 						return {
 							markdown: written,
 							edits: [...edits, ...joins],
@@ -366,7 +406,7 @@ function splice(
 	markdown: string,
 	ranges: readonly Range[],
 	text: string,
-	isVerbatim: boolean,
+	rules: Rules,
 ): Splice | null {
 	const root = bodyOf(readTree(markdown), markdown);
 	const units = unitsIn(root, markdown);
@@ -410,7 +450,7 @@ function splice(
 			sources,
 			{ from: range.from - shift, to: range.to - shift },
 			text,
-			isVerbatim,
+			rules,
 		);
 		if (!spliced) return null;
 		const steps = spliced.edits.map(({ from, to, insert }) => ({
@@ -424,7 +464,7 @@ function splice(
 		const now = spliced.markdown.slice(lead.length, -tail.length);
 		written = written.slice(0, from) + now + written.slice(to);
 		if (isWide) {
-			const rest = splice(written, pending, text, isVerbatim);
+			const rest = splice(written, pending, text, rules);
 			return (
 				rest && {
 					markdown: rest.markdown,
@@ -470,10 +510,53 @@ export function spliceMarkdown(
 	markdown: string,
 	range: Range,
 	text: string,
-	{ isVerbatim = false } = {},
+	rules: Rules = {},
 ): Splice | null {
 	if (!areInOrder(markdown, [range])) return null;
-	return checked(markdown, splice(markdown, [range], text, isVerbatim));
+	return checked(markdown, splice(markdown, [range], text, rules));
+}
+
+/**
+ * Put the wording `text` in `range`. The marks around it still hold all of it,
+ * and no part of it is hidden: a wording with marks of its own may change its
+ * stars for underscores, and any other wording has the characters escaped that
+ * would become Markdown there. Null when neither holds.
+ */
+export function spliceWording(
+	markdown: string,
+	range: Range,
+	text: string,
+): Splice | null {
+	const put = (wording: string) =>
+		spliceMarkdown(markdown, range, wording, {
+			isVerbatim: true,
+			isHeld: true,
+		});
+	const asWritten = put(text);
+	if (asWritten) return asWritten;
+	const root = bodyOf(readTree(markdown), markdown);
+	const { isInCode, shared } = marksCutBy(root, markdown, range);
+	if (isInCode) return null;
+	const sources = definitionsIn(root, markdown).map(({ source }) => source);
+	const read = (wording: string) =>
+		(readingsOf(wording, sources.join("\n\n"), false)[1] ?? []).map(
+			({ text, marks }) => [text, marks],
+		);
+	const reading = read(text);
+	if (reading.some(([, marks]) => marks)) {
+		const flipped = text.replace(ESCAPED_OR_EMPHASIS, (found) =>
+			found.length > 1 ? found : found === "*" ? "_" : "*",
+		);
+		const isSame = JSON.stringify(read(flipped)) === JSON.stringify(reading);
+		return isSame ? put(flipped) : null;
+	}
+	const escaped = text.replace(ESCAPED_OR_SPECIAL, (found) =>
+		found.length > 1 ? found : `\\${found}`,
+	);
+	const encoded = escaped.replace(/^[ \t]|[ \t]$/g, (space) =>
+		space === " " ? "&#x20;" : "&#x9;",
+	);
+	return put(escaped) ?? (shared ? put(encoded) : null);
 }
 
 export function spliceOut(
@@ -487,7 +570,7 @@ export function spliceOut(
 		if (last && from <= last.to) last.to = Math.max(last.to, to);
 		else apart.push({ from, to });
 	}
-	return checked(markdown, splice(markdown, apart, "", true));
+	return checked(markdown, splice(markdown, apart, "", { isVerbatim: true }));
 }
 
 function balanced(markdown: string, selected: Range, split = 0) {
@@ -524,4 +607,23 @@ export function wordingIn(
 ): string {
 	const { text, before, after } = balanced(markdown, passage, split);
 	return " ".repeat(before) + text + " ".repeat(after);
+}
+
+/** `text`, a wording of `passage`, as a reader sees it there. */
+export function shownWording(
+	markdown: string,
+	passage: Range,
+	text: string,
+): string {
+	const root = bodyOf(readTree(markdown), markdown);
+	if (marksCutBy(root, markdown, passage).isInCode) return text;
+	const isOnShow = markdown.slice(passage.from, passage.to) === text;
+	const wording = isOnShow ? passageIn(markdown, passage) : text;
+	const isBlock =
+		/(?:^|\n)$/.test(markdown.slice(0, passage.from)) &&
+		(wording.includes("\n") ||
+			BLOCK_MARK.test(markdown.slice(passage.from, passage.to)));
+	const lead = isBlock ? "" : "x ";
+	const shown = readVisible(lead + wording, markdown).text.slice(lead.length);
+	return shown.trim() || text;
 }
