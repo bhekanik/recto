@@ -205,7 +205,7 @@ describe("the flag of a stop", () => {
 		"**pillar**",
 	])("is found again after %j in a later run", (source) => {
 		const note = flagToken("Rework the metaphor: pillar");
-		const text = `A ${source}${note} waits.`;
+		const text = `A ${source}${note} waits.\n\n[ref]: https://a.b`;
 		const from = text.indexOf("pillar");
 		const later: LabReview = {
 			...alike,

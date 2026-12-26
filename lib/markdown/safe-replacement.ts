@@ -2,6 +2,7 @@ import type { ListItem, Nodes, Root, RootContent } from "mdast";
 import { visit } from "unist-util-visit";
 
 import { parseMarkdown } from "./parse";
+import { treeOf } from "./tree-shape";
 
 type Range = { from: number; to: number };
 
@@ -57,16 +58,6 @@ const ONLY_LETTERS = /^\p{L}(?:[\p{L}'’ ]*\p{L})?$/u;
 const NAMES_OR_ADDRESSES = /[[\]<&@/]|www\./i;
 const LABELS = /\[((?:\\.|[^[\]\\])+)\]/g;
 const DEFINED_LABEL = /^\[((?:\\.|[^[\]\\])+)\]:/;
-
-function treeOf(node: Nodes): string {
-	return JSON.stringify(node, (key, value) => {
-		if (key === "position") return undefined;
-		if (key !== "children") return value;
-		return value.length === 0
-			? "empty"
-			: value.filter((child: Nodes) => child.type !== "text");
-	});
-}
 
 function markupOf(root: Root, source: string): string {
 	const markup: string[] = [];

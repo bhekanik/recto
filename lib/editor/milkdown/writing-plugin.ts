@@ -1,7 +1,12 @@
-import type { Node as PMNode } from "@milkdown/prose/model";
+import type { Mark, Node as PMNode } from "@milkdown/prose/model";
 import { type EditorState, Plugin, PluginKey } from "@milkdown/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/prose/view";
-import { markLocator } from "@/lib/writing/locate";
+import {
+	countUpTo,
+	placesAfter,
+	type VisibleText,
+} from "@/lib/markdown/visible-text";
+import { markLocator, type TextRun } from "@/lib/writing/locate";
 import type { WritingMark } from "@/lib/writing/marks";
 
 export const writingPluginKey = new PluginKey<DecorationSet>("RECTO_WRITING");
@@ -11,6 +16,15 @@ export const setWritingMeta = "recto-set-writing";
 export const labPluginKey = new PluginKey<DecorationSet>("RECTO_LAB");
 export const setLabMeta = "recto-set-lab";
 
+function textRunsOf(doc: PMNode): TextRun[] {
+	const runs: TextRun[] = [];
+	doc.descendants((node, pos) => {
+		if (node.isText && node.text) runs.push({ text: node.text, pos });
+		return true;
+	});
+	return runs;
+}
+
 /**
  * Rich-mode positions are tree positions, not Markdown offsets, so each mark
  * is found by its text, in document order, within a single text leaf, or by
@@ -18,11 +32,7 @@ export const setLabMeta = "recto-set-lab";
  * and vim draw it exactly.
  */
 function decorate(doc: PMNode, marks: WritingMark[]): DecorationSet {
-	const segments: { text: string; pos: number }[] = [];
-	doc.descendants((node, pos) => {
-		if (node.isText && node.text) segments.push({ text: node.text, pos });
-		return true;
-	});
+	const segments = textRunsOf(doc);
 	const decorations: Decoration[] = [];
 	const locate = marks.some((mark) => mark.context)
 		? markLocator(segments)
@@ -109,4 +119,48 @@ export function currentMetaphor(
 		from: Math.min(...marks.map((mark) => mark.from)),
 		to: Math.max(...marks.map((mark) => mark.to)),
 	};
+}
+
+const UNBROKEN_MARKS = new Set(["link", "inlineCode"]);
+
+function visibleTextOf(block: PMNode, start: number): VisibleText {
+	const visible: VisibleText = { text: "", ends: [], spans: [] };
+	const open = new Map<Mark, VisibleText["spans"][number]>();
+	block.forEach((node, offset) => {
+		const from = visible.ends.length;
+		const pos = start + offset;
+		const text = node.type.name === "hardbreak" ? "\n" : (node.text ?? "");
+		visible.text += text;
+		for (let unit = 1; unit <= text.length; unit++)
+			visible.ends.push(pos + unit);
+		for (const mark of open.keys())
+			if (!mark.isInSet(node.marks)) open.delete(mark);
+		for (const mark of node.marks) {
+			if (!UNBROKEN_MARKS.has(mark.type.name)) continue;
+			const known = [...open].find(([one]) => one.eq(mark))?.[1];
+			const span = known ?? { from, to: from, end: pos };
+			span.to = visible.ends.length;
+			span.end = pos + node.nodeSize;
+			if (known) continue;
+			open.set(mark, span);
+			visible.spans.push(span);
+		}
+	});
+	return visible;
+}
+
+export function metaphorFlagPlace(
+	doc: PMNode,
+	mark: WritingMark,
+): number | null {
+	const range = markLocator(textRunsOf(doc))(mark);
+	if (!range) return null;
+	const $end = doc.resolve(range.to);
+	if (!$end.parent.isTextblock || $end.parent.type.spec.code) return null;
+	const visible = visibleTextOf($end.parent, $end.start());
+	const place = placesAfter(visible, countUpTo(visible, range.to)).find(
+		({ count }) =>
+			!visible.spans.some(({ from, to }) => from < count && count < to),
+	);
+	return place?.end ?? null;
 }

@@ -1,33 +1,28 @@
+import {
+	countUpTo,
+	lettersOf,
+	readVisibleText,
+} from "@/lib/markdown/visible-text";
 import type { WritingMark } from "./marks";
 
 export type TextRun = { text: string; pos: number };
 type Letters = { text: string; positions: number[] };
 
-const UNSEEN = /\]\([^)\n]*\)|<!--[\s\S]*?-->|^[ \t>]*\d{1,9}[.)][ \t]/gm;
-const LETTER = /[\p{L}\p{N}]/u;
-const MARKUP = /[*_~`\\\]]/g;
 const CONTEXT = 60;
 
 export function contextOf(
-	text: string,
+	markdown: string,
 	from: number,
 	to: number,
 ): NonNullable<WritingMark["context"]> {
+	const visible = readVisibleText(markdown);
+	const start = countUpTo(visible, from);
+	const end = countUpTo(visible, to);
 	return {
-		before: text.slice(Math.max(0, from - CONTEXT), from),
-		after: text.slice(to, to + CONTEXT),
+		before: lettersOf(visible.text.slice(Math.max(0, start - CONTEXT), start)),
+		letters: lettersOf(visible.text.slice(start, end)),
+		after: lettersOf(visible.text.slice(end, end + CONTEXT)),
 	};
-}
-
-function lettersIn(text: string): string {
-	return [...text.replace(UNSEEN, " ")]
-		.filter((char) => LETTER.test(char))
-		.join("");
-}
-
-function closingPunctuationOf(text: string): string {
-	const plain = text.replace(UNSEEN, "").replace(MARKUP, "");
-	return /[^\p{L}\p{N}\s]*$/u.exec(plain)?.[0] ?? "";
 }
 
 function readLetters(runs: readonly TextRun[]): Letters {
@@ -36,7 +31,7 @@ function readLetters(runs: readonly TextRun[]): Letters {
 	for (const run of runs) {
 		let offset = 0;
 		for (const char of run.text) {
-			if (LETTER.test(char)) {
+			if (lettersOf(char)) {
 				text += char;
 				for (let unit = 0; unit < char.length; unit++)
 					positions.push(run.pos + offset + unit);
@@ -70,22 +65,9 @@ export function markLocator(
 	runs: readonly TextRun[],
 ): (mark: WritingMark) => { from: number; to: number } | null {
 	const letters = readLetters(runs);
-	const endWith = (closing: string, end: number): number => {
-		let at = end;
-		for (const char of closing) {
-			const run = runs.find(
-				({ text, pos }) => pos <= at && at < pos + text.length,
-			);
-			if (!run?.text.startsWith(char, at - run.pos)) return end;
-			at += char.length;
-		}
-		return at;
-	};
 	return (mark) => {
-		const wanted = lettersIn(mark.text);
+		const { before = "", letters: wanted, after = "" } = mark.context ?? {};
 		if (!wanted) return null;
-		const before = lettersIn(mark.context?.before ?? "");
-		const after = lettersIn(mark.context?.after ?? "");
 		let best = before || after ? 0 : -1;
 		let found = -1;
 		let at = letters.text.indexOf(wanted);
@@ -101,6 +83,6 @@ export function markLocator(
 		const last = letters.positions[found + wanted.length - 1];
 		return from === undefined || last === undefined
 			? null
-			: { from, to: endWith(closingPunctuationOf(mark.text), last + 1) };
+			: { from, to: last + 1 };
 	};
 }

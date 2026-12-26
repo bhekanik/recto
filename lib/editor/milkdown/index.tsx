@@ -101,6 +101,7 @@ import { SlashMenuView } from "./slash-menu-view";
 import {
 	currentMetaphor,
 	labPluginKey,
+	metaphorFlagPlace,
 	setLabMeta,
 	setWritingMeta,
 	writingPlugin,
@@ -914,9 +915,9 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					const element = node instanceof Element ? node : node.parentElement;
 					element?.scrollIntoView({ block: "center" });
 				},
-				end() {
+				flagPlace(mark) {
 					const view = getViewRef.current();
-					return (view && currentMetaphor(view.state)?.to) ?? null;
+					return view && metaphorFlagPlace(view.state.doc, mark);
 				},
 			},
 			getPmView() {

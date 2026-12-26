@@ -27,6 +27,7 @@ import {
 	type LabProposal,
 	type LabReview,
 	labMarksFor,
+	markOf,
 	passageScope,
 	proposalFor,
 	type ReviewPass,
@@ -38,6 +39,7 @@ import {
 	currentStop,
 	decideStop,
 	flagOfStop,
+	lastFinding,
 	type MetaphorChoice,
 	NEW_WALK,
 	rememberFlag,
@@ -527,6 +529,9 @@ export function useLab({
 		else toast(SWITCH_MODE, "info");
 	}, [currentReview, setReview]);
 
+	const seenStopRef = useRef<number | null>(null);
+	seenStopRef.current = review?.walk?.at ?? null;
+
 	const previousMetaphor = useCallback(() => {
 		const current = currentReview();
 		if (current) setReview(stepBack(current));
@@ -535,18 +540,26 @@ export function useLab({
 	const decideMetaphor = useCallback(
 		(choice: MetaphorChoice) => {
 			const handle = resolve()?.handle;
+			const seen = seenStopRef.current;
 			const current = currentReview();
 			if (!handle || !current) {
 				toast(SWITCH_MODE, "info");
 				return;
 			}
 			const stop = currentStop(current);
-			if (!stop) return;
+			if (seen === null) return;
+			if (stop?.group !== seen) {
+				toast("That metaphor is gone, so nothing was decided.", "info");
+				return;
+			}
 			const note = reworkNote(current, stop);
 			let flagged = flagOfStop(current, stop, findFlags(current.text));
 			if (choice === "keep" && flagged !== -1) handle.flags?.remove(flagged);
 			if (choice === "rework" && flagged === -1) {
-				const at = handle.metaphor?.end() ?? null;
+				const last = lastFinding(stop);
+				const at =
+					(last && handle.metaphor?.flagPlace(markOf(current.text, last))) ??
+					null;
 				flagged = at === null ? -1 : (handle.flags?.insertAt(at, note) ?? -1);
 				if (flagged === -1) {
 					toast(

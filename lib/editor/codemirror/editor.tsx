@@ -33,6 +33,7 @@ import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
 import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
 import { normalizeMarkdown } from "@/lib/markdown";
+import { flagPlaceAfter } from "@/lib/markdown/flag-place";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
 import {
 	clampOffset,
@@ -768,9 +769,9 @@ export const CodeMirrorEditor = forwardRef<
 					effects: EditorView.scrollIntoView(range.from, { y: "center" }),
 				});
 			},
-			end() {
+			flagPlace(mark) {
 				const view = viewRef.current;
-				return (view && currentMetaphor(view.state)?.to) ?? null;
+				return view && flagPlaceAfter(view.state.doc.toString(), mark);
 			},
 		},
 		setWritingMarks(marks: WritingMark[]) {

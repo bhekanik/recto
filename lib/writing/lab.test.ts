@@ -178,6 +178,23 @@ describe("the Lab's review", () => {
 		expect(followed.text).toBe(across);
 	});
 
+	it("follows what is unchanged between two edits made at once", () => {
+		const before = "A [link] here. A calm sea waits.\n\n[link]: https://a.b";
+		const after = "A [link](https://a.b) here. A calm sea waits.";
+		const from = before.indexOf("calm sea");
+		const followed = followReview(
+			{
+				...review,
+				text: before,
+				findings: [{ from, to: from + 8, reason: "x" }],
+			},
+			after,
+		);
+		expect(followed.findings.map((f) => after.slice(f.from, f.to))).toEqual([
+			"calm sea",
+		]);
+	});
+
 	it("draws findings and cuts as marks, cuts carrying their index", () => {
 		const marks = labMarksFor(proposal(), null);
 		expect(marks.map((m) => [m.kind, m.text, m.index])).toEqual([

@@ -1,3 +1,4 @@
+import { diffWordsWithSpace } from "diff";
 import { computePatch } from "@/lib/history/patch";
 import { countWords } from "@/lib/markdown";
 import { contextOf } from "./locate";
@@ -217,6 +218,36 @@ export type LabReview = {
 	walk?: MetaphorWalk;
 };
 
+const MAX_CHANGED_WORDS = 400;
+
+function unchangedParts(
+	text: string,
+	patch: ReturnType<typeof computePatch>,
+): (Range & { delta: number })[] {
+	const words = diffWordsWithSpace(
+		text.slice(patch.from, patch.to),
+		patch.insert,
+		{ maxEditLength: MAX_CHANGED_WORDS },
+	);
+	const parts: (Range & { delta: number })[] = [];
+	let from = 0;
+	let delta = 0;
+	let at = patch.from;
+	for (const { value, added, removed } of words ?? []) {
+		if (added) {
+			if (at > from) parts.push({ from, to: at, delta });
+			from = at;
+			delta += value.length;
+		} else if (removed) {
+			if (at > from) parts.push({ from, to: at, delta });
+			at += value.length;
+			from = at;
+			delta -= value.length;
+		} else at += value.length;
+	}
+	return words ? [...parts, { from, to: text.length, delta }] : [];
+}
+
 /**
  * Shift the review's ranges through the edit from its text to `markdown`. A
  * finding the edit cut across is dropped; an edit inside it keeps it.
@@ -225,6 +256,7 @@ export function followReview(review: LabReview, markdown: string): LabReview {
 	if (review.text === markdown) return review;
 	const patch = computePatch(review.text, markdown);
 	const delta = patch.insert.length - (patch.to - patch.from);
+	let parts: (Range & { delta: number })[] | undefined;
 	const shift = (range: Range): Range | null => {
 		if (patch.to <= range.from)
 			return { from: range.from + delta, to: range.to + delta };
@@ -235,7 +267,13 @@ export function followReview(review: LabReview, markdown: string): LabReview {
 			range.to - range.from + delta > 0
 		)
 			return { from: range.from, to: range.to + delta };
-		return null;
+		parts ??= unchangedParts(review.text, patch);
+		const part = parts.find(
+			({ from, to }) => from <= range.from && range.to <= to,
+		);
+		return part
+			? { from: range.from + part.delta, to: range.to + part.delta }
+			: null;
 	};
 	const findings: LabFinding[] = [];
 	for (const finding of review.findings) {
@@ -262,6 +300,16 @@ export function passageScope(passage: string): Scope {
 	return /\s/.test(passage) ? "sentence" : "word";
 }
 
+export function markOf(markdown: string, { from, to }: Range): WritingMark {
+	return {
+		from,
+		to,
+		kind: "lab-finding",
+		text: markdown.slice(from, to),
+		context: contextOf(markdown, from, to),
+	};
+}
+
 /**
  * What the editors draw for the Lab: cuts faded (kept ones only clickable, to
  * cut them again) and findings underlined. `index` is the cut's, so a click
@@ -283,15 +331,9 @@ export function labMarksFor(
 	});
 	if (review) {
 		const { text } = review;
-		const mark = (
-			{ from, to }: Range,
-			kind: WritingMark["kind"],
-		): WritingMark => ({
-			from,
-			to,
+		const mark = (range: Range, kind: WritingMark["kind"]): WritingMark => ({
+			...markOf(text, range),
 			kind,
-			text: text.slice(from, to),
-			context: contextOf(text, from, to),
 		});
 		marks.push(
 			...(review.pass === "metaphors"

@@ -1,4 +1,10 @@
 import { cleanFlagNote, type Flag } from "@/lib/markdown/flags";
+import {
+	countUpTo,
+	lettersEnd,
+	placesAfter,
+	readVisibleText,
+} from "@/lib/markdown/visible-text";
 import type { LabFinding, LabReview } from "./lab";
 import type { WritingMark } from "./marks";
 import { type Range, sentenceAt } from "./targets";
@@ -43,11 +49,9 @@ export function currentStop(review: LabReview): MetaphorStop | null {
 }
 
 export function phrases(review: LabReview, stop: MetaphorStop): string[] {
+	const visible = readVisibleText(review.text);
 	return stop.findings.map(({ from, to }) =>
-		review.text
-			.slice(from, to)
-			.replace(FLAGS, "")
-			.replace(/\*+|~~|`|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, ""),
+		visible.text.slice(countUpTo(visible, from), countUpTo(visible, to)).trim(),
 	);
 }
 
@@ -94,15 +98,18 @@ export function keepWalkOnAStop(review: LabReview): LabReview {
 
 const REWORK = "Rework the metaphor: ";
 const EDGE_PUNCTUATION = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
-const FLAGS = /\u2060?<!--flag.*?-->/g;
-const CLOSING_MARKUP =
-	/^(?:\]\((?:[^()\n]|\([^()\n]*\))*\)|\]\[[^\]\n]*\]|[^\p{L}\p{N}\s])*$/u;
-
 export function reworkNote(review: LabReview, stop: MetaphorStop): string {
 	const names = phrases(review, stop).map((phrase) =>
 		phrase.replace(EDGE_PUNCTUATION, ""),
 	);
 	return `${REWORK}${names.join(", ")}`;
+}
+
+export function lastFinding(stop: MetaphorStop): LabFinding | undefined {
+	return stop.findings.reduce<LabFinding | undefined>(
+		(last, finding) => (last && last.to >= finding.to ? last : finding),
+		undefined,
+	);
 }
 
 export function flagOfStop(
@@ -118,13 +125,20 @@ export function flagOfStop(
 	if (followed !== -1) return followed;
 
 	const note = cleanFlagNote(reworkNote(review, stop));
-	const end = Math.max(...stop.findings.map(({ to }) => to));
-	return flags.findIndex(
-		(flag) =>
+	const last = lastFinding(stop);
+	if (!last || !flags.some((flag) => flag.note === note)) return -1;
+	const visible = readVisibleText(review.text);
+	const end = lettersEnd(visible, last);
+	const places = placesAfter(visible, end);
+	return flags.findIndex((flag) => {
+		const count = countUpTo(visible, flag.from);
+		return (
 			flag.note === note &&
-			flag.from >= end &&
-			CLOSING_MARKUP.test(review.text.slice(end, flag.from).replace(FLAGS, "")),
-	);
+			flag.from >= last.from &&
+			(places.some((place) => place.count === count) ||
+				(count >= end && count <= (places[0]?.count ?? end)))
+		);
+	});
 }
 
 export function rememberFlag(
