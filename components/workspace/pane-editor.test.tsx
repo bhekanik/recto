@@ -75,6 +75,8 @@ const studio = vi.hoisted(() => ({
 	viewState: { selection: null, scrollTop: 0 } as PaneViewState,
 	setMode: (_paneId: string, _mode: string) => {},
 	sync: {} as Record<string, unknown>,
+	previewed: [] as string[],
+	toasts: [] as string[],
 }));
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ getToken: vi.fn() }) }));
@@ -82,10 +84,18 @@ vi.mock("convex/react", () => ({ useQuery: () => [] }));
 vi.mock("@/lib/lint/use-prose-lint", () => ({
 	useProseLint: () => ({ docIssues: [], bodyIssues: [], count: 0 }),
 }));
+vi.mock("@/lib/ui/toast", () => ({
+	toast: (message: string) => studio.toasts.push(message),
+}));
 vi.mock("@/lib/studio/settings-context", () => ({
 	useStudioSettingsContext: () => ({}),
 }));
-vi.mock("@/lib/editor/preview", () => ({ PreviewPane: () => null }));
+vi.mock("@/lib/editor/preview", () => ({
+	PreviewPane: ({ markdown }: { markdown: string }) => {
+		studio.previewed.push(markdown);
+		return null;
+	},
+}));
 
 function fakeEditorComponent(
 	editors: unknown[],
@@ -103,9 +113,8 @@ function fakeEditorComponent(
 		return createElement("div", { ref: host });
 	});
 }
-vi.mock("@/lib/editor/codemirror", () => ({
+vi.mock("@/lib/editor/codemirror/editor", () => ({
 	CodeMirrorEditor: fakeEditorComponent(studio.raw, normalizeMarkdown),
-	SEARCH_EVENT: "search",
 }));
 vi.mock("@/lib/editor/milkdown", () => ({
 	MilkdownEditor: fakeEditorComponent(studio.rich, (markdown) => markdown),
@@ -141,6 +150,7 @@ vi.mock("@/lib/workspace/workspace-context", async () => {
 });
 
 const { PaneEditor } = await import("./pane-editor");
+await (await import("@/lib/editor/load")).loadEditors();
 const { SWITCH_MODE_EVENT } = await import("@/lib/events");
 
 let root: Root;
@@ -153,6 +163,8 @@ beforeAll(() => {
 beforeEach(() => {
 	studio.rich.length = 0;
 	studio.raw.length = 0;
+	studio.previewed.length = 0;
+	studio.toasts.length = 0;
 	studio.activePaneId = "1";
 	studio.isViewLive = true;
 	studio.viewState = { selection: null, scrollTop: 0 };
@@ -327,6 +339,23 @@ it("changes nothing when Raw was only looked at", async () => {
 	await switchActivePaneTo("rich");
 	expect(rich(0).text).toBe("* one\n");
 	expect(studio.store).toBe("* one\n");
+});
+
+it("does not render the hidden preview while the writer types", async () => {
+	const { rich } = await open("One.\n", "rich");
+	rich(0).type("One two.\n");
+	commit();
+	await render();
+	expect(studio.previewed).toEqual([]);
+
+	await switchActivePaneTo("preview");
+	expect(studio.previewed.at(-1)).toBe("One two.\n");
+	const shown = studio.previewed.length;
+	await switchActivePaneTo("rich");
+	rich(0).type("One two three.\n");
+	commit();
+	await render();
+	expect(studio.previewed.slice(shown)).not.toContain("One two three.\n");
 });
 
 it("opens at the top when no place is saved", async () => {

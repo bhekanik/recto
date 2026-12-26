@@ -3,9 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDebouncedCallback } from "use-debounce";
 
+import { whenIdle } from "@/lib/loading/when-idle";
 import { splitFrontmatter } from "@/lib/markdown";
-import type { LintIssue, LintOptions } from "./types";
-import type { LintResponse } from "./worker";
+import { analyzeInParts } from "./in-parts";
+import { proseAnalysis } from "./load";
+import type {
+	LintIssue,
+	LintOptions,
+	LintWorkerMessage,
+	LintWorkerRequest,
+} from "./types";
 
 type LintResult = {
 	/** Issues with offsets into the body — for Milkdown (rich) via text re-search. */
@@ -19,21 +26,7 @@ type LintResult = {
 const EMPTY: LintResult = { bodyIssues: [], docIssues: [], count: 0 };
 const FAILED: LintResult = { ...EMPTY, count: null };
 const DEBOUNCE_MS = 400;
-
-type AnalyzeFn = typeof import("./analyze")["analyze"];
-
-/**
- * Lazily load `analyze` for the main-thread fallback. Dynamic so the heavy
- * retext analysis chunk only loads in the browser when the worker is unavailable,
- * not in the main client bundle. (analyze.ts further defers write-good past SSR.)
- */
-let analyzePromise: Promise<AnalyzeFn> | null = null;
-function loadAnalyze(): Promise<AnalyzeFn> {
-	if (!analyzePromise) {
-		analyzePromise = import("./analyze").then((m) => m.analyze);
-	}
-	return analyzePromise;
-}
+const WORKER_START_MS = 10_000;
 
 /**
  * Shift body-relative issues into full-canonical-doc coordinates for CodeMirror,
@@ -49,24 +42,12 @@ function shiftToDoc(shift: number, bodyIssues: LintIssue[]): LintIssue[] {
 }
 
 /**
- * Schedule `fn` to run when the main thread is idle, with a timeout backstop.
- * Returns a cancel function. Used only on the worker-unavailable fallback path.
- */
-function scheduleIdle(fn: () => void): () => void {
-	if (typeof window !== "undefined" && "requestIdleCallback" in window) {
-		const handle = window.requestIdleCallback(fn, { timeout: 500 });
-		return () => window.cancelIdleCallback(handle);
-	}
-	const handle = setTimeout(fn, 0);
-	return () => clearTimeout(handle);
-}
-
-/**
  * Run the prose linter off the typing hot path. Debounced 400ms after each
  * `changeSignal` change; reads the live editor text via `getMarkdown` (never a
  * reactive query — the editor owns live state), strips frontmatter, and analyzes
- * the body in a Web Worker. Falls back to an idle-scheduled main-thread call if
- * the worker can't be constructed (analysis of a typical doc is sub-10ms).
+ * the body in a Web Worker. If the worker can't be constructed, fails, or never
+ * says it has started, the main thread analyzes the text instead, a short part at
+ * a time and only when idle.
  *
  * Returns `bodyIssues` (for Milkdown), `docIssues` (for CodeMirror), and `count`.
  * When `enabled` is false it does no work and returns empties.
@@ -86,25 +67,27 @@ export function useProseLint(
 
 	const workerRef = useRef<Worker | null>(null);
 	const workerBrokenRef = useRef(false);
+	const startTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+		undefined,
+	);
 	const cancelIdleRef = useRef<(() => void) | null>(null);
 	// Monotonic request id so a slow worker reply for stale text is ignored.
 	const reqIdRef = useRef(0);
 
-	// Build the worker once. If construction throws (Turbopack/Bun can't bundle
-	// the worker), flag it and use the main-thread idle fallback instead.
-	useEffect(() => {
-		try {
-			const worker = new Worker(new URL("./worker.ts", import.meta.url));
-			workerRef.current = worker;
-		} catch {
-			workerBrokenRef.current = true;
-		}
-		return () => {
-			workerRef.current?.terminate();
-			workerRef.current = null;
-			cancelIdleRef.current?.();
-		};
+	const stopWorker = useCallback(() => {
+		clearTimeout(startTimerRef.current);
+		workerRef.current?.terminate();
+		workerRef.current = null;
 	}, []);
+
+	useEffect(
+		() => () => {
+			stopWorker();
+			reqIdRef.current += 1;
+			cancelIdleRef.current?.();
+		},
+		[stopWorker],
+	);
 
 	const apply = useCallback((canonical: string, bodyIssues: LintIssue[]) => {
 		const { frontmatter } = splitFrontmatter(canonical);
@@ -115,61 +98,69 @@ export function useProseLint(
 		});
 	}, []);
 
+	const analyzeWhenIdle = useCallback(async () => {
+		const id = ++reqIdRef.current;
+		const canonical = getMarkdownRef.current();
+		const isWanted = () =>
+			new Promise<boolean>((resolve) => {
+				cancelIdleRef.current = whenIdle(() =>
+					resolve(id === reqIdRef.current),
+				);
+			});
+		try {
+			const { analyze } = await proseAnalysis.load();
+			const issues = await analyzeInParts(
+				splitFrontmatter(canonical).body,
+				(part) => analyze(part, optionsRef.current),
+				isWanted,
+			);
+			if (issues && id === reqIdRef.current) apply(canonical, issues);
+		} catch (error) {
+			console.error("Style check failed", error);
+			if (id === reqIdRef.current) setResult(FAILED);
+		}
+	}, [apply]);
+
+	const getWorker = useCallback((): Worker | null => {
+		if (workerRef.current || workerBrokenRef.current) return workerRef.current;
+		const giveUp = () => {
+			stopWorker();
+			workerBrokenRef.current = true;
+			void analyzeWhenIdle();
+		};
+		try {
+			const worker = new Worker(new URL("./worker.ts", import.meta.url));
+			worker.addEventListener(
+				"message",
+				({ data }: MessageEvent<LintWorkerMessage>) => {
+					clearTimeout(startTimerRef.current);
+					if (data.type === "started" || data.id !== reqIdRef.current) return;
+					if (data.type === "failed") setResult(FAILED);
+					else apply(getMarkdownRef.current(), data.issues);
+				},
+			);
+			worker.addEventListener("error", giveUp);
+			startTimerRef.current = setTimeout(giveUp, WORKER_START_MS);
+			workerRef.current = worker;
+		} catch {
+			workerBrokenRef.current = true;
+		}
+		return workerRef.current;
+	}, [analyzeWhenIdle, apply, stopWorker]);
+
 	const run = useDebouncedCallback(() => {
 		if (!enabled) return;
-		const canonical = getMarkdownRef.current();
-		const body = splitFrontmatter(canonical).body;
-		const opts = optionsRef.current;
-		const id = ++reqIdRef.current;
-
-		const worker = workerRef.current;
-		if (worker && !workerBrokenRef.current) {
-			worker.postMessage({ id, text: body, options: opts });
+		const worker = getWorker();
+		if (!worker) {
+			void analyzeWhenIdle();
 			return;
 		}
-		// Main-thread fallback — run when idle so typing never stutters. `analyze`
-		// is imported lazily so its analysis chunk loads only when the worker is
-		// unavailable, in the browser. (`analyze` itself further defers write-good
-		// past SSR module-eval — see the note in analyze.ts.)
-		cancelIdleRef.current?.();
-		cancelIdleRef.current = scheduleIdle(() => {
-			if (id !== reqIdRef.current) return;
-			void loadAnalyze()
-				.then((analyze) => analyze(body, opts))
-				.then((issues) => {
-					if (id === reqIdRef.current) apply(canonical, issues);
-				})
-				.catch((error: unknown) => {
-					console.error("Style check failed", error);
-					if (id === reqIdRef.current) setResult(FAILED);
-				});
-		});
+		worker.postMessage({
+			id: ++reqIdRef.current,
+			text: splitFrontmatter(getMarkdownRef.current()).body,
+			options: optionsRef.current,
+		} satisfies LintWorkerRequest);
 	}, DEBOUNCE_MS);
-
-	// Wire the worker's reply once the worker exists.
-	useEffect(() => {
-		const worker = workerRef.current;
-		if (!worker) return;
-		const onMessage = (event: MessageEvent<LintResponse>) => {
-			if (event.data.id !== reqIdRef.current) return;
-			if ("failed" in event.data) {
-				setResult(FAILED);
-				return;
-			}
-			apply(getMarkdownRef.current(), event.data.issues);
-		};
-		const onError = () => {
-			// Worker failed at runtime — degrade to the main thread from here on.
-			workerBrokenRef.current = true;
-			run();
-		};
-		worker.addEventListener("message", onMessage);
-		worker.addEventListener("error", onError);
-		return () => {
-			worker.removeEventListener("message", onMessage);
-			worker.removeEventListener("error", onError);
-		};
-	}, [apply, run]);
 
 	// Re-analyze on edits (debounced) and whenever enable/options change. When the
 	// linter is off, clear immediately so highlights vanish the moment it's toggled.
@@ -179,6 +170,7 @@ export function useProseLint(
 	useEffect(() => {
 		if (!enabled) {
 			run.cancel();
+			reqIdRef.current += 1;
 			setResult(EMPTY);
 			return;
 		}

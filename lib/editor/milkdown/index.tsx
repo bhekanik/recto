@@ -67,10 +67,10 @@ import {
 	composeFrontmatter,
 	type DocumentMeta,
 	EMPTY_META,
-	markdownFromHtml,
 	normalizeMarkdown,
 	splitFrontmatter,
 } from "@/lib/markdown";
+import { markdownFromHtml } from "@/lib/markdown/from-html";
 import { exportCaretFromCm, importCaretToCm } from "@/lib/modes/caret";
 import type { CaretPosition } from "@/lib/modes/types";
 import {

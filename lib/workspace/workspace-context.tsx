@@ -15,8 +15,9 @@ import {
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { BridgeSession } from "@/lib/bridge/coordinator";
+import type { BridgeSession } from "@/lib/bridge/coordinator";
 import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
+import { liveBridge } from "@/lib/editor/load";
 import { snapshotText } from "@/lib/editor/text-snapshot";
 import type { DraftConflict } from "@/lib/history/draft-lineage";
 import { getDeviceOrigin } from "@/lib/history/origin";
@@ -26,6 +27,7 @@ import {
 	type HistoryController,
 	useDocumentHistory,
 } from "@/lib/history/use-document-history";
+import { useLazyModule } from "@/lib/loading/lazy-module";
 import { useReviewerHistory } from "@/lib/review/use-reviewer-history";
 import { newProjectionId, type ProjectionKind } from "@/lib/sync/draft-buffer";
 import { readTextFacts } from "@/lib/sync/text-facts";
@@ -69,6 +71,7 @@ export type DocumentSyncState = {
 	flushMarkdown: () => Promise<void>;
 	recordHistory: (opts?: { structural?: boolean }) => void;
 	flushHistory: () => void;
+	hasUnstoredWork: () => boolean;
 };
 
 type WorkspaceContextValue = {
@@ -365,6 +368,7 @@ function OwnerSyncHost({
 		flushMarkdown: sync.flushMarkdown,
 		recordHistory: history.recordChange,
 		flushHistory: history.flush,
+		hasUnstoredWork: sync.hasUnstoredWork,
 	};
 
 	const historyRef = useRef<HistoryController>(history);
@@ -527,6 +531,7 @@ function ReviewerSyncHost({
 		flushMarkdown: async () => {},
 		recordHistory: canSuggest ? history.recordChange : noopRecord,
 		flushHistory: canSuggest ? history.flush : noopFlush,
+		hasUnstoredWork: () => false,
 	};
 
 	const historyRef = useRef<HistoryController>(history);
@@ -695,6 +700,19 @@ export function WorkspaceProvider({
 		[historyVersion],
 	);
 
+	useEffect(() => {
+		const open = new Set(openDocumentIds);
+		for (const [documentId, state] of syncStoreRef.current) {
+			const isNeeded =
+				state.blockedWrite !== null ||
+				state.draftConflict !== null ||
+				state.hasUnstoredWork();
+			if (open.has(documentId) || isNeeded) continue;
+			syncStoreRef.current.delete(documentId);
+			historyStoreRef.current.delete(documentId);
+		}
+	}, [openDocumentIds]);
+
 	const contextValue = useMemo(
 		() => ({
 			workspace,
@@ -740,12 +758,13 @@ export function useBridgeSession(
 	markdown: string,
 ): BridgeSession | null {
 	const { registry } = useWorkspace();
+	const bridge = useLazyModule(liveBridge);
 
 	useEffect(() => {
-		if (!documentId) return;
+		if (!documentId || !bridge) return;
 		let session = registry.getBridge(documentId);
 		if (!session) {
-			session = new BridgeSession(markdown);
+			session = new bridge.BridgeSession(markdown);
 			registry.setBridge(documentId, session);
 		} else if (!session.isActive()) {
 			// Race guard: only re-seed the bridge's in-memory mdast from the reactive
@@ -758,7 +777,7 @@ export function useBridgeSession(
 			// handleRichUpdate/handleRawUpdate (version/isApplying-guarded) instead.
 			session.setMarkdown(markdown);
 		}
-	}, [documentId, markdown, registry]);
+	}, [bridge, documentId, markdown, registry]);
 
 	return documentId ? registry.getBridge(documentId) : null;
 }

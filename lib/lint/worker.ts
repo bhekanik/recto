@@ -1,22 +1,17 @@
 /// <reference lib="webworker" />
 import { analyze } from "./analyze";
-import type { LintIssue, LintOptions } from "./types";
-
-type LintRequest = { id: number; text: string; options: LintOptions };
-export type LintResponse =
-	| { id: number; issues: LintIssue[] }
-	| { id: number; failed: true };
+import type { LintWorkerMessage, LintWorkerRequest } from "./types";
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
+const post = (message: LintWorkerMessage) => ctx.postMessage(message);
 
-ctx.onmessage = async (event: MessageEvent<LintRequest>) => {
+ctx.onmessage = async (event: MessageEvent<LintWorkerRequest>) => {
 	const { id, text, options } = event.data;
-	let response: LintResponse;
 	try {
-		response = { id, issues: await analyze(text, options) };
+		post({ type: "issues", id, issues: await analyze(text, options) });
 	} catch (error) {
 		console.error("Style check failed", error);
-		response = { id, failed: true };
+		post({ type: "failed", id });
 	}
-	ctx.postMessage(response);
 };
+post({ type: "started" });

@@ -2,7 +2,7 @@ import { createElement, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { BridgeSession } from "@/lib/bridge/coordinator";
-import { CodeMirrorEditor, type CodeMirrorEditorHandle } from "./index";
+import { CodeMirrorEditor, type CodeMirrorEditorHandle } from "./editor";
 
 afterEach(() => document.body.replaceChildren());
 
