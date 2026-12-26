@@ -36,6 +36,7 @@
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
 | [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed) | Accepting suggestions is a three-way merge of what the owner reviewed | plan 010 |
 | [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
+| [ADR-42](#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence) | Nightly sweeps run in bounded steps and delete only on complete evidence | — |
 | [ADR-46](#adr-46--typing-costs-one-serialization-per-pause) | Typing costs one serialization per pause | D8, D11, D15 |
 | [ADR-50](#adr-50--one-side-panel-and-three-menus) | One side panel and three menus | P2, P3 |
 | [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
@@ -581,6 +582,36 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 
 ---
 
+## ADR-42 — The nightly sweeps run in bounded steps and delete only on complete evidence
+
+**Status:** accepted (2026-12-25).
+
+### Context
+
+`retention.sweep` and `files.orphanSweep` read whole tables in one transaction, so both failed once the deployment held 32,000 history nodes. The orphan sweep also searched only draft text and history, so it deleted images used only in Overflow. A history patch trims the shared prefix and suffix, so a node's image URL can appear whole in no stored row.
+
+### Decision
+
+- Each sweep is a chain of scheduled steps with its state in `migrationProgress`. A second start is refused while a run is active; a stalled run is resumed, for the orphan sweep within about two hours by an hourly job. A state row that cannot be read is logged and replaced by a fresh run.
+- The orphan sweep first re-indexes every draft, Overflow note and history node into `blobRefs`, indexing each node's rebuilt text around its change. Only then does it delete files with no index row. If anything could not be indexed, the run deletes nothing.
+- Every write path updates the index in the same transaction, so a reference added during the run protects its file. A mutation that writes a history node indexes the node's own text around the change (`nodeReferences.indexNode`, which shares `nodeTokens` with the sweep). It uses the text the caller sent when that text holds the patch's insertion at its position. A deletion inserts nothing, so the text cannot be checked that way; the node is then replayed from the nearest snapshot, as is any node whose text does not agree. If it cannot, or if the node is the late parent of nodes already stored, it marks an open orphan sweep incomplete.
+- Token extraction reads the text as written and again with JSON and Markdown backslash escapes, HTML character references and percent codes decoded, up to four times. An extra token keeps a file; a missed one deletes it.
+- The memory the orphan sweep holds for history text does not depend on the shape of the history. It keeps at most 8 MiB of recent node texts and rebuilds any other parent from its nearest snapshot. Tokens are copied out of the text they came from, because V8 keeps a whole string alive for a slice of it.
+- An action that runs out of memory or time cannot record that it failed, so each attempt at a document is counted before it starts. After two attempts that never finished, the document is logged and skipped, the run is marked incomplete, and the rest of the deployment is still indexed.
+- Every client write of a history node is refused with `invalid_argument` if its patch cannot be parsed. An empty patch is accepted by `docNodes.append` only with a snapshot. A stored node with a snapshot never needs its patch, so a bad one there does not stop the sweep.
+- A client that was offline can write a node whose parent retention has already deleted. Without its own text such a node could never be rebuilt, and it would stop file deletion for everybody. `documents.commitEdit` receives the full text, so it stores that text as the node's snapshot. `docNodes.append` does not, so it refuses the node with `unknown_node`, and the client keeps its copy.
+- Retention deletes deepest-first. Each batch re-reads the head, versions and open branches, and stops at a node that has gained a child (`docNodes.by_document_parent`). A batch ends when the transaction's remaining read bytes are needed for the deletes, because a delete reads its row again.
+
+### Consequences
+
+- The orphan sweep does not trust that the backfill migrations have run; it rebuilds what it relies on each day, at the cost of reading the corpus daily, as before.
+- Comment bodies are plain text in every view and are not indexed. A stored-file URL that exists only in a comment does not keep the file.
+- A file is kept, not deleted, whenever a source cannot be indexed, so one unreadable row stops file deletion until it is fixed (the log names its document). This includes a node that was stored without a snapshot before missing parents were handled, and one whose chain to the nearest snapshot is longer than 10,000 nodes.
+- Rebuilding is slow for one shape of history. In a draft of about 940 KB with five or more branches written in turn, the 8 MiB cache misses on almost every node, and with up to 20,000 nodes the document may use up both of its attempts. The run then deletes nothing. A depth-first walk would avoid this and was not worth its complexity.
+- A `commitEdit` costs two more index queries. A `commitEdit` that only deletes, and a `docNodes.append` without a snapshot, also read back to the nearest snapshot, at most 50 nodes at the normal cadence.
+
+---
+
 ## Cross-reference map
 
 | This ADR | Locks / supports | Primary sibling files |
@@ -604,6 +635,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-19 | D8, D10 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`03-data-model.md`](./03-data-model.md) |
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
 | ADR-41 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
+| ADR-42 | — | [`03-data-model.md`](./03-data-model.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-46 | D8, D11, D15 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 
 ---
@@ -1078,7 +1110,7 @@ Every step that could recreate state is fenced, including the ones that authenti
 
 Recording it needs the file and its owner to land together. The first version had the client ask for a signed URL, POST the bytes to storage, then call a mutation to claim the result — and the file exists from the moment that POST returns, so a crash, a closed tab, a refused mutation, or simply a browser tab still running the older code left a file nothing could attribute. **Uploads now go through a `POST /upload-image` HTTP action** (`convex/http.ts`) that stores the bytes and claims them in one server-side step, and deletes what it just stored if the claim is refused. For older tabs, `files.generateUploadUrl` returns a one-hour capability for `/upload-image-legacy`, which does the same atomic claim and checks the deletion tombstone. The cutover fence covers direct signed URLs issued by the previous backend before this code deployed.
 
-Ownership alone still cannot answer "is anyone else pointing at this file?", and deleting a blob another user's document references would break their document. `blobRefSources` stores the exact tokens in each document/history row, and `blobRefs` keeps one counted aggregate per `(token, owner)`. Every document and node write updates both in the same transaction. `purgeBlobs` therefore queries only the target file's tokens at deletion time: global corpus size cannot disable deletion, and a reference committed after an earlier migration page is still visible. A file another account references keeps its bytes, loses its ownership row, and is reported separately from deleted files. `purgeUnattributedBlobs` uses the same live index to reclaim pre-server-mediated uploads only this account references.
+Ownership alone still cannot answer "is anyone else pointing at this file?", and deleting a blob another user's document references would break their document. `blobRefSources` stores the tokens each document/history row depends on, and `blobRefs` keeps one counted aggregate per `(token, owner)`. Every document and node write updates both in the same transaction. `purgeBlobs` therefore queries only the target file's tokens at deletion time: global corpus size cannot disable deletion, and a reference committed after an earlier migration page is still visible. A file another account references keeps its bytes, loses its ownership row, and is reported separately from deleted files. `purgeUnattributedBlobs` uses the same live index to reclaim pre-server-mediated uploads only this account references.
 
 `migrations.backfillBlobOwners` attributes pre-existing files, and deliberately leaves a file referenced by more than one user unattributed rather than guessing. It is fed by `scanDocumentRefs` / `scanNodeRefs`, which build the permanent reference index in cursor pages capped by both rows and bytes, with progress in `migrationProgress`. `cleanupBlobRefs` remains as a no-op for older runbooks.
 
@@ -1211,7 +1243,7 @@ Three more paths lost text. All tabs shared one draft per document, so the last 
 
    A draft in the old format, or one whose base is not in the loaded history, resumes on the current head unless the head's own ancestry already contains its text. An undo or redo in the old format names no head, so it is never sent again. The writer is told.
 3. **A branch uses `docNodes.append`.** It never moves the pointer. The node id is the draft's own id, so a retry cannot add the text twice. The stored copy goes only after the server accepts it. If the server refuses, the node leaves the history panel, and the next open tries again.
-4. **Each tab has its own draft slot.** A tab holds a Web Lock for its lifetime. A draft whose tab holds no lock is recovered by the next tab that opens the document. A live tab's draft is never read or moved. Without Web Locks a client cannot tell which tabs are open, so it leaves other tabs' drafts alone. A tab takes a new id only when another page holds its lock for more than a second. Any other lock error leaves the id, and so the draft, in place.
+4. **Each tab has its own draft slot.** A tab holds a Web Lock for its lifetime. A draft whose tab holds no lock is recovered by the next tab that opens the document. A live tab's draft is never read or moved. Before a client reads a draft, it takes a Web Lock on that draft. It can take the lock only while the draft's own tab holds no lock. It keeps the lock until the draft is gone from storage or the page closes, so two tabs never use the same stored copy. It still takes the draft only if its value is the one it read under the lock, because the draft's own tab may have reloaded and written it since. A tab whose own key another tab uses writes to a new key. A closed tab's draft that storage has no room to move is edited where it is. The old copy is removed only after the new one is written. Overflow notes follow the same rules. Without Web Locks a client cannot tell which tabs are open, so it leaves other tabs' drafts alone. A tab takes a new id only when another page holds its lock for more than a second. Any other lock error leaves the id, and so the draft, in place.
 5. **Storage is best effort.** Every read and write is guarded. When a write fails, the save, the history and the close warning still run, and the writer is told once. A recovered draft that cannot move to its own key stays where it is until the server has it, and newer text does not replace it. If the writer switches documents while the newest text has no stored copy, the queued writes are still sent.
 6. **The Rich editor reports its last edit before anything reads or replaces its text.** That covers an undo, a version tag, a mode switch, a document switch, the close warning, `pagehide` and any text the app puts in the editor. Text the app puts there is not reported as typing.
 7. **A draft is retired only when a confirmed node holds its text.** `updateMarkdown` puts the text in `documents.markdown`, and the next write from any device replaces it. So that save alone does not remove the stored copy or show "Saved".

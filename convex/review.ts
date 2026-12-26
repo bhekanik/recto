@@ -26,6 +26,7 @@ import {
 	nextDocumentUpdatedAt,
 	requireDocumentTextFits,
 	requireOwnedDocument,
+	requirePatch,
 	requireUserId,
 	requireWritingFits,
 	utf8Length,
@@ -37,6 +38,7 @@ import {
 	materialize,
 	type ServerNode,
 } from "./history";
+import { indexNode } from "./nodeReferences";
 
 type QueryCtx = GenericQueryCtx<import("./_generated/dataModel").DataModel>;
 type MutationCtx = GenericMutationCtx<
@@ -513,10 +515,9 @@ export const reviewerAppend = mutation({
 			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
 			.collect();
 		const parentMarkdown = materialize(parent.nodeId, rows.map(toServerNode));
-		if (
-			!applyPatch(parentMarkdown, args.patch).isWellFormed() ||
-			args.snapshot?.isWellFormed() === false
-		) {
+		requirePatch(args.patch);
+		const nodeText = applyPatch(parentMarkdown, args.patch);
+		if (!nodeText.isWellFormed() || args.snapshot?.isWellFormed() === false) {
 			throw new Error("Malformed patch");
 		}
 
@@ -564,10 +565,7 @@ export const reviewerAppend = mutation({
 		};
 		assertDocNodeFits(node);
 		const nodeRowId = await ctx.db.insert("docNodes", node);
-		await syncBlobReferences(ctx, doc.userId, "node", nodeRowId, [
-			args.patch,
-			args.snapshot ?? "",
-		]);
+		await indexNode(ctx, doc.userId, nodeRowId, args, nodeText);
 
 		return { nodeId: args.nodeId, branchId };
 	},
@@ -1072,10 +1070,7 @@ async function appendOwnerNode(
 	const node = getDocumentSize(full) > MAX_CONVEX_DOCUMENT_BYTES ? slim : full;
 	assertDocNodeFits(node);
 	const rowId = await ctx.db.insert("docNodes", node);
-	await syncBlobReferences(ctx, doc.userId, "node", rowId, [
-		node.patch,
-		node.snapshot ?? "",
-	]);
+	await indexNode(ctx, doc.userId, rowId, node, after);
 	const row = await ctx.db.get(rowId);
 	if (!row) throw new Error("Node not found");
 	return row;

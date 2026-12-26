@@ -256,6 +256,17 @@ describe("Overflow persistence", () => {
 			revision: 0,
 		});
 	});
+
+	it("refuses more stored-file links than can be indexed, with a code", async () => {
+		const { owner, documentId } = await draft();
+		const links = Array.from(
+			{ length: 513 },
+			(_, index) => `/api/storage/file-${index}`,
+		).join("\n");
+		await expect(
+			owner.mutation(api.overflow.save, noteSave(documentId, links)),
+		).rejects.toMatchObject({ data: { code: "too_large" } });
+	});
 });
 
 describe("Overflow remains private and follows document deletion", () => {

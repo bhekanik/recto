@@ -1,5 +1,7 @@
 import type { GenericMutationCtx } from "convex/server";
+import { ConvexError } from "convex/values";
 import type { DataModel } from "./_generated/dataModel";
+import type { RefusalCode } from "./refusalCodes";
 import { extractStorageTokens } from "./storageTokens";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
@@ -15,15 +17,16 @@ export const MAX_BLOB_REFERENCES_PER_SOURCE = 512;
 export const TOO_MANY_BLOB_REFERENCES_MESSAGE =
 	"Document contains too many stored-file references (512 limit).";
 
-function tokensIn(texts: readonly string[]): string[] {
-	const tokens = new Set<string>();
-	for (const text of texts) {
-		for (const token of extractStorageTokens(text)) tokens.add(token);
-	}
+function capped(tokens: ReadonlySet<string>): string[] {
 	if (tokens.size > MAX_BLOB_REFERENCES_PER_SOURCE) {
-		throw new Error(TOO_MANY_BLOB_REFERENCES_MESSAGE);
+		const code: RefusalCode = "too_large";
+		throw new ConvexError({ code, message: TOO_MANY_BLOB_REFERENCES_MESSAGE });
 	}
 	return [...tokens].sort();
+}
+
+function tokensIn(texts: readonly string[]): string[] {
+	return capped(new Set(texts.flatMap(extractStorageTokens)));
 }
 
 async function increment(
@@ -69,7 +72,32 @@ export async function syncBlobReferences(
 	sourceId: string,
 	texts: readonly string[],
 ): Promise<void> {
-	const next = tokensIn(texts);
+	await writeReferences(ctx, ownerUserId, source, sourceId, tokensIn(texts));
+}
+
+export async function syncBlobTokens(
+	ctx: MutationCtx,
+	ownerUserId: string,
+	source: BlobReferenceSource,
+	sourceId: string,
+	tokens: readonly string[],
+): Promise<void> {
+	await writeReferences(
+		ctx,
+		ownerUserId,
+		source,
+		sourceId,
+		capped(new Set(tokens)),
+	);
+}
+
+async function writeReferences(
+	ctx: MutationCtx,
+	ownerUserId: string,
+	source: BlobReferenceSource,
+	sourceId: string,
+	next: string[],
+): Promise<void> {
 	const row = await ctx.db
 		.query("blobRefSources")
 		.withIndex("by_source", (q) =>

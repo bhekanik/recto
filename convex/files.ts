@@ -1,14 +1,20 @@
 import type { GenericMutationCtx } from "convex/server";
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { DataModel, Id } from "./_generated/dataModel";
 import {
+	internalAction,
 	internalMutation,
 	internalQuery,
 	mutation,
 	query,
 } from "./_generated/server";
 import { assertNotDeleting } from "./accountGuard";
+import { syncBlobReferences, syncBlobTokens } from "./blobReferences";
 import { requireUserId } from "./documents";
+import { markHistory } from "./markHistory";
+import { storageFileTokens } from "./storageTokens";
+import { claimSweep, isSweepOpen, readSweep, saveSweep } from "./sweepRuns";
 
 /**
  * Image (and other blob) storage lives in Convex's built-in `_storage` system
@@ -250,61 +256,208 @@ export const getImageUrl = query({
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Orphaned-blob GC sweep (plan 013), run daily by cron. A stored file is
- * referenced iff the last path segment of its SERVED URL appears as a substring
- * of some reachable markdown. The served URL embeds a storage UUID distinct
- * from the `_storage` document id (verified live 2026-07-05: doc id
- * `kg2...yj43` served as `.../api/storage/43175506-...`), which is why the
- * check resolves each candidate via `ctx.storage.getUrl` instead of matching
- * `_id` — an `_id` substring check never matches what the client actually
- * inserts (lib/editor/image-upload.ts inserts the served URL). The raw `_id`
- * is still checked as belt-and-braces for any markdown that ever embedded a
- * raw id. Reachable markdown lives in TWO places: `documents.markdown` (live
- * text) and `docNodes` rows (snapshots + patch inserts — history that restore
- * can resurrect, so a history-only reference still counts). Patches are plain
- * JSON `{from,to,insert}` strings, so the substring check sees them.
+ * Orphaned-blob GC sweep (plan 013), run daily by cron.
  *
- * Deletes every file that is (a) unreferenced AND (b) older than the grace
- * window. Files whose URL cannot be resolved are SKIPPED (conservative — never
- * delete what you can't resolve). `graceMs` is overridable for tests only —
- * never weaken the default.
+ * First every document and its history is re-indexed into `blobRefs`, then each
+ * stored file older than the grace window with no index row is deleted. The
+ * index is what protects a reference written while the sweep is under way,
+ * because every write path updates it in the same transaction. A history node
+ * is indexed by its rebuilt text around the change as well as by its patch,
+ * since a patch trims the shared prefix and suffix and can hold half a URL. If
+ * anything could not be indexed, by the sweep or by a write while it is under
+ * way, the run deletes nothing. `graceMs` is overridable for tests only.
  */
 export const orphanSweep = internalMutation({
 	args: { graceMs: v.optional(v.number()) },
+	handler: async (ctx, args) => await startOrphanSweep(ctx, args.graceMs),
+});
+
+export const resumeOrphanSweep = internalMutation({
+	args: {},
+	handler: async (ctx) =>
+		(await isSweepOpen(ctx, "orphanSweep"))
+			? await startOrphanSweep(ctx)
+			: { started: false },
+});
+
+async function startOrphanSweep(
+	ctx: GenericMutationCtx<DataModel>,
+	graceMs = ORPHAN_GRACE_MS,
+): Promise<{ started: boolean }> {
+	const run = await claimSweep(ctx, "orphanSweep", Date.now() - graceMs);
+	if (!run) return { started: false };
+	const state = await readSweep(ctx, "orphanSweep", run);
+	await ctx.scheduler.runAfter(
+		0,
+		state?.documentsDone ? internal.files.sweepFiles : internal.files.markNext,
+		{ run },
+	);
+	return { started: true };
+}
+
+const MARK_ATTEMPTS = 2;
+
+export const claimMark = internalMutation({
+	args: { run: v.string() },
 	handler: async (ctx, args) => {
-		const cutoff = Date.now() - (args.graceMs ?? ORPHAN_GRACE_MS);
-
-		// One pass over all reference-bearing texts (single-user-small corpus).
-		const texts: string[] = [];
-		for (const doc of await ctx.db.query("documents").collect()) {
-			texts.push(doc.markdown);
-		}
-		for (const node of await ctx.db.query("docNodes").collect()) {
-			texts.push(node.patch);
-			if (node.snapshot !== undefined) texts.push(node.snapshot);
-		}
-
-		const files = await ctx.db.system.query("_storage").collect();
-		let deleted = 0;
-		for (const file of files) {
-			if (file._creationTime >= cutoff) continue; // within grace window
-			// Resolve the served URL only past the grace cutoff (getUrl per file is
-			// the expensive part; the grace window filters most candidates).
-			const url = await ctx.storage.getUrl(file._id);
-			if (url === null) continue; // unresolvable — skip, never delete blind
-			const segment = new URL(url).pathname.split("/").pop();
-			const id: string = file._id;
-			const referenced = texts.some(
-				(text) => (!!segment && text.includes(segment)) || text.includes(id),
-			);
-			if (!referenced) {
-				await deleteBlobRow(ctx, file._id);
-				await ctx.storage.delete(file._id);
-				deleted += 1;
+		const state = await readSweep(ctx, "orphanSweep", args.run);
+		if (!state) return null;
+		const result = await ctx.db
+			.query("documents")
+			.paginate({ numItems: 1, cursor: state.cursor });
+		const document = result.page[0];
+		let complete = true;
+		if (document) {
+			try {
+				await syncBlobReferences(
+					ctx,
+					document.userId,
+					"document",
+					document._id,
+					[document.markdown, document.overflowMarkdown ?? ""],
+				);
+			} catch (error) {
+				console.error("orphanSweep: document not indexed", document._id, error);
+				complete = false;
 			}
 		}
+		const skipped = document && state.attempts >= MARK_ATTEMPTS;
+		if (skipped) {
+			console.error(
+				`orphanSweep: history skipped after ${state.attempts} stopped attempts`,
+				document._id,
+			);
+		}
+		await saveSweep(ctx, "orphanSweep", {
+			...state,
+			attempts: state.attempts + 1,
+		});
+		return {
+			documentId: skipped ? null : (document?._id ?? null),
+			cursor: result.continueCursor,
+			last: result.isDone,
+			complete: complete && !skipped,
+		};
+	},
+});
 
-		return { scanned: files.length, deleted };
+export const markNodes = internalMutation({
+	args: {
+		documentId: v.id("documents"),
+		nodes: v.array(
+			v.object({ id: v.id("docNodes"), tokens: v.array(v.string()) }),
+		),
+	},
+	handler: async (ctx, args) => {
+		const document = await ctx.db.get(args.documentId);
+		if (!document) return;
+		for (const node of args.nodes) {
+			if (!(await ctx.db.get(node.id))) continue;
+			await syncBlobTokens(ctx, document.userId, "node", node.id, node.tokens);
+		}
+	},
+});
+
+export const advanceMark = internalMutation({
+	args: {
+		run: v.string(),
+		cursor: v.string(),
+		last: v.boolean(),
+		complete: v.boolean(),
+	},
+	handler: async (ctx, args) => {
+		const state = await readSweep(ctx, "orphanSweep", args.run);
+		if (!state) return;
+		await saveSweep(ctx, "orphanSweep", {
+			...state,
+			cursor: args.last ? null : args.cursor,
+			documentsDone: args.last,
+			attempts: 0,
+			complete: state.complete && args.complete,
+		});
+		await ctx.scheduler.runAfter(
+			0,
+			args.last ? internal.files.sweepFiles : internal.files.markNext,
+			{ run: args.run },
+		);
+	},
+});
+
+export const markNext = internalAction({
+	args: { run: v.string() },
+	handler: async (ctx, args): Promise<void> => {
+		const claim: {
+			documentId: Id<"documents"> | null;
+			cursor: string;
+			last: boolean;
+			complete: boolean;
+		} | null = await ctx.runMutation(internal.files.claimMark, args);
+		if (!claim) return;
+		let complete = claim.complete;
+		if (claim.documentId) {
+			try {
+				await markHistory(ctx, claim.documentId);
+			} catch (error) {
+				console.error(
+					"orphanSweep: history not indexed",
+					claim.documentId,
+					error,
+				);
+				complete = false;
+			}
+		}
+		await ctx.runMutation(internal.files.advanceMark, {
+			run: args.run,
+			cursor: claim.cursor,
+			last: claim.last,
+			complete,
+		});
+	},
+});
+
+const FILE_PAGE = 64;
+
+export const sweepFiles = internalMutation({
+	args: { run: v.string() },
+	handler: async (ctx, args) => {
+		const state = await readSweep(ctx, "orphanSweep", args.run);
+		if (!state) return;
+		if (!state.complete) {
+			console.error("orphanSweep: references incomplete, nothing deleted");
+			await saveSweep(ctx, "orphanSweep", state, true);
+			return;
+		}
+		const result = await ctx.db.system
+			.query("_storage")
+			.withIndex("by_creation_time", (q) => q.lt("_creationTime", state.cutoff))
+			.paginate({ numItems: FILE_PAGE, cursor: state.cursor });
+		for (const file of result.page) {
+			const url = await ctx.storage.getUrl(file._id);
+			if (url === null) continue;
+			let referenced = false;
+			for (const token of storageFileTokens(file._id, url)) {
+				const reference = await ctx.db
+					.query("blobRefs")
+					.withIndex("by_token", (q) => q.eq("token", token))
+					.first();
+				if (reference) {
+					referenced = true;
+					break;
+				}
+			}
+			if (referenced) continue;
+			await deleteBlobRow(ctx, file._id);
+			await ctx.storage.delete(file._id);
+		}
+		await saveSweep(
+			ctx,
+			"orphanSweep",
+			{ ...state, cursor: result.continueCursor },
+			result.isDone,
+		);
+		if (!result.isDone) {
+			await ctx.scheduler.runAfter(0, internal.files.sweepFiles, args);
+		}
 	},
 });
 

@@ -447,4 +447,48 @@ describe("an accept is refused, and the draft left alone, when", () => {
 		).rejects.toThrow("review_history_missing");
 		expect(await s.document()).toEqual(before);
 	});
+
+	it("keeps an image that only a saved alternative of the draft still uses", async () => {
+		const image =
+			"https://x.convex.cloud/api/storage/11111111-1111-4111-8111-111111111111";
+		const s = await sharedDraft(
+			BASE,
+			JSON.stringify({
+				version: 1,
+				alternatives: [
+					{
+						id: "group",
+						scope: "word",
+						location: BASE.indexOf("Two."),
+						length: 3,
+						candidates: [
+							{ id: "a", text: "Two", author: "human" },
+							{ id: "b", text: `![](${image})`, author: "human" },
+						],
+						activeId: "a",
+						detached: false,
+					},
+				],
+				ghosts: [],
+			}),
+		);
+		const branch = await s.suggest(
+			"o1",
+			"r1",
+			BASE,
+			BASE.replace("Three.", "Three (suggestion)."),
+		);
+		await s.owner.mutation(api.review.acceptBranch, branch);
+
+		const head = (await s.document()).currentNodeId;
+		const rows = await s.t.run((ctx) => ctx.db.query("docNodes").collect());
+		const row = rows.find((node) => node.nodeId === head);
+		expect(row?.writing).toContain(image);
+		const sources = await s.t.run((ctx) =>
+			ctx.db.query("blobRefSources").collect(),
+		);
+		expect(
+			sources.find(({ sourceId }) => sourceId === row?._id)?.tokens,
+		).toEqual([image.split("/").at(-1)]);
+	});
 });
