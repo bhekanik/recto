@@ -42,6 +42,7 @@ ai/credentials.status             refused    ok         ok         ok         ok
 ai/embed.run                      refused    refused    refused    refused    stopped
 ai/lab.alternatives               refused    refused    refused    refused    stopped
 ai/lab.review                     refused    refused    refused    refused    stopped
+ai/lab.rewrite                    refused    refused    refused    refused    stopped
 ai/lab.run                        refused    refused    refused    refused    stopped
 ai/review.run                     refused    refused    refused    refused    stopped
 ai/runs.acknowledge               refused    ok         ok         ok         writes
@@ -155,6 +156,12 @@ const ARGUMENTS: Record<string, (world: World) => Arguments> = {
 		scope: "word",
 	}),
 	"ai/lab.review": (world) => ({ ...aiRequest(world), pass: "clarity" }),
+	"ai/lab.rewrite": (world) => ({
+		...aiRequest(world),
+		passage: "Secret",
+		passageFrom: 0,
+		problem: "vague",
+	}),
 	"ai/lab.run": (world) => ({ ...aiRequest(world), target: 10 }),
 	"ai/review.run": (world) => ({ ...aiRequest(world), text: TEXT }),
 	"ai/runs.acknowledge": run,
