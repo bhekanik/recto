@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { combineIssues, runStyle, toResult } from "./check";
+import { SIMPLER } from "./simpler-wording";
 import type { CheckOptions, FoundIssue } from "./types";
 
 const OPTIONS: CheckOptions = {
@@ -51,6 +52,35 @@ describe("style checks", () => {
 		const fix = issues[0]?.fixes[0];
 		expect(issues[0]).toMatchObject({ category: "adverb", text: "quickly" });
 		expect(fix && apply(text, fix)).toBe("She ran home.");
+	});
+
+	it("never offers a wording that it would mark again", async () => {
+		const wordings = Object.values(SIMPLER).flat();
+		const marked = await Promise.all(
+			wordings.map(async (wording) => {
+				const { issues } = await style(`They ${wording} here.`);
+				return issues.some(({ text }) => text === wording) ? [wording] : [];
+			}),
+		);
+		expect(new Set(marked.flat())).toEqual(new Set());
+	});
+
+	it("offers a wording only where it fits the article", async () => {
+		const { issues } = await style("An additional test, an equitable deal.");
+		expect(issues.map(({ fixes }) => fixes.map(({ text }) => text))).toEqual([
+			["extra"],
+			[],
+		]);
+	});
+
+	it("does not call “things” an adverb", async () => {
+		const { issues } = await style("These things exist in various forms.");
+		expect(
+			issues.map(({ category, fixes }) => [category, fixes.length]),
+		).toEqual([
+			["weasel", 0],
+			["weasel", 1],
+		]);
 	});
 
 	it("does not offer to remove a word where the sentence would break", async () => {

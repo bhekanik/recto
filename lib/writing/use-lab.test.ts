@@ -32,7 +32,9 @@ import { CANONICAL_STRINGIFY, normalizeMarkdown } from "@/lib/markdown";
 import { flagPlaceIn } from "@/lib/markdown/flag-place";
 import { findFlags } from "@/lib/markdown/flags";
 import { visibleText } from "@/lib/markdown/visible-text";
+import type { Issue } from "@/lib/proofing/types";
 import type { LabMarksDetail, LabReview } from "./lab";
+import type { Rewrites } from "./rewrites";
 
 const runReview = vi.fn();
 vi.mock("convex/react", () => ({
@@ -765,4 +767,55 @@ it("reads the text at the node saved for it, also when the writer types during t
 			sourceHash: await sha256Text("A third pillar."),
 		}),
 	);
+});
+
+const SEEN =
+	"Before it.\n\n- One thing. The _film_ explores [love](https://a.b) in its various forms. After.";
+
+it.each(MODES)("rewrites the marked sentence in %s", async (mode) => {
+	const surface = await open(mode, SEEN);
+	const markdown = surface.handle.getCanonicalMarkdown();
+	const placeCaret = vi.fn(() => true);
+	Object.assign(surface.handle, {
+		checks: { placeCaret },
+		getMarkdownCaret: () => markdown.indexOf("various"),
+	});
+	const commitWriting = vi.fn();
+	const lab = mountLab(surface, {
+		...SAVED,
+		nodes: [],
+		materializeAt: () => markdown,
+		commitWriting,
+	} as typeof SAVED);
+	runReview.mockResolvedValueOnce({
+		rewrites: [
+			"The _film_ explores love.",
+			"The film explores [love](https://a.b) in its forms.",
+		],
+	});
+	const issue = { id: "x", text: "various", message: "Vague." } as Issue;
+	const answer: { current: Rewrites | null } = { current: null };
+	await act(async () => {
+		answer.current = await lab().rewriteIssue(issue);
+	});
+	const passage =
+		"The _film_ explores [love](https://a.b) in its various forms.";
+	expect(runReview).toHaveBeenLastCalledWith(
+		expect.objectContaining({
+			passage,
+			passageFrom: markdown.indexOf(passage),
+			problem: "Vague. (various)",
+		}),
+	);
+	const text = "The film explores [love](https://a.b) in its forms.";
+	expect(answer.current?.texts).toEqual([text]);
+	if (!answer.current) throw new Error("no answer");
+	expect(lab().applyRewrite(answer.current, text)).toBe(true);
+	expect(commitWriting).toHaveBeenCalledWith(
+		expect.any(String),
+		markdown.replace(passage, text),
+	);
+	surface.type("various", "many");
+	expect(lab().applyRewrite(answer.current, text)).toBe(false);
+	expect(commitWriting).toHaveBeenCalledOnce();
 });

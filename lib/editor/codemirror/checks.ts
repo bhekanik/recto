@@ -162,6 +162,13 @@ export function codeMirrorChecks(
 			});
 			return true;
 		},
+		placeCaret(id) {
+			const view = getView();
+			const mark = view && find(view, id);
+			if (!view || !mark) return false;
+			view.dispatch({ selection: { anchor: mark.from } });
+			return true;
+		},
 		rect(id) {
 			const view = getView();
 			const mark = view && find(view, id);

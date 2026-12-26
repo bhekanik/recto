@@ -16,7 +16,11 @@ export type ActiveCheck = {
 	beforeFix: () => void;
 };
 
-export type OpenIssue = { id: string; by: "click" | "hover" | "keyboard" };
+export type OpenIssue = {
+	id: string;
+	by: "click" | "hover" | "keyboard";
+	wantsRewrite?: true;
+};
 
 export function hasFailed(check: ActiveCheck | null): boolean {
 	return check !== null && check.stats === null && check.engine !== "loading";
@@ -85,6 +89,19 @@ export function stepIssue(step: 1 | -1): boolean {
 	if (at === -1) return false;
 	const ahead = [...issues.slice(at + 1), ...issues.slice(0, at)];
 	return (step === 1 ? ahead : ahead.toReversed()).some(goTo);
+}
+
+export function askForRewrite(issue: Issue): void {
+	const { open } = snapshot;
+	const isHere = open?.id === issue.id;
+	if (!isHere && !goTo(issue)) return;
+	const by = isHere && open.by !== "keyboard" ? "click" : "keyboard";
+	update({ ...snapshot, open: { id: issue.id, by, wantsRewrite: true } });
+}
+
+export function stopRewrite(id: string): void {
+	const { open } = snapshot;
+	if (open?.id === id) update({ ...snapshot, open: { id, by: open.by } });
 }
 
 export function openOneOf(issues: readonly Issue[]): boolean {

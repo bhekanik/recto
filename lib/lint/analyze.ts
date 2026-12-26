@@ -121,8 +121,9 @@ function retextIssues(text: string): LintIssue[] {
  * and adverb); a pure "weaken meaning" reason is an adverb; everything else
  * (filler, wordiness, clichés, repetition) folds into weasel.
  */
-function writeGoodCategory(reason: string): LintCategory {
+function writeGoodCategory(reason: string, words: string): LintCategory {
 	if (/weasel word/i.test(reason)) return "weasel";
+	if (/^(?:stuff|things)$/i.test(words)) return "weasel";
 	if (/weaken meaning/i.test(reason)) return "adverb";
 	return "weasel";
 }
@@ -139,7 +140,7 @@ async function writeGoodIssues(text: string): Promise<LintIssue[]> {
 		issues.push({
 			from,
 			to,
-			category: writeGoodCategory(s.reason),
+			category: writeGoodCategory(s.reason, text.slice(from, to)),
 			message: s.reason,
 			text: text.slice(from, to),
 		});

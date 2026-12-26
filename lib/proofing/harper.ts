@@ -41,6 +41,7 @@ const CATEGORY_BY_KIND: Record<string, IssueCategory | null> = {
 	Readability: null,
 };
 
+const ACCEPTED_WORDS = new Set(["wellbeing"]);
 const MAX_FIXES = 4;
 const MIN_WORDS_FOR_LANGUAGE = 20;
 const FOREIGN_SHARE = 0.4;
@@ -172,6 +173,7 @@ export async function createProofreader(
 					const word = text.replace(/['’]s?$/, "").toLowerCase();
 					const skip =
 						category === null ||
+						ACCEPTED_WORDS.has(word) ||
 						from < 0 ||
 						from >= to ||
 						targets.some(([start, end]) => from < end && to > start) ||

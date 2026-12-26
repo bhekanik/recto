@@ -7,6 +7,7 @@ import {
 	parseCuts,
 	parseMetaphors,
 	parseReview,
+	parseRewrites,
 	readAll,
 } from "./lab";
 
@@ -66,6 +67,20 @@ describe("Lab alternatives", () => {
 			],
 		});
 		expect(() => parseAlternatives("nothing", "tension", "word")).toThrow();
+	});
+});
+
+describe("rewrites", () => {
+	it("keeps three on one line, never the passage, with the draft's apostrophe", () => {
+		const reply = JSON.stringify({
+			alternatives: ["It’s so.", "It isn't.", "One.\nTwo.", "Three.", "Four."],
+		});
+		expect(parseRewrites(reply, "It’s so.", "It’s so. More.")).toEqual({
+			rewrites: ["It isn’t.", "One. Two.", "Three."],
+		});
+		expect(parseRewrites(reply, "Other.", "It's so.").rewrites[1]).toBe(
+			"It isn't.",
+		);
 	});
 });
 

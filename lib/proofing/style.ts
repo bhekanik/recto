@@ -4,15 +4,17 @@ import type { LintIssue, LintOptions } from "@/lib/lint/types";
 import { simplerWording } from "./simpler-wording";
 import type { FoundIssue, IssueFix } from "./types";
 
-const EMPTY_INTENSIFIERS = new Set(["quite", "rather", "somewhat", "very"]);
+const EMPTY_WORDS = new Set(["quite", "rather", "somewhat", "various", "very"]);
 
-const MEANING_BEARING_ADVERBS = new Set([
+const MEANING_BEARING_WORDS = new Set([
 	"allegedly",
 	"barely",
 	"daily",
 	"early",
+	"few",
 	"hardly",
 	"likely",
+	"many",
 	"mostly",
 	"nearly",
 	"only",
@@ -22,18 +24,20 @@ const MEANING_BEARING_ADVERBS = new Set([
 	"presumably",
 	"probably",
 	"rarely",
+	"recently",
 	"reportedly",
 	"roughly",
 	"scarcely",
 	"seldom",
 	"seemingly",
+	"several",
 	"usually",
 	"weekly",
 ]);
 
 function isRemovable(word: string): boolean {
 	const lower = word.toLowerCase();
-	if (EMPTY_INTENSIFIERS.has(lower)) return true;
+	if (EMPTY_WORDS.has(lower)) return true;
 	return /^\p{L}+ly$/u.test(lower);
 }
 
@@ -72,7 +76,7 @@ function styleRule(issue: LintIssue): { rule: string; message: string } | null {
 			rule: "wordy",
 			message: `“${text}” is wordy. Cut it, or use fewer words.`,
 		};
-	if (/weasel word/i.test(issue.message))
+	if (/weasel word|can weaken meaning/i.test(issue.message))
 		return {
 			rule: "filler",
 			message: `“${text}” is vague. Cut it, or say exactly what you mean.`,
@@ -108,7 +112,7 @@ export async function checkStyle(
 	const issues = lint.flatMap((found): FoundIssue[] => {
 		const issue = wholePassive(markdown, found);
 		const described = styleRule(issue);
-		const isNeeded = MEANING_BEARING_ADVERBS.has(issue.text.toLowerCase());
+		const isNeeded = MEANING_BEARING_WORDS.has(issue.text.toLowerCase());
 		if (!described || isNeeded) return [];
 		return [
 			{

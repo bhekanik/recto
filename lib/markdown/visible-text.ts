@@ -26,7 +26,7 @@ export function textOf(node: Nodes): string {
 	return node.children.map(textOf).join(inline ? "" : " ");
 }
 
-function parsePassage(passage: string, markdown: string) {
+export function parsePassage(passage: string, markdown: string) {
 	const definitions = passage.includes("[")
 		? (markdown.match(LINK_DEFINITION) ?? [])
 		: [];

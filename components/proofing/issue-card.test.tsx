@@ -10,8 +10,10 @@ import { StudioSettingsProvider } from "@/lib/studio/settings-context";
 import { DEFAULTS } from "@/lib/studio/settings-schema";
 import type { StudioSettingsApi } from "@/lib/studio/use-studio-settings";
 import type { ToastDetail } from "@/lib/ui/toast";
+import type { Rewrites } from "@/lib/writing/rewrites";
 import { CheckPanel } from "./check-panel";
 import { IssueCard } from "./issue-card";
+import type { RewriteSource } from "./rewrite-list";
 
 const issue = (text: string, part: Partial<Issue> = {}): Issue => ({
 	id: text,
@@ -47,7 +49,10 @@ const addToDictionary = vi.fn();
 const setCheckOff = vi.fn();
 const toggleSpellcheck = vi.fn();
 const toggleLint = vi.fn();
-const panel = (part: Partial<StudioSettingsApi> = {}) => (
+const panel = (
+	part: Partial<StudioSettingsApi> = {},
+	rewriting?: RewriteSource,
+) => (
 	<StudioSettingsProvider
 		value={
 			{
@@ -61,8 +66,8 @@ const panel = (part: Partial<StudioSettingsApi> = {}) => (
 			} as unknown as StudioSettingsApi
 		}
 	>
-		<IssueCard />
-		<CheckPanel isPreview={false} onGoTo={(go) => go()} />
+		<IssueCard rewriting={rewriting} />
+		<CheckPanel canRewrite isPreview={false} onGoTo={(go) => go()} />
 	</StudioSettingsProvider>
 );
 
@@ -117,6 +122,7 @@ beforeEach(async () => {
 		clear: () => {},
 		replace: vi.fn(() => true),
 		reveal: vi.fn(() => true),
+		placeCaret: () => true,
 		rect: () => new DOMRect(10, 10, 20, 10),
 		element: () => null,
 		next: (among) => [FIRST.id, SECOND.id].find((id) => among.has(id)) ?? null,
@@ -189,6 +195,99 @@ describe("the correction card", () => {
 		await act(async () => pickCheck(SECOND.id, "click"));
 		await press("Turn off this check");
 		expect(setCheckOff).toHaveBeenCalledWith("ModalOf", true);
+	});
+});
+
+describe("suggested rewrites", () => {
+	const VAGUE = issue("things", {
+		rule: "filler",
+		category: "weasel",
+		message: "“things” is vague.",
+		fixes: [],
+	});
+	const rewrites = {
+		passage: "These things exist.",
+		from: 0,
+		texts: ["Desire exists.", "Both exist."],
+	};
+	const ask = vi.fn(
+		async (_: Issue): Promise<Rewrites | null> => structuredClone(rewrites),
+	);
+	const apply = vi.fn(() => true);
+	const turnOn = vi.fn();
+	const open = async (availability: RewriteSource["availability"]) => {
+		ask.mockClear();
+		await act(async () => {
+			publish([VAGUE, FIRST]);
+			root.render(panel({}, { availability, turnOn, ask, apply }));
+		});
+		await act(async () => pickCheck(VAGUE.id, "click"));
+	};
+	const inCard = (name: string) =>
+		act(async () => {
+			const target = [...(card()?.querySelectorAll("button") ?? [])].find(
+				(candidate) => candidate.textContent === name,
+			);
+			if (!target) throw new Error(`No ${name} in the card`);
+			target.click();
+		});
+
+	it("asks only when the writer wants it, then replaces the sentence", async () => {
+		await open("ready");
+		expect(ask).not.toHaveBeenCalled();
+		await inCard("Suggest a rewrite");
+		expect(ask).toHaveBeenCalledOnce();
+		expect(document.activeElement?.textContent).toBe("Desire exists.");
+		await inCard("Both exist.");
+		expect(apply).toHaveBeenCalledWith(rewrites, "Both exist.");
+		expect(card()).toBeNull();
+	});
+
+	it("asks again when the sentence changed in the meantime", async () => {
+		await open("ready");
+		await inCard("Suggest a rewrite");
+		apply.mockReturnValueOnce(false);
+		await inCard("Both exist.");
+		expect(ask).toHaveBeenCalledTimes(2);
+		expect(card()?.textContent).toContain("Both exist.");
+	});
+
+	it("offers the button again after a failure", async () => {
+		await open("ready");
+		ask.mockResolvedValueOnce(null);
+		await inCard("Suggest a rewrite");
+		expect(card()?.textContent).toContain("Suggest a rewrite");
+	});
+
+	it("says that Assist is off, and asks as soon as it is on", async () => {
+		await open("off");
+		await inCard("Suggest a rewrite");
+		expect(ask).not.toHaveBeenCalled();
+		await inCard("Turn on Assist");
+		expect(turnOn).toHaveBeenCalledOnce();
+		await act(async () =>
+			root.render(panel({}, { availability: "ready", turnOn, ask, apply })),
+		);
+		expect(card()?.textContent).toContain("Desire exists.");
+	});
+
+	it("is not offered for a spelling mistake or on someone else's draft", async () => {
+		await open("not-owned");
+		expect(card()?.textContent).not.toContain("Suggest a rewrite");
+		await open("ready");
+		await act(async () => pickCheck(FIRST.id, "click"));
+		expect(card()?.textContent).not.toContain("Suggest a rewrite");
+	});
+
+	it("starts from the panel too", async () => {
+		await open("ready");
+		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => {
+			[...document.querySelectorAll<HTMLElement>("[data-check-panel] button")]
+				.find(({ textContent }) => textContent === "Suggest a rewrite")
+				?.click();
+		});
+		expect(card()?.textContent).toContain("Desire exists.");
 	});
 });
 

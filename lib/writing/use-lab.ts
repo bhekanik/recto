@@ -15,7 +15,9 @@ import type { EditorHandle } from "@/lib/editor/handle";
 import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { findFlags } from "@/lib/markdown/flags";
+import { keepsMarkup } from "@/lib/markdown/same-markup";
 import type { Mode } from "@/lib/modes/types";
+import type { Issue } from "@/lib/proofing/types";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import {
@@ -49,8 +51,10 @@ import {
 	startWalk,
 	stepBack,
 } from "./metaphors";
+import { placeOf, type Rewrites, sentencesAt } from "./rewrites";
 import {
 	emptyWritingState,
+	mapWritingState,
 	validateWritingState,
 	writingStateFor,
 } from "./state";
@@ -73,7 +77,8 @@ type Deps = {
 export type LabBusy =
 	| { kind: "trim"; target: TrimTarget }
 	| { kind: "review"; pass: ReviewPass }
-	| { kind: "suggest" };
+	| { kind: "suggest" }
+	| { kind: "rewrite" };
 
 const SWITCH_MODE =
 	"Preview is read-only. Switch to Rich text, Markdown or Vim to use Assist.";
@@ -103,6 +108,7 @@ export function useLab({
 	const runTrim = useAction(api.ai.lab.run);
 	const runReview = useAction(api.ai.lab.review);
 	const runAlternatives = useAction(api.ai.lab.alternatives);
+	const runRewrite = useAction(api.ai.lab.rewrite);
 	const acknowledgeRun = useMutation(api.ai.runs.acknowledge);
 	const convex = useConvex();
 	const ownerRef = useRef(new AiRequestOwner());
@@ -344,6 +350,86 @@ export function useLab({
 			);
 		},
 		[canStart, setBusy, request, runAlternatives],
+	);
+
+	const rewriteIssue = useCallback(
+		async (issue: Issue): Promise<Rewrites | null> => {
+			const documentId = canStart();
+			if (!documentId) return null;
+			setBusy({ kind: "rewrite" });
+			await alternativesRef.current.keep();
+			const handle = resolve()?.handle;
+			const at = handle?.checks?.placeCaret(issue.id)
+				? (handle.getMarkdownCaret?.() ?? null)
+				: null;
+			const length = issue.text.replaceAll("\\", "").length;
+			const markdown = live();
+			const range =
+				at === null || markdown === null
+					? null
+					: sentencesAt(markdown, at, length);
+			if (!range || markdown === null) {
+				setBusy(null);
+				toast(
+					"This passage cannot be rewritten here. Edit it instead.",
+					"info",
+				);
+				return null;
+			}
+			const passage = markdown.slice(range.from, range.to);
+			const outcome = await request(documentId, (args, read) => {
+				if (!read.markdown.startsWith(passage, range.from))
+					throw new Error("The draft changed before the request was sent");
+				return runRewrite({
+					...args,
+					passage,
+					passageFrom: range.from,
+					problem: `${issue.message} (${issue.text})`.slice(0, 1_000),
+				});
+			});
+			if (outcome.status === "stale") return null;
+			setBusy(null);
+			if (outcome.status === "failed") {
+				toast(outcome.message, "error");
+				return null;
+			}
+			return {
+				passage,
+				from: range.from,
+				texts: outcome.result.rewrites.filter((text) =>
+					keepsMarkup(outcome.source.markdown, range, text),
+				),
+			};
+		},
+		[canStart, setBusy, resolve, live, request, runRewrite],
+	);
+
+	const applyRewrite = useCallback(
+		(rewrites: Rewrites, text: string): boolean => {
+			const target = resolve();
+			if (!target) return false;
+			target.controller.flush();
+			const markdown = target.handle.getCanonicalMarkdown();
+			const range = placeOf(markdown, rewrites);
+			if (!range) {
+				toast("That sentence changed, so nothing was replaced.", "info");
+				return false;
+			}
+			const result =
+				markdown.slice(0, range.from) + text + markdown.slice(range.to);
+			const state = mapWritingState(
+				writingStateFor(markdown, target.controller) ?? emptyWritingState(),
+				{ ...range, insert: text },
+				result,
+			);
+			target.controller.commitWriting(
+				JSON.stringify(validateWritingState(state, result)),
+				result,
+			);
+			target.handle.importMarkdownCaret?.(result, range.from + text.length);
+			return true;
+		},
+		[resolve],
 	);
 
 	/** Control-Shift-G: open the alternatives where the caret is and ask the AI. */
@@ -667,6 +753,8 @@ export function useLab({
 		startReview: reviewPass,
 		suggest,
 		suggestAtCaret,
+		rewriteIssue,
+		applyRewrite,
 		toggle,
 		walk,
 		decide,

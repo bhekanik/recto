@@ -13,6 +13,7 @@ export type CheckSurface = {
 	replace: (issue: Issue, fix: IssueFix) => boolean;
 	replaceAll?: (corrections: readonly Correction[]) => string[];
 	reveal: (id: string, select?: boolean) => boolean;
+	placeCaret: (id: string) => boolean;
 	rect: (id: string) => DOMRect | null;
 	element: () => HTMLElement | null;
 	next: (among: ReadonlySet<string>) => string | null;

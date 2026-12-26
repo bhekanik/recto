@@ -31,6 +31,7 @@ function surface() {
 		clear: vi.fn(),
 		replace,
 		reveal: () => true,
+		placeCaret: () => true,
 		rect: () => null,
 		element: () => null,
 		next: () => null,

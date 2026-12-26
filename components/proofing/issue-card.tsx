@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { type RefObject, useEffect, useMemo, useRef } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -20,25 +20,25 @@ import {
 	turnOffWithUndo,
 } from "@/lib/proofing/actions";
 import {
+	askForRewrite,
 	closeIssue,
 	openIssue,
 	openNextIssue,
 	setAside,
 	stepIssue,
+	stopRewrite,
 	useActiveCheck,
 } from "@/lib/proofing/active-check";
 import { CATEGORY_LABELS, fixLabel } from "@/lib/proofing/labels";
-import type { Issue } from "@/lib/proofing/types";
+import { isCorrectness } from "@/lib/proofing/types";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { toast } from "@/lib/ui/toast";
+import type { Rewrites } from "@/lib/writing/rewrites";
+import { RewriteList, type RewriteSource } from "./rewrite-list";
 
 const LEAVE_MS = 300;
 
-export function IssueCard({
-	onRewrite,
-}: {
-	onRewrite?: (issue: Issue) => void;
-}) {
+export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 	const { check, open } = useActiveCheck();
 	const { addToDictionary, setCheckOff } = useStudioSettingsContext();
 	const firstRef = useRef<HTMLButtonElement>(null);
@@ -49,6 +49,32 @@ export function IssueCard({
 		? check?.issues.find((candidate) => candidate.id === open.id)
 		: undefined;
 	const surface = check?.surface ?? null;
+	const [answer, setAnswer] = useState<{
+		id: string;
+		rewrites: Rewrites;
+	} | null>(null);
+	const askingRef = useRef<string | null>(null);
+	const rewritingRef = useRef(rewriting);
+	rewritingRef.current = rewriting;
+	const wantedRef = useRef(issue);
+	wantedRef.current = issue;
+
+	const wantedId =
+		open?.wantsRewrite &&
+		rewriting?.availability === "ready" &&
+		answer?.id !== issue?.id
+			? issue?.id
+			: undefined;
+	useEffect(() => {
+		const wanted = wantedRef.current;
+		if (!wantedId || !wanted || askingRef.current === wantedId) return;
+		askingRef.current = wantedId;
+		void rewritingRef.current?.ask(wanted).then((rewrites) => {
+			if (askingRef.current === wantedId) askingRef.current = null;
+			if (rewrites) setAnswer({ id: wantedId, rewrites });
+			else stopRewrite(wantedId);
+		});
+	}, [wantedId]);
 
 	useEffect(() => {
 		const onPick = (event: Event) => {
@@ -105,6 +131,22 @@ export function IssueCard({
 
 	const word = dictionaryWord(issue);
 	const isKeyboard = open.by === "keyboard";
+	const canRewrite =
+		rewriting !== undefined &&
+		rewriting.availability !== "not-owned" &&
+		!word &&
+		!(isCorrectness(issue.category) && issue.fixes.length > 0);
+	const isRewriting = canRewrite && open.wantsRewrite === true;
+	const rewriteButton = canRewrite && !isRewriting && (
+		<Button
+			ref={issue.fixes.length === 0 ? firstRef : undefined}
+			size="sm"
+			variant={issue.fixes.length === 0 ? "default" : "outline"}
+			onClick={() => askForRewrite(issue)}
+		>
+			Suggest a rewrite
+		</Button>
+	);
 	const position = check.issues.indexOf(issue) + 1;
 	const goOn = () => {
 		focusRef.current = firstRef;
@@ -134,7 +176,7 @@ export function IssueCard({
 				sideOffset={6}
 				initialFocus={isKeyboard ? focusRef.current : false}
 				finalFocus={false}
-				className="w-80 max-w-[calc(100vw-1rem)] gap-2 border border-[var(--color-line)] bg-[var(--color-bg-raised)] p-3"
+				className={`${isRewriting ? "w-96" : "w-80"} max-w-[calc(100vw-1rem)] gap-2 border border-[var(--color-line)] bg-[var(--color-bg-raised)] p-3`}
 			>
 				<div className="flex min-h-6 items-center justify-between gap-2 text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 					<PopoverTitle className="flex items-center gap-1.5 text-[length:var(--text-ui-sm)]">
@@ -173,7 +215,7 @@ export function IssueCard({
 				<PopoverDescription className="text-[length:var(--text-ui)] text-[var(--color-ink-primary)]">
 					{issue.message}
 				</PopoverDescription>
-				{issue.fixes.length > 0 && (
+				{issue.fixes.length > 0 ? (
 					<div className="flex flex-wrap gap-1.5">
 						{issue.fixes.map((fix, index) => (
 							<Button
@@ -191,17 +233,35 @@ export function IssueCard({
 								{fixLabel(fix)}
 							</Button>
 						))}
+						{rewriteButton}
+					</div>
+				) : (
+					<div className="flex flex-wrap gap-1.5">
+						{rewriteButton}
+						<Button
+							ref={canRewrite && !isRewriting ? undefined : firstRef}
+							size="sm"
+							variant={canRewrite ? "outline" : "default"}
+							onClick={() => editIssue(issue, surface)}
+						>
+							Edit it
+						</Button>
 					</div>
 				)}
-				{issue.fixes.length === 0 && (
-					<Button
-						ref={firstRef}
-						size="sm"
-						className="self-start"
-						onClick={() => editIssue(issue, surface)}
-					>
-						Edit it
-					</Button>
+				{isRewriting && (
+					<RewriteList
+						source={rewriting}
+						rewrites={answer?.id === issue.id ? answer.rewrites : null}
+						onUse={(text) => {
+							if (!answer) return;
+							if (!rewriting.apply(answer.rewrites, text)) {
+								setAnswer(null);
+								return;
+							}
+							setAside((other) => other === issue);
+							goOn();
+						}}
+					/>
 				)}
 				<div className="flex flex-wrap gap-1 border-t border-[var(--color-line)] pt-2">
 					<Button
@@ -226,18 +286,6 @@ export function IssueCard({
 							}}
 						>
 							Add to dictionary
-						</Button>
-					)}
-					{onRewrite && !word && (
-						<Button
-							size="xs"
-							variant="ghost"
-							onClick={() => {
-								closeIssue();
-								onRewrite(issue);
-							}}
-						>
-							Suggest rewrites
 						</Button>
 					)}
 					{issue.rule !== "SpellCheck" && (
