@@ -1,3 +1,4 @@
+import { halfMarksFinder } from "../markdown/cut-marks";
 import { spliceMarkdown, spliceOut, wordingIn } from "../markdown/splice";
 import type {
 	AlternativeCandidate,
@@ -6,6 +7,8 @@ import type {
 	WritingState,
 } from "./state";
 import { mapWritingState } from "./state";
+
+type Place = { location: number; length: number };
 
 /** The ghost under `location`, edges included (`WritingState.ghost(containing:)`). */
 export function ghostContaining(
@@ -170,7 +173,8 @@ function mappedThrough(
 	state: WritingState,
 	markdown: string,
 	edits: readonly { from: number; to: number; insert: string }[],
-): { state: WritingState; markdown: string } {
+	chosenId?: string,
+) {
 	let next = state;
 	let written = markdown;
 	for (const edit of edits) {
@@ -178,11 +182,64 @@ function mappedThrough(
 			written.slice(0, edit.from) + edit.insert + written.slice(edit.to);
 		next = mapWritingState(next, edit, written);
 	}
-	return { state: next, markdown: written };
+	return {
+		state: withWholeMarks(state, markdown, next, written, chosenId),
+		markdown: written,
+	};
+}
+
+function withWholeMarks(
+	state: WritingState,
+	markdown: string,
+	next: WritingState,
+	written: string,
+	chosenId: string | undefined,
+): WritingState {
+	const finders = new Map<string, ReturnType<typeof halfMarksFinder>>();
+	const halvesIn = (draft: string, { location, length }: Place) => {
+		const find = finders.get(draft) ?? halfMarksFinder(draft);
+		finders.set(draft, find);
+		return find({ from: location, to: location + length });
+	};
+	const textAt = (draft: string, { location, length }: Place) =>
+		draft.slice(location, location + length);
+	const wholeOf = (old: Place | undefined, place: Place) => {
+		if (!old || textAt(markdown, old) === textAt(written, place)) return null;
+		const halves = halvesIn(written, place);
+		if (!halves.length || halvesIn(markdown, old).length) return null;
+		let [from, to] = [place.location, place.location + place.length];
+		for (const half of halves)
+			if (half.from - from < to - half.to) from = Math.max(from, half.to);
+			else to = Math.min(to, half.from);
+		return { location: from, length: to - from };
+	};
+	const ghosts = next.ghosts
+		.map((ghost) => ({
+			...ghost,
+			...wholeOf(
+				state.ghosts.find(({ id }) => id === ghost.id),
+				ghost,
+			),
+		}))
+		.filter(({ length }) => length > 0);
+	const alternatives = next.alternatives.map((group) => {
+		const old = state.alternatives.find(({ id }) => id === group.id);
+		const isExempt = group.detached || group.id === chosenId;
+		const place = isExempt ? null : wholeOf(old, group);
+		if (!old || !place) return group;
+		if (textAt(written, place) !== textAt(markdown, old).trim())
+			return { ...group, detached: true };
+		const candidates = old.candidates.map((candidate) => ({
+			...candidate,
+			text: candidate.text.trim(),
+		}));
+		return { ...group, ...place, candidates };
+	});
+	return { ...next, alternatives, ghosts };
 }
 
 /**
- * Remove `ranges`, which must be ordered and disjoint, and carry `state` along.
+ * Remove `ranges`, which must be ordered, and carry `state` along.
  * Null when the words around one of them would not stay the same.
  */
 export function removingRanges(
@@ -231,7 +288,12 @@ export function choosing(
 		);
 		const alternatives = [...state.alternatives];
 		alternatives[index] = { ...group, candidates, activeId: candidateId };
-		chosen = mappedThrough({ ...state, alternatives }, markdown, splice.edits);
+		chosen = mappedThrough(
+			{ ...state, alternatives },
+			markdown,
+			splice.edits,
+			groupId,
+		);
 	}
 	return article
 		? replacing(chosen.state, chosen.markdown, article, article.text)

@@ -300,6 +300,18 @@ function marksIn(node: Nodes, range: Range): Range[] {
 	return MARKS.has(node.type) ? [...inner, { from, to }] : inner;
 }
 
+function withMarks(root: Nodes, range: Range, limit: Range): Range {
+	return marksIn(root, range)
+		.filter(({ from, to }) => limit.from <= from && to <= limit.to)
+		.reduce(
+			(wide, mark) => ({
+				from: Math.min(wide.from, mark.from),
+				to: Math.max(wide.to, mark.to),
+			}),
+			range,
+		);
+}
+
 export function isShownAs(
 	markdown: string,
 	{ from, to }: Range,
@@ -342,16 +354,7 @@ export function rangeOfShown(
 			keepsSpaces(root, { from: last.to, to: free.to }));
 	if (isCut) return null;
 
-	const range = { from: first.from, to: last.to };
-	return marksIn(root, range)
-		.filter(({ from, to }) => free.from <= from && to <= free.to)
-		.reduce(
-			(wide, mark) => ({
-				from: Math.min(wide.from, mark.from),
-				to: Math.max(wide.to, mark.to),
-			}),
-			range,
-		);
+	return withMarks(root, { from: first.from, to: last.to }, free);
 }
 
 export type RangeFinder = (range: Range, mayShrink?: boolean) => Range | null;

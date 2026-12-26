@@ -1,7 +1,7 @@
 import type { Nodes, Root } from "mdast";
 
 import { bodyOf } from "./frontmatter";
-import { parseMarkdown } from "./parse";
+import { parseMarkdown, readTree } from "./parse";
 import { codeFence } from "./visible-text";
 
 export type Range = { from: number; to: number };
@@ -102,6 +102,23 @@ function marksOf(nodes: readonly Nodes[], markdown: string): Mark[] {
 	return nodes.flatMap((node) => markOf(node, markdown) ?? []);
 }
 
+export function halfMarksFinder(markdown: string): (range: Range) => Range[] {
+	const marks: Mark[] = [];
+	const walk = (node: Nodes) => {
+		marks.push(...marksOf([node], markdown));
+		if ("children" in node) node.children.forEach(walk);
+	};
+	walk(bodyOf(readTree(markdown), markdown));
+	return ({ from, to }) =>
+		marks
+			.filter((mark) => mark.from < from || to < mark.to)
+			.flatMap((mark) => [
+				{ from: mark.from, to: mark.content.from },
+				{ from: mark.content.to, to: mark.to },
+			])
+			.filter((half) => half.from < to && from < half.to);
+}
+
 export function withStars(mark: Mark, markdown: string): Mark {
 	if (markdown[mark.from] !== "_") return mark;
 	const { open, close } = mark.around("");
@@ -185,17 +202,16 @@ export function applied(markdown: string, edits: readonly Edit[]): string {
 	);
 }
 
-export function follow({ from, to }: Range, edits: readonly Edit[]): Range {
-	return edits.reduce(
-		(range, edit) => {
-			const delta = edit.insert.length - (edit.to - edit.from);
-			return {
-				from: edit.to <= range.from ? range.from + delta : range.from,
-				to: edit.to < range.to ? range.to + delta : range.to,
-			};
-		},
-		{ from, to },
-	);
+export function follow(range: Range, edits: readonly Edit[]): Range {
+	return edits.reduce((place, edit) => {
+		const end = edit.from + edit.insert.length;
+		const delta = end - edit.to;
+		let { from, to } = place;
+		if (edit.to <= place.from) from += delta;
+		else if (edit.from < place.from) from = end;
+		if (edit.from < place.to) to = edit.to <= to ? to + delta : edit.from;
+		return { from, to: Math.max(from, to) };
+	}, range);
 }
 
 export function lengthAdded(edits: readonly Edit[]): number {

@@ -183,6 +183,24 @@ it.each([
 });
 
 it.each([
+	["One &amp; two.\n", "&", "&amp;"],
+	["R&amp;D is great.\n", "&", "&amp;"],
+	["One &amp;\n", "&", "&amp;"],
+	["A \\\\\\* b.\n", "\\", "\\\\"],
+	["A **\\\\**b.\n", "\\", "\\\\"],
+	["A &#x5C;*b*.\n", "\\", "&#x5C;"],
+	["* One &copy; \\\\_b_ __two__\n", "\\", "\\\\"],
+])("keeps the character before the caret whole in %j", async (markdown, character, written) => {
+	const { handle, show, placeOf } = await open();
+	show(markdown);
+	const offset = placeOf(character) + 1;
+	act(() => handle.importCaret({ offset, anchor: offset, head: offset }));
+	expect(handle.getMarkdownCaret?.()).toBe(
+		markdown.indexOf(written) + written.length,
+	);
+});
+
+it.each([
 	["a whole code block", "```js\nconst a = 1;\n```\n\nEnd.\n", "const a = 1;"],
 	["the whole draft", "# Heading\n\nBody text.\n", null],
 ])("takes out %s", async (_, markdown, words) => {
