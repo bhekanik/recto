@@ -283,12 +283,13 @@ export function PaneEditor({
 	paneMarkdownRef.current = paneMarkdown;
 
 	const settledProjectionRef = useRef("");
-	const seededModeRef = useRef<Mode | null>(null);
+	const editor = editorForMode(leaf.mode);
+	const seededEditorRef = useRef<typeof editor | null>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: another document, or an editor that goes or comes, starts a new opening
 	useEffect(() => {
 		paneSeededRef.current = false;
 		settledProjectionRef.current = "";
-		seededModeRef.current = null;
+		seededEditorRef.current = null;
 		// The pane outlives the document it was showing, so anything captured
 		// from the previous one has to go: a snapshot of A's text seeded into B
 		// gets flushed under B's head, and A's caret offsets mean nothing here.
@@ -547,10 +548,10 @@ export function PaneEditor({
 		};
 		restoreFrameRef.current = requestAnimationFrame(restoreWhenShown);
 	}, []);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: another document or mode brings another editor
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another document has another editor
 	useEffect(
 		() => () => cancelAnimationFrame(restoreFrameRef.current),
-		[documentId, leaf.mode],
+		[documentId, editor],
 	);
 
 	const showInPlace = useCallback((handle: EditorHandle, text: string) => {
@@ -568,11 +569,11 @@ export function PaneEditor({
 		paneSeededRef.current = false;
 		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 		if (!handle) return;
-		if (seededModeRef.current === leaf.mode) {
+		if (seededEditorRef.current === editor) {
 			showInPlace(handle, openingMarkdown);
 			return;
 		}
-		seededModeRef.current = leaf.mode;
+		seededEditorRef.current = editor;
 		handle.seed(openingMarkdown, { programmatic: true });
 		restoreView(handle);
 	}, [
@@ -580,6 +581,7 @@ export function PaneEditor({
 		loadedEditors,
 		documentId,
 		openingMarkdown,
+		editor,
 		leaf.mode,
 		restoreView,
 		showInPlace,
@@ -632,9 +634,9 @@ export function PaneEditor({
 				? recordEverything()
 				: null;
 			const text = recorded ?? sync.markdown;
-			if (seededModeRef.current === leaf.mode) showInPlace(handle, text);
+			if (seededEditorRef.current === editor) showInPlace(handle, text);
 			else {
-				seededModeRef.current = leaf.mode;
+				seededEditorRef.current = editor;
 				handle.seed(text, { programmatic: true });
 				restoreView(handle);
 			}
@@ -645,6 +647,7 @@ export function PaneEditor({
 		loadedEditors,
 		documentId,
 		sync,
+		editor,
 		leaf.mode,
 		paneMarkdown,
 		registry,
@@ -698,8 +701,8 @@ export function PaneEditor({
 	useEffect(() => {
 		if (!documentId || loading || isOpening) return;
 
-		const isSeeded = seededModeRef.current === leaf.mode;
-		seededModeRef.current = null;
+		const isSeeded = seededEditorRef.current === editor;
+		seededEditorRef.current = null;
 		const previousMode = lastModeRef.current;
 		const isInitial = previousMode === null;
 		const isModeSwitch = previousMode !== null && previousMode !== leaf.mode;
@@ -732,7 +735,7 @@ export function PaneEditor({
 				}
 			}
 
-			if (isActive) focusEditor(handle, () => isActiveRef.current);
+			if (isActiveRef.current) focusEditor(handle, () => isActiveRef.current);
 			lastModeRef.current = leaf.mode;
 			if (isSearchWaitingRef.current && leaf.mode !== "rich") {
 				isSearchWaitingRef.current = false;
@@ -755,10 +758,10 @@ export function PaneEditor({
 		documentId,
 		loading,
 		isOpening,
+		editor,
 		leaf.mode,
 		markdown,
 		pendingCaret,
-		isActive,
 	]);
 
 	const switchModeRef = useRef((_to: Mode) => {});
@@ -834,7 +837,7 @@ export function PaneEditor({
 		[],
 	);
 
-	const isWaitingForEditor = !editorForMode(leaf.mode).get();
+	const isWaitingForEditor = !editor.get();
 	useEffect(() => {
 		if (!documentId || isWaitingForEditor) return;
 		return whenIdle(() => {

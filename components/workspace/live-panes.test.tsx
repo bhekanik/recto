@@ -1,5 +1,7 @@
+import { EditorView } from "@codemirror/view";
 import { TextSelection } from "@milkdown/prose/state";
 import { type ComponentProps, createElement } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -842,6 +844,63 @@ describe("a document whose history is still loading", () => {
 		await takesTyping("1");
 		await wait(100);
 		expect(caretIn("1")).toBe(4);
+	});
+
+	const codeViewIn = (paneId: string) => {
+		const code = codeIn(paneId);
+		const view = code && EditorView.findFromDOM(code);
+		if (!view) throw new Error("no code editor");
+		return view;
+	};
+
+	it.each([
+		["raw", "vim"],
+		["vim", "raw"],
+	] as const)("keeps the reader's caret from %s to %s", async (from, to) => {
+		const { finish } = addOpening("a", SAVED);
+		await showOpen({ ...pane("1", from), caret: 4 });
+		const view = codeViewIn("1");
+		expect(view.state.selection.main.head).toBe(4);
+		view.dispatch({ selection: { anchor: 30 } });
+		switchModeTo(to);
+		await vi.waitFor(() => expect(panes[0]?.mode).toBe(to));
+		await wait(60);
+		expect(view.state.selection.main.head).toBe(30);
+		finish();
+		await takesTyping("1", to);
+		await wait(60);
+		expect(view.state.selection.main.head).toBe(30);
+	});
+
+	it("restores the saved caret when Raw goes to Vim at once", async () => {
+		addOpening("a", SAVED);
+		show({ ...pane("1", "raw"), caret: 4 });
+		await vi.waitFor(
+			() => expect(codeIn("1")?.textContent).toContain("Last."),
+			{ interval: 1 },
+		);
+		flushSync(() => show({ ...pane("1", "vim"), caret: 4 }));
+		await wait(60);
+		expect(codeViewIn("1").state.selection.main.head).toBe(4);
+	});
+
+	it("keeps the held text when the focus moves while Rich is being made", async () => {
+		const held = "Beta. Held.\n";
+		const doc = addDocument("b", "Beta.\n");
+		doc.history = { ...doc.history, getHeldText: () => held };
+		addDocument("a", SAVED);
+		await open(pane("1", "raw"), pane("2", "raw", "b"));
+		const showWith = (activePaneId: string) => {
+			studio.activePaneId = activePaneId;
+			flushSync(() => show(pane("1", "rich", "b"), pane("2", "raw", "b")));
+		};
+		for (const activePaneId of ["1", "2", "1"]) showWith(activePaneId);
+		expect(
+			document.querySelector('[data-pane-id="1"] .ProseMirror'),
+		).toBeNull();
+		await takesTyping("1");
+		await wait(100);
+		expect(textIn("1")).toBe(held);
 	});
 
 	it("keeps the header out of reach, and takes the title that arrives", async () => {
