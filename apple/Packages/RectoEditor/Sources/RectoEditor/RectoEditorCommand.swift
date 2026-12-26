@@ -788,8 +788,6 @@ enum RectoCommandTransformer {
             false
         }
         let removesHeading = switch command {
-        case .paragraph:
-            true
         case let .heading(prefix):
             !nonEmptyLines.isEmpty && nonEmptyLines.allSatisfy { line in
                 line.prefix.headingRange.map { range in
