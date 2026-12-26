@@ -607,6 +607,7 @@ export function WorkspaceProvider({
 	enabled: boolean;
 	children: ReactNode;
 }) {
+	const { userId } = useAuth();
 	const documents = useQuery(api.documents.list, enabled ? {} : "skip");
 	const sharedWithMe = useQuery(
 		api.review.listSharedWithMe,
@@ -632,7 +633,11 @@ export function WorkspaceProvider({
 		setWorkspace,
 		scheduleSave,
 		loading: workspaceLoading,
-	} = useWorkspacePersistence({ enabled, validDocumentIds });
+	} = useWorkspacePersistence({
+		enabled,
+		userId: userId ?? null,
+		validDocumentIds,
+	});
 
 	const sharedTitlesRef = useRef(new Map<string, string>());
 	const knownDocumentIdsRef = useRef(new Set<string>());
