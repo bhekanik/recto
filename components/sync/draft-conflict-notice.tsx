@@ -27,7 +27,7 @@ export function DraftConflictNotice({
 				className={cn(conflict && "min-w-0 flex-1 basis-60 text-pretty")}
 			>
 				{conflict?.kind === "in-history" &&
-					"Newer text from another device is on screen. Text you hadn't synced is in History."}
+					"Newer text from another window or device is on screen. Text you hadn't synced is in History."}
 				{conflict?.kind === "restored" &&
 					"Your unsynced text is back. Undo shows the version that was saved."}
 			</p>

@@ -84,6 +84,7 @@ let root: Root;
 let context: ReturnType<typeof useWorkspace>;
 let text: string;
 let canRetryOpen: boolean;
+let publishes: Set<unknown>;
 
 const wait = (ms: number) =>
 	act(() => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -143,6 +144,7 @@ beforeEach(async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal("localStorage", createMemoryStorage());
 	server.answers = [];
+	publishes = new Set();
 	addDocument(ESSAY);
 	addDocument(NOTES);
 	server.workspace = {
@@ -160,6 +162,7 @@ beforeEach(async () => {
 	};
 	function Inside() {
 		context = useWorkspace();
+		publishes.add(context.getDocumentHistory);
 		canRetryOpen = context.getDocumentSync(NOTES)?.retryOpen != null;
 		return null;
 	}
@@ -234,4 +237,48 @@ it("tells the panes when a document could not be opened", async () => {
 		await act(() => vi.advanceTimersByTimeAsync(500));
 	}
 	expect(canRetryOpen).toBe(true);
+});
+
+it("shows History again when an edit gets its text, and not for each letter or answer", async () => {
+	const shown = () => context.getDocumentHistory(ESSAY);
+	const countPublishes = async (change: () => void) => {
+		publishes.clear();
+		publishes.add(context.getDocumentHistory);
+		change();
+		await wait(20);
+		return publishes.size - 1;
+	};
+	const refresh = () =>
+		act(() => context.actions.setPaneDocument("pane", ESSAY));
+
+	const letters = await countPublishes(() => {
+		for (const more of ["a", "an", "and", "and m", "and mo", "and mor"]) {
+			type(ESSAY, `Text of essay, ${more}\n`);
+			refresh();
+		}
+	});
+	expect(letters).toBe(0);
+
+	const commit = await countPublishes(() => act(() => shown()?.flush()));
+	const sent = shown()?.nodes.at(-1);
+	expect(sent).toMatchObject({ parentNodeId: "root-essay" });
+	const answer = await countPublishes(() => {
+		server.nodes[ESSAY] = [
+			...(server.nodes[ESSAY] ?? []),
+			{ ...sent, storedAt: 2 },
+		];
+		for (const answer of server.answers.splice(0)) answer();
+	});
+	expect([commit, answer]).toEqual([1, 1]);
+	expect(await countPublishes(refresh)).toBe(0);
+
+	const text = await countPublishes(() => {
+		server.nodes[ESSAY] = [
+			...(server.nodes[ESSAY] ?? []).slice(0, -1),
+			{ ...sent, snapshot: "Stored text.\n" },
+		];
+		refresh();
+	});
+	expect(text).toBe(1);
+	expect(shown()?.nodes.at(-1)?.snapshot).toBe("Stored text.\n");
 });

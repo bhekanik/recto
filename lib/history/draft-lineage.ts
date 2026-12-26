@@ -1,7 +1,7 @@
 import { normalizeMarkdown } from "@/lib/markdown";
 import type { DraftRecord } from "@/lib/sync/draft-buffer";
 
-import { ancestorChain, type DocNode, materialize } from "./materialize";
+import { ancestorChain, type DocNode, readText } from "./materialize";
 import { isSuggestionOrigin } from "./origin";
 import { applyPatch } from "./patch";
 
@@ -19,12 +19,13 @@ function pathHoldsText(
 ): boolean {
 	const [first, ...rest] = path;
 	if (first === undefined) return false;
-	let text = materialize(first, nodesById);
+	let text = readText(first, nodesById);
 	if (text === markdown) return true;
 	for (const nodeId of rest) {
 		const node = nodesById.get(nodeId);
 		if (!node) return false;
-		text = node.snapshot ?? applyPatch(text, node.patch);
+		text =
+			node.snapshot ?? (text === null ? null : applyPatch(text, node.patch));
 		if (text === markdown) return true;
 	}
 	return false;
@@ -56,7 +57,7 @@ export function placeDraft(args: {
 		if (isAtTarget && (headHasOtherText || !mayStillMove)) {
 			return { kind: "landed", superseded: false };
 		}
-		if (nodesById.has(draft.pointerNodeId)) {
+		if (readText(draft.pointerNodeId, nodesById) !== null) {
 			return headUnmoved && !headHasOtherText
 				? { kind: "replay", nodeId: draft.pointerNodeId }
 				: { kind: "landed", superseded: true, nodeId: draft.pointerNodeId };
@@ -66,14 +67,15 @@ export function placeDraft(args: {
 	const spine = [...ancestorChain(headNodeId, nodesById)].reverse();
 	const baseIndex = baseNodeIds.findIndex((id) => nodesById.has(id));
 	const baseNodeId = baseNodeIds[baseIndex];
-	if (baseNodeId === undefined) {
+	const baseText =
+		baseNodeId === undefined ? null : readText(baseNodeId, nodesById);
+	if (baseNodeId === undefined || baseText === null) {
 		return pathHoldsText(spine, draft.markdown, nodesById)
 			? { kind: "landed", superseded: false }
 			: { kind: "resume", nodeId: headNodeId, baseKnown: false };
 	}
 
 	const baseDepth = spine.indexOf(baseNodeId);
-	const baseText = materialize(baseNodeId, nodesById);
 	if (baseText === draft.markdown) {
 		return baseDepth === -1
 			? { kind: "landed", superseded: true, nodeId: baseNodeId }

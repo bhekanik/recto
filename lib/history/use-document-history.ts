@@ -29,11 +29,20 @@ import {
 	childrenByParent,
 	type DocNode,
 	indexNodes,
-	materialize,
+	isSameHistory,
+	isTextLost,
+	pathUp,
+	readText,
 	unionMerge,
 } from "./materialize";
 import { isKeptDraft, isSuggestionOrigin, ownerOrigin } from "./origin";
-import { computePatch, encodePatch } from "./patch";
+import { type OwnWords, replaceShown } from "./own-words";
+import {
+	computePatch,
+	EMPTY_PATCH,
+	encodePatch,
+	SNAPSHOT_EVERY_N,
+} from "./patch";
 import { useHistoryNodes } from "./use-history-nodes";
 
 export type HistoryNode = DocNode & {
@@ -142,6 +151,8 @@ const HANDLE_RETRY_MS = 250;
 /** Automatic ensureRoot attempts before the writer is asked to retry. */
 const ENSURE_ROOT_MAX_ATTEMPTS = 4;
 const ENSURE_ROOT_BASE_DELAY_MS = 400;
+const TEXT_IS_GONE =
+	"This edit can't be opened. A part of its history is gone.";
 
 /** What the queue is holding, so a confirmation can name it exactly. */
 export type DiscardSummary = {
@@ -260,7 +271,8 @@ export type QueuedRemotePointer = { nodeId: string; revision: number };
  */
 export function trustedServerDraft(args: {
 	headNodeId: string;
-	materialized: string;
+	/** Null when the node's text cannot be read. */
+	materialized: string | null;
 	serverMarkdown: string | undefined;
 	serverMarkdownHeadNodeId: string | undefined;
 	/** False when the observation is not newer than what the editor shows. */
@@ -303,12 +315,8 @@ function undoTarget(
 	nodeId: string,
 	nodesById: Map<string, DocNode>,
 ): string | null {
-	let id = nodesById.get(nodeId)?.parentNodeId;
-	while (id) {
-		const node = nodesById.get(id);
-		if (!node) return null;
-		if (!isSuggestionOrigin(node.origin)) return id;
-		id = node.parentNodeId;
+	for (const { nodeId: id, origin } of pathUp(nodeId, nodesById)) {
+		if (id !== nodeId && !isSuggestionOrigin(origin)) return id;
 	}
 	return null;
 }
@@ -524,6 +532,8 @@ export function useDocumentHistory(args: {
 	const heldDraftRef = useRef<{ revision: number; markdown: string } | null>(
 		null,
 	);
+	/** The last text from elsewhere on screen, and this window's words in it. */
+	const ownWordsRef = useRef<OwnWords>({ text: "", own: [] });
 	const earlierHostNodeIdsRef = useRef(new Set<string>());
 	const earlierHostCommitIdsRef = useRef(new Set<string>());
 	const confirmHead = useCallback((revision: number, nodeId: string) => {
@@ -537,6 +547,17 @@ export function useDocumentHistory(args: {
 		confirmedPointerRevisionRef.current = revision;
 		confirmedHeadNodeIdRef.current = nodeId;
 	}, []);
+	/** Show text that is ahead of the confirmed head as an open draft on it. */
+	const holdDraft = useCallback(
+		(nodeId: string, nodeMarkdown: string | null, markdown: string) => {
+			controllerRef.current?.hold(nodeId, nodeMarkdown, markdown);
+			heldDraftRef.current = {
+				revision: confirmedPointerRevisionRef.current,
+				markdown,
+			};
+		},
+		[],
+	);
 	const [restoringCount, setRestoringCount] = useState(0);
 	// Armed only by an explicit Retry that the server asked us to delay
 	// (`retryAfter`). Never an automatic retry loop.
@@ -786,9 +807,16 @@ export function useDocumentHistory(args: {
 	);
 
 	// Merge the reactive DAG with any optimistically-appended local nodes.
+	// The list keeps its identity while the nodes are the same, so an answer
+	// that only confirms a local node redraws nothing.
+	const lastNodesRef = useRef<HistoryNode[]>([]);
 	const nodes = useMemo<HistoryNode[]>(() => {
 		const remote = (dagRows ?? []) as HistoryNode[];
-		return unionMerge(remote, localNodes) as HistoryNode[];
+		const merged = unionMerge(remote, localNodes) as HistoryNode[];
+		if (!isSameHistory(lastNodesRef.current, merged)) {
+			lastNodesRef.current = merged;
+		}
+		return lastNodesRef.current;
 	}, [dagRows, localNodes]);
 
 	const nodesById = useMemo(() => indexNodes(nodes), [nodes]);
@@ -1148,25 +1176,31 @@ export function useDocumentHistory(args: {
 	const restoreKeptDrafts = useCallback(
 		(headNodeId: string, map: Map<string, DocNode>): string | null => {
 			if (!documentId) return null;
-			let newest: RecoverableDraft | null = null;
+			let newest: { nodeId: string; updatedAt: number } | null = null;
 			for (const draft of getKeptDrafts?.() ?? []) {
-				const nodeId = draft.projectionId;
+				// An older version could store this text where it cannot be read.
+				const nodeId = isTextLost(draft.projectionId, map)
+					? `${draft.projectionId}-text`
+					: draft.projectionId;
 				const placement = placeDraft({ draft, headNodeId, nodesById: map });
 				if (
 					map.has(nodeId) ||
 					placement.kind === "landed" ||
 					placement.kind === "replay"
 				) {
-					onKeptDraftSettled?.(nodeId);
+					onKeptDraftSettled?.(draft.projectionId);
 					continue;
 				}
-				if (!newest || draft.updatedAt > newest.updatedAt) newest = draft;
+				if (!newest || draft.updatedAt > newest.updatedAt) {
+					newest = { nodeId, updatedAt: draft.updatedAt };
+				}
+				const parentText = readText(placement.nodeId, map);
 				const node = {
 					nodeId,
 					parentNodeId: placement.nodeId,
-					patch: encodePatch(
-						computePatch(materialize(placement.nodeId, map), draft.markdown),
-					),
+					...(parentText === null
+						? { patch: EMPTY_PATCH, snapshot: draft.markdown }
+						: { patch: encodePatch(computePatch(parentText, draft.markdown)) }),
 					selection: null,
 					origin,
 					createdAt: Date.now(),
@@ -1175,7 +1209,7 @@ export function useDocumentHistory(args: {
 				setRestoringCount((count) => count + 1);
 				void appendNode({ documentId, ...node })
 					.then(() => {
-						onKeptDraftSettled?.(nodeId);
+						onKeptDraftSettled?.(draft.projectionId);
 						setRestoringCount((count) => count - 1);
 					})
 					.catch(() => {
@@ -1187,7 +1221,7 @@ export function useDocumentHistory(args: {
 						);
 					});
 			}
-			return newest?.projectionId ?? null;
+			return newest?.nodeId ?? null;
 		},
 		[appendNode, documentId, getKeptDrafts, onKeptDraftSettled, origin],
 	);
@@ -1243,15 +1277,20 @@ export function useDocumentHistory(args: {
 		const recovered = getRecoveredDraft?.() ?? null;
 		// Opening is the first thing this device has seen, so there is no earlier
 		// baseline for the server to be newer than.
-		const savedDraft = map.has(serverCurrentNodeId)
-			? trustedServerDraft({
-					headNodeId: serverCurrentNodeId,
-					materialized: materialize(serverCurrentNodeId, map),
-					serverMarkdown,
-					serverMarkdownHeadNodeId,
-					isNewerThanBaseline: true,
-				})
-			: null;
+		// When the head cannot be read, the server's text is all there is. It opens
+		// as a saved draft, so the first edit here also stores it as a node. A head
+		// that is not loaded yet says nothing about its text.
+		const savedDraft = !map.has(serverCurrentNodeId)
+			? null
+			: isTextLost(serverCurrentNodeId, map)
+				? (serverMarkdown ?? null)
+				: trustedServerDraft({
+						headNodeId: serverCurrentNodeId,
+						materialized: readText(serverCurrentNodeId, map),
+						serverMarkdown,
+						serverMarkdownHeadNodeId,
+						isNewerThanBaseline: true,
+					});
 		const placement = recovered
 			? placeDraft({
 					draft: recovered,
@@ -1306,19 +1345,25 @@ export function useDocumentHistory(args: {
 		// target rather than the head the server is still showing.
 		const headNodeId =
 			replayPointer?.nodeId ?? resumed?.nodeId ?? serverCurrentNodeId;
-		const rootMarkdown = map.has(headNodeId)
-			? materialize(headNodeId, map)
+		const isHeadLoaded = map.has(headNodeId);
+		const headText = isHeadLoaded
+			? readText(headNodeId, map)
 			: (serverMarkdown ?? "");
+		const rootMarkdown = headText ?? "";
 
+		// A head that is not loaded may hold other text than the server's, so the
+		// first node on it also takes a snapshot.
 		const controller = new GroupingController({
 			rootNodeId: headNodeId,
-			rootMarkdown,
+			rootMarkdown: headText,
+			depthSinceSnapshot: isHeadLoaded ? 0 : SNAPSHOT_EVERY_N,
 			onCommit,
 		});
 		controllerRef.current = controller;
 		setPointer(headNodeId);
 		headNodeIdRef.current = headNodeId;
 		hydratedRef.current = true;
+		ownWordsRef.current = { text: savedDraft ?? rootMarkdown, own: [] };
 
 		// First open goes through the SAME provenance rule as a remote update.
 		// The sync hook cannot apply it — it has no DAG — so it leaves the editor
@@ -1372,11 +1417,7 @@ export function useDocumentHistory(args: {
 			// tag or an AI replacement all flush first, so this text becomes a real
 			// child node instead of being dropped by the navigation.
 			if (localInput === null) {
-				controller.hold(headNodeId, rootMarkdown, shown);
-				heldDraftRef.current = {
-					revision: confirmedPointerRevisionRef.current,
-					markdown: shown,
-				};
+				holdDraft(headNodeId, headText, shown);
 			} else {
 				controller.record(pending?.text ?? shown, pending?.selection ?? null);
 			}
@@ -1409,6 +1450,7 @@ export function useDocumentHistory(args: {
 		serverUpdatedAt,
 		ensureRoot,
 		getRecoveredDraft,
+		holdDraft,
 		onCommit,
 		publishProjection,
 		setPointer,
@@ -1452,16 +1494,15 @@ export function useDocumentHistory(args: {
 			const map = nodesByIdRef.current;
 			const target = map.get(nodeId);
 			if (!target || isSuggestionOrigin(target.origin)) return;
+			const markdown = readText(nodeId, map);
+			if (markdown === null) {
+				toast(TEXT_IS_GONE, "error");
+				return;
+			}
 			// Commit any pending draft so we branch from a real node, not mid-edit.
 			flush();
 
-			let markdown: string;
-			try {
-				markdown = materialize(nodeId, map);
-			} catch {
-				return;
-			}
-
+			ownWordsRef.current = { text: markdown, own: [] };
 			const handle = getHandleRef.current();
 			handle?.seed(markdown, { programmatic: true });
 			const node = map.get(nodeId);
@@ -1501,6 +1542,11 @@ export function useDocumentHistory(args: {
 		// Flush FIRST: an open draft (typed text, or a draft rescued from another
 		// device) becomes a node here, and that node is what we undo from. Reading
 		// the pointer before the flush would step back one level too far.
+		flush({ typedOnly: true });
+		if (isTextLost(currentNodeIdRef.current, nodesByIdRef.current)) {
+			toast(TEXT_IS_GONE, "error");
+			return;
+		}
 		flush();
 		const target = undoTarget(currentNodeIdRef.current, nodesByIdRef.current);
 		if (target) navigateTo(target);
@@ -1544,13 +1590,13 @@ export function useDocumentHistory(args: {
 		(versionNodeId: string) => {
 			const controller = controllerRef.current;
 			if (!controller || !nodesById.has(versionNodeId)) return;
-			let markdown: string;
-			try {
-				markdown = materialize(versionNodeId, nodesById);
-			} catch {
+			const markdown = readText(versionNodeId, nodesById);
+			if (markdown === null) {
+				toast(TEXT_IS_GONE, "error");
 				return;
 			}
 			flush();
+			ownWordsRef.current = { text: markdown, own: [] };
 			const before = controller.currentNodeId;
 			const handle = getHandleRef.current();
 			handle?.seed(markdown, { programmatic: true });
@@ -1675,6 +1721,7 @@ export function useDocumentHistory(args: {
 			return false;
 		}
 		const committed = controller.currentMarkdown;
+		if (committed === null) return false;
 		return (
 			committed === markdown ||
 			normalizeMarkdown(committed) === normalizeMarkdown(markdown)
@@ -1753,18 +1800,15 @@ export function useDocumentHistory(args: {
 		const serverHead = serverCurrentNodeId ?? currentNodeIdRef.current;
 		const map = nodesByIdRef.current;
 		if (!serverHead || !map.has(serverHead)) return;
-		let materialized: string;
-		try {
-			materialized = materialize(serverHead, map);
-		} catch {
-			return;
-		}
+		const headText = readText(serverHead, map);
+		const serverText = headText ?? serverMarkdown ?? "";
 		const controller = controllerRef.current;
-		controller?.setCurrent(serverHead, materialized);
+		confirmHead(serverPointerRevision ?? 0, serverHead);
+		if (headText === null) holdDraft(serverHead, null, serverText);
+		else controller?.setCurrent(serverHead, headText);
 		setPointer(serverHead);
 		headNodeIdRef.current = serverHead;
 		pendingRemotePointerRef.current = null;
-		confirmHead(serverPointerRevision ?? 0, serverHead);
 
 		// Say what is now true of the recovery record, rather than leaving it
 		// describing work that no longer exists. A refused POINTER move between
@@ -1773,18 +1817,15 @@ export function useDocumentHistory(args: {
 		// stayed unsynced, and the next reload replayed the very move the writer
 		// had just discarded.
 		const onScreen =
-			getHandleRef.current()?.getCanonicalMarkdown() ?? materialized;
-		if (onScreen === materialized) {
+			getHandleRef.current()?.getCanonicalMarkdown() ?? serverText;
+		ownWordsRef.current = { text: onScreen, own: [] };
+		if (onScreen === serverText) {
 			// Nothing is unsaved: the server's head IS what is on screen. Publish it
 			// as the server's state, naming the pending work it settles, so the
 			// record is cleared instead of surviving the reload.
-			publishProjection(
-				materialized,
-				"server",
-				serverUpdatedAt ?? 0,
-				undefined,
-				{ resolvedProjectionId: getPendingProjectionId?.() ?? undefined },
-			);
+			publishProjection(serverText, "server", serverUpdatedAt ?? 0, undefined, {
+				resolvedProjectionId: getPendingProjectionId?.() ?? undefined,
+			});
 		} else {
 			// The writer's text differs from the head, so it IS unsaved — but as an
 			// ordinary draft under a fresh identity, not as the commit or move that
@@ -1798,8 +1839,10 @@ export function useDocumentHistory(args: {
 	}, [
 		confirmHead,
 		getPendingProjectionId,
+		holdDraft,
 		publishProjection,
 		serverCurrentNodeId,
+		serverMarkdown,
 		serverPointerRevision,
 		serverUpdatedAt,
 		setBlockedWrite,
@@ -1807,15 +1850,10 @@ export function useDocumentHistory(args: {
 		settleLocalMove,
 	]);
 
-	const materializeAt = useCallback((nodeId: string) => {
-		const map = nodesByIdRef.current;
-		if (!map.has(nodeId)) return null;
-		try {
-			return materialize(nodeId, map);
-		} catch {
-			return null;
-		}
-	}, []);
+	const materializeAt = useCallback(
+		(nodeId: string) => readText(nodeId, nodesByIdRef.current),
+		[],
+	);
 
 	const canUndo = useMemo(() => {
 		if (!currentNodeId) return false;
@@ -1856,12 +1894,16 @@ export function useDocumentHistory(args: {
 		const map = nodesByIdRef.current;
 		if (!map.has(target.nodeId)) return false; // node not synced yet
 
-		let materialized: string;
-		try {
-			materialized = materialize(target.nodeId, map);
-		} catch {
-			return false;
-		}
+		const materialized = readText(target.nodeId, map);
+		const alreadyThere = target.nodeId === currentNodeIdRef.current;
+		const controller = controllerRef.current;
+		const heldText = controller?.heldMarkdown ?? null;
+		// The head loaded after this window opened, and its text is not the
+		// server's: the text on screen is a draft on it.
+		const isLateDraft =
+			alreadyThere &&
+			heldText === null &&
+			controller?.currentMarkdown !== materialized;
 
 		// The other device's autosave can be AHEAD of its last node: a writer who
 		// never pauses long enough to close a grouping boundary has their text in
@@ -1881,15 +1923,16 @@ export function useDocumentHistory(args: {
 			serverMarkdown,
 			serverMarkdownHeadNodeId,
 			isNewerThanBaseline:
+				(materialized === null && !alreadyThere) ||
+				isLateDraft ||
 				(serverUpdatedAt ?? 0) > (getBaselineUpdatedAt?.() ?? 0),
 		});
 		const trustedDraft = draft !== null;
 		const theirs = draft ?? materialized;
 
-		const alreadyThere = target.nodeId === currentNodeIdRef.current;
 		// The other device took its words back, so its text is the node's again.
 		const isHeldTextGone =
-			controllerRef.current?.heldMarkdown != null &&
+			heldText !== null &&
 			serverMarkdownHeadNodeId === target.nodeId &&
 			serverMarkdown === materialized;
 		// The pointer has not moved and there is no newer trusted draft to show:
@@ -1904,11 +1947,16 @@ export function useDocumentHistory(args: {
 			if (queued) confirmHead(queued.revision, queued.nodeId);
 			return true;
 		}
+		// No text is known for this head, so the text on screen stays. The next
+		// answer from the server queues the head again.
+		if (theirs === null) {
+			pendingRemotePointerRef.current = null;
+			return false;
+		}
 
 		// Never re-project over text the tree has not captured: those keystrokes
 		// exist nowhere else yet.
 		getHandleRef.current()?.reportLastEdit?.();
-		const controller = controllerRef.current;
 		if (controller?.hasPendingDraft) return false;
 		// The server answered every write and kept another head, so the text on
 		// screen was written here and stands beside that head, not under it.
@@ -1955,6 +2003,22 @@ export function useDocumentHistory(args: {
 			isTheirTextReplaced = join.isTheirTextReplaced;
 		}
 		const isJoined = editorText !== theirs;
+		const shown =
+			controller?.heldMarkdown ?? controller?.currentMarkdown ?? editorText;
+		const isShown = alreadyThere && editorText === shown;
+		const { words, isOwnTextGone } = replaceShown(
+			ownWordsRef.current,
+			shown,
+			editorText,
+		);
+		ownWordsRef.current = words;
+		const say = (notice: string) =>
+			toast(
+				isOwnTextGone
+					? `${notice} Your replaced words are in History.`
+					: notice,
+				"info",
+			);
 
 		// A preview-only pane registers no writable handle, but the projection is
 		// PUBLISHED to the pane and rendered from there, so it does reach the
@@ -1962,7 +2026,7 @@ export function useDocumentHistory(args: {
 		// projection conditional on it, or a preview pane would sit on stale text
 		// forever waiting for an editor it does not have.
 		const handle = getHandleRef.current();
-		if (handle && !handle.readOnly && editorText !== typed) {
+		if (handle && !handle.readOnly && editorText !== typed && !isShown) {
 			if (handle.takeChanges) {
 				handle.takeChanges(editorText);
 			} else {
@@ -1973,25 +2037,23 @@ export function useDocumentHistory(args: {
 				handle.importCaret(caretAtOffset(caretBefore, editorText.length));
 			}
 		}
+		// ADOPTED, not merely observed: this device is now on that state, so the
+		// next move it makes genuinely follows this revision. Same rule as above —
+		// only a queued remote move is a pointer fact.
+		if (queued) confirmHead(queued.revision, queued.nodeId);
 		if (trustedDraft) {
 			// Hold the rescued draft as an OPEN draft on the node, not as silent
 			// editor text. Every path that leaves this state — undo, branch switch,
 			// version tag, mode switch — flushes first, so the draft becomes a real
 			// child node instead of being discarded by the navigation.
-			controller?.hold(target.nodeId, materialized, theirs);
+			holdDraft(target.nodeId, materialized, theirs);
 		} else {
-			controller?.setCurrent(target.nodeId, materialized);
+			controller?.setCurrent(target.nodeId, theirs);
+			heldDraftRef.current = null;
 		}
 		setPointer(target.nodeId);
 		headNodeIdRef.current = target.nodeId;
 		pendingRemotePointerRef.current = null;
-		// ADOPTED, not merely observed: this device is now on that state, so the
-		// next move it makes genuinely follows this revision. Same rule as above —
-		// only a queued remote move is a pointer fact.
-		if (queued) confirmHead(queued.revision, queued.nodeId);
-		heldDraftRef.current = trustedDraft
-			? { revision: confirmedPointerRevisionRef.current, markdown: theirs }
-			: null;
 		unsavedTextNodeIdsRef.current.clear();
 
 		if (isJoined) {
@@ -2011,12 +2073,11 @@ export function useDocumentHistory(args: {
 				{ kind: "draft", serverMarkdown: theirs },
 			);
 			if (isTheirTextReplaced) {
-				toast(
-					"Kept your text where another device changed the same place. The other text is in History.",
-					"info",
+				say(
+					"Kept your text where another window or device changed the same place. The other text is in History.",
 				);
 			} else if (editorText !== typed) {
-				toast("Joined your text with changes from another device.", "info");
+				say("Joined your text with changes from another window or device.");
 			}
 			return true;
 		}
@@ -2033,12 +2094,13 @@ export function useDocumentHistory(args: {
 				undefined,
 		});
 		resyncProjectionIdRef.current = null;
-		toast("Updated from another device", "info");
+		if (!isShown) say("Updated from another window or device.");
 		return true;
 	}, [
 		confirmHead,
 		getBaselineUpdatedAt,
 		getPendingProjectionId,
+		holdDraft,
 		materializeAt,
 		publishProjection,
 		serverMarkdown,
@@ -2088,15 +2150,19 @@ export function useDocumentHistory(args: {
 			currentId !== serverCurrentNodeId &&
 			earlierHostCommitIdsRef.current.has(serverCurrentNodeId)
 		) {
+			const markdown =
+				readText(currentId, nodesByIdRef.current) ??
+				controllerRef.current?.currentMarkdown ??
+				null;
 			// Moving the head writes the node's text over held text, so that text
 			// becomes a node first. Its commit moves the head past the earlier host.
-			if (controllerRef.current?.heldMarkdown != null) {
-				controllerRef.current.flush();
+			// The same is true when the node's own text is not known.
+			if (controllerRef.current?.heldMarkdown != null || markdown === null) {
+				controllerRef.current?.flush();
 				return;
 			}
 			confirmHead(serverPointerRevision, serverCurrentNodeId);
 			pendingRemotePointerRef.current = null;
-			const markdown = materialize(currentId, nodesByIdRef.current);
 			const projectionId = newProjectionId();
 			const moveToken = startLocalMove(currentId, markdown, projectionId);
 			if (!hasPendingDraft() && getPendingProjectionId?.() == null) {
