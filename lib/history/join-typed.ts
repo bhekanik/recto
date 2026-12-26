@@ -1,5 +1,9 @@
 import type { RootContent } from "mdast";
-import { normalizeMarkdown, parseMarkdown } from "@/lib/markdown";
+import {
+	normalizeMarkdown,
+	parseMarkdown,
+	splitFrontmatter,
+} from "@/lib/markdown";
 import { mergeBranch, type Range } from "@/lib/review/merge";
 
 /** One mark for `&#x20;`, the space Markdown writes at the edge of a paragraph. */
@@ -56,7 +60,7 @@ const isBlank = (text: string) => asSeen(text).trim() === "";
 const spellsEdgeSpace = (text: string) => blocksOf(text).includes("&#x20;");
 
 const hasFrontmatter = (text: string) =>
-	parseMarkdown(text).children[0]?.type === "yaml";
+	splitFrontmatter(text).frontmatter.trim() !== "";
 
 /** Both insertions at one place, or null unless each can stay whole. */
 function keepBoth(base: string, place: Range, theirs: string, typed: string) {
