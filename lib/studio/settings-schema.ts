@@ -92,6 +92,7 @@ export type EnglishVarietySetting = "auto" | EnglishVariety;
 const MAX_DICTIONARY_WORDS = 1500;
 const MAX_CHECKS_OFF = 200;
 const MAX_ENTRY_LENGTH = 64;
+const MAX_DICTIONARY_BYTES = 32 * 1024;
 
 function cleanEntries(value: readonly unknown[], limit: number): string[] {
 	const entries = value
@@ -102,7 +103,14 @@ function cleanEntries(value: readonly unknown[], limit: number): string[] {
 }
 
 export function cleanDictionary(words: readonly unknown[]): string[] {
-	return cleanEntries(words, MAX_DICTIONARY_WORDS);
+	const entries = cleanEntries(words, MAX_DICTIONARY_WORDS);
+	const encoder = new TextEncoder();
+	let room = MAX_DICTIONARY_BYTES;
+	const tooOld = entries.findLastIndex((entry) => {
+		room -= encoder.encode(JSON.stringify(entry)).length + 1;
+		return room < 0;
+	});
+	return entries.slice(tooOld + 1);
 }
 
 export function cleanChecksOff(rules: readonly unknown[]): string[] {
@@ -552,6 +560,11 @@ export function mergeSyncedJson(
 		if (key in incoming) synced[key] = incoming[key];
 	}
 	return coerceSettings({ ...current, ...synced }, current);
+}
+
+export function withoutPersonalWords(settings: StudioSettings): StudioSettings {
+	const { dictionary, checksOff } = DEFAULTS;
+	return { ...settings, dictionary, checksOff };
 }
 
 /** Which synced settings differ between two states. */

@@ -84,6 +84,7 @@ import {
 } from "@/lib/proofing/active-check";
 import { writingCheckUi } from "@/lib/proofing/load";
 import type { Issue } from "@/lib/proofing/types";
+import { forgetAccount } from "@/lib/studio/account-data";
 import { createActionMap } from "@/lib/studio/action-map";
 import { latestDocumentId } from "@/lib/studio/latest-document";
 import { StudioSettingsProvider } from "@/lib/studio/settings-context";
@@ -508,6 +509,7 @@ function StudioWorkspace() {
 	 * whose account is gone.
 	 */
 	const handleAccountDeleted = useCallback(async () => {
+		forgetAccount();
 		try {
 			await signOut();
 		} finally {

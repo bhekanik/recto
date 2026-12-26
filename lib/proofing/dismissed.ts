@@ -59,6 +59,21 @@ export function restoreDismissed(documentId: string): void {
 	save(documentId, NONE);
 }
 
+export function forgetDismissed(): void {
+	cache.clear();
+	try {
+		const { localStorage } = window;
+		const stored = Array.from({ length: localStorage.length }, (_, index) =>
+			localStorage.key(index),
+		);
+		for (const key of stored)
+			if (key?.startsWith(PREFIX)) localStorage.removeItem(key);
+	} catch (error) {
+		console.warn("Dismissed checks were not removed from this device", error);
+	}
+	for (const listener of listeners) listener();
+}
+
 function subscribe(listener: () => void): () => void {
 	listeners.add(listener);
 	return () => listeners.delete(listener);

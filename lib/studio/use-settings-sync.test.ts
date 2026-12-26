@@ -2,16 +2,19 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { dismissIssues } from "@/lib/proofing/dismissed";
+import {
+	forgetAccount,
+	SETTINGS_DIRTY_STORAGE_KEY,
+	SETTINGS_OWNER_STORAGE_KEY,
+} from "./account-data";
 import { SETTINGS_STORAGE_KEY } from "./appearance";
 import {
 	DEFAULTS,
 	type StudioSettings,
 	serializeSynced,
 } from "./settings-schema";
-import {
-	SETTINGS_DIRTY_STORAGE_KEY,
-	SETTINGS_RETRY_BASE_MS,
-} from "./use-settings-sync";
+import { SETTINGS_RETRY_BASE_MS } from "./use-settings-sync";
 
 /**
  * The Convex side is mocked rather than mounted: the behaviour under test is
@@ -23,6 +26,7 @@ type RemoteSettings = { json: string; updatedAt: number } | null | undefined;
 
 const state = {
 	isAuthenticated: true,
+	userId: "writer-a" as string | null,
 	remote: undefined as RemoteSettings,
 };
 
@@ -57,6 +61,10 @@ vi.mock("convex/react", () => ({
 	useQuery: (_reference: unknown, args: unknown) =>
 		args === "skip" ? undefined : state.remote,
 	useMutation: () => saveMock,
+}));
+
+vi.mock("@clerk/nextjs", () => ({
+	useAuth: () => ({ userId: state.userId }),
 }));
 
 const { useSettingsSync } = await import("./use-settings-sync");
@@ -113,6 +121,7 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	saveMock.mockClear();
 	state.isAuthenticated = true;
+	state.userId = "writer-a";
 	state.remote = undefined;
 	Object.defineProperty(window, "localStorage", {
 		value: localStorageStub,
@@ -431,5 +440,100 @@ describe("useSettingsSync", () => {
 			JSON.parse(window.localStorage.getItem(SETTINGS_STORAGE_KEY) as string)
 				.theme,
 		).toBe("moonlit");
+	});
+});
+
+describe("a second account on the same browser", () => {
+	const mine: StudioSettings = {
+		...DEFAULTS,
+		theme: "aurora",
+		dictionary: ["Valkyrie"],
+		checksOff: ["PassiveVoice"],
+	};
+
+	function leaveSettingsOfAnotherAccount() {
+		window.localStorage.setItem(SETTINGS_OWNER_STORAGE_KEY, "writer-b");
+		window.localStorage.setItem(
+			SETTINGS_DIRTY_STORAGE_KEY,
+			JSON.stringify(["dictionary"]),
+		);
+		dismissIssues("their-document", ["issue"]);
+	}
+
+	const dismissed = () =>
+		window.localStorage.getItem("recto:dismissed-checks:their-document");
+
+	it("sends none of the first writer's words to a new account", () => {
+		leaveSettingsOfAnotherAccount();
+		state.remote = null;
+		render(mine);
+		flushDebounce();
+
+		expect(sentJson(0)).toMatchObject({
+			theme: "aurora",
+			dictionary: [],
+			checksOff: [],
+		});
+		expect(latest.dictionary).toEqual([]);
+		expect(dismissed()).toBeNull();
+	});
+
+	it("keeps them out of an account whose settings have no dictionary yet", () => {
+		leaveSettingsOfAnotherAccount();
+		state.remote = { json: JSON.stringify({ theme: "dawn" }), updatedAt: 5 };
+		render(mine);
+		flushDebounce();
+
+		expect(latest).toMatchObject({
+			theme: "dawn",
+			dictionary: [],
+			checksOff: [],
+		});
+		for (const [{ json }] of saveMock.mock.calls)
+			expect(json).not.toContain("Valkyrie");
+		expect(window.localStorage.getItem(SETTINGS_STORAGE_KEY)).not.toContain(
+			"Valkyrie",
+		);
+	});
+
+	it("keeps the words and unsent changes of a writer who signs in again", () => {
+		window.localStorage.setItem(SETTINGS_OWNER_STORAGE_KEY, "writer-a");
+		window.localStorage.setItem(
+			SETTINGS_DIRTY_STORAGE_KEY,
+			JSON.stringify(["dictionary"]),
+		);
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(mine);
+		flushDebounce();
+
+		expect(latest.dictionary).toEqual(["Valkyrie"]);
+		expect(sentJson(0).dictionary).toEqual(["Valkyrie"]);
+	});
+
+	it("reloads when the signed-in account changes in an open tab", () => {
+		const reload = vi
+			.spyOn(window.location, "reload")
+			.mockImplementation(() => {});
+		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
+		render(DEFAULTS);
+		state.userId = "writer-b";
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 6 };
+		render(DEFAULTS);
+		flushDebounce();
+
+		expect(reload).toHaveBeenCalled();
+		expect(saveMock).not.toHaveBeenCalled();
+		expect(window.localStorage.getItem(SETTINGS_OWNER_STORAGE_KEY)).toBe(
+			"writer-a",
+		);
+		reload.mockRestore();
+	});
+
+	it("leaves nothing behind when the account is deleted", () => {
+		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
+		render(mine);
+		dismissIssues("their-document", ["issue"]);
+		forgetAccount();
+		expect([...storageBacking.keys()]).toEqual([]);
 	});
 });

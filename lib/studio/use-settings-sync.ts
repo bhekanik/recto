@@ -1,5 +1,6 @@
 "use client";
 
+import { useAuth } from "@clerk/nextjs";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
 	type Dispatch,
@@ -12,6 +13,10 @@ import {
 import { useDebouncedCallback } from "use-debounce";
 
 import { api } from "@/convex/_generated/api";
+import {
+	claimDevice,
+	SETTINGS_DIRTY_STORAGE_KEY,
+} from "@/lib/studio/account-data";
 import { SETTINGS_STORAGE_KEY } from "@/lib/studio/appearance";
 import {
 	changedSyncedKeys,
@@ -21,6 +26,7 @@ import {
 	SYNCED_KEYS,
 	type SyncedKey,
 	serializeSynced,
+	withoutPersonalWords,
 } from "@/lib/studio/settings-schema";
 
 /**
@@ -63,9 +69,6 @@ export const SETTINGS_RETRY_BASE_MS = 2000;
  * was offline at bedtime is still holding the change at breakfast.
  */
 const MAX_RETRY_ATTEMPTS = 6;
-
-/** Where the unsent-key set survives a reload. */
-export const SETTINGS_DIRTY_STORAGE_KEY = "recto:settings-dirty";
 
 function writeLocalStorage(settings: StudioSettings): void {
 	try {
@@ -113,6 +116,7 @@ export function useSettingsSync(
 	setSettings: Dispatch<SetStateAction<StudioSettings>>,
 ): void {
 	const { isAuthenticated } = useConvexAuth();
+	const { userId } = useAuth();
 	const remote = useQuery(api.settings.get, isAuthenticated ? {} : "skip");
 	const save = useMutation(api.settings.save);
 
@@ -178,6 +182,21 @@ export function useSettingsSync(
 		const restored = readDirtyKeys();
 		if (restored.length > 0) markDirty(restored);
 	}, [markDirty]);
+
+	const accountRef = useRef<string | null>(null);
+	useEffect(() => {
+		if (!userId || userId === accountRef.current) return;
+		if (accountRef.current) {
+			window.location.reload();
+			return;
+		}
+		accountRef.current = userId;
+		if (!claimDevice(userId).wasAnotherAccount) return;
+		dirtyRef.current.clear();
+		writeDirtyKeys([]);
+		settingsRef.current = withoutPersonalWords(settingsRef.current);
+		setSettings(withoutPersonalWords);
+	}, [userId, setSettings]);
 
 	const flush = useCallback(async (): Promise<void> => {
 		if (savingRef.current) return;
@@ -249,7 +268,8 @@ export function useSettingsSync(
 
 	// Hydrate once, then adopt changes made on other devices.
 	useEffect(() => {
-		if (!isAuthenticated || remote === undefined) return;
+		if (!isAuthenticated || !userId || remote === undefined) return;
+		if (userId !== accountRef.current) return;
 
 		if (!hydrated) {
 			setHydrated(true);
@@ -291,7 +311,7 @@ export function useSettingsSync(
 			return;
 		}
 		setSettings((current) => mergeSyncedJson(current, remote.json));
-	}, [isAuthenticated, remote, hydrated, push, setSettings, markDirty]);
+	}, [isAuthenticated, userId, remote, hydrated, push, setSettings, markDirty]);
 
 	// Track local changes and schedule a push. Device-local settings change this
 	// object too and must not cost a mutation, so the comparison is over the
