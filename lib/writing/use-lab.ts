@@ -163,35 +163,27 @@ export function useLab({
 	 */
 	const source = useCallback(
 		async (signal: AbortSignal): Promise<LabSource | { error: string }> => {
-			const target = resolve();
-			if (!target) return { error: SWITCH_MODE };
-			const before = target.controller.getHeadNodeId();
-			target.controller.flush();
-			// A node the flush committed counts as a pending write only once
-			// React has rendered the history; give it that turn before asking.
-			if (target.controller.getHeadNodeId() !== before) await sleep(50);
+			if (!resolve()) return { error: SWITCH_MODE };
 			const deadline = Date.now() + SYNC_WAIT_MS;
-			while (
-				getController()?.hasPendingWrites &&
-				Date.now() < deadline &&
-				!signal.aborted
-			) {
+			while (!signal.aborted) {
+				const target = resolve();
+				if (!target) break;
+				const { handle, controller } = target;
+				const isSaving = () =>
+					controller.hasPendingWrites || controller.hasQueuedWrites();
+				// Text typed during the wait is a new node to wait for.
+				if (!isSaving()) controller.flush();
+				const sourceNodeId = controller.getHeadNodeId();
+				if (sourceNodeId && !isSaving())
+					return { sourceNodeId, markdown: handle.getCanonicalMarkdown() };
+				if (Date.now() >= deadline) break;
 				await sleep(100);
 			}
-			const controller = getController();
-			const sourceNodeId = controller?.getHeadNodeId() ?? null;
-			const markdown = resolve()?.handle.getCanonicalMarkdown();
-			if (
-				!sourceNodeId ||
-				markdown === undefined ||
-				controller?.hasPendingWrites
-			)
-				return {
-					error: "The draft has not finished syncing. Try again in a moment.",
-				};
-			return { sourceNodeId, markdown };
+			return {
+				error: "The draft has not finished syncing. Try again in a moment.",
+			};
 		},
-		[resolve, getController],
+		[resolve],
 	);
 
 	const request = useCallback(
