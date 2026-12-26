@@ -1962,25 +1962,33 @@ A test on a local backend showed two more facts:
 ### Decision
 
 1. **Every live query in the app goes through `useLiveQuery`** (`lib/live-query/`). It returns the last answer and the error as values. `use-history-nodes.ts` reads many ranges at once with `useQueries`, and follows the same rules.
-2. **Recto asks again** after 1 s, then 2 s, then 4 s, up to once a minute. All readers of the query let go together, then subscribe again. "Try again" does this at once.
-3. **The last answer stays only for the same query and the same arguments.** It is in the memory of the component. Another document, sign-out or a closed panel removes it.
-4. **A coded refusal is not a failure.** If the server says that this person may not read the data, the last answer goes at once and Recto does not ask again by itself.
-5. **An unknown answer is never "empty", "not shared" or "allowed".** The part of the page that needs the answer shows a short error with "Try again". Assist stays off until the sharing state and the consent are known.
-6. **A document opens if its own text loads.**
+2. **Recto asks again** 1, 3, 7, 11, 19 and 34 seconds after the first failure, then at longer intervals, up to one minute. "Try again" does this at once. For each query, one small state machine (`reask.ts`) owns the timer and the new question:
+   - `waiting`: the query failed, and a timer runs until the next question.
+   - `asking`: all readers of the query let go. The state machine holds the new subscription and waits for its answer. The Convex client keeps the old failure until then, so a reader that subscribes too early gets the old failure again.
+   - `answered`: the readers subscribe again and get the new answer. A good answer ends the state. A new failure starts the next wait.
+3. **A failure is "stuck" when a question asked 10 seconds or more after the first failure fails too.** With the times above, that is after about 11 seconds. A shorter outage never takes the document off the screen.
+4. **The last answer stays only for the same query and the same arguments.** It is in the memory of the component. Another document, sign-out or a closed panel removes it.
+5. **A coded refusal is not a failure.** If the server says that this person may not read the data, the last answer goes at once and Recto does not ask again by itself. After "Try again", the page shows that it is loading until the new answer comes. Every live query refuses with a code (`convex/access.test.ts` checks this). An older backend can send a refusal without a code. Recto treats that as a failure: it keeps the last answer and asks again.
+6. **An unknown answer is never "empty", "not shared" or "allowed".** The part of the page that needs the answer shows a short error with "Try again". Comments and Assist stay off until the person's access is known. Assist also needs the consent.
+7. **Recto does not write over a stored value that it has not read.** Settings and the words of a writing session wait in the browser until the stored ones load. Overflow notes leave the screen after a refusal, but notes that were not sent stay in memory and come back with access.
+8. **A document opens if its own text loads.**
    - If the sharing state is unknown, the list of shared documents gives the role. If that list does not name the document, `documents.get` opens it, and it answers only for the owner. So a reviewer never gets the owner's way of saving.
-   - If a list of documents is unknown, the stored panes open without a check. A lost document closes when the lists load.
-   - If the text itself does not load after two more tries (about 3 seconds), the error page shows. With two or more documents open, only the pane of that document shows the error.
-7. **If the stored layout is unknown after about 3 seconds, Recto opens one empty pane.** It does not save a layout until it has read the stored one.
+   - If a list of documents is stuck, the stored panes open without a check. A lost document closes when the lists load.
+   - If the text itself is stuck, the error page shows only if no other document was open since that document was opened. In all other cases, its pane shows the error.
+9. **If the stored layout is stuck, Recto opens one pane in its place.** Recto keeps this pane in memory and does not save it. When the stored layout loads:
+   - It takes the place of that pane if the writer did not change the panes. A document that a link opened, or that the writer typed in, stays open in the layout.
+   - If the writer changed the panes, their panes stay, and Recto saves them.
 
 ### Alternatives rejected
 
 - **An error boundary around each panel.** Rejected: the queries that broke the page are in the shell and the document host, above the editor.
 - **Keep the last answers in a store for the whole app.** Rejected: it could show data after access was removed.
+- **Let the readers subscribe again after a fixed time.** Rejected: the Convex client gives the old failure to a new reader until the server answers, and that time is not known.
 
 ### Consequences
 
-- A new live query must use `useLiveQuery`, not `useQuery`.
-- After rule 7, the next change of panes replaces the stored layout. No text is lost.
+- A new live query must use `useLiveQuery`, not `useQuery`, and must refuse with a code.
+- Words typed while the stored count is unread are lost from the count if the tab closes. The text is not affected.
 - Queries that run once, such as the start of a review, already handle their own errors and do not change.
 
 ## ADR-22 — Writing check: Harper in a worker, with our own style rules
