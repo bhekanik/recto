@@ -177,6 +177,20 @@ describe.each(EDITORS)("a correction in %s", (_name, open) => {
 	});
 });
 
+it.each([
+	["makes", `I saw the [the](${LINK}/b) cat.`, true],
+	["refuses", `I saw [the](${LINK}/a) [the](${LINK}/b) cat.`, false],
+])("Rich says in advance that it %s the correction in %j", async (_what, before, isMade) => {
+	const editor = await openRich(before);
+	const source = editor.checks.read();
+	const issue = (await showIssues(editor))[0];
+	const fix = issue?.fixes[0];
+	if (!issue || !fix) throw new Error("no correction was offered");
+	expect(source?.canApply?.(issue, fix)).toBe(isMade);
+	expect(editor.checks.replace(issue, fix)).toBe(isMade);
+	if (!isMade) expect(editor.markdown()).toBe(before);
+});
+
 describe.each(EDITORS.slice(1))("references in %s", (_name, open) => {
 	it.each([
 		"I saw the[^1] the cat.\n\n[^1]: Note.",

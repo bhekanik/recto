@@ -21,8 +21,8 @@ import {
 } from "@/lib/proofing/actions";
 import {
 	closeIssue,
-	openIssue,
 	openNextIssue,
+	pickIssue,
 	setAside,
 	stepIssue,
 	useActiveCheck,
@@ -52,8 +52,7 @@ export function IssueCard({
 
 	useEffect(() => {
 		const onPick = (event: Event) => {
-			const { id, by } = (event as CustomEvent<CheckPickDetail>).detail;
-			openIssue(id, by);
+			pickIssue((event as CustomEvent<CheckPickDetail>).detail);
 		};
 		window.addEventListener(CHECK_PICK_EVENT, onPick);
 		return () => window.removeEventListener(CHECK_PICK_EVENT, onPick);
