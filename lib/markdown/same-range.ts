@@ -357,22 +357,6 @@ export function rangeOfShown(
 	return withMarks(root, { from: first.from, to: last.to }, free);
 }
 
-export function wholeMarksFinder(
-	markdown: string,
-): (range: Range) => Range | null {
-	const root = readTree(markdown);
-	const shown = charactersShown(markdown);
-	return (range) => {
-		const inside = shown.filter(
-			({ from, to }) => range.from <= from && to <= range.to,
-		);
-		const [first, last] = [inside[0], inside.at(-1)];
-		return first && last
-			? withMarks(root, { from: first.from, to: last.to }, range)
-			: null;
-	};
-}
-
 export type RangeFinder = (range: Range, mayShrink?: boolean) => Range | null;
 
 let latest: { shown: string; wanted: string; find: RangeFinder }[] = [];
