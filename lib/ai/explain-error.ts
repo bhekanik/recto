@@ -1,4 +1,4 @@
-import { ConvexError } from "convex/values";
+import * as z from "zod/v4-mini";
 
 export const ASSIST_STILL_RUNNING =
 	"Assist is still working on this document. If it never finishes, you can start again about half an hour after it began.";
@@ -11,7 +11,7 @@ export const ASSIST_KEY_NEEDED_EVENT = "recto:assist-key-needed";
  * `AIClient.explain`). The server's own message never shows: it names requests,
  * providers and nodes.
  */
-export function explainAiCode(code: unknown): string {
+export function explainAiCode(code: string | undefined): string {
 	switch (code) {
 		case "ai_consent_required":
 			return "Turn on Assist again, then try again.";
@@ -39,11 +39,10 @@ export function explainAiCode(code: unknown): string {
 	}
 }
 
-export function aiErrorCode(error: unknown): unknown {
-	const data: unknown = error instanceof ConvexError ? error.data : null;
-	return typeof data === "object" && data !== null && "code" in data
-		? data.code
-		: undefined;
+const refusalSchema = z.object({ data: z.object({ code: z.string() }) });
+
+export function aiErrorCode(error: unknown): string | undefined {
+	return refusalSchema.safeParse(error).data?.data.code;
 }
 
 export function explainAiError(error: unknown): string {

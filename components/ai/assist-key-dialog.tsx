@@ -52,7 +52,7 @@ export function AssistKeyDialog({
 	);
 }
 
-function explainSaveFailure(code: unknown): string {
+function explainSaveFailure(code: string | undefined): string {
 	switch (code) {
 		case "invalid_ai_credential":
 			return "OpenRouter did not accept this key. Check it, then try again.";
