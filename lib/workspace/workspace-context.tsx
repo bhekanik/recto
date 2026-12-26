@@ -548,7 +548,7 @@ function ReviewerSyncHost({
 		syncStatus: "saved",
 		draftConflict: null,
 		dismissDraftConflict: noopDismiss,
-		markdown: hasFailed ? null : markdown,
+		markdown: opened ? markdown : null,
 		projectionGeneration: `${hostId}:${history.replacements}`,
 		hasPendingWrites: history.hasPendingWrites,
 		blockedWrite: history.blockedWrite,
@@ -688,7 +688,7 @@ export function WorkspaceProvider({
 			const prev = syncStoreRef.current.get(documentId);
 			syncStoreRef.current.set(documentId, state);
 			// Re-render consumers only when display-relevant values change; the
-			// function refs in `state` are read lazily via getDocumentSync.
+			// other function refs in `state` are read lazily via getDocumentSync.
 			if (
 				!prev ||
 				prev.wordCount !== state.wordCount ||
@@ -701,6 +701,7 @@ export function WorkspaceProvider({
 				prev.hasPendingWrites !== state.hasPendingWrites ||
 				prev.blockedWrite !== state.blockedWrite ||
 				prev.retryOpen !== state.retryOpen ||
+				prev.handleEditorChange !== state.handleEditorChange ||
 				prev.share?.hasEnded !== state.share?.hasEnded
 			) {
 				setSyncVersion((v) => v + 1);

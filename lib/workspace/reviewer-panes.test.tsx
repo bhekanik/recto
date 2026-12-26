@@ -80,7 +80,9 @@ vi.mock("@/lib/ui/toast", () => ({
 	toast: (message: string) => toasts.push(message),
 }));
 
-const { WorkspaceProvider, useWorkspace } = await import("./workspace-context");
+const { WorkspaceProvider, useDocumentSyncFor, useWorkspace } = await import(
+	"./workspace-context"
+);
 
 function paneEditor() {
 	const editor = {
@@ -102,8 +104,10 @@ async function mountWorkspace() {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal("localStorage", createMemoryStorage());
 	let context: ReturnType<typeof useWorkspace> | undefined;
+	let paneSync: ReturnType<typeof useDocumentSyncFor> = null;
 	function Inside() {
 		context = useWorkspace();
+		paneSync = useDocumentSyncFor(DOC_ID);
 		return null;
 	}
 	const root = createRoot(document.createElement("div"));
@@ -122,6 +126,7 @@ async function mountWorkspace() {
 			if (!context) throw new Error("no workspace");
 			return context;
 		},
+		paneSync: () => paneSync,
 		openIds: () =>
 			context?.workspace
 				? openDocumentIdsFromTree(context.workspace.paneTree)
@@ -213,7 +218,7 @@ describe("a commenter who becomes a suggester", () => {
 	});
 
 	it("keeps the text on screen when they were a suggester before", async () => {
-		const { context, render, unmount } = await mountWorkspace();
+		const { context, paneSync, render, unmount } = await mountWorkspace();
 		const editor = paneEditor();
 		context().registry.acquire(DOC_ID);
 		context().registry.registerPane(DOC_ID, {
@@ -233,7 +238,7 @@ describe("a commenter who becomes a suggester", () => {
 			await wait(120);
 			expect(editor.text).toContain("UNSENT");
 			act(() => {
-				const sync = context().getDocumentSync(DOC_ID);
+				const sync = paneSync();
 				sync?.handleEditorChange({ handle: editor });
 				sync?.flushHistory();
 			});
@@ -303,6 +308,20 @@ describe("a draft whose share ends", () => {
 			markdown: SHARED,
 			retryOpen: null,
 		});
+		unmount();
+	});
+});
+
+describe("a shared draft that is still loading", () => {
+	it("is not shown as an empty draft", async () => {
+		const loaded = answers["review:getReviewerDocument"];
+		answers["review:getReviewerDocument"] = undefined;
+		const { paneSync, render, unmount } = await mountWorkspace();
+		expect(paneSync()).toMatchObject({ markdown: null, retryOpen: null });
+
+		answers["review:getReviewerDocument"] = loaded;
+		await render();
+		expect(paneSync()?.markdown).toBe(SHARED);
 		unmount();
 	});
 });
