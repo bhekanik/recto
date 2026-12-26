@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseMarkdown } from "@/lib/markdown/parse";
 import {
 	cutRanges,
 	cutting,
@@ -138,6 +139,31 @@ describe("the Lab's trim proposal", () => {
 		).toBe(
 			"One **two** five.\n\nSee [the site](https://x.y/a) right now go.\n",
 		);
+	});
+
+	it("makes a hundred cuts at the edges of marks without a full read for each", () => {
+		const draft = `${"This is a **typical paragraph** with _italic phrases_ in it.\n\n".repeat(800)}`;
+		const cuts = [...draft.matchAll(/typical/g)]
+			.filter((_, index) => index % 8 === 0)
+			.map(({ index }) => ({ from: index, to: index + "typical".length }));
+		const timeOf = (work: () => void) => {
+			const start = performance.now();
+			work();
+			return performance.now() - start;
+		};
+		const read = timeOf(() => parseMarkdown(draft));
+		let cut: ReturnType<typeof cutting> = null;
+		const cutTime = timeOf(() => {
+			cut = cutting(emptyWritingState(), draft, cuts);
+		});
+		expect(cut).toMatchObject({
+			markdown: draft
+				.replace(/typical/g, (word, at) =>
+					cuts.some(({ from }) => from === at) ? "" : word,
+				)
+				.replaceAll("** paragraph**", " **paragraph**"),
+		});
+		expect(cutTime).toBeLessThan(10 * read);
 	});
 
 	it("refuses cuts that overlap or run past the text", () => {
