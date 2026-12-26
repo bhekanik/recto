@@ -102,6 +102,18 @@ private struct TransformSheet: View {
             case .running:
                 ProgressView("Rewriting…")
                     .frame(maxWidth: .infinity)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { ai.sheet = nil }.keyboardShortcut(.cancelAction)
+                }
+            case .unchanged:
+                Text("Nothing changed").font(.headline)
+                Text("The rewrite is the same as the text you selected.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Close", action: ai.keep).keyboardShortcut(.defaultAction)
+                }
             case .done(let output, let warnings, let awaitingDecision):
                 Text("Suggested rewrite").font(.headline)
                 ScrollView {
