@@ -2,6 +2,7 @@ import AppKit
 import RectoCore
 import RectoEditor
 import RectoHistory
+import RectoStore
 import RectoSync
 import SwiftUI
 
@@ -601,7 +602,8 @@ struct CloudDocumentView: View {
             onToggleZen: chrome.toggleZen,
             onSelect: choose
         ) {
-            DocumentCloudStatus(model: model, webOrigin: webOrigin, theme: styler.theme, openInWeb: openInWeb)
+            DocumentCloudStatus(
+                model: model, store: registry.store, webOrigin: webOrigin, theme: styler.theme, openInWeb: openInWeb)
         }
     }
 
@@ -663,9 +665,7 @@ struct CloudDocumentView: View {
 
     /// The web's `handleCheckpoint`: name it, then tag the current node.
     private func checkpoint(_ model: CloudDocumentModel) {
-        guard let label = TextPrompt.ask(
-            "Name this version", defaultValue: "Version \(Date().formatted(date: .abbreviated, time: .shortened))")
-        else { return }
+        guard let label = TextPrompt.askVersionName() else { return }
         let tagger = history ?? DocumentHistoryModel(document: model)
         tagger.followVersions(chrome.cloud)
         Task {
@@ -813,6 +813,7 @@ extension SyncBlock {
 /// The status bar's web and sync slots, scoped like ``DocumentBanner``.
 private struct DocumentCloudStatus: View {
     let model: CloudDocumentModel
+    let store: RectoStore
     let webOrigin: URL?
     let theme: RectoEditorTheme
     let openInWeb: (String?) -> Void
@@ -827,18 +828,29 @@ private struct DocumentCloudStatus: View {
                 openInWeb(model.state.convexId)
             }
             SyncIndicator(
-                state: isSaving && !savingIsSlow ? .synced : model.state.syncState,
-                pendingCount: savingIsSlow ? pendingCount : 0,
+                state: isSaving ? wait.shown(model.state.syncState, lastSettled: lastSettled) : model.state.syncState,
+                pendingCount: wait == .slow ? pendingCount : 0,
                 theme: theme,
                 isBlocked: model.state.syncBlock != nil
             )
         }
         .onReceive(model.pendingEditCounts) { pendingCount = $0 }
+        .onChange(of: isSaving ? nil : model.state.syncState, initial: true) { _, settled in
+            if let settled { lastSettled = settled }
+        }
         .task(id: isSaving) {
-            savingIsSlow = false
+            wait = .brief
             guard isSaving else { return }
             try? await Task.sleep(for: Self.savingDelay)
-            if !Task.isCancelled { savingIsSlow = true }
+            guard !Task.isCancelled else { return }
+            wait = .slow
+            var progress = SaveProgress(now: .now)
+            while !Task.isCancelled {
+                let document = try? await store.document(localId: model.localId)
+                guard !Task.isCancelled else { return }
+                wait = progress.wait(acceptedAt: document?.serverBodySeenAt, now: .now)
+                try? await Task.sleep(for: Self.savingDelay)
+            }
         }
     }
 
@@ -848,7 +860,8 @@ private struct DocumentCloudStatus: View {
     /// divergence still show at once.
     static let savingDelay: Duration = .seconds(1)
 
-    @State private var savingIsSlow = false
+    @State private var wait = SaveWait.brief
+    @State private var lastSettled = SyncState.synced
     @State private var pendingCount = 0
 
     private var isSaving: Bool {
