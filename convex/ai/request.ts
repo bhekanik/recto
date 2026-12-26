@@ -37,52 +37,27 @@ export function validateRequestIdentity(requestId: string): void {
 	}
 }
 
-type SourceArgs = {
-	userId: string;
-	documentId: Id<"documents">;
-	sourceNodeId: string;
-	sourceHash: string;
-};
-
-async function savedSource(
-	ctx: ActionCtx,
-	{ sourceHash, userId, documentId, sourceNodeId }: SourceArgs,
-): Promise<{ saved: string; isSame: boolean }> {
-	const saved: string = await ctx.runQuery(internal.ai.runs.sourceForRequest, {
-		userId,
-		documentId,
-		sourceNodeId,
-	});
-	return { saved, isSame: (await sha256(saved)) === sourceHash };
-}
-
-function sourceChanged(): never {
-	return aiError(
-		"document_changed",
-		"The document changed before the AI request started.",
-	);
-}
-
-export async function readSource(
-	ctx: ActionCtx,
-	args: SourceArgs,
-): Promise<{ saved: string; shown: string }> {
-	const { saved, isSame } = await savedSource(ctx, args);
-	if (isSame) return { saved, shown: saved };
-	const shown: string = await ctx.runAction(internal.ai.normalForm.read, {
-		markdown: saved,
-	});
-	return (await sha256(shown)) === args.sourceHash
-		? { saved, shown }
-		: sourceChanged();
-}
-
 export async function verifySource(
 	ctx: ActionCtx,
-	args: SourceArgs,
+	args: {
+		userId: string;
+		documentId: Id<"documents">;
+		sourceNodeId: string;
+		sourceHash: string;
+	},
 ): Promise<string> {
-	const { saved, isSame } = await savedSource(ctx, args);
-	return isSame ? saved : sourceChanged();
+	const source = await ctx.runQuery(internal.ai.runs.sourceForRequest, {
+		userId: args.userId,
+		documentId: args.documentId,
+		sourceNodeId: args.sourceNodeId,
+	});
+	if ((await sha256(source)) !== args.sourceHash) {
+		aiError(
+			"document_changed",
+			"The document changed before the AI request started.",
+		);
+	}
+	return source;
 }
 
 type AiRequestPayload = Record<string, string | string[]>;

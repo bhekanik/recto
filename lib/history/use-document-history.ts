@@ -8,6 +8,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { snapshotText, type TextSnapshot } from "@/lib/editor/text-snapshot";
 import { normalizeMarkdown } from "@/lib/markdown";
+import { isShownFormOf } from "@/lib/markdown/normalize";
 import { caretAtOffset } from "@/lib/modes/caret";
 import {
 	type DraftLineage,
@@ -1644,14 +1645,19 @@ export function useDocumentHistory(args: {
 			const isShown =
 				markdown === undefined || markdown === handle?.getCanonicalMarkdown();
 			if (!isShown) handle?.seed(markdown, { programmatic: true });
-			if (markdown !== undefined && markdown !== controller.currentMarkdown) {
+			const recorded = controller.currentMarkdown;
+			const isRecorded = markdown === undefined || markdown === recorded;
+			const isSameText =
+				isRecorded ||
+				(isShown && recorded !== null && isShownFormOf(markdown, recorded));
+			if (isRecorded) {
+				controller.commitUnchanged(null);
+			} else {
 				controller.record(markdown, null, { structural: true });
 				controller.flush();
-			} else {
-				controller.commitUnchanged(null);
-				if (!unsavedTextNodeIdsRef.current.has(before)) {
-					unsavedTextNodeIdsRef.current.delete(controller.currentNodeId);
-				}
+			}
+			if (isSameText && !unsavedTextNodeIdsRef.current.has(before)) {
+				unsavedTextNodeIdsRef.current.delete(controller.currentNodeId);
 			}
 			const after = controller.currentNodeId;
 			if (after === before) writingOverrideRef.current = null;

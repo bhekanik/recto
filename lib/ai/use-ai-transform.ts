@@ -548,7 +548,7 @@ export function useAiTransform(args: {
 				) {
 					throw new Error(SELECT_AGAIN);
 				}
-				const sourceHash = await sha256Text(sourceMarkdown);
+				const sourceHash = await sha256Text(source.saved);
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
 				const token = await getToken({ template: "convex" });
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;

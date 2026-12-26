@@ -494,6 +494,7 @@ function StudioWorkspace() {
 		setAssistView,
 		summonAiTransform,
 		runAiTransform,
+		getSavedMarkdown,
 		handleReindex,
 		openRelatedPassage,
 	} = useAiFeatures({
@@ -1248,7 +1249,7 @@ function StudioWorkspace() {
 		) : assistView === "related" ? (
 			<RelatedPassagesPanel
 				activeDocumentId={activeDocId}
-				getSourceMarkdown={getActiveMarkdown}
+				getSourceMarkdown={getSavedMarkdown}
 				getQueryText={getActiveCaretSection}
 				getSourceNodeId={() => activeHistoryRef.current?.currentNodeId ?? null}
 				onOpenPassage={(documentId, charStart) =>

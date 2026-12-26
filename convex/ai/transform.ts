@@ -17,11 +17,11 @@ import {
 } from "./provider";
 import {
 	MAX_AI_TEXT_BYTES,
-	readSource,
 	requestHash,
 	requireActionUserId,
 	utf8Length,
 	validateRequestIdentity,
+	verifySource,
 } from "./request";
 
 type ActionCtx = GenericActionCtx<DataModel>;
@@ -133,7 +133,7 @@ export async function prepareTransform(
 		replyTokensFor(utf8Length(input.selection)) ??
 		aiError("ai_text_too_long", PASSAGE_TOO_LONG);
 	const userId = await requireActionUserId(ctx);
-	const { saved: sourceMarkdown } = await readSource(ctx, { ...input, userId });
+	const sourceMarkdown = await verifySource(ctx, { ...input, userId });
 	const hash = await requestHash({
 		kind: "transform",
 		documentId: input.documentId,

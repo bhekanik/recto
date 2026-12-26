@@ -59,6 +59,7 @@ export type UseAiFeaturesResult = {
 	setAssistView: React.Dispatch<React.SetStateAction<AssistView>>;
 	summonAiTransform: () => void;
 	runAiTransform: (req: AiTransformRequest) => void;
+	getSavedMarkdown: () => string;
 	handleReindex: () => Promise<void>;
 	openRelatedPassage: (documentId: Id<"documents">, charStart: number) => void;
 };
@@ -324,6 +325,7 @@ export function useAiFeatures({
 		setAssistView,
 		summonAiTransform,
 		runAiTransform,
+		getSavedMarkdown,
 		handleReindex,
 		openRelatedPassage,
 	};

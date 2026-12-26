@@ -917,7 +917,10 @@ describe("a click on a marked word", () => {
 			texts: ["It has forms."],
 		});
 		expect(runReview).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({ sourceHash: await sha256Text(shown) }),
+			expect.objectContaining({
+				sourceHash: await sha256Text(saved),
+				shown,
+			}),
 		);
 		expect(flush).not.toHaveBeenCalled();
 		expect(draft.saved).toBe(saved);

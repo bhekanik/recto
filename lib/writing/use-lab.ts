@@ -200,7 +200,7 @@ export function useLab({
 					!controller.hasPendingDraft()
 				)
 					return isShownFormOf(shown, saved)
-						? { sourceNodeId, markdown: shown }
+						? { sourceNodeId, markdown: shown, saved }
 						: { error: NEEDS_EDIT };
 				if (Date.now() >= deadline) break;
 				await sleep(100);
