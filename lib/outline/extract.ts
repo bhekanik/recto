@@ -2,7 +2,7 @@ import type { PhrasingContent, Root } from "mdast";
 import { visit } from "unist-util-visit";
 
 import { isFlagHtml } from "@/lib/markdown/flags";
-import { parseMarkdown } from "@/lib/markdown/parse";
+import { readTree } from "@/lib/markdown/parse";
 
 export type OutlineHeading = {
 	/** Heading level 1–6. */
@@ -38,7 +38,7 @@ function phrasingToText(nodes: PhrasingContent[]): string {
 
 /** Extract a flat, in-document-order outline of headings from markdown. */
 export function extractOutline(markdown: string): OutlineHeading[] {
-	return extractOutlineFromMdast(parseMarkdown(markdown));
+	return extractOutlineFromMdast(readTree(markdown));
 }
 
 export function extractOutlineFromMdast(root: Root): OutlineHeading[] {

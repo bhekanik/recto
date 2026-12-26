@@ -121,19 +121,21 @@ struct ServerContractTests {
     #expect(rejected.updatedAt == nil)
   }
 
-  @Test("documents.create and docNodes.listSince")
+  @Test("documents.create and docNodes.listRange")
   func createAndNodes() throws {
     let created: CreateDocumentResponse = try decode(
       #"{"documentId":"j57abc","rootNodeId":"3f2b0c9e-..."}"#)
     #expect(created.rootNodeId == "3f2b0c9e-...")
 
-    let nodes: [RemoteNode] = try decode(
+    let page: NodePage = try decode(
       """
-      [{"nodeId":"01ARZ","parentNodeId":null,"patch":"{\\"from\\":0,\\"to\\":0,\\"insert\\":\\"\\"}",
+      {"nodes":[{"nodeId":"01ARZ","parentNodeId":null,"patch":"{\\"from\\":0,\\"to\\":0,\\"insert\\":\\"\\"}",
         "snapshot":"","selection":null,"origin":"server","createdAt":1756000000000},
        {"nodeId":"01ARZ2","parentNodeId":"01ARZ","patch":"{\\"from\\":0,\\"to\\":0,\\"insert\\":\\"hi\\"}",
-        "selection":{"anchor":2,"head":2},"origin":"mac","createdAt":1756000001000}]
+        "selection":{"anchor":2,"head":2},"origin":"mac","createdAt":1756000001000}],"next":1756000001000.25}
       """)
+    #expect(page.next == 1756000001000.25)
+    let nodes = page.nodes
     #expect(nodes.count == 2)
     #expect(nodes[0].parentNodeId == nil)
     #expect(nodes[0].snapshot == "")
@@ -280,7 +282,7 @@ struct CommitParentContractTests {
           expectedHeadNodeId: landed, markdown: "confused"))
     }
 
-    let nodes = try await transport.listNodes(documentId: seeded.documentId, sinceCreatedAt: nil)
+    let nodes = try await transport.history(documentId: seeded.documentId).nodes
     #expect(nodes.count == 2, "the refused node never entered the DAG")
     #expect(
       try await transport.getDocument(documentId: seeded.documentId)?.currentNodeId == landed)
@@ -324,7 +326,7 @@ struct CommitParentContractTests {
     #expect(replay.committed, "a recorded replay stays a success after the head moves on")
     #expect(replay.headNodeId == commit.nodeId)
 
-    let nodes = try await transport.listNodes(documentId: seeded.documentId, sinceCreatedAt: nil)
+    let nodes = try await transport.history(documentId: seeded.documentId).nodes
     #expect(nodes.count == 3, "replays never duplicate the node")
   }
 }

@@ -70,6 +70,7 @@ import {
 	splitFrontmatter,
 } from "@/lib/markdown";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
+import { readTree } from "@/lib/markdown/parse";
 import {
 	clampOffset,
 	exportCaretFromCm,
@@ -305,7 +306,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		const bridgeSessionRef = useRef(bridgeSession);
 		const programmaticRef = useRef(false);
 		const unreportedEditRef = useRef<EditorChange | null>(null);
-		const reportTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+		const reportTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 		const parserRef = useRef<Parser | null>(null);
 		// Milkdown renders BODY only. The document it was seeded with is held here,
 		// with the header fields, so the handle still speaks the whole document and
@@ -332,12 +333,13 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			lastReadRef.current = { seeded, meta, body, markdown };
 			return markdown;
 		});
-		const readDocumentRef = useRef((): string => {
-			const editor = editorRef.current;
-			return documentAroundRef.current(
-				editor ? editor.action(getMarkdown()) : seededRef.current.body,
-			);
-		});
+		const readBodyRef = useRef(
+			(): string =>
+				editorRef.current?.action(getMarkdown()) ?? seededRef.current.body,
+		);
+		const readDocumentRef = useRef((): string =>
+			documentAroundRef.current(readBodyRef.current()),
+		);
 		const showSeedRef = useRef((programmatic: boolean): void => {
 			const editor = editorRef.current;
 			if (!editor) return;
@@ -391,7 +393,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		onUploadImageRef.current = onUploadImage;
 
 		const reportLastEdit = useCallback(() => {
-			clearTimeout(reportTimerRef.current);
+			reportTimersRef.current.forEach(clearTimeout);
 			const edit = unreportedEditRef.current;
 			if (!edit) return;
 			unreportedEditRef.current = null;
@@ -402,6 +404,21 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				onChangeRef.current?.(edit);
 			}
 		}, []);
+
+		const reportSoon = useCallback(() => {
+			const shareTree = () => {
+				const { canonical, frontmatter } = seededRef.current;
+				if (!canonical) return;
+				const body = readBodyRef.current();
+				readTree(composeFrontmatter(metaRef.current, body, frontmatter));
+			};
+			reportTimersRef.current.forEach(clearTimeout);
+			reportTimersRef.current = [
+				readBodyRef.current,
+				shareTree,
+				reportLastEdit,
+			].map((step) => setTimeout(step, REPORT_DELAY_MS));
+		}, [reportLastEdit]);
 
 		useEditor((root) => {
 			rootRef.current = root;
@@ -653,11 +670,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 												isOutsideContent(cause) ||
 												unreportedEditRef.current?.structural,
 										};
-										clearTimeout(reportTimerRef.current);
-										reportTimerRef.current = setTimeout(
-											reportLastEdit,
-											REPORT_DELAY_MS,
-										);
+										reportSoon();
 										return null;
 									},
 								},
@@ -732,6 +745,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 
 		useImperativeHandle(ref, () => ({
 			reportLastEdit,
+			hasUnreportedEdit: () => unreportedEditRef.current !== null,
 			seed(markdown: string, opts?: { programmatic?: boolean }) {
 				reportLastEdit();
 				// Peel off frontmatter: ProseMirror only renders the body; the header

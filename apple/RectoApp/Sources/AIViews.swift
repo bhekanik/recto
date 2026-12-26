@@ -53,6 +53,9 @@ private struct KeySheet: View {
             Text("Assist runs on your own OpenRouter account. The key is encrypted on Recto's server and used only for your requests.")
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("sk-or-…", text: $key).textFieldStyle(.roundedBorder)
+            if let notice = ai.keyNotice {
+                Text(notice).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Link("Get a key", destination: URL(string: "https://openrouter.ai/keys")!)
                 Spacer()

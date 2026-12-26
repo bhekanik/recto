@@ -17,6 +17,7 @@ export type EditorHandle = {
 	 */
 	readOnly?: boolean;
 	reportLastEdit?: () => void;
+	hasUnreportedEdit?: () => boolean;
 	isEdited?: () => boolean;
 	seed: (markdown: string, opts?: { programmatic?: boolean }) => void;
 	getCanonicalMarkdown: () => string;

@@ -242,11 +242,13 @@ function StudioWorkspace() {
 	// idle (and stay revealed while the pointer is over the chrome). Also takes
 	// the page fullscreen; leaving fullscreen leaves zen.
 	const { zen, setZen, chromeRevealed, chromeHoverProps } = useZenMode();
-	// Zen already hides the chrome; quiet chrome is for the everyday window.
-	const quiet = useQuietChrome(settings.quietChrome && !zen);
 
 	const activeLeaf = workspace ? getActiveLeaf(workspace) : null;
 	const activeMode = activeLeaf?.mode ?? "rich";
+	// Zen already hides the chrome, and there is no typing in Preview.
+	const quiet = useQuietChrome(
+		settings.quietChrome && !zen && activeMode !== "preview",
+	);
 	// Live mirror of the active lens for the (stable) shortcut handler, so the
 	// find chord can fall through to native page find in the read-only preview
 	// lens without re-subscribing the keydown listener on every mode switch.
@@ -588,8 +590,8 @@ function StudioWorkspace() {
 		workspace,
 		registry,
 		syncedMarkdown: activeSync?.markdown ?? "",
-		outlinePanelOpen: sideTool === "outline",
-		headingsPaletteOpen: commandOpen && commandScope === "headings",
+		isShown:
+			sideTool === "outline" || (commandOpen && commandScope === "headings"),
 	});
 
 	// --- Writing flags: ⌘⇧X drops one, the notes panel lists them ---
@@ -598,7 +600,7 @@ function StudioWorkspace() {
 		workspace,
 		registry,
 		syncedMarkdown: activeSync?.markdown ?? "",
-		notesOpen: sideTool === "notes",
+		isShown: sideTool === "notes" || sideTool === "outline",
 	});
 
 	const flaggedHeadings = useMemo(

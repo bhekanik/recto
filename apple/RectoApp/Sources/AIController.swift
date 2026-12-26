@@ -130,6 +130,8 @@ final class AIController {
     var showsRelated = false
     var message: (title: String, body: String, opensReview: Bool)?
     var errorMessage: String?
+    /// Why the key sheet is open or still open, when the server refused a key.
+    private(set) var keyNotice: String?
 
     @ObservationIgnored private var afterConsent: (() -> Void)?
     @ObservationIgnored private let settings: StudioSettings
@@ -197,8 +199,7 @@ final class AIController {
             try await client.saveKey(key.trimmingCharacters(in: .whitespacesAndNewlines))
             sheet = nil
         } catch {
-            errorMessage = writerMessage(
-                error, otherwise: "That didn’t work. Check that you’re online, then try again.")
+            keyNotice = AIClient.explainKey(error)
         }
     }
 
@@ -207,6 +208,10 @@ final class AIController {
         case AIClient.Failure.consentRequired:
             sheet = .consent
         case AIClient.Failure.keyRequired:
+            keyNotice = nil
+            sheet = .key
+        case AIClient.Failure.keyRefused(let reason):
+            keyNotice = reason
             sheet = .key
         case let explained:
             errorMessage = writerMessage(

@@ -35,6 +35,7 @@
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
 | [ADR-30](#adr-30--a-reviewer-continues-from-their-own-open-suggestions) | A reviewer continues from their own open suggestions | plan 010 |
+| [ADR-33](#adr-33--the-mac-reads-history-from-where-it-stopped) | The Mac reads history from where it stopped | D8, D10 |
 | [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed) | Accepting suggestions is a three-way merge of what the owner reviewed | plan 010 |
 | [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
 | [ADR-42](#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence) | Nightly sweeps run in bounded steps and delete only on complete evidence | — |
@@ -641,6 +642,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-19 | D8, D10 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`03-data-model.md`](./03-data-model.md) |
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
 | ADR-30 | — | [`03-data-model.md`](./03-data-model.md) |
+| ADR-33 | D8, D10 | [`03-data-model.md`](./03-data-model.md), [`../../apple/Packages/NATIVE_CORE.md`](../../apple/Packages/NATIVE_CORE.md) |
 | ADR-41 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-42 | — | [`03-data-model.md`](./03-data-model.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-43 | D1, D2, D11 | [`06-markdown-dialect.md`](./06-markdown-dialect.md), [`10-sync-persistence.md`](./10-sync-persistence.md) |
@@ -1247,6 +1249,10 @@ The Mac put the text of a Swift error on the screen. A writer could read `staleG
 
 **4. A failed choice shows its reason in the conflict banner.** The two choices stay on screen. A choice made before the other version reaches this Mac used to do nothing. It now says that the other version is missing.
 
+**5. Assist never shows the server's own message.** Its messages name requests, providers and nodes. `AIClient.explain` maps each code to the words that the web uses, and an unknown code gets a general message. A problem with the OpenRouter key shows in the key sheet, where the writer can replace the key.
+
+**6. A move in the history that did not happen says so.** New text can arrive while the move is prepared. The text then stays, and the banner tells the writer to try again.
+
 ### Alternatives rejected
 
 - **Show the server's message for a refused change.** It names fields and byte counts, and it can change without a Mac release.
@@ -1260,6 +1266,40 @@ The Mac put the text of a Swift error on the screen. A writer could read `staleG
 ### References
 
 - `apple/Packages/RectoSync/Tests/RectoSyncTests/ConvexAPITests.swift` · `apple/Packages/RectoCore/Tests/RectoCoreTests/RefusedTextTests.swift`
+
+---
+
+## ADR-33 — The Mac reads history from where it stopped
+
+**Status:** Accepted (2026-12-26). Extends [ADR-44](#adr-44--history-loads-in-ranges-the-server-orders-the-list-reads-summaries) to the Mac app.
+
+### Context
+
+The Mac read history with `docNodes.listSince`. That query reads the whole history before it filters, so it fails past 8,192 nodes or 16 MiB, and every save ran it again. The Mac keeps the nodes on disk, so it does not need the whole history each time.
+
+### Decision
+
+**1. The Mac subscribes to the same ranges as the web.** `followHistory` in `RectoSync/History.swift` is a port of `lib/history/history-ranges.ts`. Nothing is applied while the ranges have a gap.
+
+**2. Each document keeps the position it has read to.** `documents.historyPosition` changes in the same transaction that stores the nodes, and never goes back.
+
+**3. Reading starts one minute before that position.** Two transactions can commit in a different order from their `_creationTime`, so a node can appear behind the position while the app is closed. A Convex mutation takes far less than a minute.
+
+**4. A node is stored only if its parent is known.** If a parent is missing, nothing from that read is stored and the Mac reads the whole history, page by page. A hole in the tree would look like a conflict, or give the wrong text.
+
+### Alternatives rejected
+
+- **Save the highest position and start exactly there.** Rejected: it loses the later commit described in point 3.
+- **Read every range on each open, as the web does.** Rejected: the web has no stored history. The Mac has.
+
+### Consequences
+
+- The first download of a document still reads its whole history, in pages. So does the first open after the update, because no position is saved yet.
+- `docNodes.listSince` stays on the server for the Mac app 0.1.9 and earlier.
+
+### References
+
+- `apple/Packages/RectoSync/Tests/RectoSyncTests/HistoryRangeTests.swift` · [`03-data-model.md`](./03-data-model.md) §3.2, §7
 
 ---
 
@@ -1283,7 +1323,7 @@ Accepting also did not check what the owner had read. A suggestion that arrived 
 
 **4. Changes that overlap or touch are conflicts.** Repeated text can make a change's position ambiguous, so a change also conflicts when it could equally sit inside the other side's change. The same change on both sides is not a conflict. The merged text shows the reviewer's version of a conflict and `conflictHunks` marks its hunks. `acceptBranch` refuses while a conflict exists. `acceptHunks` takes a conflicting hunk only when its index is also in `acceptedConflicts`.
 
-**5. Accept names what was on screen.** `getBranchDiff` returns `reviewed` (branch head, owner head, `updatedAt`) and both accepts take it back and refuse if any of it moved. `updatedAt` is included because an autosaved draft changes the text without moving the head, and every write to the draft, accept included, moves it strictly forward. `reviewed` is optional while released Mac builds do not send it: see [`../issues/require-reviewed-heads-on-accept.md`](../issues/require-reviewed-heads-on-accept.md).
+**5. Accept names what was on screen.** `getBranchDiff` returns `reviewed` (branch head, owner head, `updatedAt`) and both accepts take it back and refuse if any of it moved. `updatedAt` is included because an autosaved draft changes the text without moving the head, and every write to the draft, accept included, moves it strictly forward. `reviewed` is optional while Mac builds that do not send it are in use: see [`../issues/require-reviewed-heads-on-accept.md`](../issues/require-reviewed-heads-on-accept.md).
 
 **6. Only an open branch can be accepted, rejected or written to.** A repeated accept after a lost response is refused and writes nothing. `reviewerAppend` uses the `branchId` it is given only when that branch is the caller's own and open. Otherwise it uses or opens the caller's own open branch. A node id that exists is accepted only from the reviewer who wrote it: a re-send returns the first answer and changes no branch. The server's clock stamps `createdAt`.
 
@@ -1300,7 +1340,7 @@ Accepting also did not check what the owner had read. A suggestion that arrived 
 
 ### Consequences
 
-- A released Mac build shows the merged preview and can accept the changes that do not conflict. To take a reviewer's version of a conflict, the owner uses the web.
+- Recto for Mac 0.1.9 and earlier show the merged preview and can accept the changes that do not conflict. To take a reviewer's version of a conflict there, the owner uses the web. Later Mac builds follow the diff live, mark conflicts and send `reviewed` and `acceptedConflicts`, as the web does. `previewRuns` in `RectoHistory` has the same 1,500 limit, held to the web by the parity fixtures.
 - Beyond 1,000 changed tokens on one side, the merge compares lines instead of words, and past 1,000 changed lines it treats the document as one change. Larger rewrites can therefore report more conflicts.
 - Beyond 1,500 changed tokens between the current and the merged text, `conflictHunks.word` is null, `acceptHunks` refuses the word view with `review_too_many_changes`, and the review surface shows lines. Beyond 1,500 changed lines, the line view offers the whole merged draft as one conflicting change. The preview and the accept use the same `reviewHunks`, so they number hunks the same way. The limit keeps both under Convex's 1 second execution limit: the slowest measured preview (150,000 words, 5,000 edits a side) took 0.4 to 0.6 s in Node.
 - The hunks come from a second diff, of the current text against the merged text. A hunk that contains a conflict and a neighbouring change is marked as a conflict as a whole.
@@ -1443,7 +1483,7 @@ While a new range loads, the hook keeps returning the last whole history. It dro
 
 ### Rollout
 
-The old queries stay, so the Mac app 0.1.8 and open web tabs keep working. `documents.list` reads the bodies until `migrationProgress` says that `backfillDocumentSummaries` is done. An hourly cron starts the backfill after the deploy, and resumes it if it makes no progress for 10 minutes.
+The old queries stay, so the Mac app 0.1.9 and earlier, and open web tabs, keep working. `documents.list` reads the bodies until `migrationProgress` says that `backfillDocumentSummaries` is done. An hourly cron starts the backfill after the deploy, and resumes it if it makes no progress for 10 minutes.
 
 The backfill has two parts. The first copies the list fields of every document and corrects a wrong owner. The second reads `documentOwners` and removes both rows of each document that is gone. Every summary has an owner row, so this finds every leftover. Each step reads at most 64 documents or about 4 MiB, and a step that repeats changes nothing. No body is moved or deleted. Each chain of steps has its own id, and a chain stops when a newer one starts.
 
@@ -1467,7 +1507,7 @@ If you deployed without step 1, run step 3 at once. Until it runs, the list show
 ### Consequences
 
 - One save at 2,000 nodes and 100 documents sends about 65 KB back, most of it the document's own 50 KB body. The history part does not grow with the history.
-- Opening still downloads the whole history: 21 MB for 5,000 nodes of a 200 KB document, in 11 steps.
+- Opening on the web still downloads the whole history: 21 MB for 5,000 nodes of a 200 KB document, in 11 steps.
 - `documents.list` returns one array, so it fails past 8,192 documents. A larger library needs a paginated list in the switcher.
 - A new write path that changes a title, word count or `updatedAt` must update the summary. `convex/documentSummaries.test.ts` compares the list with the documents after each kind of write.
 - `documents.updatedAt` and the summary are equal after every write, so the Mac app still learns about remote edits from the list.
@@ -1610,8 +1650,11 @@ In Raw and Vim, each key turned the whole document into canonical Markdown twice
 - The word count changes at a pause, or about every 5 s of unbroken typing. It no longer changes on every key.
 - A node leaves out its snapshot when the patch and the snapshot together would not fit in one row. A later node takes the snapshot. A single patch over the limit is still refused, as before: the text stays in the crash copy and the document shows as not synced.
 - Rich mode still serializes when it reports a change. Sync and history now share that result.
+- Rich mode reports a change 200 ms after the last key, in separate tasks: write the Markdown, parse it, then make it canonical and report it. A key can run between them, and it cancels the tasks that are left. An undo, a save or a mode switch still reports at once.
+- One parsed tree of the latest text serves the canonical form, the word count, the outline and the flags list. Code that reads this tree must not change it.
 - `updateMarkdown` can still send text beside a commit in one case: an edit that changes nothing in the canonical text, such as a space at the end of a line, arrives while a commit is in flight. That save is safe, because the server refuses one that names a head it does not have.
-- The outline and the flags list still parse the whole document after each commit. A key that lands on that work can wait for it.
+- The outline and the flags list read the document only while a panel or the headings palette shows them. They read the live text before the first paint when one opens. After that, they wait until the editor has reported the last key. Ghosts and alternatives wait in the same way.
+- Some work in Rich mode is still one task for the whole document. A text that keeps the writer's own Markdown style is written and checked in one Milkdown call. An autosave or a save confirmation that finds an unreported edit converts the text at once. A key that lands on that work waits for it.
 
 ### References
 

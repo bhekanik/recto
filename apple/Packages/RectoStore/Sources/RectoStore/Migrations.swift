@@ -16,6 +16,7 @@ enum Migrations {
   static let v10 = "v10-overflow-moves"
   static let v11 = "v11-node-writing-state"
   static let v12 = "v12-server-draft"
+  static let v13 = "v13-history-position"
 
   static func migrator() -> DatabaseMigrator {
     // Deliberately NOT `eraseDatabaseOnSchemaChange`, even in DEBUG: BK
@@ -283,6 +284,10 @@ enum Migrations {
             AND syncState <> 'diverged'
             AND NOT EXISTS (SELECT 1 FROM outbox WHERE documentLocalId = documents.localId)
           """)
+    }
+
+    migrator.registerMigration(v13) { db in
+      try db.alter(table: "documents") { t in t.add(column: "historyPosition", .double) }
     }
 
     return migrator

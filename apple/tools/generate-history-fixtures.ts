@@ -29,6 +29,7 @@ import {
 import { GroupingController } from "../../lib/history/grouping";
 import { type DocNode, materialize } from "../../lib/history/materialize";
 import { applyPatch, computePatch, encodePatch } from "../../lib/history/patch";
+import { previewRuns } from "../../lib/review/merge";
 import {
 	currentStreak,
 	type DailyStat,
@@ -160,6 +161,12 @@ type DiffCase = {
 	mergedEven: string;
 };
 
+type PreviewLimitCase = {
+	replaced: number;
+	granularity: "word" | "line";
+	runCount: number | null;
+};
+
 type LineDiffCase = {
 	current: string;
 	branch: string;
@@ -188,7 +195,11 @@ type FixtureFile =
 			snapshotNodeIds: string[];
 	  }
 	| { steps: GroupingStep[]; commits: GroupingCommit[] }
-	| { cases: DiffCase[]; lineCases: LineDiffCase[] }
+	| {
+			cases: DiffCase[];
+			lineCases: LineDiffCase[];
+			previewLimitCases: PreviewLimitCase[];
+	  }
 	| { streaks: StreakExpectation[]; goals: GoalExpectation[] };
 
 async function write(name: string, value: FixtureFile) {
@@ -447,7 +458,17 @@ async function diffFixtures() {
 		branch,
 		lines: diffLines(current, branch),
 	}));
-	await write("diff-cases.json", { cases, lineCases });
+	const previewLimitCases = (["word", "line"] as const).flatMap((granularity) =>
+		[750, 751].map((replaced) => {
+			const text = (word: string) =>
+				Array.from({ length: replaced }, (_, i) => `${word}${i}\nkept\n`).join(
+					"",
+				);
+			const preview = previewRuns(text("old"), text("new"), granularity);
+			return { replaced, granularity, runCount: preview?.runs.length ?? null };
+		}),
+	);
+	await write("diff-cases.json", { cases, lineCases, previewLimitCases });
 }
 
 type StreakCase = {

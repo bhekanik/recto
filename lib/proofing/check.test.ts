@@ -75,6 +75,13 @@ describe("style checks", () => {
 		).toEqual([["was taken", "“was taken”"]]);
 	});
 
+	it("knows a regular verb in the passive from an adjective or a name", async () => {
+		const { issues } = await style(
+			"The gate was opened at noon. She was tired. The wall is red. He is Mohammed. It was\n\nplanted here.",
+		);
+		expect(issues.map((issue) => issue.text)).toEqual(["was opened"]);
+	});
+
 	it("ignores code and link targets", async () => {
 		const { issues } = await style(
 			"Run `utilise really` or read [this](https://a.b/in-order-to-utilise).\n\n```\nutilise\n```",

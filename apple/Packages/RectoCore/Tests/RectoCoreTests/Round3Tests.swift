@@ -85,7 +85,7 @@ struct Round3Tests {
 
     let convexId = try #require(try await mac.store.document(localId: localId)?.convexId)
     let remote = try #require(try await server.getDocument(documentId: convexId))
-    let remoteNodes = try await server.listNodes(documentId: convexId, sinceCreatedAt: nil)
+    let remoteNodes = try await server.history(documentId: convexId).nodes
     // The pointer must name a node the server actually has — it does not
     // validate this, so an un-rekeyed payload corrupts the head silently.
     #expect(remoteNodes.contains { $0.nodeId == remote.currentNodeId })

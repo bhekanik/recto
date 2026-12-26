@@ -192,7 +192,7 @@ describe("the correction card", () => {
 	});
 });
 
-describe("working through the suggestions", () => {
+describe("working through the issues", () => {
 	const fixInCard = () =>
 		act(async () => {
 			card()?.querySelector<HTMLButtonElement>(".bg-primary")?.click();
@@ -200,7 +200,7 @@ describe("working through the suggestions", () => {
 	const step = (name: string) =>
 		act(async () => {
 			card()
-				?.querySelector<HTMLButtonElement>(`[aria-label="${name} suggestion"]`)
+				?.querySelector<HTMLButtonElement>(`[aria-label="${name} issue"]`)
 				?.click();
 		});
 
@@ -290,7 +290,7 @@ describe("the writing check panel", () => {
 		expect(saved()).toBeNull();
 	});
 
-	it("moves the focus to the next suggestion when one goes", async () => {
+	it("moves the focus to the next issue when one goes", async () => {
 		await press("Dismiss");
 		expect(document.activeElement?.textContent).not.toBe("");
 		expect(document.activeElement?.tagName).not.toBe("BODY");
