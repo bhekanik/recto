@@ -1272,6 +1272,27 @@ describe("AI run durability", () => {
 		expect(rows.branches).toHaveLength(1);
 	});
 
+	it("places the comments that fit and drops the ones that are too long", async () => {
+		const t = convexTest(schema, modules);
+		const { documentId, runId } = await seedReviewRun(t);
+		const anchor = { quote: "source", prefix: "", suffix: "", offsetHint: 0 };
+		const result = await t.mutation(internal.review.applyAiReview, {
+			runId,
+			userId: USER,
+			documentId,
+			sourceNodeId: "source",
+			sourceText: "source",
+			comments: [
+				{ anchor, body: "x".repeat(20_001) },
+				{ anchor, body: "Clarify this." },
+			],
+			commentsTotal: 2,
+			editsApplied: 0,
+			editsTotal: 0,
+		});
+		expect(result).toMatchObject({ commentsPlaced: 1, commentsDropped: 1 });
+	});
+
 	it("does not apply an old review after consent is revoked and reaccepted", async () => {
 		const t = convexTest(schema, modules);
 		const { documentId, runId } = await seedReviewRun(t);
@@ -1786,7 +1807,7 @@ describe("AI run durability", () => {
 		const first = await t.mutation(internal.ai.runs.cleanupDeletedDocument, {
 			documentId,
 		});
-		expect(first).toEqual({ done: false, deleted: 1 });
+		expect(first).toEqual({ done: false, deleted: 64 });
 		let result = first;
 		for (let attempt = 0; attempt < 10 && !result.done; attempt += 1) {
 			result = await t.mutation(internal.ai.runs.cleanupDeletedDocument, {

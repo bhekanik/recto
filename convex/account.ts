@@ -27,6 +27,8 @@ import { TOMBSTONE_RETENTION_MS } from "./accountGuard";
  *     `workspaces.saveForDevice`, `documents.create` — and they end up owned by
  *     an account nobody can reach. Every user-facing mutation refuses while it
  *     exists (`accountGuard.ts`).
+ *     The same row ends every reviewer's access to this user's documents at
+ *     once (`review.ts`), and the shares are deleted before anything else.
  *  2. **Blobs, then rows**, each in bounded batches. Rows are not touched until
  *     the blob phase reports itself finished.
  *  3. **The Clerk user, last.** Every step before it is idempotent, so a
@@ -52,8 +54,11 @@ const MAX_PURGE_PASSES = 500;
  */
 const RESUME_DELAY_MS = 60 * 1000;
 
-/** How many times the resume job will re-arm itself before giving up. */
+/** How many times the resume job re-arms itself before the hourly cron takes over. */
 const MAX_RESUME_ATTEMPTS = 10;
+
+const STALLED_AFTER_MS = 60 * 60 * 1000;
+const RESUME_BATCH = 16;
 
 export const ACCOUNT_DELETION_UNAVAILABLE_MESSAGE =
 	"Account deletion is not configured on this deployment (CLERK_SECRET_KEY is missing). No data was deleted.";
@@ -382,7 +387,7 @@ export const sweepTombstones = internalMutation({
 		const now = Date.now();
 		const expired = await ctx.db
 			.query("accountDeletions")
-			.withIndex("by_expires", (q) => q.lte("expiresAt", now))
+			.withIndex("by_expires_updated", (q) => q.lte("expiresAt", now))
 			.take(Math.max(1, Math.min(args.limit ?? 256, 256)));
 
 		let deleted = 0;
@@ -414,7 +419,10 @@ async function runDeletion(
 ): Promise<DeletionResult> {
 	let blobsDeleted = 0;
 	let blobsRetained = 0;
-	let rowsDeleted = 0;
+	const access = await drain(() =>
+		ctx.runMutation(internal.accountPurge.endReviewerAccess, { userId }),
+	);
+	let rowsDeleted = access.deleted;
 
 	if (startPhase === "blobs") {
 		const blobs = await drainBlobs(() =>
@@ -647,7 +655,7 @@ export const resumeDeletion = internalAction({
 		} catch {
 			// Swallowed on purpose: the tombstone still blocks writes, and
 			// rethrowing would only fill the logs with the same failure. Re-arm
-			// instead, with a bound so a permanently failing deletion stops.
+			// instead, with a bound after which only the hourly cron tries again.
 			if (args.attempt < MAX_RESUME_ATTEMPTS) {
 				await ctx.scheduler.runAfter(
 					RESUME_DELAY_MS * args.attempt,
@@ -656,5 +664,26 @@ export const resumeDeletion = internalAction({
 				);
 			}
 		}
+	},
+});
+
+export const resumeStalled = internalMutation({
+	args: {},
+	handler: async (ctx) => {
+		const now = Date.now();
+		const stalled = await ctx.db
+			.query("accountDeletions")
+			.withIndex("by_expires_updated", (q) =>
+				q.eq("expiresAt", undefined).lt("updatedAt", now - STALLED_AFTER_MS),
+			)
+			.take(RESUME_BATCH);
+		for (const row of stalled) {
+			await ctx.db.patch(row._id, { updatedAt: now });
+			await ctx.scheduler.runAfter(0, internal.account.resumeDeletion, {
+				userId: row.userId,
+				attempt: MAX_RESUME_ATTEMPTS,
+			});
+		}
+		return { resumed: stalled.length };
 	},
 });

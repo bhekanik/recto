@@ -6,15 +6,18 @@ import {
 	internalAction,
 	internalMutation,
 	internalQuery,
+	type MutationCtx,
 	mutation,
 	type QueryCtx,
-	query,
 } from "./_generated/server";
 import { findTombstone } from "./accountGuard";
 import { AI_CONSENT_VERSION } from "./ai/consent";
 import { aiError } from "./ai/errors";
 import { sha256 } from "./ai/request";
-import { requireOwnedDocument, requireUserId } from "./documents";
+import { storedDocumentFacts } from "./documentSummaries";
+import { requireOwnedDocument } from "./documents";
+import { PurgePass } from "./purgePass";
+import { hasReadRoom } from "./readRoom";
 
 /**
  * RAG over the writer's own drafts via Convex vector search (plan 009, Phase C).
@@ -43,6 +46,9 @@ const AI_EMBEDDING_DIM = 1536;
 /** How many stale documents to embed per scheduled sweep (bounds action time). */
 const SWEEP_DOC_LIMIT = 25;
 const SWEEP_SCAN_LIMIT = SWEEP_DOC_LIMIT;
+const SWEEP_SCAN_BYTES = 8 * 1024 * 1024;
+const SEARCH_READ_RESERVE = 2 * 1024 * 1024;
+const SPENT_OUTPUT_BATCH = 256;
 const EMBED_BATCH = 16;
 
 /** Target chunk window in characters — mirrors CHUNK_TARGET_CHARS in lib/ai/chunk.ts. */
@@ -203,7 +209,56 @@ export const replaceChunks = mutation({
 				updatedAt: now,
 			});
 		}
+		await scheduleOutputClear(ctx, doc);
 		return { count: chunks.length };
+	},
+});
+
+async function scheduleOutputClear(
+	ctx: MutationCtx,
+	doc: Doc<"documents">,
+): Promise<void> {
+	await ctx.scheduler.runAfter(0, internal.embeddings.clearSpentOutputs, {
+		userId: doc.userId,
+		documentId: doc._id,
+		after: 0,
+		through: Date.now(),
+	});
+}
+
+export const clearSpentOutputs = internalMutation({
+	args: {
+		userId: v.string(),
+		documentId: v.id("documents"),
+		after: v.number(),
+		through: v.number(),
+	},
+	handler: async (ctx, args) => {
+		const pass = new PurgePass(ctx, SPENT_OUTPUT_BATCH);
+		let after = args.after;
+		const isDone = await pass.drain(
+			ctx.db
+				.query("aiRuns")
+				.withIndex("by_user_document_kind_updated", (q) =>
+					q
+						.eq("userId", args.userId)
+						.eq("documentId", args.documentId)
+						.eq("kind", "embed")
+						.gt("updatedAt", args.after)
+						.lte("updatedAt", args.through),
+				),
+			async (run) => {
+				after = run.updatedAt;
+				if (run.status !== "succeeded" || run.output === undefined) return;
+				await ctx.db.patch(run._id, { output: undefined });
+			},
+		);
+		if (!isDone) {
+			await ctx.scheduler.runAfter(0, internal.embeddings.clearSpentOutputs, {
+				...args,
+				after,
+			});
+		}
 	},
 });
 
@@ -228,21 +283,33 @@ export const chunkRowsByIds = internalQuery({
 			);
 		}
 		const rows = await Promise.all(args.ids.map((id) => ctx.db.get(id)));
+		const titles = new Map<Id<"documents">, string | null>();
+		const searchableTitle = async (
+			documentId: Id<"documents">,
+		): Promise<string | null> => {
+			const document = await storedDocumentFacts(ctx, documentId);
+			if (document?.userId !== args.userId) return null;
+			const deletion = await ctx.db
+				.query("aiDocumentDeletions")
+				.withIndex("by_document", (q) => q.eq("documentId", documentId))
+				.unique();
+			if (deletion) return null;
+			const share = await ctx.db
+				.query("documentShares")
+				.withIndex("by_document", (q) => q.eq("documentId", documentId))
+				.first();
+			return share ? null : document.title;
+		};
 		const safe = [];
 		for (const row of rows) {
 			if (!row || row.userId !== args.userId) continue;
-			const document = await ctx.db.get(row.documentId);
-			if (!document || document.userId !== args.userId) continue;
-			const deletion = await ctx.db
-				.query("aiDocumentDeletions")
-				.withIndex("by_document", (q) => q.eq("documentId", row.documentId))
-				.unique();
-			if (deletion) continue;
-			const share = await ctx.db
-				.query("documentShares")
-				.withIndex("by_document", (q) => q.eq("documentId", row.documentId))
-				.first();
-			if (!share) safe.push({ ...row, title: document.title });
+			let title = titles.get(row.documentId);
+			if (title === undefined) {
+				if (!(await hasReadRoom(ctx, SEARCH_READ_RESERVE))) break;
+				title = await searchableTitle(row.documentId);
+				titles.set(row.documentId, title);
+			}
+			if (title !== null) safe.push({ ...row, title });
 		}
 		return safe;
 	},
@@ -340,8 +407,7 @@ export const searchByVector = action({
 
 /**
  * Scan for stale documents (currentNodeId ≠ stored embeddedNodeId). Scoped
- * across all users since the sweep is deployment-wide. Shared by the cron's
- * `allStaleDocuments` and the `embeddingHealth` query.
+ * across all users since the sweep is deployment-wide.
  *
  * A document with NO chunk rows whose markdown chunks to nothing (e.g. empty)
  * is NOT stale: there is nothing to embed, and with zero rows there is nowhere
@@ -418,6 +484,7 @@ export const allStaleDocuments = internalQuery({
 			cursor,
 			numItems: SWEEP_SCAN_LIMIT,
 			maximumRowsRead: SWEEP_SCAN_LIMIT,
+			maximumBytesRead: SWEEP_SCAN_BYTES,
 		});
 		const [cronStale, allStale] = await Promise.all([
 			findStaleDocuments(ctx, result.page, true),
@@ -431,37 +498,6 @@ export const allStaleDocuments = internalQuery({
 			isDone: result.isDone,
 			scanned: result.page.length,
 		};
-	},
-});
-
-/**
- * Health signal for the re-embed pipeline (plan 015). Reports how many
- * documents are stale (edited since last embed). A staleCount that only ever
- * grows across daily sweeps means the sweep is degraded — most likely
- * `OPENROUTER_API_KEY` missing from the Convex deployment env (the sweep
- * deliberately skips without throwing in that case; see `reindexSweep`).
- * Auth-gated: any signed-in user may read the count (it's a scalar ops signal,
- * no document content). A future status-bar indicator can consume this.
- */
-export const embeddingHealth = query({
-	args: {},
-	handler: async (ctx): Promise<{ staleCount: number | null }> => {
-		await requireUserId(ctx);
-		const state = await ctx.db
-			.query("embeddingHealthState")
-			.withIndex("by_name", (q) => q.eq("name", "global"))
-			.unique();
-		if (state)
-			return {
-				staleCount: state.hasCompletedSweep === false ? null : state.staleCount,
-			};
-		const firstPage = await ctx.db
-			.query("documents")
-			.order("asc")
-			.take(SWEEP_SCAN_LIMIT + 1);
-		if (firstPage.length > SWEEP_SCAN_LIMIT) return { staleCount: null };
-		const stale = await findStaleDocuments(ctx, firstPage);
-		return { staleCount: stale.length };
 	},
 });
 
@@ -594,6 +630,7 @@ export const replaceChunksInternal = internalMutation({
 				updatedAt: now,
 			});
 		}
+		await scheduleOutputClear(ctx, doc);
 		return { applied: true as const, count: chunks.length };
 	},
 });
@@ -629,7 +666,9 @@ export const reindexSweep = internalAction({
 				"reindexSweep: OPENROUTER_API_KEY not set in Convex env — skipping embedding generation",
 			);
 			await ctx.runMutation(internal.embeddings.recordEmbeddingSweepPage, {
-				...page,
+				startedAtBeginning: page.startedAtBeginning,
+				isDone: page.isDone,
+				continueCursor: page.continueCursor,
 				pageStaleCount: page.staleCount,
 				pageScannedCount: page.scanned,
 				resolvedCount: 0,
@@ -722,7 +761,9 @@ export const reindexSweep = internalAction({
 		}
 
 		await ctx.runMutation(internal.embeddings.recordEmbeddingSweepPage, {
-			...page,
+			startedAtBeginning: page.startedAtBeginning,
+			isDone: page.isDone,
+			continueCursor: page.continueCursor,
 			pageStaleCount: page.staleCount,
 			pageScannedCount: page.scanned,
 			resolvedCount: embedded + purged,

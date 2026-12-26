@@ -1,6 +1,6 @@
 import type { GenericMutationCtx } from "convex/server";
 import { ConvexError } from "convex/values";
-import type { DataModel } from "./_generated/dataModel";
+import type { DataModel, Doc } from "./_generated/dataModel";
 import { syncDocumentSummaryById } from "./documentSummaries";
 import type { RefusalCode } from "./refusalCodes";
 import { extractStorageTokens } from "./storageTokens";
@@ -149,39 +149,16 @@ export async function removeBlobReferences(
 		)
 		.unique();
 	if (!row) return false;
-	for (const token of row.tokens) await decrement(ctx, token, row.ownerUserId);
-	await ctx.db.delete(row._id);
+	await removeBlobReferenceSource(ctx, row);
 	return true;
 }
 
-/** Remove a bounded number of a user's source rows during account deletion. */
-export async function removeBlobReferenceSourcesForOwner(
+export async function removeBlobReferenceSource(
 	ctx: MutationCtx,
-	ownerUserId: string,
-	limit: number,
-): Promise<number> {
-	const rows = (
-		await ctx.db
-			.query("blobRefSources")
-			.withIndex("by_owner", (q) => q.eq("ownerUserId", ownerUserId))
-			.paginate({
-				cursor: null,
-				numItems: Math.min(limit, 64),
-				maximumRowsRead: Math.min(limit, 64),
-				maximumBytesRead: 1024 * 1024,
-			})
-	).page;
-	let removed = 0;
-	let tokenQueries = 0;
-	for (const row of rows) {
-		// Each token removal is one aggregate lookup. Preserve half the query
-		// budget for the rest of accountPurge.purgeData.
-		if (removed > 0 && tokenQueries + row.tokens.length > 2_048) break;
-		await removeBlobReferences(ctx, row.source, row.sourceId);
-		removed += 1;
-		tokenQueries += row.tokens.length;
-	}
-	return removed;
+	row: Doc<"blobRefSources">,
+): Promise<void> {
+	for (const token of row.tokens) await decrement(ctx, token, row.ownerUserId);
+	await ctx.db.delete(row._id);
 }
 
 export async function hasForeignBlobReference(

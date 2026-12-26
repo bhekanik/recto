@@ -92,41 +92,18 @@ export const claimUpload = internalMutation({
 	},
 });
 
-/** Consume the capability returned to a pre-deploy browser tab. */
-export const consumeLegacyUpload = internalMutation({
-	args: { token: v.string(), storageId: v.id("_storage") },
-	handler: async (ctx, args) => {
+export const spendLegacyUpload = internalMutation({
+	args: { token: v.string() },
+	handler: async (ctx, args): Promise<string | null> => {
 		const grant = await ctx.db
 			.query("legacyUploadGrants")
 			.withIndex("by_token", (q) => q.eq("token", args.token))
 			.unique();
-		if (!grant || grant.expiresAt <= Date.now()) {
-			if (grant) await ctx.db.delete(grant._id);
-			return { accepted: false as const, url: null };
-		}
-		await assertNotDeleting(ctx, grant.userId);
-		const url = await ctx.storage.getUrl(args.storageId);
-		if (url === null) {
-			await ctx.db.delete(grant._id);
-			return { accepted: false as const, url: null };
-		}
-		const existing = await ctx.db
-			.query("blobs")
-			.withIndex("by_storage", (q) => q.eq("storageId", args.storageId))
-			.unique();
-		if (!existing) {
-			await ctx.db.insert("blobs", {
-				storageId: args.storageId,
-				ownerUserId: grant.userId,
-				kind: "upload",
-				createdAt: Date.now(),
-			});
-		}
+		if (!grant) return null;
 		await ctx.db.delete(grant._id);
-		return {
-			accepted: true as const,
-			url,
-		};
+		if (grant.expiresAt <= Date.now()) return null;
+		await assertNotDeleting(ctx, grant.userId);
+		return grant.userId;
 	},
 });
 

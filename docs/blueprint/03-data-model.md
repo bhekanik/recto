@@ -58,10 +58,10 @@ owning plan is the contract:
 | `docChunks` | Paragraph-window embeddings for RAG over own drafts (vector index). | [`plans/009-ai-reversible-assist.md`](../../plans/009-ai-reversible-assist.md) (Phase C) |
 | `documentShares` | Per-document share grants (commenter/suggester roles). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
 | `reviewBranches` | Index over reviewer suggestion branches in the undo DAG (status drives accept/reject). Holds its fork and running totals, with a limit: [ADR-49](./14-tech-decisions.md#adr-49--a-review-reads-only-the-versions-it-needs-and-one-open-review-has-a-limit). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
-| `comments` | Anchored review comments (human and AI reviewers). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
+| `comments` | Anchored review comments (human and AI reviewers). With limits: [ADR-53](./14-tech-decisions.md#adr-53--deletion-is-limited-by-bytes-and-ends-reviewers-access-first). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
 | `settings` | The writer's synced preferences, one opaque JSON object per user. | [`plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §4.1, ADR-21 |
 | `blobs` | Ownership for stored files: `storageId → {ownerUserId, kind}`. `_storage` carries no owner. | ADR-21 |
-| `accountDeletions` | An in-flight (or just-finished) account deletion. Its existence blocks every user-facing mutation for that user; its storage cursor resumes the bounded legacy-orphan pass. | ADR-21 |
+| `accountDeletions` | An in-flight (or just-finished) account deletion. Its existence blocks every user-facing mutation for that user and every reviewer's access to that user's documents; its storage cursor resumes the bounded legacy-orphan pass. | ADR-21 |
 | `blobRefs`, `blobRefSources` | Permanent, counted storage-reference index, updated in the same transaction as every document/history write. | ADR-21 |
 | `legacyUploadGrants`, `legacyUploadCutovers` | One-hour capabilities for pre-deploy upload callers, plus the one-time wait for signed URLs issued by the previous backend. | ADR-21 |
 | `migrationProgress` | Persisted cursors for bounded one-shot backfills. | ADR-21 |
@@ -74,7 +74,7 @@ owning plan is the contract:
 - **`documents.documentUuid`** (optional) is a client-minted idempotency key for creation, indexed `by_user_uuid`. **`documents.rootNodeId`** (optional) stores the root so a replayed `create` can hand back the same one without walking the history.
 - **`docNodes.authorUserId`** (optional, indexed `by_author_document`) attributes a suggestion node to the reviewer who wrote it. The node lives in the document OWNER's rows, so nothing keyed to the reviewer reaches it, and the pre-existing `review:<userId>` origin string is not an index. **`docNodes.branchId`** records which review branch it belongs to; deletion does not use branch status because partial acceptance cannot prove which hunks became owner content.
 - **`docNodes.offHead`** (optional) marks a node that was stored without becoming the document's current text: a recovered draft, a diverged save, or unsaved text that accepting suggestions replaced. **`documentShares.headNodeId`** (optional) is the owner's version when the share was made. **`reviewBranches.shownNodeId`** (optional) is the owner's version a branch last started from while it was current. Together they decide which owner versions a reviewer was shown ([ADR-30](./14-tech-decisions.md#adr-30--a-reviewer-continues-from-their-own-open-suggestions)).
-- **Indexes added for account deletion**: `reviewBranches.by_reviewer`, `comments.by_author`, `docChunks.by_user`, `blobs.by_owner`, `blobs.by_storage`, `blobRefs.by_token`, `blobRefs.by_token_owner`, `blobRefSources.by_source`, `blobRefSources.by_owner`, `accountDeletions.by_user`, `accountDeletions.by_expires`. A user's traces on *other people's* documents are only reachable by author/reviewer, and a vector index cannot be queried as a range.
+- **Indexes added for account deletion**: `reviewBranches.by_reviewer`, `comments.by_author`, `docChunks.by_user`, `blobs.by_owner`, `blobs.by_storage`, `blobRefs.by_token`, `blobRefs.by_token_owner`, `blobRefSources.by_source`, `blobRefSources.by_owner`, `accountDeletions.by_user`, `accountDeletions.by_expires_updated`, `aiDocumentDeletions.by_updated`, `comments.by_thread`. A user's traces on *other people's* documents are only reachable by author/reviewer, and a vector index cannot be queried as a range.
 
 ---
 
@@ -414,7 +414,8 @@ Not every setting lives here — see
 
 **Every user-facing mutation refuses while an `accountDeletions` row exists for
 the caller** (`convex/accountGuard.ts`, applied inside `documents.requireUserId`
-and `review.requireDocumentAccess`). Queries are unaffected. This is what makes
+and `review.requireDocumentAccess`). The caller's own queries are unaffected; reviewers
+lose access to the caller's documents at once (ADR-53). This is what makes
 a deletion atomic across the many transactions it takes: a JWT outlives the
 Clerk user, so without it a stale tab or an offline outbox writes rows behind
 the purge. See ADR-21.
@@ -444,11 +445,11 @@ export.docx(args: { documentId: Id<"documents">; origin?: string }): {
 ```
 
 `deleteEverything` probes Clerk first (a wrong-instance secret 404s everything,
-and nothing may be deleted on that), writes the tombstone, purges owned blobs
-then rows in bounded batches, deletes the Clerk user LAST, and sweeps once more.
+and nothing may be deleted on that), writes the tombstone, deletes the shares,
+purges owned blobs then rows in batches limited by bytes and rows (ADR-53), deletes the Clerk user LAST, and sweeps once more.
 Every step before the Clerk call is idempotent, so a failure leaves an account
 that can still sign in and retry; a server-owned `resumeDeletion` job finishes
-it if the caller disconnects.
+it if the caller disconnects, and an hourly job restarts one that stopped.
 
 `export.docx` renders the SERVER's canonical markdown through
 `lib/export/docx-render.ts`, the same module the browser runs, and registers the
@@ -461,6 +462,8 @@ Convex-templated Clerk JWT; the action stores the bytes and records ownership
 before answering, and deletes what it stored if the claim is refused. For tabs
 deployed before that change, `generateUploadUrl` now returns a one-hour URL for
 the server-mediated compatibility endpoint rather than a direct storage URL.
+That endpoint uses up the URL before it reads the file, so one URL stores one
+file at most.
 
 Six one-shot migration steps exist for rows that predate ADR-21 —
 `backfillNodeAuthors`, `backfillNodeBranches`, `scanDocumentRefs`,

@@ -25,11 +25,19 @@ import { AI_CONSENT_VERSION } from "./ai/consent";
 import { aiError } from "./ai/errors";
 import { syncBlobReferences } from "./blobReferences";
 import {
+	COMMENTS_FULL_MESSAGE,
+	CommentRoom,
+	commentSizeProblem,
+	MAX_LISTED_COMMENTS,
+} from "./commentLimits";
+import { storedDocumentFacts } from "./documentSummaries";
+import {
 	MARKDOWN_TOO_LARGE_MESSAGE,
 	MAX_MARKDOWN_LENGTH,
 	nextDocumentUpdatedAt,
 	refuse,
 	requireDocumentTextFits,
+	requireId,
 	requireOwnedDocument,
 	requirePatch,
 	requireUserId,
@@ -39,6 +47,8 @@ import {
 import { applyAcceptedHunks, applyPatch, groupHunks } from "./history";
 import { HistoryPath, HistoryTooLongError } from "./historyPath";
 import { indexNode } from "./nodeReferences";
+import { PurgePass } from "./purgePass";
+import { hasReadRoom } from "./readRoom";
 
 type QueryCtx = GenericQueryCtx<import("./_generated/dataModel").DataModel>;
 type MutationCtx = GenericMutationCtx<
@@ -64,6 +74,11 @@ const AI_REVIEW_ORIGIN_PREFIX = "ai:review:";
 const ACCEPTED_ORIGIN = "review-accept";
 const MAX_CONVEX_DOCUMENT_BYTES = 1_048_576;
 const MAX_REOPEN_EDIT_LENGTH = 250;
+const LIST_READ_RESERVE = 2 * 1024 * 1024;
+const REPLY_REMOVAL_BATCH = 256;
+const MAX_EMAIL_LENGTH = 320;
+const MAX_USER_ID_LENGTH = 256;
+const MAX_REASON_LENGTH = 2_000;
 /** What one open branch can hold: ADR-49 has the arithmetic. */
 const MAX_BRANCH_NODES = 6_000;
 const MAX_BRANCH_BYTES = 8 * 1024 * 1024;
@@ -159,7 +174,10 @@ function isOpenTo(share: Doc<"documentShares">, userId: string): boolean {
 	return share.granteeUserId === undefined || share.granteeUserId === userId;
 }
 
-/** The caller's share of a document: bound to their id, or an unclaimed invite. */
+/**
+ * The caller's share of a document: bound to their id, or an unclaimed invite.
+ * Null once its owner is deleting their account (ADR-53).
+ */
 async function findShare(
 	ctx: QueryCtx | MutationCtx,
 	documentId: Id<"documents">,
@@ -172,13 +190,17 @@ async function findShare(
 		.filter((q) => q.eq(q.field("documentId"), documentId))
 		.first();
 	const email = invitedEmail(identity);
-	if (bound || !email) return bound;
-	const invite = await ctx.db
-		.query("documentShares")
-		.withIndex("by_grantee_email", (q) => q.eq("granteeEmail", email))
-		.filter((q) => q.eq(q.field("documentId"), documentId))
-		.first();
-	return invite && isOpenTo(invite, userId) ? invite : null;
+	const invite =
+		bound || !email
+			? null
+			: await ctx.db
+					.query("documentShares")
+					.withIndex("by_grantee_email", (q) => q.eq("granteeEmail", email))
+					.filter((q) => q.eq(q.field("documentId"), documentId))
+					.first();
+	const share = bound ?? (invite && isOpenTo(invite, userId) ? invite : null);
+	if (!share || (await findTombstone(ctx, share.ownerUserId))) return null;
+	return share;
 }
 
 /**
@@ -276,6 +298,9 @@ export const addShare = mutation({
 
 		const email = args.email.toLowerCase().trim();
 		if (!email) throw new Error("An email address is required.");
+		if (email.length > MAX_EMAIL_LENGTH) {
+			refuse("invalid_argument", "That email address is too long.");
+		}
 		if (email === ownerEmail) {
 			throw new Error("You already have full access to your own document.");
 		}
@@ -358,29 +383,12 @@ export const listSharedWithMe = query({
 		const userId = identity.subject;
 		const email = invitedEmail(identity);
 
-		const byUser = await ctx.db
+		const byUser = ctx.db
 			.query("documentShares")
-			.withIndex("by_grantee_user", (q) => q.eq("granteeUserId", userId))
-			.collect();
-		const byEmail = email
-			? await ctx.db
-					.query("documentShares")
-					.withIndex("by_grantee_email", (q) => q.eq("granteeEmail", email))
-					.collect()
-			: [];
-
-		// De-dupe by share id (a row resolved to this user can also match by email).
-		const seen = new Set<string>();
-		const shares: Doc<"documentShares">[] = [];
-		for (const s of [...byUser, ...byEmail]) {
-			if (seen.has(s._id)) continue;
-			// Don't surface the caller's own documents as "shared with me".
-			if (s.ownerUserId === userId) continue;
-			if (!isOpenTo(s, userId)) continue;
-			if (await usersAreBlocked(ctx, userId, s.ownerUserId)) continue;
-			seen.add(s._id);
-			shares.push(s);
-		}
+			.withIndex("by_grantee_user", (q) => q.eq("granteeUserId", userId));
+		const byEmail = ctx.db
+			.query("documentShares")
+			.withIndex("by_grantee_email", (q) => q.eq("granteeEmail", email));
 
 		const docs: {
 			_id: Id<"documents">;
@@ -391,18 +399,38 @@ export const listSharedWithMe = query({
 			ownerUserId: string;
 			shared: true;
 		}[] = [];
-		for (const share of shares) {
-			const doc = await ctx.db.get(share.documentId);
-			if (!doc) continue; // skip docs deleted since the invite
-			docs.push({
-				_id: doc._id,
-				title: doc.title,
-				wordCount: doc.wordCount,
-				updatedAt: doc.updatedAt,
-				role: share.role,
-				ownerUserId: share.ownerUserId,
-				shared: true,
-			});
+		// De-dupe by share id (a row resolved to this user can also match by email).
+		const seen = new Set<string>();
+		const closedOwners = new Map<string, boolean>();
+		const isClosed = async (ownerUserId: string): Promise<boolean> => {
+			const known = closedOwners.get(ownerUserId);
+			if (known !== undefined) return known;
+			const closed =
+				(await findTombstone(ctx, ownerUserId)) !== null ||
+				(await usersAreBlocked(ctx, userId, ownerUserId));
+			closedOwners.set(ownerUserId, closed);
+			return closed;
+		};
+		for (const shares of email ? [byUser, byEmail] : [byUser]) {
+			for await (const share of shares) {
+				if (!(await hasReadRoom(ctx, LIST_READ_RESERVE))) break;
+				if (seen.has(share._id)) continue;
+				seen.add(share._id);
+				// Don't surface the caller's own documents as "shared with me".
+				if (share.ownerUserId === userId || !isOpenTo(share, userId)) continue;
+				if (await isClosed(share.ownerUserId)) continue;
+				const facts = await storedDocumentFacts(ctx, share.documentId);
+				if (!facts) continue; // skip docs deleted since the invite
+				docs.push({
+					_id: share.documentId,
+					title: facts.title,
+					wordCount: facts.wordCount,
+					updatedAt: facts.updatedAt,
+					role: share.role,
+					ownerUserId: share.ownerUserId,
+					shared: true,
+				});
+			}
 		}
 		docs.sort((a, b) => b.updatedAt - a.updatedAt);
 		return docs;
@@ -554,6 +582,7 @@ export const reviewerAppend = mutation({
 			args.documentId,
 			"suggester",
 		);
+		requireId(args.nodeId, "nodeId");
 
 		const ownOrigin = `review:${userId}`;
 		const ownOpenBranch = () => findOpenBranch(ctx, args.documentId, userId);
@@ -891,13 +920,6 @@ export const applyAiReview = internalMutation({
 					]
 				: [];
 		});
-		if (
-			commentRows.some(
-				(row) => getDocumentSize(row) > MAX_CONVEX_DOCUMENT_BYTES,
-			)
-		) {
-			refusalCode = "output_too_large";
-		}
 		let node: NewDocNode | null = null;
 		if (
 			args.branchMarkdown !== undefined &&
@@ -977,7 +999,19 @@ export const applyAiReview = internalMutation({
 			return { ...summary, applicable };
 		};
 		if (refusalCode || !doc) return await finalize(0, null, false);
-		for (const row of commentRows) await ctx.db.insert("comments", row);
+		const room = commentRows.length
+			? await CommentRoom.open(ctx, {
+					documentId: args.documentId,
+					authorUserId: AI_REVIEWER_AUTHOR_ID,
+					ownSideUserIds: [doc.userId, AI_REVIEWER_AUTHOR_ID],
+				})
+			: null;
+		let commentsPlaced = 0;
+		for (const row of commentRows) {
+			if (commentSizeProblem(row) || !room?.take(row)) continue;
+			await ctx.db.insert("comments", row);
+			commentsPlaced += 1;
+		}
 		let branchId: Id<"reviewBranches"> | null = null;
 		if (node) {
 			for (const branch of priorOpen) {
@@ -999,7 +1033,7 @@ export const applyAiReview = internalMutation({
 				updatedAt: now,
 			});
 		}
-		return await finalize(commentRows.length, branchId, true);
+		return await finalize(commentsPlaced, branchId, true);
 	},
 });
 
@@ -1705,7 +1739,7 @@ export const addComment = mutation({
 		),
 	},
 	handler: async (ctx, args) => {
-		const { role, userId } = await requireDocumentAccess(
+		const { doc, role, userId } = await requireDocumentAccess(
 			ctx,
 			args.documentId,
 			"commenter",
@@ -1713,6 +1747,8 @@ export const addComment = mutation({
 
 		const body = args.body.trim();
 		if (!body) throw new Error("A comment body is required.");
+		const problem = commentSizeProblem({ anchor: args.anchor, body });
+		if (problem) refuse("too_large", problem);
 
 		const identity = await ctx.auth.getUserIdentity();
 		const callerName =
@@ -1727,6 +1763,12 @@ export const addComment = mutation({
 				throw new Error(
 					"Only the document owner can attribute a comment to another author.",
 				);
+			}
+			if (
+				args.author.authorId.length > MAX_USER_ID_LENGTH ||
+				args.author.authorName.length > MAX_USER_ID_LENGTH
+			) {
+				refuse("invalid_argument", "The comment's author name is too long.");
 			}
 			authorUserId = args.author.authorId;
 			authorName = args.author.authorName;
@@ -1744,7 +1786,7 @@ export const addComment = mutation({
 			}
 		}
 
-		const commentId = await ctx.db.insert("comments", {
+		const comment = {
 			documentId: args.documentId,
 			authorUserId,
 			authorName,
@@ -1753,7 +1795,18 @@ export const addComment = mutation({
 			threadParentId: args.threadParentId,
 			resolved: false,
 			createdAt: Date.now(),
+		};
+		const room = await CommentRoom.open(ctx, {
+			documentId: args.documentId,
+			authorUserId,
+			ownSideUserIds: [
+				doc.userId,
+				AI_REVIEWER_AUTHOR_ID,
+				...(role === "owner" ? [authorUserId] : []),
+			],
 		});
+		if (!room.take(comment)) refuse("comments_full", COMMENTS_FULL_MESSAGE);
+		const commentId = await ctx.db.insert("comments", comment);
 		return { commentId };
 	},
 });
@@ -1767,6 +1820,8 @@ function publicName(name: string | undefined): string | null {
 /**
  * List a document's comments (oldest first), or null without access ≥ commenter.
  * Older rows can hold an email as the name; only the owner and the author see it.
+ * Older rows can also be too large to read all at once. The newest are read
+ * first, so that comments added under the ADR-53 limits are always listed.
  */
 export const listComments = query({
 	args: { documentId: v.id("documents") },
@@ -1779,16 +1834,25 @@ export const listComments = query({
 				? comment.authorName
 				: (publicName(comment.authorName) ??
 					(comment.authorUserId === doc.userId ? "Owner" : "Reviewer"));
-		const rows = await ctx.db
+		const blockedAuthors = new Map<string, boolean>();
+		const visible: Doc<"comments">[] = [];
+		for await (const row of ctx.db
 			.query("comments")
 			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const visible = [];
-		for (const row of rows) {
-			if (!(await usersAreBlocked(ctx, userId, row.authorUserId))) {
-				visible.push(row);
+			.order("desc")) {
+			const isBlocked =
+				blockedAuthors.get(row.authorUserId) ??
+				(await usersAreBlocked(ctx, userId, row.authorUserId));
+			blockedAuthors.set(row.authorUserId, isBlocked);
+			if (!isBlocked) visible.push(row);
+			if (
+				visible.length >= MAX_LISTED_COMMENTS ||
+				!(await hasReadRoom(ctx, LIST_READ_RESERVE))
+			) {
+				break;
 			}
 		}
+		visible.reverse();
 		visible.sort((a, b) => a.createdAt - b.createdAt);
 		return visible.map((c) => ({
 			_id: c._id,
@@ -1817,8 +1881,9 @@ export const reportComment = mutation({
 			throw new Error("You cannot report your own comment.");
 		}
 		const reason = args.reason.trim();
-		if (!reason || reason.length > 2_000) {
-			throw new Error("A report reason is required.");
+		if (!reason) throw new Error("A report reason is required.");
+		if (reason.length > MAX_REASON_LENGTH) {
+			refuse("too_large", "A report can be up to 2,000 characters.");
 		}
 		const existing = await ctx.db
 			.query("commentReports")
@@ -1898,6 +1963,7 @@ export const blockUser = mutation({
 		const blockedUserId = args.userId.trim();
 		if (
 			!blockedUserId ||
+			blockedUserId.length > MAX_USER_ID_LENGTH ||
 			blockedUserId === blockerUserId ||
 			blockedUserId === AI_REVIEWER_AUTHOR_ID
 		) {
@@ -1965,17 +2031,30 @@ export const removeComment = mutation({
 			throw new Error("Only the author or the document owner can do that.");
 		}
 
-		// Cascade replies when deleting a thread root.
-		if (!comment.threadParentId) {
-			const replies = await ctx.db
-				.query("comments")
-				.withIndex("by_document", (q) => q.eq("documentId", comment.documentId))
-				.filter((q) => q.eq(q.field("threadParentId"), args.commentId))
-				.collect();
-			for (const reply of replies) await ctx.db.delete(reply._id);
-		}
-
 		await ctx.db.delete(args.commentId);
+		if (!comment.threadParentId) await drainReplies(ctx, args.commentId);
 		return { removed: true };
 	},
+});
+
+async function drainReplies(
+	ctx: MutationCtx,
+	threadParentId: Id<"comments">,
+): Promise<void> {
+	const pass = new PurgePass(ctx, REPLY_REMOVAL_BATCH);
+	const isDone = await pass.drain(
+		ctx.db
+			.query("comments")
+			.withIndex("by_thread", (q) => q.eq("threadParentId", threadParentId)),
+	);
+	if (!isDone) {
+		await ctx.scheduler.runAfter(0, internal.review.removeReplies, {
+			threadParentId,
+		});
+	}
+}
+
+export const removeReplies = internalMutation({
+	args: { threadParentId: v.id("comments") },
+	handler: async (ctx, args) => await drainReplies(ctx, args.threadParentId),
 });

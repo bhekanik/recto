@@ -47,6 +47,7 @@
 | [ADR-49](#adr-49--a-review-reads-only-the-versions-it-needs-and-one-open-review-has-a-limit) | A review reads only the versions it needs, and one open review has a limit | plan 010 |
 | [ADR-50](#adr-50--one-side-panel-and-three-menus) | One side panel and three menus | P2, P3 |
 | [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
+| [ADR-53](#adr-53--deletion-is-limited-by-bytes-and-ends-reviewers-access-first) | Deletion is limited by bytes and ends reviewers' access first | — |
 
 ---
 
@@ -607,6 +608,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 - An action that runs out of memory or time cannot record that it failed, so each attempt at a document is counted before it starts. After two attempts that never finished, the document is logged and skipped, the run is marked incomplete, and the rest of the deployment is still indexed.
 - Every client write of a history node is refused with `invalid_argument` if its patch cannot be parsed. An empty patch is accepted by `docNodes.append` only with a snapshot. A stored node with a snapshot never needs its patch, so a bad one there does not stop the sweep.
 - A client that was offline can write a node whose parent retention has already deleted. Without its own text such a node could never be rebuilt, and it would stop file deletion for everybody. `documents.commitEdit` receives the full text, so it stores that text as the node's snapshot. `docNodes.append` does not, so it refuses the node with `unknown_node`, and the client keeps its copy.
+- Retention moves on to the next draft before it reads this one. A draft whose versions or branches cannot be read is logged and skipped, and the sweep continues.
 - Retention deletes deepest-first. Each batch re-reads the head, versions and open branches, and stops at a node that has gained a child (`docNodes.by_document_parent`). A batch ends when the transaction's remaining read bytes are needed for the deletes, because a delete reads its row again.
 
 ### Consequences
@@ -651,6 +653,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-47 | D3, D4, D5, D11 | [`02-architecture.md`](./02-architecture.md), [`04-editor-modes.md`](./04-editor-modes.md) |
 | ADR-48 | — | [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md), [`../../plans/026-writing-alternatives-and-lab.md`](../../plans/026-writing-alternatives-and-lab.md) |
 | ADR-49 | — | [`03-data-model.md`](./03-data-model.md) |
+| ADR-53 | — | [`03-data-model.md`](./03-data-model.md) |
 
 ---
 
@@ -1107,8 +1110,8 @@ Two smaller gaps came from the same direction: an offline-created document has n
 Deletion cannot be one transaction: it is a loop of bounded mutations with an HTTP call to Clerk in the middle, and the user's JWT stays valid throughout. So the order is:
 
 0. **Wait out signed upload URLs from the previous backend, then verify Clerk can see this user.** The first hourly cutover cron records when the old protocol stopped issuing direct storage URLs; deletion stays unavailable for their one-hour maximum lifetime. A secret belonging to the wrong Clerk instance answers 404 to every call, and a version of this that skipped the probe purged the data and then reported `clerkUserDeleted: true` for a user that key had never known. If either check fails, nothing is deleted and nothing is written.
-1. **Write an `accountDeletions` tombstone.** While it exists, every user-facing mutation for that user refuses (`convex/accountGuard.ts`, enforced in `documents.requireUserId` and `review.requireDocumentAccess` — the two places that resolve an identity). Without it, a tab left open on another machine or a native client draining an offline outbox recreates rows *behind* the purge — `settings.save`, `workspaces.saveForDevice`, `documents.create` — owned by an account nobody can reach or delete. Reads stay allowed: the deleting client's own UI is still rendering, and a read cannot resurrect anything.
-2. **Blobs, then rows**, in batches (64 blobs, 256 rows). Rows are not touched until the blob phase reports `done`, and a phase that hits its pass cap throws rather than letting the deletion proceed — files the purge has not reached are still fetchable by anyone holding their bearer URL.
+1. **Write an `accountDeletions` tombstone.** While it exists, every user-facing mutation for that user refuses (`convex/accountGuard.ts`, enforced in `documents.requireUserId` and `review.requireDocumentAccess` — the two places that resolve an identity). Without it, a tab left open on another machine or a native client draining an offline outbox recreates rows *behind* the purge — `settings.save`, `workspaces.saveForDevice`, `documents.create` — owned by an account nobody can reach or delete. The account's own reads stay allowed: the deleting client's UI is still rendering, and a read cannot resurrect anything. Reviewers' reads do not: see [ADR-53](#adr-53--deletion-is-limited-by-bytes-and-ends-reviewers-access-first).
+2. **Shares, then blobs, then rows**, in batches (64 blobs; up to 256 rows, and fewer when the rows are large: ADR-53). Rows are not touched until the blob phase reports `done`, and a phase that hits its pass cap throws rather than letting the deletion proceed — files the purge has not reached are still fetchable by anyone holding their bearer URL.
 3. **The Clerk user, last.** Every step before it is idempotent, so a failure anywhere leaves an account that can still sign in and press the button again. Deleting the identity first strands the data with nobody able to reach it.
 4. **A final purge**, catching anything that landed between the last pass and the identity going away.
 
@@ -1122,7 +1125,7 @@ Every step that could recreate state is fenced, including the ones that authenti
 
 **4b. Blob ownership is recorded by the server, not inferred, and not split across a round trip.** The `blobs` table maps `storageId → {ownerUserId, kind}`. `_storage` rows carry no owner, and the obvious substitute — "whose markdown mentions this URL" — is wrong three ways: it deletes another user's file the moment a URL is shared between documents, it misses images referenced only from `docNodes` history, and it misses generated `.docx` exports entirely because nothing references those. It also cost a full scan of every document plus the whole `_storage` table on every pass, which is how a purge blows the 16 MiB / 32k-document transaction limits and stops being resumable.
 
-Recording it needs the file and its owner to land together. The first version had the client ask for a signed URL, POST the bytes to storage, then call a mutation to claim the result — and the file exists from the moment that POST returns, so a crash, a closed tab, a refused mutation, or simply a browser tab still running the older code left a file nothing could attribute. **Uploads now go through a `POST /upload-image` HTTP action** (`convex/http.ts`) that stores the bytes and claims them in one server-side step, and deletes what it just stored if the claim is refused. For older tabs, `files.generateUploadUrl` returns a one-hour capability for `/upload-image-legacy`, which does the same atomic claim and checks the deletion tombstone. The cutover fence covers direct signed URLs issued by the previous backend before this code deployed.
+Recording it needs the file and its owner to land together. The first version had the client ask for a signed URL, POST the bytes to storage, then call a mutation to claim the result — and the file exists from the moment that POST returns, so a crash, a closed tab, a refused mutation, or simply a browser tab still running the older code left a file nothing could attribute. **Uploads now go through a `POST /upload-image` HTTP action** (`convex/http.ts`) that stores the bytes and claims them in one server-side step, and deletes what it just stored if the claim is refused. For older tabs, `files.generateUploadUrl` returns a one-hour capability for `/upload-image-legacy`, which uses up the capability and checks the deletion tombstone before it reads the file, then does the same atomic claim. One capability stores one file at most. If that upload fails, the tab must ask for a new URL. The cutover fence covers direct signed URLs issued by the previous backend before this code deployed.
 
 Ownership alone still cannot answer "is anyone else pointing at this file?", and deleting a blob another user's document references would break their document. `blobRefSources` stores the tokens each document/history row depends on, and `blobRefs` keeps one counted aggregate per `(token, owner)`. Every document and node write updates both in the same transaction. `purgeBlobs` therefore queries only the target file's tokens at deletion time: global corpus size cannot disable deletion, and a reference committed after an earlier migration page is still visible. A file another account references keeps its bytes, loses its ownership row, and is reported separately from deleted files. `purgeUnattributedBlobs` uses the same live index to reclaim pre-server-mediated uploads only this account references.
 
@@ -1395,7 +1398,9 @@ A writer who closed the old tab a minute before the upgrade gets the text back a
 
 ### Who can see a draft
 
-Drafts are keyed by document and tab, not by account. Recovery starts only when `documents.get` returns the document, and it returns null to anyone but the owner. A second account in the same browser never sees the draft in Recto. The text does stay in that browser profile's `localStorage` until its owner opens the document again.
+Drafts are keyed by document and tab, not by account. Recovery starts only when `documents.get` returns the document, and it returns null to anyone but the owner. A second account in the same browser never sees the draft in Recto. The text does stay in that browser profile's `localStorage` until its owner opens the document again, or deletes the account from that browser.
+
+When an account is deleted from a browser, that browser removes the drafts and Overflow copies of the account's own documents. The list of those documents comes from the server just before the deletion starts, and is kept until the copies are removed, because a second try can find the server's list empty. Other open tabs then refuse to write those documents again. Copies of any other document stay, because they can be another account's unsent text. A sign-out removes nothing.
 
 ### Alternatives rejected
 
@@ -1407,7 +1412,8 @@ Drafts are keyed by document and tab, not by account. Recovery starts only when 
 ### Consequences
 
 - `draftConflict` is set when a draft becomes a branch (`in-history`, with the node that holds the text) or opens over other saved text (`restored`). It stays until `dismissDraftConflict`. Every pane that shows the document renders it as a line above the text (`components/sync/draft-conflict-notice.tsx`). For `in-history`, Compare opens All edits with that node and the current one selected. Compare does not dismiss the line; only the writer does.
-- A draft for a document its owner deleted stays in storage. The client cannot tell it from another account's draft.
+- A draft for a document its owner deleted stays in storage, also after the account is deleted. The client cannot tell it from another account's draft.
+- Drafts on the account's other devices and browsers stay there after the account is deleted.
 - The draft holds the document's text, not the state of an open alternative.
 - The client cannot tell whose unconfirmed text is saved on a head. If this device saved it, the writer can see a notice about their own earlier text.
 - A new tab can recover the draft of an old-version tab that is still open. Both tabs then hold the text, and the later one to save becomes a branch.
@@ -1829,6 +1835,51 @@ Each feature had added its own button and its own panel. With one document open 
 
 - The Mac app uses the same names and the same search ranking (`PaletteSearch` in `apple/RectoApp/Sources/PaletteModel.swift`). In both apps, a search that finds only commands that can't run now says why, and offers the command that fixes it.
 - The blueprint keeps the architecture terms (pane, mode, checkpoint).
+## ADR-53 — Deletion is limited by bytes and ends reviewers' access first
+
+**Status:** Accepted (2026-12-26). Extends [ADR-21](#adr-21--settings-and-workspaces-on-convex-account-deletion) §4 and [ADR-42](#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence).
+
+### Context
+
+A Convex transaction can read 16 MiB and write 16 MiB, and one row can hold 1 MiB. Deletion counted rows, not bytes: a pass of 64 or 256 large rows went over the limit, failed, and failed the same way each time it ran again. The document or account was then never deleted.
+
+A reviewer kept full access to an account's drafts until the deletion reached the shares, which came after the files.
+
+Comments had no size limit. A reviewer could add enough text to make `listComments` fail for everybody, the owner included.
+
+### Decision
+
+1. **A deletion pass counts bytes** (`convex/purgePass.ts`). It reads rows one at a time and stops when it has read or written 8 MiB, or reached its limit of rows. A delete reads its row again, and that read counts. A pass always deletes at least one row, whatever its size, so it always makes progress.
+2. **A stopped deletion starts again.** The server drops a scheduled step that fails, so each hour a job looks for document and account deletions that have not moved for an hour and starts them again. Several deletions start in one run, so one that keeps failing does not hold back the others.
+3. **An account deletion ends reviewers' access first.** From the moment the tombstone exists, `findShare` in `convex/review.ts` finds no share of that owner's documents. The first step after the tombstone deletes the shares.
+4. **Comments have limits** (`convex/commentLimits.ts`):
+
+   | What | Limit |
+   |---|---|
+   | One comment | 20,000 characters |
+   | The quoted text | 10,000 characters |
+   | The text kept before and after the quote | 1,000 characters each |
+   | One author on one draft | 2,000 comments, 2 MiB |
+   | All reviewers together on one draft | 4,000 comments, 8 MiB |
+
+   A comment over the first three limits is refused with `too_large`, and over the others with `comments_full`. The text stays in its box and the writer sees the reason. The owner and the AI reviewer are judged only by their own total, so reviewers cannot stop the owner from commenting. The AI review adds the comments that fit and counts the others as dropped.
+5. **`listComments` stops before it runs out of room.** It reads the newest comments first. Its result has the same shape as before, because Recto for Mac 0.1.9 reads it.
+6. **Search vectors are kept once.** An embedding run keeps its result only until the vectors are stored in `docChunks`. The same request after that starts a new attempt.
+
+### Alternatives rejected
+
+- **Fewer rows per pass.** Rejected: only seven 1 MiB rows are safe in one pass, because each is read twice. At that rate, an account with 100,000 small rows needs more than 14,000 passes.
+- **`paginate` with `maximumBytesRead`.** Rejected: a Convex function can call `paginate` once, and a pass goes through many tables.
+- **Block all of the account's reads.** Rejected for the reason in ADR-21: its own app is still on screen.
+
+### Consequences
+
+- A comment row stored before these limits can be up to 1 MiB. If a draft has more than about 14 MiB of them, the oldest are not listed, and nobody can add a comment, until newer ones are deleted.
+- A deletion of large rows takes more passes than before.
+- `convex/access.test.ts` lists who can call each public function. It fails when a new public function has no expected answers.
+
+---
+
 ## ADR-22 — Writing check: Harper in a worker, with our own style rules
 
 **Status:** accepted 2026-12-25.

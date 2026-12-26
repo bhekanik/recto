@@ -1,3 +1,4 @@
+import { forgetDocuments } from "@/lib/sync/tab-identity";
 import { closeAccountStorage, writeAccountItem } from "./account-storage";
 import { SETTINGS_STORAGE_KEY } from "./appearance";
 
@@ -8,9 +9,11 @@ export const accountSettingsKey = (userId: string) =>
 
 export type AccountSettings = { json: string; unsent: string[] };
 
-function unsentIn(value: unknown): string[] {
+const ownDocumentsKey = (userId: string) => `recto:own-documents:${userId}`;
+
+function stringsIn(value: unknown): string[] {
 	return Array.isArray(value)
-		? value.filter((key): key is string => typeof key === "string")
+		? value.filter((item): item is string => typeof item === "string")
 		: [];
 }
 
@@ -26,7 +29,7 @@ export function readAccountSettings(userId: string): AccountSettings | null {
 	const stored = readItem(accountSettingsKey(userId));
 	if (!stored || typeof stored !== "object") return null;
 	const { json, unsent } = stored as Record<string, unknown>;
-	return typeof json === "string" ? { json, unsent: unsentIn(unsent) } : null;
+	return typeof json === "string" ? { json, unsent: stringsIn(unsent) } : null;
 }
 
 export function writeAccountSettings(
@@ -41,7 +44,7 @@ export function writeAccountSettings(
 }
 
 export function takeUnsentWithoutAccount(): string[] {
-	const unsent = unsentIn(readItem(SETTINGS_DIRTY_STORAGE_KEY));
+	const unsent = stringsIn(readItem(SETTINGS_DIRTY_STORAGE_KEY));
 	try {
 		window.localStorage.removeItem(SETTINGS_DIRTY_STORAGE_KEY);
 	} catch (error) {
@@ -50,8 +53,22 @@ export function takeUnsentWithoutAccount(): string[] {
 	return unsent;
 }
 
+export function rememberOwnDocuments(
+	userId: string,
+	documentIds: readonly string[],
+): void {
+	const known = stringsIn(readItem(ownDocumentsKey(userId)));
+	writeAccountItem(
+		userId,
+		ownDocumentsKey(userId),
+		JSON.stringify([...new Set([...known, ...documentIds])]),
+	);
+}
+
 export function forgetAccount(userId: string): void {
+	const ownDocuments = stringsIn(readItem(ownDocumentsKey(userId)));
 	closeAccountStorage(userId);
+	forgetDocuments(ownDocuments);
 	try {
 		for (const key of [SETTINGS_STORAGE_KEY, SETTINGS_DIRTY_STORAGE_KEY])
 			window.localStorage.removeItem(key);

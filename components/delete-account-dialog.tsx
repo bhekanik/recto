@@ -1,6 +1,7 @@
 "use client";
 
-import { useAction } from "convex/react";
+import { useAuth } from "@clerk/nextjs";
+import { useAction, useConvex } from "convex/react";
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -15,6 +16,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { api } from "@/convex/_generated/api";
+import { rememberOwnDocuments } from "@/lib/studio/account-data";
 
 /** What the writer has to type. Not "yes" — it must be hard to type by reflex. */
 const CONFIRMATION_PHRASE = "delete my account";
@@ -45,6 +47,8 @@ export function DeleteAccountDialog({
 	onDeleted,
 }: DeleteAccountDialogProps) {
 	const deleteEverything = useAction(api.account.deleteEverything);
+	const convex = useConvex();
+	const { userId } = useAuth();
 
 	const [phrase, setPhrase] = useState("");
 	const [pending, setPending] = useState(false);
@@ -74,13 +78,20 @@ export function DeleteAccountDialog({
 		setPending(true);
 		setFailed(false);
 		try {
+			const documents = await convex.query(api.documents.list, {});
+			if (userId) {
+				rememberOwnDocuments(
+					userId,
+					documents.map(({ _id }) => _id),
+				);
+			}
 			await deleteEverything({});
 			onDeleted();
 		} catch {
 			setFailed(true);
 			setPending(false);
 		}
-	}, [confirmed, pending, deleteEverything, onDeleted]);
+	}, [confirmed, pending, convex, userId, deleteEverything, onDeleted]);
 
 	return (
 		<AlertDialog open={open} onOpenChange={handleOpenChange}>

@@ -12,13 +12,15 @@ export type RefusalCode =
 	| "too_large"
 	| "parent_mismatch"
 	| "review_full"
+	| "comments_full"
 	| "review_history_too_long";
 
 /**
  * Codes a client may treat as terminal (retrying the identical call can never
  * succeed). `unauthenticated` is deliberately absent: a 60-second Clerk token
  * can expire between queued jobs, so an outbox re-authenticates and retries.
- * `review_full` ends when the document's owner accepts or rejects.
+ * `review_full` ends when the document's owner accepts or rejects, and
+ * `comments_full` when somebody deletes comments.
  */
 export const TERMINAL_REFUSAL_CODES: ReadonlySet<RefusalCode> = new Set([
 	"invalid_argument",

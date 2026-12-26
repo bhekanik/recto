@@ -194,7 +194,7 @@ describe("plan 013 — document delete GC", () => {
 		const first = await t.mutation(internal.documentCleanup.run, {
 			documentId,
 		});
-		expect(first).toEqual({ done: false, deleted: 1 });
+		expect(first).toEqual({ done: false, deleted: 64 });
 		const second = await t.mutation(internal.documentCleanup.run, {
 			documentId,
 		});
