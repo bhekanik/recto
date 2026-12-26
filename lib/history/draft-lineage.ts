@@ -1,0 +1,95 @@
+import { normalizeMarkdown } from "@/lib/markdown";
+import type { DraftRecord } from "@/lib/sync/draft-buffer";
+
+import { ancestorChain, type DocNode, materialize } from "./materialize";
+import { applyPatch } from "./patch";
+
+export type DraftPlacement =
+	| { kind: "landed"; superseded: false }
+	| { kind: "landed"; superseded: true; nodeId: string }
+	| { kind: "replay"; nodeId: string }
+	| { kind: "resume"; nodeId: string; baseKnown: boolean }
+	| { kind: "branch"; nodeId: string };
+
+function pathHoldsText(
+	path: string[],
+	markdown: string,
+	nodesById: Map<string, DocNode>,
+): boolean {
+	const [first, ...rest] = path;
+	if (first === undefined) return false;
+	let text = materialize(first, nodesById);
+	if (text === markdown) return true;
+	for (const nodeId of rest) {
+		const node = nodesById.get(nodeId);
+		if (!node) return false;
+		text = node.snapshot ?? applyPatch(text, node.patch);
+		if (text === markdown) return true;
+	}
+	return false;
+}
+
+/** What reopening a document did with unsent text that the server had passed. */
+export type DraftConflict =
+	| { kind: "in-history"; nodeId: string }
+	| { kind: "restored" };
+
+export function placeDraft(args: {
+	draft: DraftRecord;
+	headNodeId: string;
+	nodesById: Map<string, DocNode>;
+	headHasOtherText?: boolean;
+}): DraftPlacement {
+	const { draft, headNodeId, nodesById, headHasOtherText = false } = args;
+	const { baseNodeIds = [], serverHeadNodeIds = [] } = draft;
+	const headUnmoved = serverHeadNodeIds.includes(headNodeId);
+
+	if (draft.projectionKind === "pointer" && draft.pointerNodeId) {
+		const isAtTarget = draft.pointerNodeId === headNodeId;
+		const mayStillMove = serverHeadNodeIds.some((id) => !nodesById.has(id));
+		if (isAtTarget && (headHasOtherText || !mayStillMove)) {
+			return { kind: "landed", superseded: false };
+		}
+		if (nodesById.has(draft.pointerNodeId)) {
+			return headUnmoved && !headHasOtherText
+				? { kind: "replay", nodeId: draft.pointerNodeId }
+				: { kind: "landed", superseded: true, nodeId: draft.pointerNodeId };
+		}
+	}
+
+	const spine = [...ancestorChain(headNodeId, nodesById)].reverse();
+	const baseIndex = baseNodeIds.findIndex((id) => nodesById.has(id));
+	const baseNodeId = baseNodeIds[baseIndex];
+	if (baseNodeId === undefined) {
+		return pathHoldsText(spine, draft.markdown, nodesById)
+			? { kind: "landed", superseded: false }
+			: { kind: "resume", nodeId: headNodeId, baseKnown: false };
+	}
+
+	const baseDepth = spine.indexOf(baseNodeId);
+	const baseText = materialize(baseNodeId, nodesById);
+	if (baseText === draft.markdown) {
+		return baseDepth === -1
+			? { kind: "landed", superseded: true, nodeId: baseNodeId }
+			: { kind: "landed", superseded: false };
+	}
+	const baseLandedSince = baseIndex < baseNodeIds.length - 1;
+	const wasUndoneElsewhere =
+		baseLandedSince && !serverHeadNodeIds.slice(1).includes(headNodeId);
+	if (
+		baseNodeId === headNodeId ||
+		(headUnmoved && !wasUndoneElsewhere && !headHasOtherText)
+	) {
+		return { kind: "resume", nodeId: baseNodeId, baseKnown: true };
+	}
+	if (
+		baseDepth !== -1 &&
+		pathHoldsText(spine.slice(baseDepth), draft.markdown, nodesById)
+	) {
+		return { kind: "landed", superseded: false };
+	}
+	if (normalizeMarkdown(baseText) === normalizeMarkdown(draft.markdown)) {
+		return { kind: "landed", superseded: false };
+	}
+	return { kind: "branch", nodeId: baseNodeId };
+}

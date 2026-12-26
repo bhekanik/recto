@@ -34,16 +34,11 @@ type UseFlagsArgs = {
 	registry: DocumentModelRegistry;
 	/** Synced markdown — the change SIGNAL that re-arms the debounced refresh. */
 	syncedMarkdown: string;
-	notesPinned: boolean;
-	unpinNotes: () => void;
+	notesOpen: boolean;
 };
 
 export type UseFlagsResult = {
 	flags: Flag[];
-	notesOpen: boolean;
-	/** Open or close the panel; closing a pinned panel unpins it. */
-	setNotesOpen: (open: boolean) => void;
-	toggleNotes: () => void;
 	draft: FlagNoteDraft | null;
 	/** ⌘⇧X: open a note at the caret; the flag lands when it closes. */
 	addFlag: () => void;
@@ -69,12 +64,9 @@ export function useFlags({
 	workspace,
 	registry,
 	syncedMarkdown,
-	notesPinned,
-	unpinNotes,
+	notesOpen,
 }: UseFlagsArgs): UseFlagsResult {
 	const [markdown, setMarkdown] = useState("");
-	const [notesOpenState, setNotesOpenState] = useState(false);
-	const notesOpen = notesOpenState || notesPinned;
 	const [draft, setDraft] = useState<FlagNoteDraft | null>(null);
 
 	const getHandle = useCallback((): EditorHandle | null => {
@@ -100,12 +92,9 @@ export function useFlags({
 		if (notesOpen) refresh();
 	}, [notesOpen, refresh]);
 
-	// A pinned panel is open whatever else happens; unpinned, a document switch
-	// closes it along with any note being written.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the document changes
 	useEffect(() => {
 		setDraft(null);
-		if (!notesPinned) setNotesOpenState(false);
 	}, [activeDocId]);
 
 	const flags = useMemo(() => findFlags(markdown), [markdown]);
@@ -207,23 +196,8 @@ export function useFlags({
 		return () => window.removeEventListener(FLAG_CLICK_EVENT, onClick);
 	}, [getHandle, openDraft]);
 
-	const setNotesOpen = useCallback(
-		(open: boolean) => {
-			if (!open && notesPinned) unpinNotes();
-			setNotesOpenState(open);
-		},
-		[notesPinned, unpinNotes],
-	);
-	const toggleNotes = useCallback(
-		() => setNotesOpen(!notesOpen),
-		[notesOpen, setNotesOpen],
-	);
-
 	return {
 		flags,
-		notesOpen,
-		setNotesOpen,
-		toggleNotes,
 		draft,
 		addFlag,
 		saveNote,

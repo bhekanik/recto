@@ -18,11 +18,13 @@ export default function LoginPage() {
 					</p>
 				</div>
 
-				<SignIn
-					routing="hash"
-					fallbackRedirectUrl="/"
-					signUpFallbackRedirectUrl="/"
-				/>
+				<div className="flex min-h-104 w-full justify-center">
+					<SignIn
+						routing="hash"
+						fallbackRedirectUrl="/"
+						signUpFallbackRedirectUrl="/"
+					/>
+				</div>
 
 				<div className="flex flex-col items-center gap-[var(--space-2)]">
 					<MacAppSignInNote />

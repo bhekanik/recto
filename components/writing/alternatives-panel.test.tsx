@@ -91,7 +91,7 @@ describe("alternatives panel", () => {
 				(b) => b.textContent,
 			),
 		).toEqual(["tension", "pressure", "strain"]);
-		expect(host.querySelector('[aria-label="Suggested by AI"]')).not.toBeNull();
+		expect(host.querySelector('[aria-label="Suggested"]')).not.toBeNull();
 		await press(field, "ArrowDown");
 		expect(alternatives.show).toHaveBeenCalledWith("p", "g");
 		await press(field, "ArrowUp");
@@ -109,7 +109,7 @@ describe("alternatives panel", () => {
 
 	const suggestButton = (host: HTMLElement) =>
 		[...host.querySelectorAll("button")].find(
-			(b) => b.textContent === "Suggest with AI",
+			(b) => b.textContent === "Suggest wordings",
 		);
 
 	it("asks the AI for wordings of the passage on show, only while AI is on", async () => {
@@ -131,7 +131,7 @@ describe("alternatives panel", () => {
 			suggest: vi.fn(),
 			suggesting: true,
 		});
-		expect(host.textContent).toContain("Asking the AI…");
+		expect(host.textContent).toContain("Finding other wordings…");
 		expect(suggestButton(host)?.disabled).toBe(true);
 	});
 });

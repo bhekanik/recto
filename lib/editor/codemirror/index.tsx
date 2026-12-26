@@ -6,6 +6,7 @@ import {
 	Compartment,
 	EditorState,
 	type Extension,
+	type Text,
 	Transaction,
 } from "@codemirror/state";
 import {
@@ -26,6 +27,7 @@ import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { CARET_SENTINEL, caretOffsetIn } from "@/lib/editor/markdown-caret";
+import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
 import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
 import type { LintIssue } from "@/lib/lint";
@@ -39,6 +41,7 @@ import {
 	setCommentHighlights,
 } from "@/lib/review/comment-decorations-cm";
 import { dispatchOpenComment } from "@/lib/review/summon";
+import { askLink } from "@/lib/ui/ask";
 import type { WritingMark } from "@/lib/writing/marks";
 import {
 	setLabMarks,
@@ -83,8 +86,24 @@ type CodeMirrorEditorProps = {
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
 };
 
+const SEARCH_PHRASES = EditorState.phrases.of({
+	next: "Next",
+	previous: "Previous",
+	all: "Select all",
+	"match case": "Match case",
+	regexp: "Regular expression",
+	"by word": "Whole word",
+	replace: "Replace",
+	"replace all": "Replace all",
+	close: "Close find and replace",
+});
+
 function spellcheckAttrs(enabled: boolean): Extension {
-	return EditorView.contentAttributes.of({ spellcheck: String(enabled) });
+	return EditorView.contentAttributes.of({
+		spellcheck: String(enabled),
+		"aria-label": "Document text",
+		tabindex: "0",
+	});
 }
 
 /** Decoration marking the active sentence/paragraph so CSS can keep it bright. */
@@ -277,10 +296,16 @@ function applyCmFormat(
 			wrapInline(view, "`");
 			return;
 		case "link": {
+			if (opts?.href === undefined) {
+				void askLink().then((href) => {
+					if (href) applyCmFormat(view, "link", { href });
+					else view.focus();
+				});
+				return;
+			}
+			const { href } = opts;
 			const { from, to } = view.state.selection.main;
 			const text = view.state.sliceDoc(from, to) || "text";
-			const href = opts?.href ?? window.prompt("Link URL", "https://") ?? "";
-			if (!href) return;
 			view.dispatch({
 				changes: { from, to, insert: `[${text}](${href})` },
 				selection: { anchor: from + 1, head: from + 1 + text.length },
@@ -417,6 +442,7 @@ export const CodeMirrorEditor = forwardRef<
 ) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const viewRef = useRef<EditorView | null>(null);
+	const snapshotRef = useRef<{ doc: Text; text: TextSnapshot } | null>(null);
 	const onChangeRef = useRef(onChange);
 	const onUploadImageRef = useRef(onUploadImage);
 	onUploadImageRef.current = onUploadImage;
@@ -459,11 +485,14 @@ export const CodeMirrorEditor = forwardRef<
 				tr.annotation(bridgeOrigin),
 			);
 			if (programmatic || programmaticRef.current) return;
-			bridgeSessionRef.current?.handleRawUpdate(
-				update.state.doc.toString(),
-				false,
-			);
-			onChangeRef.current?.();
+			try {
+				bridgeSessionRef.current?.handleRawUpdate(
+					update.state.doc.toString(),
+					false,
+				);
+			} finally {
+				onChangeRef.current?.();
+			}
 		});
 
 		const extensions: Extension[] = [
@@ -551,6 +580,7 @@ export const CodeMirrorEditor = forwardRef<
 			commentHighlightExtension(),
 			writingMarksExtension(),
 			search({ top: true }),
+			SEARCH_PHRASES,
 			// AFTER vimExt so vim's keymap wins in normal mode (its `/` search keeps
 			// working); the search keymap only binds panel chords (Mod-F, Enter, etc.).
 			keymap.of(searchKeymap),
@@ -614,6 +644,18 @@ export const CodeMirrorEditor = forwardRef<
 		}
 	}, [typewriter, focusDim, focusDimScope, focusBlur]);
 
+	const takeSnapshot = (): TextSnapshot => {
+		const doc = viewRef.current?.state.doc;
+		if (!doc) return new TextSnapshot("");
+		if (snapshotRef.current?.doc !== doc) {
+			snapshotRef.current = {
+				doc,
+				text: new TextSnapshot(doc.toString(), normalizeMarkdown),
+			};
+		}
+		return snapshotRef.current.text;
+	};
+
 	useImperativeHandle(ref, () => ({
 		seed(markdownText: string, opts?: { programmatic?: boolean }) {
 			const view = viewRef.current;
@@ -636,10 +678,9 @@ export const CodeMirrorEditor = forwardRef<
 			programmaticRef.current = false;
 		},
 		getCanonicalMarkdown() {
-			const view = viewRef.current;
-			if (!view) return "";
-			return normalizeMarkdown(view.state.doc.toString());
+			return takeSnapshot().toCanonical();
 		},
+		getTextSnapshot: takeSnapshot,
 		exportCaret() {
 			const view = viewRef.current;
 			if (!view) return { offset: 0, anchor: 0, head: 0 };

@@ -89,9 +89,9 @@ struct AIClient {
 
         var errorDescription: String? {
             switch self {
-            case .notSynced: "Some changes haven't synced yet. AI works on the synced draft; try again once it has."
-            case .consentRequired: "Accept the AI notice first."
-            case .keyRequired: "Add your OpenRouter key to use AI."
+            case .notSynced: "Some changes haven't synced yet. Assist works on the synced draft. Try again once it has."
+            case .consentRequired: "Accept the Assist notice first."
+            case .keyRequired: "Add your OpenRouter key to use Assist."
             case .message(let text): text
             }
         }
@@ -150,7 +150,7 @@ struct AIClient {
             ConvexFunction.aiRunsLatestRecoverable, args: ["documentId": .string(documentId), "kind": .string(kind)])
         guard let run else { return }
         if ["reserved", "provider_started"].contains(run.status) {
-            throw Failure.message("An AI request on this document is still running.")
+            throw Failure.message("An Assist request on this document is still running.")
         }
         _ = try await acknowledge(run.requestId)
     }
@@ -172,7 +172,7 @@ struct AIClient {
             "platform": .string(Self.platform), "traceContent": true,
         ])
         guard try await acknowledge(requestId) else {
-            throw Failure.message("The AI result could not be claimed. Try again.")
+            throw Failure.message("The rewrite did not arrive. Try again.")
         }
         return result.output
     }
@@ -188,7 +188,7 @@ struct AIClient {
             "target": .number(Double(target)), "platform": .string(Self.platform), "traceContent": true,
         ])
         guard try await acknowledge(requestId) else {
-            throw Failure.message("The Lab's result could not be claimed. Try again.")
+            throw Failure.message("The suggested cuts did not arrive. Try again.")
         }
         return result
     }
@@ -206,7 +206,7 @@ struct AIClient {
             "platform": .string(Self.platform), "traceContent": true,
         ])
         guard try await acknowledge(requestId) else {
-            throw Failure.message("The AI wordings could not be claimed. Try again.")
+            throw Failure.message("The suggested wordings did not arrive. Try again.")
         }
         return result.alternatives
     }
@@ -221,7 +221,7 @@ struct AIClient {
             "pass": .string(pass), "platform": .string(Self.platform), "traceContent": true,
         ])
         guard try await acknowledge(requestId) else {
-            throw Failure.message("The Lab's review could not be claimed. Try again.")
+            throw Failure.message("The review did not arrive. Try again.")
         }
         return result
     }
@@ -290,9 +290,9 @@ struct AIClient {
         switch remote.code {
         case "ai_consent_required": return Failure.consentRequired
         case "ai_credential_required": return Failure.keyRequired
-        case "document_shared": return Failure.message("AI is off on shared documents.")
+        case "document_shared": return Failure.message("Assist is off while a document is shared.")
         case "document_changed": return Failure.message("The document changed while the request started. Try again.")
-        case "ai_rate_limited": return Failure.message("Too many AI requests. Wait a minute and try again.")
+        case "ai_rate_limited": return Failure.message("Too many Assist requests. Wait a minute and try again.")
         default: return remote
         }
     }

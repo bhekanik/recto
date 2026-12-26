@@ -48,7 +48,12 @@ export function useReviewerHistory(args: {
 	/** The owner's currentNodeId at open time — the reviewer branch's base. */
 	baseNodeId: string | undefined;
 	enabled: boolean;
-}): HistoryController {
+}): HistoryController & {
+	recordChange: (opts?: {
+		structural?: boolean;
+		handle?: EditorHandle | null;
+	}) => void;
+} {
 	const {
 		documentId,
 		reviewerUserId,
@@ -168,23 +173,26 @@ export function useReviewerHistory(args: {
 
 	const navigatingRef = useRef(false);
 
-	const recordChange = useCallback((opts?: { structural?: boolean }) => {
-		const controller = controllerRef.current;
-		if (!controller || navigatingRef.current) return;
-		try {
-			const handle = getHandleRef.current();
-			if (!handle) return;
-			const markdown = handle.getCanonicalMarkdown();
-			const caret = handle.exportCaret();
-			controller.record(
-				markdown,
-				{ anchor: caret.anchor, head: caret.head },
-				opts,
-			);
-		} catch {
-			// Append-only — never disturb the edit path.
-		}
-	}, []);
+	const recordChange = useCallback(
+		(opts?: { structural?: boolean; handle?: EditorHandle | null }) => {
+			const controller = controllerRef.current;
+			if (!controller || navigatingRef.current) return;
+			try {
+				const handle = opts?.handle ?? getHandleRef.current();
+				if (!handle) return;
+				const markdown = handle.getCanonicalMarkdown();
+				const caret = handle.exportCaret();
+				controller.record(
+					markdown,
+					{ anchor: caret.anchor, head: caret.head },
+					{ structural: opts?.structural },
+				);
+			} catch {
+				// Append-only — never disturb the edit path.
+			}
+		},
+		[],
+	);
 
 	const flush = useCallback(() => {
 		controllerRef.current?.flush();
@@ -268,7 +276,7 @@ export function useReviewerHistory(args: {
 
 	// A reviewer never restores/tags/commits-programmatically on the owner's tree.
 	const noopRestore = useCallback(() => {}, []);
-	const noopTag = useCallback(async () => {}, []);
+	const noopTag = useCallback(async () => false, []);
 	const noopCommitProgrammatic = useCallback(() => null, []);
 
 	// A reviewer edits their own shadow branch through review.reviewerAppend, not

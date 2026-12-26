@@ -35,7 +35,10 @@ export function useWritingActions({
 }: Deps) {
 	const toggleGhost = useCallback(() => {
 		if (!activeDocId || activeMode === "preview") {
-			toast("Switch to Rich, Raw or Vim to ghost text.", "info");
+			toast(
+				"Preview is read-only. Switch to Rich text, Markdown or Vim to leave text out.",
+				"info",
+			);
 			return;
 		}
 		const handle = registry.getPrimaryHandle(activeDocId, activePaneId);
@@ -51,7 +54,7 @@ export function useWritingActions({
 				const at = markdown.indexOf(selected);
 				if (at === -1 || markdown.indexOf(selected, at + 1) !== -1) {
 					toast(
-						"That text appears more than once. Select it in Raw to ghost it.",
+						"That text appears more than once. Select it in Markdown to leave it out.",
 						"info",
 					);
 					return;

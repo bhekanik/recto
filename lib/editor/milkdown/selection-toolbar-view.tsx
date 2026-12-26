@@ -16,8 +16,10 @@ export class SelectionToolbarView implements PluginView {
 	readonly #content: HTMLElement;
 	readonly #root: Root;
 	readonly #provider: TooltipProvider;
+	readonly #view: EditorView;
 
 	constructor(view: EditorView) {
+		this.#view = view;
 		this.#content = document.createElement("div");
 		this.#content.className = "recto-selection-toolbar";
 
@@ -30,13 +32,19 @@ export class SelectionToolbarView implements PluginView {
 			offset: 8,
 		});
 		this.#provider.update(view);
+		view.dom.addEventListener("blur", this.#onFocusChange);
+		view.dom.addEventListener("focus", this.#onFocusChange);
 	}
+
+	readonly #onFocusChange = (): void => this.#provider.update(this.#view);
 
 	update(view: EditorView, prevState?: EditorState): void {
 		this.#provider.update(view, prevState);
 	}
 
 	destroy(): void {
+		this.#view.dom.removeEventListener("blur", this.#onFocusChange);
+		this.#view.dom.removeEventListener("focus", this.#onFocusChange);
 		this.#provider.destroy();
 		this.#root.unmount();
 		this.#content.remove();

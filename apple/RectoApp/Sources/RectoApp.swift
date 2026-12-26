@@ -160,7 +160,7 @@ private struct StudioCommands: Commands {
                 .keyboardShortcut("c", modifiers: [.command, .shift])
             Button("Copy as Markdown") { perform("copy-markdown") }
                 .keyboardShortcut("c", modifiers: [.command, .option])
-            Button("Export…") { palette.open(library: library, query: "Export as") }
+            Button("Export…") { palette.open(library: library, query: "Export") }
                 .keyboardShortcut("e", modifiers: [.control, .shift])
         }
         SidebarCommands()
@@ -194,7 +194,7 @@ private struct StudioCommands: Commands {
             }
         }
         CommandGroup(after: .saveItem) {
-            Button("Create version / checkpoint") { editors.controller(in: NSApp.keyWindow)?.checkpoint?() }
+            Button(title("checkpoint")) { editors.controller(in: NSApp.keyWindow)?.checkpoint?() }
                 .keyboardShortcut("s")
         }
         CommandGroup(after: .toolbar) {
@@ -209,95 +209,99 @@ private struct StudioCommands: Commands {
             Divider()
             // The ring's buttons carry these chords in-window; with the bar
             // hidden the ring is gone, and the menu is what answers them.
-            Button("Switch to Rich text") { editors.choosePresentation(.rich, in: NSApp.keyWindow) }
+            Button(title("mode-rich")) { editors.choosePresentation(.rich, in: NSApp.keyWindow) }
                 .keyboardShortcut("r", modifiers: [.control, .shift])
-            Button("Switch to Raw Markdown") { editors.choosePresentation(.raw, in: NSApp.keyWindow) }
+            Button(title("mode-raw")) { editors.choosePresentation(.raw, in: NSApp.keyWindow) }
                 .keyboardShortcut("m", modifiers: [.control, .shift])
-            Button("Switch to Vim") { editors.choosePresentation(.vim, in: NSApp.keyWindow) }
+            Button(title("mode-vim")) { editors.choosePresentation(.vim, in: NSApp.keyWindow) }
                 .keyboardShortcut("v", modifiers: [.control, .shift])
-            Button("Switch to Preview") { editors.choosePresentation(.preview, in: NSApp.keyWindow) }
+            Button(title("mode-preview")) { editors.choosePresentation(.preview, in: NSApp.keyWindow) }
                 .keyboardShortcut("p", modifiers: [.control, .shift])
-            Button("Cycle mode forward") { editors.controller(in: NSApp.keyWindow)?.cyclePresentation(by: 1) }
+            Button(title("cycle-next")) { editors.controller(in: NSApp.keyWindow)?.cyclePresentation(by: 1) }
                 .keyboardShortcut("]", modifiers: [.control, .shift])
-            Button("Cycle mode backward") { editors.controller(in: NSApp.keyWindow)?.cyclePresentation(by: -1) }
+            Button(title("cycle-prev")) { editors.controller(in: NSApp.keyWindow)?.cyclePresentation(by: -1) }
                 .keyboardShortcut("[", modifiers: [.control, .shift])
             Divider()
-            Button("Split pane — vertical") { editors.controller(in: NSApp.keyWindow)?.panes?.split(.columns) }
+            Button(title("split-v")) { editors.controller(in: NSApp.keyWindow)?.panes?.split(.columns) }
                 .keyboardShortcut("\\", modifiers: .command)
-            Button("Split pane — horizontal") { editors.controller(in: NSApp.keyWindow)?.panes?.split(.rows) }
+            Button(title("split-h")) { editors.controller(in: NSApp.keyWindow)?.panes?.split(.rows) }
                 .keyboardShortcut("\\", modifiers: [.command, .shift])
-            Button("Close pane") { editors.controller(in: NSApp.keyWindow)?.panes?.close() }
+            Button(title("close-pane")) { editors.controller(in: NSApp.keyWindow)?.panes?.close() }
                 .keyboardShortcut("w", modifiers: [.control, .shift])
-            Button("Focus next pane") { editors.controller(in: NSApp.keyWindow)?.panes?.focus(1) }
+            Button(title("focus-next")) { editors.controller(in: NSApp.keyWindow)?.panes?.focus(1) }
                 .keyboardShortcut(.rightArrow, modifiers: [.control, .shift])
-            Button("Focus previous pane") { editors.controller(in: NSApp.keyWindow)?.panes?.focus(-1) }
+            Button(title("focus-prev")) { editors.controller(in: NSApp.keyWindow)?.panes?.focus(-1) }
                 .keyboardShortcut(.leftArrow, modifiers: [.control, .shift])
             Divider()
-            Button("Open undo-tree visualizer") { editors.controller(in: NSApp.keyWindow)?.openHistory?(.tree) }
+            Button(title("undo-tree")) { editors.controller(in: NSApp.keyWindow)?.openHistory?(.tree) }
                 .keyboardShortcut("u", modifiers: [.control, .shift])
-            Button("Open version history") { editors.controller(in: NSApp.keyWindow)?.openHistory?(.versions) }
+            Button(title("version-history")) { editors.controller(in: NSApp.keyWindow)?.openHistory?(.versions) }
                 .keyboardShortcut("h", modifiers: [.control, .shift])
             Divider()
-            Button("Transform selection with AI…") { editors.controller(in: NSApp.keyWindow)?.ai?.transform() }
+            Button(title("ai-transform")) { editors.controller(in: NSApp.keyWindow)?.ai?.transform() }
                 .keyboardShortcut("i", modifiers: [.control, .shift])
                 .disabled(!settings.aiEnabled)
-            Button("AI review (comments)…") { editors.controller(in: NSApp.keyWindow)?.ai?.critique() }
+            Button(title("ai-critique")) { editors.controller(in: NSApp.keyWindow)?.ai?.critique() }
                 .keyboardShortcut("j", modifiers: [.control, .shift])
                 .disabled(!settings.aiEnabled)
-            Button("Related passages from past drafts…") { editors.controller(in: NSApp.keyWindow)?.ai?.related() }
+            Button(title("ai-related")) { editors.controller(in: NSApp.keyWindow)?.ai?.related() }
                 .keyboardShortcut("k", modifiers: [.control, .shift])
                 .disabled(!settings.aiEnabled)
             Divider()
-            Button("Toggle zen mode") { editors.controller(in: NSApp.keyWindow)?.toggleZen() }
+            Button(title("toggle-focus")) { editors.controller(in: NSApp.keyWindow)?.toggleZen() }
                 .keyboardShortcut("f", modifiers: [.control, .shift])
-            Button("Toggle body font (sans / serif)", action: settings.toggleReadingFont)
+            Button(title("toggle-font"), action: settings.toggleReadingFont)
             Divider()
-            Button("Toggle formatting toolbar", action: settings.toggleToolbar)
-            Button("Toggle word count / status bar", action: settings.toggleStatusBar)
+            Button(title("toggle-toolbar"), action: settings.toggleToolbar)
+            Button(title("toggle-status"), action: settings.toggleStatusBar)
                 .keyboardShortcut("s", modifiers: [.control, .shift])
-            Button("Toggle quiet chrome while typing", action: settings.toggleQuietChrome)
-            Button("Toggle page sheet", action: settings.toggleSheet)
-            Button("Toggle compact status bar", action: settings.toggleCompactStatusBar)
-            Button("Toggle typewriter scrolling", action: settings.toggleTypewriter)
+            Button(title("toggle-quiet-chrome"), action: settings.toggleQuietChrome)
+            Button(title("toggle-sheet"), action: settings.toggleSheet)
+            Button(title("toggle-compact-status"), action: settings.toggleCompactStatusBar)
+            Button(title("toggle-typewriter"), action: settings.toggleTypewriter)
                 .keyboardShortcut("t", modifiers: [.control, .shift])
-            Button("Toggle focus dimming", action: settings.toggleFocusDim)
+            Button(title("toggle-focus-dim"), action: settings.toggleFocusDim)
                 .keyboardShortcut("d", modifiers: [.control, .shift])
-            Button("Toggle focus blur", action: settings.toggleFocusBlur)
+            Button(title("toggle-focus-blur"), action: settings.toggleFocusBlur)
                 .keyboardShortcut("b", modifiers: [.control, .shift])
-            Button("Toggle prose linter", action: settings.toggleLint)
+            Button(title("toggle-lint"), action: settings.toggleLint)
             Divider()
             // Writing flags: a note at the caret, and the panel that lists them.
             Button("Flag this spot…") { editors.controller(in: NSApp.keyWindow)?.addFlag() }
                 .keyboardShortcut("x", modifiers: [.command, .shift])
-            Button("Toggle Overflow") { editors.controller(in: NSApp.keyWindow)?.toggleOverflow?() }
+            Button(title("toggle-overflow")) { editors.controller(in: NSApp.keyWindow)?.toggleOverflow?() }
                 .disabled(editors.controller(in: NSApp.keyWindow)?.toggleOverflow == nil)
-            Button("Stash selection in Overflow") { editors.controller(in: NSApp.keyWindow)?.stashInOverflow?() }
+            Button(title("stash-in-overflow")) { editors.controller(in: NSApp.keyWindow)?.stashInOverflow?() }
                 .keyboardShortcut("x", modifiers: [.control, .shift])
                 .disabled(editors.controller(in: NSApp.keyWindow)?.stashInOverflow == nil)
-            Button("AI alternatives for selection") { editors.controller(in: NSApp.keyWindow)?.suggestAlternatives?() }
+            Button(title("ai-alternatives")) { editors.controller(in: NSApp.keyWindow)?.suggestAlternatives?() }
                 .keyboardShortcut("g", modifiers: [.control, .shift])
                 .disabled(editors.controller(in: NSApp.keyWindow)?.suggestAlternatives == nil)
-            Button("Ghost or revive") { editors.controller(in: NSApp.keyWindow)?.toggleGhost?() }
+            Button(title("ghost")) { editors.controller(in: NSApp.keyWindow)?.toggleGhost?() }
                 .keyboardShortcut("/", modifiers: [.control])
                 .disabled(editors.controller(in: NSApp.keyWindow)?.toggleGhost == nil)
-            Button("Alternatives for selection") { editors.controller(in: NSApp.keyWindow)?.toggleAlternatives?() }
+            Button(title("alternatives")) { editors.controller(in: NSApp.keyWindow)?.toggleAlternatives?() }
                 .keyboardShortcut("a", modifiers: [.control, .shift])
                 .disabled(editors.controller(in: NSApp.keyWindow)?.toggleAlternatives == nil)
-            Button("Toggle notes panel") { editors.controller(in: NSApp.keyWindow)?.notes.toggle(settings) }
+            Button(title("toggle-notes")) { editors.controller(in: NSApp.keyWindow)?.notes.toggle(settings) }
                 .keyboardShortcut("n", modifiers: [.control, .shift])
-            Button("Pin notes panel open", action: settings.toggleNotesPinned)
+            Button(title("toggle-notes-pin"), action: settings.toggleNotesPinned)
             Divider()
-            Button("Toggle spellcheck", action: settings.toggleSpellcheck)
+            Button(title("toggle-spellcheck"), action: settings.toggleSpellcheck)
                 .keyboardShortcut(";")
             Divider()
             // The system's zoom chords, as browsers and Pages use them.
-            Button("Increase text size", action: settings.zoomIn)
+            Button(title("zoom-in"), action: settings.zoomIn)
                 .keyboardShortcut("=")
-            Button("Decrease text size", action: settings.zoomOut)
+            Button(title("zoom-out"), action: settings.zoomOut)
                 .keyboardShortcut("-")
             Button("Reset text size", action: settings.zoomReset)
                 .keyboardShortcut("0")
         }
+    }
+
+    private func title(_ id: String) -> String {
+        CommandRegistry.title(id, settings: settings, editor: editors.controller(in: NSApp.keyWindow))
     }
 
     /// A palette command from a menu chord, against the key window's editor.
@@ -352,7 +356,10 @@ private struct StudioCommands: Commands {
                 openWindow(id: "cloud-library")
                 model.request(.focusSearch)
             },
-            signOut: { [model] in Task { await model.signOut() } }
+            signOut: { [model] in
+                openWindow(id: "cloud-library")
+                model.isConfirmingSignOut = true
+            }
         )
     }
 }

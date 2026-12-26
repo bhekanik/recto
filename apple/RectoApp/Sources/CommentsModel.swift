@@ -23,6 +23,7 @@ final class CommentsModel {
     }
 
     private(set) var comments: [RemoteComment] = []
+    private(set) var hasLoaded = false
     /// Where each comment's anchor is in the current text; absent when lost.
     private(set) var located: [String: NSRange] = [:]
     var draft: Draft?
@@ -42,17 +43,22 @@ final class CommentsModel {
     func follow(_ cloud: CloudDocumentContext?) {
         self.cloud = cloud
         subscription?.cancel()
+        hasLoaded = false
         guard let cloud, let convexId = cloud.convexId else {
             comments = []
+            hasLoaded = true
             return
         }
         subscription = Task { [weak self] in
             let stream: AsyncThrowingStream<[RemoteComment], any Error> =
                 await cloud.api.subscribe(ConvexFunction.reviewListComments, args: ["documentId": .string(convexId)])
             do {
-                for try await list in stream { self?.comments = list }
+                for try await list in stream {
+                    self?.comments = list
+                    self?.hasLoaded = true
+                }
             } catch {
-                self?.errorMessage = error.localizedDescription
+                self?.errorMessage = "Recto couldn’t load the comments. Open the document again to retry."
             }
         }
     }
@@ -130,7 +136,8 @@ final class CommentsModel {
             let _: ConvexVoid = try await cloud.api.mutation(name, args: args)
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = refusalMessage(
+                error, otherwise: "That didn’t go through. Check that you’re online, then try again.")
             return false
         }
     }

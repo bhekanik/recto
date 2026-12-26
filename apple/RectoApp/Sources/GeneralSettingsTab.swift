@@ -44,14 +44,14 @@ struct GeneralSettingsTab: View {
                 if settings.aiEnabled {
                     Toggle(isOn: $settings.aiEnabled) {
                         SettingLabel(
-                            title: "AI features",
-                            caption: "Transform a selection, review a draft, and find related passages.",
-                            symbol: "sparkles", tint: .purple)
+                            title: "Assist",
+                            caption: "Rewrite a selection, review a draft and find related passages.",
+                            symbol: "text.badge.checkmark", tint: .purple)
                     }
                     Toggle(isOn: reviewAIChanges) {
                         SettingLabel(
-                            title: "Review changes before they apply",
-                            caption: "Show each AI edit with Keep and Reject instead of applying it.",
+                            title: "Ask before a rewrite is kept",
+                            caption: "Show each rewrite with Keep and Reject instead of applying it.",
                             symbol: "checkmark.rectangle.stack", tint: .purple)
                     }
                 } else {
@@ -59,13 +59,13 @@ struct GeneralSettingsTab: View {
                         Text("Off").foregroundStyle(.secondary)
                     } label: {
                         SettingLabel(
-                            title: "AI features",
-                            caption: "Turn them on from a synced document: ⌘K, then “Toggle AI features”. Recto asks for consent first.",
-                            symbol: "sparkles", tint: .purple)
+                            title: "Assist",
+                            caption: "Turn it on from a synced document: press ⌘K, then choose “Turn on Assist”. Recto asks for consent first.",
+                            symbol: "text.badge.checkmark", tint: .purple)
                     }
                 }
             } header: {
-                Text("AI")
+                Text("Assist")
             }
         }
         .settingsForm()
