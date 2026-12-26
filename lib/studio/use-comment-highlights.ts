@@ -1,6 +1,5 @@
 "use client";
 
-import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDebouncedCallback } from "use-debounce";
 
@@ -22,6 +21,7 @@ import {
 	setCommentingEnabledMirror,
 	subscribeOpenComment,
 } from "@/lib/review/summon";
+import { useAccessQuery } from "@/lib/review/use-access-query";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import type { WorkspaceState } from "@/lib/workspace/types";
@@ -78,10 +78,11 @@ export function useCommentHighlights({
 		setCommentingEnabledMirror(canComment);
 	}, [canComment]);
 
-	const activeComments = useQuery(
+	const activeComments = useAccessQuery(
 		api.review.listComments,
 		activeDocId && canComment ? { documentId: activeDocId } : "skip",
 	);
+	if (activeComments instanceof Error) throw activeComments;
 	const activeCommentsRef = useRef(activeComments);
 	activeCommentsRef.current = activeComments;
 

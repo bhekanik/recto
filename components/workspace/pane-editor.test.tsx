@@ -234,7 +234,7 @@ async function render() {
 					onOpenSwitcher: noop,
 					onCreate: noop,
 					onCompareDraft: noop,
-					canClose: false,
+					canClose: modes.length > 1,
 					onClose: noop,
 				});
 			}),
@@ -385,4 +385,21 @@ it("saves how far the page around the editor was scrolled", async () => {
 		selection: { anchor: 7, head: 7 },
 		scrollTop: 0.25,
 	});
+});
+
+it("says when a draft is no longer shared, and keeps its name and text", async () => {
+	const share = { title: "Harbour", hasEnded: false };
+	const { raw } = await open("Quiet.\n", "raw", "preview");
+	studio.sync = { ...studio.sync, share };
+	await render();
+	const notice = () =>
+		[...document.querySelectorAll('[role="status"]')].map(
+			(status) => status.textContent,
+		);
+	expect(notice().join("")).toBe("");
+	studio.sync = { ...studio.sync, share: { ...share, hasEnded: true } };
+	await render();
+	expect(notice().join("")).toContain("no longer shared with you");
+	expect(document.body.textContent).toContain("Harbour");
+	expect(raw(0).text).toBe("Quiet.\n");
 });

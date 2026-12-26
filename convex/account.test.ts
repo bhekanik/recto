@@ -495,6 +495,27 @@ describe("accountPurge.purgeData", () => {
 		expect((await countAll(t)).documentShares).toBe(0);
 	});
 
+	it("keeps an invite to the same email that another account has taken", async () => {
+		const t = convexTest(schema, modules);
+		const { otherDocumentId } = await seed(t);
+		const taken = await t.run((ctx) =>
+			ctx.db.insert("documentShares", {
+				documentId: otherDocumentId,
+				ownerUserId: OTHER.subject,
+				granteeEmail: OWNER.email.toLowerCase(),
+				granteeUserId: "another-account",
+				role: "suggester",
+				createdAt: Date.now(),
+			}),
+		);
+		await purgeToCompletion(t, OWNER.subject, OWNER.email);
+
+		const shares = await t.run((ctx) =>
+			ctx.db.query("documentShares").collect(),
+		);
+		expect(shares.map((share) => share._id)).toEqual([taken]);
+	});
+
 	it("leaves an email-addressed invite alone when no email is supplied", async () => {
 		const t = convexTest(schema, modules);
 		await seed(t);
@@ -1569,6 +1590,25 @@ describe("account.deleteEverything", () => {
 		// The data is already gone; the tombstone keeps the account inert until a
 		// retry finishes the job.
 		expect((await countAll(t)).documents).toBe(2);
+	});
+
+	it("keeps invites to an email the account has not verified", async () => {
+		const t = convexTest(schema, modules);
+		await makeLegacyUploadsSafe(t);
+		await seed(t);
+		await completeBlobMigrations(t);
+		stubClerk();
+
+		await t
+			.withIdentity({ ...OWNER, emailVerified: false })
+			.action(api.account.deleteEverything, {});
+
+		const shares = await t.run((ctx) =>
+			ctx.db.query("documentShares").collect(),
+		);
+		expect(shares.map((share) => share.granteeEmail)).toEqual([
+			OWNER.email.toLowerCase(),
+		]);
 	});
 
 	it("is idempotent end to end", async () => {

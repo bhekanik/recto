@@ -4,6 +4,7 @@ import { useMutation } from "convex/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import type { RefusalCode } from "@/convex/refusalCodes";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { snapshotText } from "@/lib/editor/text-snapshot";
 import { type GroupCommit, GroupingController } from "@/lib/history/grouping";
@@ -23,6 +24,13 @@ import {
 	SuggestionSaver,
 	type SuggestionSaveState,
 } from "./suggestion-saver";
+
+/** Refusals whose words tell the reviewer what to do next. */
+const EXPLAINED_REFUSALS: ReadonlySet<string> = new Set<RefusalCode>([
+	"not_found",
+	"review_full",
+	"review_history_too_long",
+]);
 
 /**
  * Reviewer-mode history controller (plan 010 Phase C).
@@ -333,6 +341,7 @@ export function useReviewerHistory(args: {
 					saveState.failure.code === "not_found"
 						? "You can no longer suggest changes to this draft. Copy your text to keep it."
 						: saveState.failure.message,
+				isExplained: EXPLAINED_REFUSALS.has(saveState.failure.code ?? ""),
 				terminal: saveState.failure.terminal,
 				code: saveState.failure.code,
 				discards: { commits: 0, aiCommits: 0, pointers: 0, versions: 0 },

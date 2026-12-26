@@ -42,6 +42,7 @@
 | [ADR-46](#adr-46--typing-costs-one-serialization-per-pause) | Typing costs one serialization per pause | D8, D11, D15 |
 | [ADR-47](#adr-47--the-editors-load-after-the-studio) | The editors load after the studio | D3, D4, D5, D11 |
 | [ADR-48](#adr-48--a-request-that-never-settles-frees-its-text-after-31-minutes) | A request that never settles frees its text after 31 minutes | — |
+| [ADR-49](#adr-49--a-review-reads-only-the-versions-it-needs-and-one-open-review-has-a-limit) | A review reads only the versions it needs, and one open review has a limit | plan 010 |
 | [ADR-50](#adr-50--one-side-panel-and-three-menus) | One side panel and three menus | P2, P3 |
 | [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
 
@@ -645,6 +646,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-46 | D8, D11, D15 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-47 | D3, D4, D5, D11 | [`02-architecture.md`](./02-architecture.md), [`04-editor-modes.md`](./04-editor-modes.md) |
 | ADR-48 | — | [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md), [`../../plans/026-writing-alternatives-and-lab.md`](../../plans/026-writing-alternatives-and-lab.md) |
+| ADR-49 | — | [`03-data-model.md`](./03-data-model.md) |
 
 ---
 
@@ -1194,9 +1196,11 @@ The server returns `suggestions` only if the version they start from was the own
 - It is the current version now.
 - It was the current version when the share was made. The share row stores it as `headNodeId`. A role change does not move it.
 - It was the current version when the reviewer's suggestion on it was saved. The branch stores it as `shownNodeId`. This also counts after a share was ended and made again, because the reviewer saw that text the first time.
-- The owner wrote it, or wrote on it, after the share, and neither row is marked `offHead`.
+- The owner wrote it after the share and it is not marked `offHead`, or the owner wrote on it after the share. A normal save on a version proves that the version was current. An accepted version does not prove that for the `offHead` text just before it.
 
-`offHead` marks text that was stored but never became the current text. Three writes do this: `docNodes.append` (recovered drafts), a `commitEdit` that diverged, and accepting suggestions while the owner has unsaved text, which stores that text just before the accepted version. Every other write of an owner version moves the document in the same transaction: `documents.create`, `ensureRoot`, a normal `commitEdit`, and the accepted version itself. Restoring a version and choosing a wording go through `commitEdit`. The mark stays when the owner later chooses such a text, so `shownNodeId` decides for suggestions that were written on it. All three fields are optional. Shares, branches and rows from before this change do not have them, so a stray text that was stored after an old share still counts as shown.
+`offHead` marks text that was stored but never became the current text. Three writes do this: `docNodes.append` (recovered drafts), a `commitEdit` that diverged, and accepting suggestions while the owner has unsaved text, which stores that text just before the accepted version. Every other write of an owner version moves the document in the same transaction: `documents.create`, `ensureRoot`, a normal `commitEdit`, and the accepted version itself. Restoring a version and choosing a wording go through `commitEdit`. The mark stays when the owner later chooses such a text, so `shownNodeId`, or a later save on it, decides for suggestions that were written on it. A branch never stores a reviewer's own version as `shownNodeId`.
+
+One gap stays. A reviewer reopens a draft while the owner is on a version from before the share, or on an `offHead` one. The owner then leaves that version before the reviewer's next save. The server can't tell that the reviewer saw it, so the next visit starts from the owner's text. All three fields are optional. Shares, branches and rows from before this change do not have them, so a stray text that was stored after an old share still counts as shown.
 
 The rule is on the read. A page that was open before the owner's latest edit can still save. `reviewerAppend` also refuses a suggestion written on another reviewer's or the assistant's version.
 
@@ -1575,6 +1579,69 @@ A review also makes up to eight provider calls. The consent, sharing and deletio
 
 - [Convex limits: execution time](https://docs.convex.dev/production/state/limits#execution-time-and-scheduling) · [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §8 · `convex/ai/runs.ts` · `convex/ai/review.ts` · `convex/ai/provider.ts`
 
+## ADR-49 — A review reads only the versions it needs, and one open review has a limit
+
+**Status:** Accepted (2026-12-26). Extends [ADR-30](#adr-30--a-reviewer-continues-from-their-own-open-suggestions) and [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed).
+
+### Context
+
+Each review function read every node of the document. A 100 KB draft with 5,000 nodes cost 11.2 MiB for each suggestion that a reviewer typed. Convex stops a function at 16 MiB or 4,096 index reads, so a longer history made reviews fail for good. A reviewer could also add nodes without a limit.
+
+A share matched any account with the invited email, also when the account said that the address was not verified, and also after another account had taken the invite. Comments showed the email of a person without a name to every reviewer. When a share ended, the draft left the screen, and with it any text that was not saved.
+
+### Decision
+
+**1. `HistoryPath` (`convex/historyPath.ts`) is the only way that review code reads history.** It reads a node by id, or walks up from a node to the nearest snapshot. A node and its parent are usually neighbours among the nodes of one author, so the walk is one range read on `by_author_document`. It starts a new range where they are not neighbours. The text it returns is the same as before, and a missing ancestor is still refused.
+
+**2. The branch stores its fork and its size.** `reviewerAppend` writes `forkNodeId`, `nodeCount` and `byteCount` on the `reviewBranches` row. All three are optional. The next suggestion on an older row counts them once.
+
+| 100 KB draft, 5,000 nodes, heads 49 nodes after a snapshot | Rows before | Rows now | KiB before | KiB now |
+|---|---|---|---|---|
+| Save one suggestion | 5,007 | 56 | 11,506 | 219 |
+| Save the first one on an older branch of 549 nodes | 5,007 | 556 | 11,506 | 1,286 |
+| Open the shared draft | 5,006 | 108 | 11,505 | 433 |
+| Compare | 5,005 | 107 | 11,505 | 433 |
+| Accept | 5,013 | 114 | 12,006 | 730 |
+| Accept, with a ghost made 549 nodes ago | 5,013 | 613 | 12,006 | 1,780 |
+| List open reviews | 5,006 | 3 | 11,505 | 101 |
+
+**3. A walk stops before Convex stops it.** `HistoryPath` leaves 5 MiB and 2,000 queries of the function's limit for the rest of the work, and stops after 16,000 nodes. Past that, the function refuses with `review_history_too_long` and changes nothing. The comparison shows the owner's text and says why it can't merge. The owner can always reject. Three walks can be long: an older branch without a stored fork, a suggestion written on a node that is not the head of its branch, and ghosts or alternatives that were last changed very far back.
+
+**4. One open branch holds at most 6,000 nodes and 8 MiB.** The next suggestion is refused with `review_full`. The reviewer's text stays on screen as "Not synced", and the message says that the owner must accept or reject first. After that, **Try again** saves the text.
+
+- A node ends after a pause of 500 ms, or after 5 seconds of typing. Eight hours of typing without a stop is 5,760 nodes. If half of the day is typing, the average node can be as short as 2.4 seconds.
+- A node without a snapshot is about 355 bytes. Every 50th node holds the full text. For a chapter of 8,000 words (48 KB), 5,760 nodes are 7.7 MB. The limit is 8.4 MB.
+- For a text of 100 KB, the byte limit is reached after about 3,500 nodes, or 4.8 hours of typing without a stop. For a text near the 950 KB maximum, it is reached after about 430 nodes.
+- Mac 0.1.8 reads a whole history in one function, so it can open 16 MiB at most. One reviewer can use half of that.
+
+A new branch opens only after the owner closes the last one, so the limit is per document and reviewer.
+
+**5. An invite matches by email only until someone takes it.** After the first write, the share belongs to that user id. A token that says `emailVerified: false` never matches by email. A token without the claim still matches, because we can't see whether the production token has it, and a stricter rule could lock out every reviewer.
+
+**6. A comment never shows an email to a third person.** Without a name, the author is "Owner" or "Reviewer". Older rows keep the email. Only the owner and the author see it.
+
+**7. Losing access is an answer.** `listComments`, `getReviewerDocument` and `documentShareState` return null without access. A shared draft whose text is on screen stays open when the share ends, with a notice to copy the text. A link that opens no document leaves the studio as it was and says so.
+
+### Alternatives rejected
+
+- **Read ancestors one by one.** Rejected. A walk of 4,096 nodes would use every index read.
+- **Snapshot every suggestion.** Rejected. It makes reads short and storage very large.
+- **Count the nodes for "N edits".** Rejected. The number is only shown, so it comes from the branch row. A human branch from before this change shows 1 until its next suggestion.
+- **Require a verified email.** Rejected until the claim is confirmed in a production token.
+
+### Consequences
+
+- A reviewer who makes a new account with the same email needs a new invite. The owner removes the old share first.
+- Each reviewer has their own limit. Ten reviewers can add ten times as much.
+- Mac 0.1.8 gets null where it got a refusal when a share ends. It can't decode null as a list, so it takes the same error path as before.
+- A taken node id gets the answer of an unknown parent. A free id is still accepted, so a reviewer who guesses ids can still tell the two apart.
+
+### References
+
+- `lib/review/history-path.test.ts` (compares with the whole-history answers) · `lib/review/branch-limits.test.ts` · `lib/review/access.test.ts` · `lib/workspace/reviewer-panes.test.tsx` · `lib/handoff/use-document-deep-link.test.tsx`
+
+---
+
 ## ADR-50 — One side panel and three menus
 
 **Status:** Accepted (2026-12-25).
@@ -1589,7 +1656,7 @@ Each feature had added its own button and its own panel. With one document open 
 - The top bar holds the document name, the command palette, three menus (**share and export**, **view options**, **account**) and the side panel button. Settings live in view options.
 - The formatting toolbar is **off by default** and can be switched on in view options. Selecting text still shows the contextual toolbar.
 - With more than one pane, every pane has the same slim header with a close button. A single pane has none.
-- When access to an open document ends, it closes in every pane and a message says so (`withoutLostDocuments` in `lib/workspace/operations.ts`).
+- When access to an open document ends, it closes in every pane and a message says so (`withoutLostDocuments` in `lib/workspace/operations.ts`). A shared draft whose text is on screen stays open instead ([ADR-49](#adr-49--a-review-reads-only-the-versions-it-needs-and-one-open-review-has-a-limit)).
 
 ### Alternatives rejected
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import { Check, CornerDownRight, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -10,6 +10,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { timeFmt } from "@/lib/format";
 import type { CommentAnchor } from "@/lib/review/anchor";
+import { useAccessQuery } from "@/lib/review/use-access-query";
 import { askConfirm } from "@/lib/ui/ask";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
@@ -58,9 +59,11 @@ export function CommentsPanel({
 	onJumpToComment,
 }: CommentsPanelProps) {
 	const { userId } = useAuth();
-	const comments = useQuery(api.review.listComments, { documentId }) as
-		| CommentRow[]
-		| undefined;
+	const comments: CommentRow[] | null | undefined | Error = useAccessQuery(
+		api.review.listComments,
+		{ documentId },
+	);
+	if (comments instanceof Error) throw comments;
 
 	const addComment = useMutation(api.review.addComment);
 	const setResolved = useMutation(api.review.setCommentResolved);
@@ -270,6 +273,10 @@ export function CommentsPanel({
 				{comments === undefined ? (
 					<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 						Loading…
+					</p>
+				) : comments === null ? (
+					<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+						You can no longer see the comments on this draft.
 					</p>
 				) : threads.length === 0 ? (
 					<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
