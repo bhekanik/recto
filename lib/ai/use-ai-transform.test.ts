@@ -273,6 +273,7 @@ describe("AI transform HTTP errors", () => {
 			message: ASSIST_STILL_RUNNING,
 			outcomeUnknown: true,
 			retrySafe: false,
+			willFailAgain: false,
 			requestInProgress: false,
 		});
 	});
@@ -292,6 +293,7 @@ describe("AI transform HTTP errors", () => {
 			message: ASSIST_STILL_RUNNING,
 			outcomeUnknown: false,
 			retrySafe: false,
+			willFailAgain: false,
 			requestInProgress: true,
 		});
 	});
@@ -308,8 +310,20 @@ describe("AI transform HTTP errors", () => {
 			message: "The document changed while the request started. Try again.",
 			outcomeUnknown: false,
 			retrySafe: true,
+			willFailAgain: false,
 			requestInProgress: false,
 		});
+	});
+
+	it("does not offer to repeat a request that will fail again", async () => {
+		await expect(
+			readAiTransformError(
+				Response.json(
+					{ error: "Not accepted.", code: "ai_request_invalid" },
+					{ status: 400 },
+				),
+			),
+		).resolves.toMatchObject({ retrySafe: true, willFailAgain: true });
 	});
 
 	it("falls back safely for an unstructured non-2xx response", async () => {
@@ -319,6 +333,7 @@ describe("AI transform HTTP errors", () => {
 			message: "Assist could not finish. Try again.",
 			outcomeUnknown: false,
 			retrySafe: false,
+			willFailAgain: false,
 			requestInProgress: false,
 		});
 	});

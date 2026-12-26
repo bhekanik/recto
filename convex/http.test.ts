@@ -293,13 +293,24 @@ describe("POST /ai/transform once the provider is asked", () => {
 		});
 	}
 
-	it("names a refused key", async () => {
+	it.each([
+		[400, 400, "ai_request_invalid"],
+		[403, 403, "ai_request_refused"],
+		[429, 429, "ai_rate_limited"],
+	])("names a refusal with status %i", async (refused, status, code) => {
+		const response = await rewrite(async () =>
+			Response.json({ error: { message: "Refused" } }, { status: refused }),
+		);
+		expect(response.status).toBe(status);
+		expect(await response.json()).toMatchObject({ code });
+	});
+
+	it("does not blame the writer's key when Recto's own key is refused", async () => {
 		const response = await rewrite(async () =>
 			Response.json({ error: { message: "Refused" } }, { status: 401 }),
 		);
-		expect(response.status).toBe(403);
 		expect(await response.json()).toMatchObject({
-			code: "ai_credential_refused",
+			code: "ai_provider_unavailable",
 		});
 	});
 

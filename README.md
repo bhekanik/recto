@@ -50,10 +50,9 @@ Convex needs the Clerk issuer to verify JWTs (the `convex` JWT template):
 ## Deployment
 
 Hosted on Vercel (team **Planetary Escape**), Convex production, Clerk auth.
-**Pushing/merging to `main` auto-deploys to production** — Vercel's Git integration
-runs the build in [`vercel.json`](./vercel.json), which on production builds runs
-`convex deploy` (via `CONVEX_DEPLOY_KEY`) and then `next build`. Production env vars
-(Convex URL, Clerk keys, deploy key) live in the Vercel project settings.
+**A merge to `main` does not deploy.** The Convex backend and the web app are built
+and released by hand from the maintainer's Mac. Production env vars (Convex URL,
+Clerk keys, deploy key) live in the Vercel project settings.
 Every push to `main` and every PR also runs the CI gate — `typecheck` + `biome` +
 `test` + `build` — via GitHub Actions ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)).
 

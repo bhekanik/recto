@@ -319,6 +319,7 @@ export async function readAiTransformError(response: Response): Promise<{
 	message: string;
 	outcomeUnknown: boolean;
 	retrySafe: boolean;
+	willFailAgain: boolean;
 	requestInProgress: boolean;
 }> {
 	const body = await response
@@ -338,6 +339,9 @@ export async function readAiTransformError(response: Response): Promise<{
 				body.data.code &&
 				body.data.code !== "request_outcome_unknown" &&
 				body.data.code !== "request_in_progress",
+		),
+		willFailAgain: Boolean(
+			body?.success && body.data.code === "ai_request_invalid",
 		),
 	};
 }
@@ -517,6 +521,7 @@ export function useAiTransform(args: {
 
 			let acc = "";
 			let retryIsKnownSafe = false;
+			let willFailAgain = false;
 			try {
 				const sourceHash = await sha256Text(sourceMarkdown);
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
@@ -605,6 +610,7 @@ export function useAiTransform(args: {
 						}
 					}
 					retryIsKnownSafe = failure.retrySafe;
+					willFailAgain = failure.willFailAgain;
 					throw new Error(failure.message);
 				}
 				if (!response.body) {
@@ -639,7 +645,7 @@ export function useAiTransform(args: {
 						error instanceof Error
 							? error.message
 							: "The rewrite failed. Try again.",
-					canRetry: true,
+					canRetry: !willFailAgain,
 				});
 				return;
 			}

@@ -83,6 +83,15 @@ function refusal(status: number): Refusal {
 				code: "ai_rate_limited",
 				message: "Too many requests. Wait a minute and try again.",
 			};
+		case 400:
+		case 404:
+		case 413:
+		case 422:
+			return {
+				code: "ai_request_invalid",
+				message:
+					"OpenRouter did not accept this request. The same request will fail again. A shorter passage may work.",
+			};
 		default:
 			return {
 				code: "ai_provider_unavailable",
@@ -94,12 +103,15 @@ function refusal(status: number): Refusal {
 /**
  * A refusal with a code the apps can explain. Convex hides every error that is
  * not a `ConvexError`. An error whose outcome is unknown stays as it is.
+ * Recto's own key or credit is not the writer's to fix.
  */
-export function nameRefusal(error: Error): Error {
+export function nameRefusal(error: Error, keySource: "byok" | "house"): Error {
 	if (!(error instanceof OpenAI.APIError) || providerOutcomeIsUnknown(error)) {
 		return error;
 	}
-	return new ConvexError(refusal(error.status));
+	const isRectosAccount =
+		keySource === "house" && [401, 402].includes(error.status);
+	return new ConvexError(refusal(isRectosAccount ? 503 : error.status));
 }
 
 export class ProviderUsageSettlementError extends Error {
@@ -111,6 +123,7 @@ export class ProviderUsageSettlementError extends Error {
 
 export type TracedProvider = {
 	client: OpenAI & ReturnType<typeof wrapOpenAI>;
+	keySource: "byok" | "house";
 	langsmithRunId?: string;
 	flush: () => Promise<void>;
 };
@@ -151,6 +164,7 @@ export async function createProvider(args: {
 	) {
 		return {
 			client: wrapOpenAI(raw, { tracingEnabled: false }),
+			keySource: args.keySource,
 			flush: async () => {},
 		};
 	}
@@ -196,6 +210,7 @@ export async function createProvider(args: {
 				traceContent: args.traceContent,
 			},
 		}),
+		keySource: args.keySource,
 		langsmithRunId,
 		flush: async () => {
 			const send = async () => {

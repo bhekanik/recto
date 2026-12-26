@@ -314,7 +314,7 @@ async function runPass<T extends object>(
 	} catch (error) {
 		const failure =
 			error instanceof Error ? error : new Error("AI provider failed");
-		const reported = nameRefusal(failure);
+		const reported = nameRefusal(failure, provider.keySource);
 		await ctx.runMutation(internal.ai.runs.finishError, {
 			runId,
 			userId,
