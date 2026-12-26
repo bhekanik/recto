@@ -1620,7 +1620,7 @@ A new branch opens only after the owner closes the last one, so the limit is per
 
 **6. A comment never shows an email to a third person.** Without a name, the author is "Owner" or "Reviewer". Older rows keep the email. Only the owner and the author see it.
 
-**7. Losing access is an answer.** `listComments`, `getReviewerDocument` and `documentShareState` return null without access. A shared draft whose text is on screen stays open when the share ends, with a notice to copy the text. A link that opens no document leaves the studio as it was and says so.
+**7. Losing access is an answer.** `listComments`, `getReviewerDocument` and `documentShareState` return null without access. A shared draft whose text is on screen stays open when the share ends, with a notice to copy the text. It keeps its title. Adding comments and Assist are off. A link that opens no document leaves the studio as it was and says so.
 
 ### Alternatives rejected
 
