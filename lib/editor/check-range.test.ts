@@ -1,7 +1,7 @@
 import { getCM, Vim } from "@replit/codemirror-vim";
 import { act, createElement, createRef } from "react";
-import { createRoot } from "react-dom/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
 	CodeMirrorEditor,
@@ -20,6 +20,23 @@ beforeEach(() => {
 	// @ts-expect-error React's act environment flag is not in the DOM typings.
 	globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 });
+
+const roots: Root[] = [];
+
+afterEach(async () => {
+	await act(async () => {
+		for (const root of roots.splice(0)) root.unmount();
+	});
+	document.body.replaceChildren();
+});
+
+function mount(): Root {
+	const root = createRoot(
+		document.body.appendChild(document.createElement("div")),
+	);
+	roots.push(root);
+	return root;
+}
 
 function markVarious({ checks }: EditorHandle): string {
 	const source = checks?.read();
@@ -44,9 +61,7 @@ function markVarious({ checks }: EditorHandle): string {
 
 function openCode(vimEnabled: boolean, draft = DRAFT) {
 	const ref = createRef<CodeMirrorEditorHandle>();
-	const root = createRoot(
-		document.body.appendChild(document.createElement("div")),
-	);
+	const root = mount();
 	act(() => root.render(createElement(CodeMirrorEditor, { ref, vimEnabled })));
 	const handle = ref.current;
 	act(() => handle?.seed(draft));
@@ -57,9 +72,7 @@ function openCode(vimEnabled: boolean, draft = DRAFT) {
 
 async function openRich(draft = DRAFT) {
 	const ref = createRef<MilkdownEditorHandle>();
-	const root = createRoot(
-		document.body.appendChild(document.createElement("div")),
-	);
+	const root = mount();
 	await act(async () => root.render(createElement(MilkdownEditor, { ref })));
 	const handle = ref.current;
 	act(() => handle?.seed(draft));
