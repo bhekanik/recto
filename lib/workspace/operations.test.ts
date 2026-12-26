@@ -4,6 +4,7 @@ import { createDefaultWorkspace, createEmptyPane } from "./defaults";
 import {
 	closePane,
 	renormalizeSizes,
+	setPaneDocument,
 	splitPane,
 	withoutLostDocuments,
 } from "./operations";
@@ -74,6 +75,20 @@ describe("splitPane", () => {
 			const first = result.tree.children[0];
 			expect(first?.type).toBe("split");
 		}
+	});
+});
+
+describe("setPaneDocument", () => {
+	it("keeps the place in a document the pane already shows", () => {
+		const place = { selection: { anchor: 4, head: 4 }, scrollTop: 0.5 };
+		const pane = { ...leaf("a", docA), viewState: place };
+		expect(setPaneDocument(pane, "a", docA)).toMatchObject({
+			viewState: place,
+		});
+		expect(setPaneDocument(pane, "a", docB)).toMatchObject({
+			documentId: docB,
+			viewState: { selection: null, scrollTop: 0 },
+		});
 	});
 });
 

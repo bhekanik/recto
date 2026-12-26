@@ -38,19 +38,8 @@ function loadAnalyze(): Promise<AnalyzeFn> {
 /**
  * Shift body-relative issues into full-canonical-doc coordinates for CodeMirror,
  * whose document string is the whole canonical Markdown (frontmatter included).
- * `splitFrontmatter` re-stringifies the body, so its offset within the canonical
- * string isn't a fixed frontmatter length — locate it by substring. If the body
- * can't be located verbatim (rare normalization drift), fall back to the body
- * offsets unshifted rather than mis-placing every highlight.
  */
-function shiftToDoc(
-	canonical: string,
-	body: string,
-	bodyIssues: LintIssue[],
-): LintIssue[] {
-	if (bodyIssues.length === 0) return bodyIssues;
-	const base = body ? canonical.indexOf(body) : 0;
-	const shift = base >= 0 ? base : 0;
+function shiftToDoc(shift: number, bodyIssues: LintIssue[]): LintIssue[] {
 	if (shift === 0) return bodyIssues;
 	return bodyIssues.map((i) => ({
 		...i,
@@ -118,10 +107,10 @@ export function useProseLint(
 	}, []);
 
 	const apply = useCallback((canonical: string, bodyIssues: LintIssue[]) => {
-		const body = splitFrontmatter(canonical).body;
+		const { frontmatter } = splitFrontmatter(canonical);
 		setResult({
 			bodyIssues,
-			docIssues: shiftToDoc(canonical, body, bodyIssues),
+			docIssues: shiftToDoc(frontmatter.length, bodyIssues),
 			count: bodyIssues.length,
 		});
 	}, []);

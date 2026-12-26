@@ -278,6 +278,10 @@ export function useReviewerHistory(args: {
 	// reconcile against. Reporting "nothing pending, nothing to project" keeps
 	// the sync hook on its own seeding path for this surface.
 	const getHeadNodeId = useCallback(() => currentNodeIdRef.current, []);
+	const getRecordedText = useCallback(
+		() => controllerRef.current?.currentMarkdown ?? null,
+		[],
+	);
 	const noPendingDraft = useCallback(() => false, []);
 	const noRemoteToReconcile = useCallback(() => true, []);
 	const retrySave = useCallback(() => saverRef.current?.retry(), []);
@@ -315,6 +319,7 @@ export function useReviewerHistory(args: {
 		tagVersion: noopTag,
 		materializeAt,
 		getHeadNodeId,
+		getRecordedText,
 		hasPendingWrites: saveState.isPending,
 		blockedWrite,
 		retryBlockedWrite: retrySave,

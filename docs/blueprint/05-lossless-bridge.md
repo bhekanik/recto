@@ -223,7 +223,7 @@ The bridge is bidirectional, so every programmatic update **must be distinguisha
 
 1. **Origin / annotation tag.** Every programmatic transaction is tagged: in CodeMirror via a custom `Annotation` (`bridgeOrigin`), in ProseMirror via transaction meta (`BRIDGE_META`). A change handler that sees the bridge tag returns immediately and does **not** propagate.
 2. **An "applying" guard.** A boolean (really a small counter to tolerate re-entrancy) raised for the synchronous duration of a programmatic dispatch. While raised, *all* change handlers short-circuit — covering engines that fire listeners without preserving the annotation.
-3. **A monotonically increasing version counter.** Each accepted human edit bumps `version`. A programmatic update stamps the version it was *derived from*; a stale update (derived from an older version than the model currently holds) is dropped. This resolves the race where both panes are edited within the same throttle window: the loser's projection is simply discarded and recomputed from the current model.
+3. **A monotonically increasing version counter.** Each accepted human edit bumps `version`. A programmatic update stamps the version it was *derived from*; a stale update (derived from an older version than the model currently holds) is dropped. This resolves the race where both panes are edited within the same throttle window: the loser's projection is simply discarded and recomputed from the current model. Rich reports an edit up to 200 ms late, so an edit in Raw first records any Rich edit that came before it, and a seed drops a projection that is still waiting.
 
 ```ts
 // bridge/protocol.ts
