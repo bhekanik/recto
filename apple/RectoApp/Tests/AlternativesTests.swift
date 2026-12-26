@@ -357,6 +357,35 @@ struct AlternativesTests {
         await model.close()
     }
 
+    @Test("a failed save shows over an older message, and typing or a rewrite clears that message")
+    func failedSaveIsNotHidden() async throws {
+        let store = try RectoStore.inMemory()
+        let model = try await open(store: store)
+        let nothing = NSRange(location: 0, length: 0)
+        await model.stashInOverflow(nothing)
+        #expect(model.errorMessage != nil)
+        model.storage.markdown += " More."
+        #expect(model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false), from: model.storage))
+        #expect(model.errorMessage == nil)
+
+        await model.stashInOverflow(nothing)
+        let current = model.storage.markdown
+        _ = try await model.applyRewrite("Less tension.", of: current, origin: "ai:test")
+        #expect(model.storage.markdown == "Less tension.")
+        #expect(model.errorMessage == nil)
+
+        model.storage.markdown += " Again."
+        model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false), from: model.storage)
+        #expect(await Self.until { model.pendingEditCount == 0 })
+        await model.stashInOverflow(nothing)
+        let message = model.errorMessage
+        try await store.closeForTesting()
+        await model.save()
+        #expect(model.errorMessage?.contains("save") == true)
+        #expect(model.errorMessage != message)
+        #expect(model.editError == model.errorMessage)
+    }
+
     @Test("a selection follows its own words or is lost", arguments: [
         ("The cat sat.", "cat", "The dog sat.", nil),
         ("abc", "abc", "completely different", nil),
@@ -365,6 +394,16 @@ struct AlternativesTests {
         ("Much of the tension in design.", "tension", "Much of the tension in all design.", 12),
         ("Much of the tension in design.", "tension", "Much of the tensions in design.", nil),
         ("Much of the tension in design.", "tension", "Much of the tension in design.", 12),
+        ("Much of the tension in design.", " tension", "Much of the true tension in design.", 16),
+        ("Much of the tension in design.", "tension ", "Much of the tension all in design.", 12),
+        ("A small plan with tension here.", "tension", "A tiny plan with tension here now.", 17),
+        ("We need care now.", "care", "We need careful care now.", 16),
+        ("tension in design.", "tension", "tensions and tension in design.", 13),
+        ("a tension", "tension", "atension", nil),
+        ("東京", "東京", "東京の", 0),
+        ("東京。", "東京", "新東京。", 1),
+        ("Hi 👋 there", "Hi 👋", "Hi 👋🏽 there", nil),
+        ("Go 👨 now", "👨", "Go 👨‍👩‍👧 now", nil),
     ] as [(String, String, String, Int?)])
     func carried(old: String, selected: String, new: String, location: Int?) {
         let moved = (old as NSString).range(of: selected).carried(from: old, to: new)

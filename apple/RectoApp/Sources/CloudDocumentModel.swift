@@ -13,7 +13,7 @@ final class CloudDocumentModel {
     let localId: String
     let storage: RectoTextStorage
     private(set) var state: DocumentState
-    var errorMessage: String? { actionError ?? saveError }
+    var errorMessage: String? { saveError ?? actionError }
     private var actionError: String?
     private var saveError: String?
     private(set) var isEditable = true
@@ -431,9 +431,9 @@ final class CloudDocumentModel {
         keeping = nil
         preview = nil
         let current = edits.lastAcceptedMarkdown
-        for (edit, origin) in held {
-            let text = RectoTextStorage.replaying(
-                edit.markdown, typedOver: shown ?? current, changing: known, onto: current)
+        let texts = RectoTextStorage.replaying(
+            held.map(\.edit.markdown), typedOver: shown ?? current, changing: known, onto: current)
+        for ((edit, origin), text) in zip(held, texts) {
             guard !(text as NSString).isEqual(to: edits.lastAcceptedMarkdown) else { continue }
             edits.accept(markdown: text, structural: edit.structural, origin: origin, takenBeforeFreeze: true)
         }
@@ -451,6 +451,7 @@ final class CloudDocumentModel {
             do {
                 result = .success(try await session.applyRewrite(
                     expectedMarkdown: markdown, with: next, origin: origin))
+                actionError = nil
             } catch {
                 result = .failure(error)
             }
@@ -552,7 +553,7 @@ final class CloudDocumentModel {
     /// which Observation does not track, so a view that shows the count has to
     /// subscribe rather than read it in `body`.
     var pendingEditCounts: Published<Int>.Publisher { edits.$pendingCount }
-    var editError: String? { edits.lastError ?? edits.lastTitleError ?? errorMessage }
+    var editError: String? { edits.lastError ?? saveError ?? edits.lastTitleError ?? actionError }
 
     func accept(_ markdown: String) {
         accept(RectoEditorEdit(markdown: markdown, structural: false))
@@ -578,6 +579,7 @@ final class CloudDocumentModel {
             guard !(edit.markdown as NSString).isEqual(to: heldEdits.last?.edit.markdown ?? shown) else { return true }
             for sibling in allStorages where sibling !== source { sibling.markdown = edit.markdown }
             heldEdits.append((edit, origin))
+            if actionError != nil { actionError = nil }
             return true
         }
         let markdown = edit.markdown
@@ -593,6 +595,7 @@ final class CloudDocumentModel {
             showAcceptedText()
             return false
         }
+        if actionError != nil { actionError = nil }
         return true
     }
 
@@ -704,7 +707,7 @@ final class CloudDocumentModel {
         do {
             try await session.flush()
         } catch {
-            actionError = writerMessage(
+            saveError = writerMessage(
                 error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
         }
         if let ingressId {
@@ -768,35 +771,6 @@ final class CloudDocumentModel {
 }
 
 extension NSRange {
-    func carried(from old: String, to new: String) -> NSRange? {
-        let old = old as NSString
-        let new = new as NSString
-        guard upperBound <= old.length else { return nil }
-        var start = 0
-        while start < min(old.length, new.length), old.character(at: start) == new.character(at: start) { start += 1 }
-        var end = 0
-        while end < min(old.length, new.length),
-              old.character(at: old.length - end - 1) == new.character(at: new.length - end - 1) { end += 1 }
-        let moved: NSRange
-        if start >= upperBound {
-            moved = self
-        } else if end >= old.length - location {
-            moved = NSRange(location: location + new.length - old.length, length: length)
-        } else {
-            return nil
-        }
-        return Self.splitsWord(old, at: location) == Self.splitsWord(new, at: moved.location)
-            && Self.splitsWord(old, at: upperBound) == Self.splitsWord(new, at: moved.upperBound) ? moved : nil
-    }
-
-    private static func splitsWord(_ text: NSString, at location: Int) -> Bool {
-        guard location > 0, location < text.length else { return false }
-        return [location - 1, location].allSatisfy { index in
-            text.substring(with: text.rangeOfComposedCharacterSequence(at: index))
-                .allSatisfy { $0.isLetter || $0.isNumber }
-        }
-    }
-
     func shifted(through patch: TextPatch) -> NSRange? {
         let delta = patch.insert.count - (patch.to - patch.from)
         if patch.to <= location { return NSRange(location: location + delta, length: length) }

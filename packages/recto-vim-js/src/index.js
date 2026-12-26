@@ -731,24 +731,22 @@ const RectoVim = {
 	},
 
 	clearState() {
-		const vim = session?.cm.state.vim;
+		const cm = session?.cm;
+		const vim = cm?.state.vim;
 		if (vim) {
 			vim.insertModeRepeat = undefined;
 			session._cancelPendingCommand();
+			cm.setCursor(cm.getCursor("anchor"));
+			for (const mark of Object.values(vim.marks)) mark?.clear?.();
+			Vim.leaveVimMode(cm);
+			Vim.enterVimMode(cm);
+			cm.state.vim.options = vim.options;
 		}
 		Vim.resetVimGlobalState_();
 		if (!vim) return "{}";
-		for (const name of Object.keys(vim.marks)) {
-			vim.marks[name]?.clear?.();
-			delete vim.marks[name];
-		}
-		vim.lastEditInputState = undefined;
-		vim.lastEditActionCommand = undefined;
-		vim.lastSelection = null;
-		vim.lastPastedText = undefined;
-		session.cm.$lastChangeEndOffset = 0;
-		session.cm.$notification = null;
-		session.cm.removeOverlay();
+		cm.$lastChangeEndOffset = 0;
+		cm.$notification = null;
+		cm.removeOverlay();
 		return session._result(true);
 	},
 

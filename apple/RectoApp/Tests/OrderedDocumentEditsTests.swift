@@ -347,6 +347,48 @@ struct OrderedDocumentEditsTests {
     }
 
     @MainActor
+    @Test("waiting ends only when an edit that arrives during the wait is in the history")
+    func waitCoversLaterEdits() async throws {
+        let store = try RectoStore.inMemory()
+        let library = DocumentLibrary(store: store, sync: nil, origin: "mac")
+        let document = try await library.createDocument(title: "Later")
+        let title = TitleGate()
+        let write = EditGate()
+        let published = EditGate()
+        let queue = OrderedDocumentEdits(
+            store: store,
+            documentLocalId: document.localId,
+            deriveTitle: { await title.derive($0) },
+            publishTitle: { change, _ in
+                if change.markdown == "second" {
+                    await published.release()
+                    await published.suspendFirstWrite()
+                }
+            }
+        ) { if $0.markdown == "second" { await write.suspendFirstWrite() } }
+
+        await withCheckedContinuation { drained in
+            queue.onDrained = { drained.resume() }
+            queue.accept(markdown: "first")
+        }
+        queue.onDrained = nil
+        await title.waitUntilStarted()
+        let leftOver = Task {
+            await queue.waitUntilDrained()
+            return queue.pendingCount
+        }
+        await Task.yield()
+        queue.accept(markdown: "second")
+        await write.waitUntilStarted()
+        await title.release()
+        await published.waitUntilStarted()
+        for _ in 0..<100 { await Task.yield() }
+        await write.release()
+
+        #expect(await leftOver.value == 0)
+    }
+
+    @MainActor
     @Test("a fast body acknowledgement does not discard its delayed title")
     func acknowledgedBodyStillPublishesTitle() async throws {
         let store = try RectoStore.inMemory()

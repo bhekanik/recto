@@ -163,14 +163,9 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     }
 
     func waitUntilDrained() async {
-        if pendingCount > 0 {
+        while pendingCount > 0 || pendingTitle != nil || titleWorker != nil {
             await withCheckedContinuation { continuation in
-                drainWaiters.append(continuation)
-            }
-        }
-        if pendingTitle != nil || titleWorker != nil {
-            await withCheckedContinuation { continuation in
-                titleDrainWaiters.append(continuation)
+                if pendingCount > 0 { drainWaiters.append(continuation) } else { titleDrainWaiters.append(continuation) }
             }
         }
     }
