@@ -34,6 +34,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     var onAcceptanceChanged: ((Bool) -> Void)?
     var beforeDrain: (() async -> Void)?
     var onDrained: (() -> Void)?
+    var onSaved: (() -> Void)?
 
     private let store: RectoStore
     private let documentLocalId: String
@@ -46,6 +47,8 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     private let tracksHistoryReceipts: Bool
     private var pendingTitle: Change?
     private var titleWorker: Task<Void, Never>?
+    private var isUnsaved = false
+    private var lostMarkdown: String?
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
     private var titleDrainWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -103,6 +106,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
                     } catch { failure = failure ?? error }
                     self?.receipts.remove(receipt)
                 }
+                if failure == nil { self?.settleSave() }
                 self?.didFinish(error: failure)
             }
         }
@@ -142,6 +146,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             if let receipt { receipts.insert(receipt) }
             pendingCount += 1
             lastAcceptedMarkdown = markdown
+            lostMarkdown = nil
             textRevision = generation
             let change = Change(
                 markdown: markdown,
@@ -156,10 +161,44 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             enqueueTitle(change)
             return true
         } catch {
+            noteFailure()
+            lostMarkdown = markdown
             lastError = writerMessage(
                 error, otherwise: "Recto couldn’t save your last change on this Mac. Copy your text to keep it safe.")
             return false
         }
+    }
+
+    func noteFailure() {
+        isUnsaved = true
+    }
+
+    func settle(replacingLostText: Bool = false) async {
+        if replacingLostText { lostMarkdown = nil }
+        settleSave()
+        await settleTitle()
+    }
+
+    private func settleSave() {
+        guard isUnsaved, let document = storedDocument(), !document.hasLocalDraft,
+              lostMarkdown.map({ ($0 as NSString).isEqual(to: document.markdown) }) ?? true else { return }
+        isUnsaved = false
+        lostMarkdown = nil
+        lastError = nil
+        onSaved?()
+    }
+
+    private func settleTitle() async {
+        guard lastTitleError != nil, let document = storedDocument() else { return }
+        let title = await deriveTitle(document.displayMarkdown)
+        guard let stored = storedDocument(),
+              stored.titleMode != .derived || stored.title == title
+                && (stored.displayMarkdown as NSString).isEqual(to: document.displayMarkdown) else { return }
+        lastTitleError = nil
+    }
+
+    private func storedDocument() -> DocumentRecord? {
+        try? store.documentSynchronously(localId: documentLocalId)
     }
 
     func waitUntilDrained() async {
@@ -215,8 +254,10 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
 
     private func didFinish(error: (any Error)?) {
         pendingCount = max(pendingCount - 1, 0)
-        lastError = error.map {
-            writerMessage($0, otherwise: "Recto couldn’t add your last change to the history. The text is saved on this Mac.")
+        if let error {
+            noteFailure()
+            lastError = writerMessage(
+                error, otherwise: "Recto couldn’t add your last change to the history. The text is saved on this Mac.")
         }
         guard pendingCount == 0 else { return }
         onDrained?()
@@ -238,7 +279,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             guard !Task.isCancelled else { break }
             do {
                 try await publishTitle(change, title)
-                lastTitleError = nil
+                await settleTitle()
             } catch {
                 lastTitleError = writerMessage(
                     error, otherwise: "Recto couldn’t update the title. Your text is saved on this Mac.")

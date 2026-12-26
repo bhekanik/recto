@@ -1152,7 +1152,7 @@ struct AITests {
 
     @MainActor
     @Test("suggested wordings join the passage they were asked for when the text before it changes",
-          arguments: ["So much of the tension in design.", "Much of the true tension in design."])
+          arguments: ["So much of the tension in design.", "Much about the tension in design."])
     func suggestionsFollowText(typed: String) async throws {
         let (model, ai, api, _) = try await setUp("Much of the tension in design.")
         await api.respond(ConvexFunction.aiLabAlternatives, json: #"{"alternatives":["pressure"]}"#)
@@ -1164,6 +1164,24 @@ struct AITests {
         await api.release(ConvexFunction.aiConsentGet)
         try await waitFor { !model.writing.alternatives.isEmpty }
         #expect(model.writing.alternatives.first?.candidates.map(\.text) == ["tension", "pressure"])
+        await model.close()
+    }
+
+    @MainActor
+    @Test("suggested wordings are not saved when a word was typed against the passage")
+    func suggestionsLoseTouchedText() async throws {
+        let (model, ai, api, _) = try await setUp("Much of the tension in design.")
+        await api.respond(ConvexFunction.aiLabAlternatives, json: #"{"alternatives":["pressure"]}"#)
+        await api.hold(ConvexFunction.aiConsentGet)
+        ai.suggestAlternatives(for: (model.storage.markdown as NSString).range(of: "tension"), scope: .word)
+        while await api.calls(to: ConvexFunction.aiConsentGet).isEmpty { await Task.yield() }
+        model.storage.markdown = "Much of the true tension in design."
+        model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false))
+        await api.release(ConvexFunction.aiConsentGet)
+        try await waitFor { ai.errorMessage != nil }
+        #expect(ai.errorMessage == "The draft changed while Assist was suggesting. Try again.")
+        #expect(model.writing.alternatives.isEmpty)
+        #expect(model.storage.markdown == "Much of the true tension in design.")
         await model.close()
     }
 

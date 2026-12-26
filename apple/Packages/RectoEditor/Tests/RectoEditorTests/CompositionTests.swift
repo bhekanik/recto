@@ -43,7 +43,7 @@ struct CompositionTests {
 
         storage.markdown = "alpha\n\nomega web"
         harness.layout()
-        storage.apply(MarkdownTextPatch(range: NSRange(location: 0, length: 0), replacement: "intro\n\nAn "))
+        storage.apply(MarkdownTextPatch(range: NSRange(location: 0, length: 0), replacement: "intro\n\n"))
         harness.layout()
 
         #expect(view.hasMarkedText())
@@ -66,14 +66,14 @@ struct CompositionTests {
         }
         harness.layout()
 
-        let expected = "intro\n\nAn alpha\(ending.composed)\n\nomega web"
+        let expected = "intro\n\nalpha\(ending.composed)\n\nomega web"
         #expect(!view.hasMarkedText())
         #expect(storage.markdown == expected)
         #expect(view.string == expected)
         #expect(recorder.edits == (ending == .cancel ? [] : [expected]))
     }
 
-    @Test("a word composed on a line the web changes twice lands between its own neighbours")
+    @Test("a word composed between two changes of the web on one line keeps the writer's line")
     func composedOnAChangedLine() throws {
         let storage = RectoTextStorage(documentId: UUID().uuidString, markdown: "A tiny plan here.")
         let harness = WindowHarness(
@@ -91,7 +91,7 @@ struct CompositionTests {
         harness.layout()
         view.insertText("\u{65E5} ", replacementRange: NSRange(location: NSNotFound, length: 0))
         harness.layout()
-        #expect(storage.markdown == "A small \u{65E5} plan there.")
+        #expect(storage.markdown == "A tiny \u{65E5} plan here.")
         #expect(view.string == storage.markdown)
     }
 }

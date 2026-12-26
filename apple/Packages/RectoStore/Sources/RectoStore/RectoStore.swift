@@ -216,6 +216,10 @@ public actor RectoStore {
     try writer.read { try DocumentRecord.fetchOne($0, key: localId) }
   }
 
+  public nonisolated func documentSynchronously(localId: String) throws -> DocumentRecord? {
+    try writer.read { try DocumentRecord.fetchOne($0, key: localId) }
+  }
+
   public func document(convexId: String) throws -> DocumentRecord? {
     try writer.read {
       try DocumentRecord.filter(Column("convexId") == convexId).fetchOne($0)
