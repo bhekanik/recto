@@ -2,6 +2,7 @@ import type { GenericMutationCtx, GenericQueryCtx } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { isSuggestionOrigin, ownerOrigin } from "../lib/history/origin";
 import { computePatch, encodePatch } from "../lib/history/patch";
+import { emptyWritingState } from "../lib/writing/state";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalQuery, mutation, query } from "./_generated/server";
 import { assertNotDeleting } from "./accountGuard";
@@ -154,7 +155,11 @@ function patchThatFits(head: string | null, text: string): string | null {
 	return fits ? patch : null;
 }
 
-const NO_CHANGE = encodePatch({ from: 0, to: 0, insert: "" });
+const wholeTextWithoutWriting = (markdown: string) => ({
+	patch: encodePatch({ from: 0, to: 0, insert: "" }),
+	snapshot: markdown,
+	writing: JSON.stringify(emptyWritingState()),
+});
 
 async function keepUnseenDraft(
 	ctx: MutationCtx,
@@ -173,16 +178,16 @@ async function keepUnseenDraft(
 		documentId: doc._id,
 		nodeId: crypto.randomUUID(),
 		parentNodeId: doc.currentNodeId,
-		...(patch === null
-			? { patch: NO_CHANGE, snapshot: doc.markdown }
-			: { patch }),
+		...(patch === null ? wholeTextWithoutWriting(doc.markdown) : { patch }),
 		selection: null,
 		origin: "server",
 		createdAt: doc.updatedAt,
 		offHead: true as const,
 	};
 	const nodeRowId = await ctx.db.insert("docNodes", node);
-	await indexNode(ctx, doc.userId, nodeRowId, node, doc.markdown);
+	await indexNode(ctx, doc.userId, nodeRowId, node, doc.markdown, {
+		isTextExact: true,
+	});
 }
 
 /** Matches `WritingState.maxEncodedBytes` on the Mac. */

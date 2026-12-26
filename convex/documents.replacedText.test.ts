@@ -1,5 +1,6 @@
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { materializeWriting } from "../lib/writing/state";
 import { api } from "./_generated/api";
 import { materialize } from "./history";
 import { HistoryPath } from "./historyPath";
@@ -232,6 +233,29 @@ describe("a draft that no patch can hold is stored whole", () => {
 		expect(kept.map((n) => n.snapshot === text)).toEqual([true]);
 	});
 
+	it("without the strike-outs of the text that it replaced", async () => {
+		const text = "\n".repeat(500_000);
+		const rig = await draftOver(text);
+		await rig.t.run(async (ctx) => {
+			for await (const node of ctx.db.query("docNodes")) {
+				if (node.nodeId === "one") {
+					await ctx.db.patch(node._id, {
+						writing: JSON.stringify({
+							version: 1,
+							alternatives: [],
+							ghosts: [{ id: "g", location: 0, length: 3 }],
+						}),
+					});
+				}
+			}
+		});
+
+		const [kept] = await keptAfterCommit(rig);
+		const byId = new Map((await rig.nodes()).map((n) => [n.nodeId, n]));
+		expect(materializeWriting("one", byId).ghosts).toHaveLength(1);
+		expect(materializeWriting(kept?.nodeId ?? "", byId).ghosts).toEqual([]);
+	});
+
 	it("when the patch names more files than a node can", async () => {
 		const text = Array.from(
 			{ length: 300 },
@@ -242,24 +266,66 @@ describe("a draft that no patch can hold is stored whole", () => {
 	});
 });
 
-it("keeps the files that only the replaced draft points at", async () => {
-	const rig = await draftOver("one ![](https://x.test/api/storage/only-here)");
-	await writes.commitEdit(rig, rig.seen);
-
-	const [kept] = await rig.kept();
-	const source = await rig.t.run(async (ctx) => {
+async function filesOf(rig: Rig, nodeId: string) {
+	return await rig.t.run(async (ctx) => {
 		const row = await ctx.db
 			.query("docNodes")
 			.withIndex("by_document_node", (q) =>
-				q.eq("documentId", rig.documentId).eq("nodeId", kept?.nodeId ?? ""),
+				q.eq("documentId", rig.documentId).eq("nodeId", nodeId),
 			)
 			.unique();
-		return await ctx.db
+		const source = await ctx.db
 			.query("blobRefSources")
 			.withIndex("by_source", (q) =>
 				q.eq("source", "node").eq("sourceId", row?._id ?? ""),
 			)
 			.unique();
+		return source?.tokens;
 	});
-	expect(source?.tokens).toContain("only-here");
+}
+
+it("keeps the files that only the replaced draft points at", async () => {
+	const rig = await draftOver("one ![](https://x.test/api/storage/only-here)");
+	await writes.commitEdit(rig, rig.seen);
+
+	const [kept] = await rig.kept();
+	expect(await filesOf(rig, kept?.nodeId ?? "")).toContain("only-here");
+});
+
+it("keeps a file that a deletion brought back, after a long history", async () => {
+	const rig = await draftOver("![](https://x.test/api/storage/only-here)");
+	const steps = 250;
+	await rig.t.run(async (ctx) => {
+		const node = {
+			documentId: rig.documentId,
+			patch: JSON.stringify({ from: 0, to: 0, insert: "" }),
+			selection: null,
+			origin: "mac",
+			createdAt: 1,
+		};
+		for (let step = 0; step < steps; step++) {
+			await ctx.db.insert("docNodes", {
+				...node,
+				nodeId: `step ${step}`,
+				parentNodeId: step ? `step ${step - 1}` : rig.rootNodeId,
+			});
+		}
+		for await (const stored of ctx.db.query("docNodes")) {
+			if (stored.nodeId !== "one") continue;
+			await ctx.db.patch(stored._id, {
+				parentNodeId: `step ${steps - 1}`,
+				snapshot: undefined,
+				patch: JSON.stringify({
+					from: 0,
+					to: 0,
+					insert: "![](https://x.test/api/stor age/only-here)",
+				}),
+			});
+		}
+	});
+	await writes.commitEdit(rig, rig.seen);
+
+	const [kept] = await rig.kept();
+	expect(kept?.snapshot).toBeUndefined();
+	expect(await filesOf(rig, kept?.nodeId ?? "")).toContain("only-here");
 });
