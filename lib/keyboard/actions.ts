@@ -121,6 +121,7 @@ export type FormatActionId =
 	| "format-strike"
 	| "format-code"
 	| "format-link"
+	| "format-paragraph"
 	| "format-h1"
 	| "format-h2"
 	| "format-h3"
@@ -156,6 +157,7 @@ const FORMAT_ACTIONS: ActionDef[] = (
 		["format-strike", "Strikethrough", "X", "alt"],
 		["format-code", "Inline code", "E", ""],
 		["format-link", "Add link…", "", ""],
+		["format-paragraph", "Normal text", "0", "alt"],
 		["format-h1", "Heading 1", "1", "alt"],
 		["format-h2", "Heading 2", "2", "alt"],
 		["format-h3", "Heading 3", "3", "alt"],

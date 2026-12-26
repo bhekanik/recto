@@ -219,6 +219,7 @@ function mapVimMode(mode: string): VimSubMode {
 }
 
 // Strip any existing leading block marker so block formats toggle/replace cleanly.
+const HEADING_PREFIX = /^((?:\s|>|[-*+]\s|\d+\.\s)*)#{1,6}(?:\s+|$)/;
 const BLOCK_PREFIX = /^(\s*)(#{1,6} +|> +|[-*+] +|\d+\. +)?/;
 
 /** Wrap the selection in inline Markdown markers (bold/italic/strike/code). */
@@ -248,7 +249,7 @@ function setLinePrefix(view: EditorView, prefix: string | null): void {
 		const stripped = line.text.replace(BLOCK_PREFIX, "$1");
 		let insert: string;
 		if (prefix === null) {
-			insert = stripped;
+			insert = line.text.replace(HEADING_PREFIX, "$1");
 		} else {
 			const marker = prefix === "1. " ? `${ordinal}. ` : prefix;
 			// Toggle: if the line already starts with exactly this marker, remove it.

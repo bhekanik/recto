@@ -27,6 +27,7 @@ import {
 	wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
 import { toggleStrikethroughCommand } from "@milkdown/preset-gfm";
+import type { Node as ProseNode } from "@milkdown/prose/model";
 import {
 	Plugin,
 	PluginKey,
@@ -860,6 +861,26 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					}
 					view.focus();
 				};
+				const toggleHeading = (level: number) => {
+					const { doc, selection } = editor.ctx.get(editorViewCtx).state;
+					const blocks: ProseNode[] = [];
+					doc.nodesBetween(selection.from, selection.to, (node) => {
+						if (node.isTextblock) blocks.push(node);
+					});
+					const written = blocks.filter((node) => node.content.size > 0);
+					const targets = written.length > 0 ? written : blocks;
+					const repeated =
+						targets.length > 0 &&
+						targets.every(
+							(node) =>
+								node.type.name === "heading" && node.attrs.level === level,
+						);
+					editor.action(
+						repeated
+							? callCommand(turnIntoTextCommand.key)
+							: callCommand(wrapInHeadingCommand.key, level),
+					);
+				};
 				try {
 					// Keep edits flowing to sync — formatting is a real user edit, so
 					// we do NOT mark it programmatic (that would suppress handleRichUpdate).
@@ -889,13 +910,13 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 							break;
 						}
 						case "h1":
-							editor.action(callCommand(wrapInHeadingCommand.key, 1));
+							toggleHeading(1);
 							break;
 						case "h2":
-							editor.action(callCommand(wrapInHeadingCommand.key, 2));
+							toggleHeading(2);
 							break;
 						case "h3":
-							editor.action(callCommand(wrapInHeadingCommand.key, 3));
+							toggleHeading(3);
 							break;
 						case "paragraph":
 							editor.action(callCommand(turnIntoTextCommand.key));

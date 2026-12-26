@@ -34,6 +34,7 @@ extension FormatToolbarAction {
         case "italic": ("i", .command)
         case "code": ("e", .command)
         case "strike": ("x", [.command, .option])
+        case "paragraph": ("0", [.command, .option])
         case "h1": ("1", [.command, .option])
         case "h2": ("2", [.command, .option])
         case "h3": ("3", [.command, .option])
@@ -85,6 +86,8 @@ struct TopFormatToolbar: View {
 
     /// `BLOCK_ACTIONS` in `components/format-actions.ts`.
     nonisolated static let blockActions: [FormatToolbarAction] = [
+        FormatToolbarAction(id: "paragraph", label: "Normal text", command: .paragraph,
+                            glyph: .symbol("paragraphsign")),
         FormatToolbarAction(id: "h1", label: "Heading 1", command: .heading(level: 1), glyph: .text("H1")),
         FormatToolbarAction(id: "h2", label: "Heading 2", command: .heading(level: 2), glyph: .text("H2")),
         FormatToolbarAction(id: "h3", label: "Heading 3", command: .heading(level: 3), glyph: .text("H3")),

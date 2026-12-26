@@ -165,7 +165,7 @@ The command palette is Recto's discoverability and command surface. It is built 
 |---------|----------|
 | **Documents** | New, open, rename and delete a document; the Mac app. `Cmd/Ctrl+P` opens the document list itself (§2.2) |
 | **Writing view** | Write in rich text, Markdown or Vim; Preview; next and previous view ([`./04-editor-modes.md`](./04-editor-modes.md) §6) |
-| **Format** | Headings, lists, quotes and marks for the rich text view |
+| **Format** | Normal text (`Cmd/Ctrl+Alt+0` in rich text), headings, lists, quotes and marks. Choosing the heading a line already has turns it back into normal text |
 | **Side by side** | Open side by side; Open one above the other; Close this side; Go to the next or previous side ([`./09-documents-workspace-split.md`](./09-documents-workspace-split.md)) |
 | **Find your way** | Go to heading; Outline |
 | **History** | Save a version; Show all edits; Show version history; Undo; Redo ([`./07-undo-tree.md`](./07-undo-tree.md), [`./08-version-control.md`](./08-version-control.md)) |
