@@ -13,6 +13,15 @@ export const ASSIST_FOCUS_ID = "assist-focus";
 export type AssistView = "menu" | "review" | "related";
 export type AssistAvailability = "ready" | "off" | "shared" | "not-owned";
 
+/** Actions whose result shows in the draft, which this panel covers on a phone. */
+export function showsInDraft(id: ActionId): boolean {
+	return (
+		id === "ai-transform" ||
+		id === "ai-alternatives" ||
+		id.startsWith("lab-trim-")
+	);
+}
+
 type AssistPanelProps = {
 	availability: AssistAvailability;
 	busy: boolean;

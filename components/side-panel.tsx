@@ -15,6 +15,7 @@ import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { SideTool } from "@/lib/studio/settings-schema";
+import { cn } from "@/lib/utils";
 
 const TOOL: Record<SideTool, { label: string; icon: LucideIcon }> = {
 	outline: { label: "Outline", icon: ListTree },
@@ -59,7 +60,12 @@ export function SidePanel({
 	return (
 		<aside
 			aria-label="Side panel"
-			className="absolute inset-0 z-20 flex min-h-0 flex-col bg-[var(--color-bg-raised)] md:static md:w-[22rem] md:shrink-0 md:border-l md:border-[var(--color-line)]"
+			className={cn(
+				"flex min-h-0 flex-col bg-[var(--color-bg-raised)] md:static md:h-auto md:w-[22rem] md:shrink-0 md:border-t-0 md:border-l md:border-[var(--color-line)]",
+				task
+					? "h-1/2 shrink-0 border-t border-[var(--color-line)]"
+					: "absolute inset-0 z-20",
+			)}
 			onKeyDown={(event) => {
 				if (event.key !== "Escape" || event.defaultPrevented) return;
 				event.preventDefault();

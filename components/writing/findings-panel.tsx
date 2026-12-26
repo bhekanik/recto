@@ -21,9 +21,9 @@ export function FindingsPanel({ review, lab }: FindingsPanelProps) {
 	const openings = review.openings.length;
 	return (
 		<div className="flex flex-col gap-[var(--space-4)] text-[length:var(--text-ui-sm)]">
-			<h3 className="font-medium text-[var(--color-ink-primary)]">
+			<h2 className="font-medium text-[var(--color-ink-primary)]">
 				{reviewLabel(review.pass)}
-			</h3>
+			</h2>
 			{review.assessment && (
 				<p className="select-text text-[var(--color-ink-primary)]">
 					{review.assessment}
@@ -88,7 +88,8 @@ export function FindingsPanel({ review, lab }: FindingsPanelProps) {
 			{review.dropped > 0 && (
 				<p className="text-[var(--color-ink-tertiary)]">
 					{review.dropped} point{review.dropped === 1 ? "" : "s"} could not be
-					matched to exact words in the draft and were left out.
+					matched to exact words in the draft and{" "}
+					{review.dropped === 1 ? "was" : "were"} left out.
 				</p>
 			)}
 		</div>

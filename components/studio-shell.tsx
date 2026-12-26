@@ -15,7 +15,11 @@ import { AiConsentDialog } from "@/components/ai/ai-consent-dialog";
 import { AiReviewPanel } from "@/components/ai/ai-review-panel";
 import { AiTransformPopover } from "@/components/ai/ai-transform-popover";
 import { AssistKeyDialog } from "@/components/ai/assist-key-dialog";
-import { ASSIST_FOCUS_ID, AssistPanel } from "@/components/ai/assist-panel";
+import {
+	ASSIST_FOCUS_ID,
+	AssistPanel,
+	showsInDraft,
+} from "@/components/ai/assist-panel";
 import { RelatedPassagesPanel } from "@/components/ai/related-passages-panel";
 import { AskHost } from "@/components/ask-host";
 import { CommandPalette, type Unavailable } from "@/components/command-palette";
@@ -1148,7 +1152,13 @@ function StudioWorkspace() {
 				? "ready"
 				: "off";
 	const assistResult = lab.review ? (
-		<FindingsPanel review={lab.review} lab={lab} />
+		<FindingsPanel
+			review={lab.review}
+			lab={{
+				...lab,
+				showFinding: (index) => goFromPanel(() => lab.showFinding(index)),
+			}}
+		/>
 	) : assistView === "review" && aiReview.state !== "idle" ? (
 		<AiReviewPanel
 			review={aiReview}
@@ -1171,8 +1181,7 @@ function StudioWorkspace() {
 			onRefresh={handleReindex}
 		/>
 	) : null;
-	const panelOpen =
-		sideTool !== null || (activeDocIsOwned && alternatives.targets !== null);
+	const wordingsOpen = activeDocIsOwned && alternatives.targets !== null;
 	const chromeHidden = zen && !chromeRevealed;
 	const hasSaveFailed = Boolean(activeSync?.blockedWrite);
 	// Quiet chrome fades slowly out and quickly back, like the Mac app. The status
@@ -1332,10 +1341,10 @@ function StudioWorkspace() {
 					)}
 				</div>
 
-				<div className="relative flex min-h-0 flex-1">
+				<div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
 					<main
-						inert={isMobile && panelOpen}
-						className="flex min-w-0 flex-1 flex-col bg-[var(--color-bg-app)]"
+						inert={isMobile && sideTool !== null && !wordingsOpen}
+						className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--color-bg-app)]"
 					>
 						{showEmpty ? (
 							<EmptyState onCreate={handleCreate} pending={creating} />
@@ -1442,7 +1451,11 @@ function StudioWorkspace() {
 									savedKeyLast4={savedKeyLast4}
 									onBack={leaveAssist}
 									onReviewFirstChange={settings.toggleAiTransformMode}
-									onRun={runAction}
+									onRun={(id) =>
+										showsInDraft(id)
+											? goFromPanel(() => runAction(id))
+											: runAction(id)
+									}
 									onManageKey={() => setAssistKeyOpen(true)}
 								/>
 							),

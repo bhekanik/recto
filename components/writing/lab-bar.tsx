@@ -69,14 +69,14 @@ function Summary({
 	const allKept = proposal.kept.length === proposal.cuts.length;
 	return (
 		<>
-			<div className="flex min-w-0 flex-1 flex-col gap-[2px]">
+			<div className="flex min-w-[min(100%,18rem)] flex-1 flex-col gap-[2px]">
 				<p className="text-[var(--color-ink-primary)]">
 					{trimLabel(proposal.target)} · {before} → {after} words · −{percent}%
 				</p>
 				<p className="text-[var(--color-ink-tertiary)]">
 					Faded words would go. Click one to keep it.
 					{proposal.dropped > 0 &&
-						` ${proposal.dropped} suggestion${proposal.dropped === 1 ? "" : "s"} could not be placed exactly and were left out.`}
+						` ${proposal.dropped} ${proposal.dropped === 1 ? "suggestion" : "suggestions"} could not be placed exactly and ${proposal.dropped === 1 ? "was" : "were"} left out.`}
 				</p>
 			</div>
 			<div className="flex gap-[var(--space-2)]">
@@ -111,7 +111,7 @@ function Walkthrough({
 	const kept = proposal.kept.includes(index);
 	return (
 		<>
-			<div className="flex min-w-0 flex-1 flex-col gap-[2px]">
+			<div className="flex min-w-[min(100%,18rem)] flex-1 flex-col gap-[2px]">
 				<p className="text-[var(--color-ink-primary)]">
 					Cut {index + 1} of {proposal.cuts.length}
 					{kept && " · kept"}
