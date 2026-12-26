@@ -1,3 +1,5 @@
+import { jumpBehavior } from "@/lib/ui/motion";
+
 /**
  * Scroll the given editor root to its Nth rendered heading (document order),
  * matching the index from extractOutline. Best-effort: no-op if absent.
@@ -16,6 +18,6 @@ export function scrollRootToHeadingIndex(
 	const headings = root.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6");
 	const el = headings[index];
 	if (!el) return false;
-	el.scrollIntoView({ block: "start", behavior: "smooth" });
+	el.scrollIntoView({ block: "start", behavior: jumpBehavior() });
 	return true;
 }

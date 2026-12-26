@@ -12,6 +12,7 @@ import { timeFmt } from "@/lib/format";
 import type { CommentAnchor } from "@/lib/review/anchor";
 import { useAccessQuery } from "@/lib/review/use-access-query";
 import { askConfirm } from "@/lib/ui/ask";
+import { jumpBehavior } from "@/lib/ui/motion";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 
@@ -104,7 +105,7 @@ export function CommentsPanel({
 		if (!focusedCommentId) return;
 		const node = commentNodesRef.current.get(focusedCommentId);
 		if (!node) return;
-		node.scrollIntoView({ block: "center", behavior: "smooth" });
+		node.scrollIntoView({ block: "center", behavior: jumpBehavior() });
 		node.classList.add("recto-comment-flash");
 		const timer = window.setTimeout(() => {
 			node.classList.remove("recto-comment-flash");
