@@ -34,6 +34,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     var onAcceptanceChanged: ((Bool) -> Void)?
     var beforeDrain: (() async -> Void)?
     var onDrained: (() -> Void)?
+    var onSaved: (() -> Void)?
 
     private let store: RectoStore
     private let documentLocalId: String
@@ -46,6 +47,9 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     private let tracksHistoryReceipts: Bool
     private var pendingTitle: Change?
     private var titleWorker: Task<Void, Never>?
+    private var failures = 0
+    private var settledFailures = 0
+    private var lostText = false
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
     private var titleDrainWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -96,6 +100,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
         worker = Task { [weak self] in
             for await change in pair.stream {
                 var failure: (any Error)?
+                let failed = self?.lostText == false ? await self?.failedSave() : nil
                 do { try await submit(change) } catch { failure = error }
                 if let receipt = change.orderedReceipt {
                     do {
@@ -103,6 +108,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
                     } catch { failure = failure ?? error }
                     self?.receipts.remove(receipt)
                 }
+                if failure == nil { await self?.settle(failed) }
                 self?.didFinish(error: failure)
             }
         }
@@ -142,6 +148,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             if let receipt { receipts.insert(receipt) }
             pendingCount += 1
             lastAcceptedMarkdown = markdown
+            if generation != textRevision { didSave() }
             textRevision = generation
             let change = Change(
                 markdown: markdown,
@@ -156,14 +163,51 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             enqueueTitle(change)
             return true
         } catch {
+            noteFailure()
+            lostText = true
             lastError = writerMessage(
                 error, otherwise: "Recto couldn’t save your last change on this Mac. Copy your text to keep it safe.")
             return false
         }
     }
 
-    func clearError() {
+    private struct FailedSave {
+        let failures: Int
+        let head: String
+        let revision: Int
+    }
+
+    func noteFailure() {
+        failures += 1
+    }
+
+    func saving<T>(_ write: () async throws -> T) async throws -> T {
+        let failed = await failedSave()
+        let result = try await write()
+        await settle(failed)
+        return result
+    }
+
+    private func failedSave() async -> FailedSave? {
+        guard failures != settledFailures else { return nil }
+        let failures = failures
+        guard let document = try? await store.document(localId: documentLocalId) else { return nil }
+        return FailedSave(failures: failures, head: document.localHeadNodeId, revision: document.draftRevision)
+    }
+
+    private func settle(_ failed: FailedSave?) async {
+        guard let failed, let document = try? await store.document(localId: documentLocalId),
+              document.localHeadNodeId != failed.head || document.draftRevision != failed.revision,
+              failures == failed.failures else { return }
+        didSave()
+    }
+
+    private func didSave() {
+        guard failures != settledFailures else { return }
+        settledFailures = failures
+        lostText = false
         lastError = nil
+        onSaved?()
     }
 
     func waitUntilDrained() async {
@@ -219,8 +263,10 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
 
     private func didFinish(error: (any Error)?) {
         pendingCount = max(pendingCount - 1, 0)
-        lastError = error.map {
-            writerMessage($0, otherwise: "Recto couldn’t add your last change to the history. The text is saved on this Mac.")
+        if let error {
+            noteFailure()
+            lastError = writerMessage(
+                error, otherwise: "Recto couldn’t add your last change to the history. The text is saved on this Mac.")
         }
         guard pendingCount == 0 else { return }
         onDrained?()

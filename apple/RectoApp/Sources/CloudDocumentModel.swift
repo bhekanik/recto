@@ -121,6 +121,7 @@ final class CloudDocumentModel {
         }
         edits.beforeDrain = { [weak self] in await self?.keeping?.value }
         edits.onDrained = { [weak self] in self?.showState() }
+        edits.onSaved = { [weak self] in self?.saveError = nil }
         stateTask = Task { [weak self] in
             for await updated in await session.states {
                 guard let self else { return }
@@ -435,9 +436,7 @@ final class CloudDocumentModel {
             held.map(\.edit.markdown), typedOver: shown ?? current, changing: known, onto: current)
         for ((edit, origin), text) in zip(held, texts) {
             guard !(text as NSString).isEqual(to: edits.lastAcceptedMarkdown) else { continue }
-            guard edits.accept(
-                markdown: text, structural: edit.structural, origin: origin, takenBeforeFreeze: true) else { continue }
-            saveError = nil
+            edits.accept(markdown: text, structural: edit.structural, origin: origin, takenBeforeFreeze: true)
         }
         showAcceptedText()
     }
@@ -451,9 +450,9 @@ final class CloudDocumentModel {
             defer { replayHeldEdits(changing: []) }
             let result: Result<String?, any Error>
             do {
-                let applied = try await session.applyRewrite(expectedMarkdown: markdown, with: next, origin: origin)
-                result = .success(applied)
-                if applied != nil { clearSaveErrors() }
+                result = .success(try await edits.saving {
+                    try await session.applyRewrite(expectedMarkdown: markdown, with: next, origin: origin)
+                })
                 actionError = nil
             } catch {
                 result = .failure(error)
@@ -598,14 +597,14 @@ final class CloudDocumentModel {
             showAcceptedText()
             return false
         }
-        if saveError != nil { saveError = nil }
         if actionError != nil { actionError = nil }
         return true
     }
 
-    private func clearSaveErrors() {
-        saveError = nil
-        edits.clearError()
+    private func showSaveError(_ error: any Error) {
+        edits.noteFailure()
+        saveError = writerMessage(
+            error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
     }
 
     /// A storage for another pane on this document, starting where the others are.
@@ -624,14 +623,11 @@ final class CloudDocumentModel {
     /// `:w`. Drain what the editor produced and force-commit the session's
     /// draft, the same thing closing the window does short of releasing it.
     func save() async {
-        edits.clearError()
         await edits.drain()
         do {
-            try await session.flush()
-            saveError = nil
+            try await edits.saving { try await session.flush() }
         } catch {
-            saveError = writerMessage(
-                error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
+            showSaveError(error)
         }
     }
 
@@ -717,8 +713,7 @@ final class CloudDocumentModel {
         do {
             try await session.flush()
         } catch {
-            saveError = writerMessage(
-                error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
+            showSaveError(error)
         }
         if let ingressId {
             await registry.unregisterIngress(ingressId)
@@ -734,10 +729,8 @@ final class CloudDocumentModel {
         await keepAlternative()
         await edits.waitUntilDrained()
         do {
-            let moved = try await action()
+            let moved = try await edits.saving(action)
             if let updated = await session.currentState { adopt(updated) }
-            saveError = nil
-            if moved { edits.clearError() }
             actionError = moved ? nil : notMoved
             return moved
         } catch {
@@ -750,8 +743,7 @@ final class CloudDocumentModel {
     private func perform(_ action: () async throws -> Void) async {
         await edits.waitUntilDrained()
         do {
-            try await action()
-            clearSaveErrors()
+            try await edits.saving(action)
             actionError = nil
         } catch {
             actionError = writerMessage(
