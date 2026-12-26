@@ -30,7 +30,10 @@ export function sentencesAt(
 		: null;
 }
 
-export function placeOf(markdown: string, rewrites: Rewrites): Range | null {
+export function placeOf(
+	markdown: string,
+	rewrites: Pick<Rewrites, "passage" | "from">,
+): Range | null {
 	const { passage, from } = rewrites;
 	if (markdown.startsWith(passage, from))
 		return { from, to: from + passage.length };

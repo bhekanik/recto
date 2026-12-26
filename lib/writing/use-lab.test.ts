@@ -164,6 +164,7 @@ const open = async (mode: Mode, text: string) =>
 const SAVED = {
 	getHeadNodeId: () => "node",
 	flush() {},
+	hasPendingDraft: () => false,
 	hasPendingWrites: false,
 	hasQueuedWrites: () => false,
 };
@@ -850,4 +851,71 @@ it("saves the tidy form first when the saved draft is written another way", asyn
 		);
 	}
 	expect(recordChange).toHaveBeenCalledOnce();
+});
+
+describe("a click on a marked word", () => {
+	const issue = { id: "x", text: "various", message: "Vague." } as Issue;
+	const click = async (shown: string, saved: string, isQuiet = true) => {
+		const surface = await open("raw", shown);
+		const markdown = surface.handle.getCanonicalMarkdown();
+		Object.assign(surface.handle, {
+			checks: { placeCaret: () => () => {} },
+			getMarkdownCaret: () => markdown.indexOf("various"),
+		});
+		const flush = vi.fn();
+		const recordChange = vi.fn();
+		const lab = mountLab(surface, {
+			...SAVED,
+			flush,
+			recordChange,
+			getRecordedText: () => saved,
+		} as typeof SAVED);
+		runReview.mockClear();
+		runReview.mockResolvedValue({ rewrites: ["It has forms."] });
+		const answer: { current: Rewrites | null } = { current: null };
+		await act(async () => {
+			answer.current = await lab().rewriteIssue(issue, { isQuiet });
+		});
+		return { answer: answer.current, flush, recordChange };
+	};
+
+	it("saves nothing while another window types in the same draft", async () => {
+		const saved = "It has various forms.";
+		const { answer, flush, recordChange } = await click(
+			`Typed in the other window. ${saved}`,
+			saved,
+		);
+		expect(flush).not.toHaveBeenCalled();
+		expect(recordChange).not.toHaveBeenCalled();
+		expect(runReview).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				sourceNodeId: "node",
+				sourceHash: await sha256Text(saved),
+				passage: saved,
+				passageFrom: 0,
+			}),
+		);
+		expect(answer).toMatchObject({ from: 27, texts: ["It has forms."] });
+	});
+
+	it("saves no tidy form, also when a button asked for the rewrite", async () => {
+		const saved = "A *first* one.\n\nIt has various forms.";
+		for (const isQuiet of [true, false]) {
+			const { answer, flush, recordChange } = await click(
+				saved,
+				saved,
+				isQuiet,
+			);
+			expect(flush).not.toHaveBeenCalled();
+			expect(recordChange).not.toHaveBeenCalled();
+			expect(answer?.texts).toEqual(["It has forms."]);
+		}
+	});
+
+	it("asks for nothing when the saved draft does not have the sentence", async () => {
+		const { answer, flush } = await click("It has various forms.", "Old.");
+		expect(answer).toBeNull();
+		expect(flush).not.toHaveBeenCalled();
+		expect(runReview).not.toHaveBeenCalled();
+	});
 });

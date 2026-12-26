@@ -83,6 +83,7 @@ export type LabBusy =
 
 const SWITCH_MODE =
 	"Preview is read-only. Switch to Rich text, Markdown or Vim to use Assist.";
+const NOT_SYNCED = "The draft has not finished syncing. Try again in a moment.";
 const BUSY = "Assist is already reading the draft.";
 /** How long a pass waits for this device's edits to reach the server. */
 const SYNC_WAIT_MS = 5_000;
@@ -191,9 +192,28 @@ export function useLab({
 				if (Date.now() >= deadline) break;
 				await sleep(100);
 			}
-			return {
-				error: "The draft has not finished syncing. Try again in a moment.",
-			};
+			return { error: NOT_SYNCED };
+		},
+		[resolve],
+	);
+
+	const savedSource = useCallback(
+		async (signal: AbortSignal): Promise<LabSource | { error: string }> => {
+			const deadline = Date.now() + SYNC_WAIT_MS;
+			while (!signal.aborted && Date.now() < deadline) {
+				const controller = resolve()?.controller;
+				if (!controller) break;
+				const isSaving =
+					controller.hasPendingDraft() ||
+					controller.hasPendingWrites ||
+					controller.hasQueuedWrites();
+				const sourceNodeId = controller.getHeadNodeId();
+				const markdown = controller.getRecordedText();
+				if (!isSaving && sourceNodeId && markdown !== null)
+					return { sourceNodeId, markdown };
+				await sleep(100);
+			}
+			return { error: NOT_SYNCED };
 		},
 		[resolve],
 	);
@@ -202,13 +222,14 @@ export function useLab({
 		<T>(
 			documentId: Id<"documents">,
 			call: (args: LabBaseArgs, source: LabSource) => Promise<T>,
+			read = source,
 		) =>
 			runLabRequest(
 				{
 					owner: ownerRef.current,
 					documentId,
 					currentDocumentId: () => documentRef.current,
-					source,
+					source: read,
 					latestRun: async () =>
 						await convex.query(api.ai.runs.latestRecoverable, {
 							documentId,
@@ -372,7 +393,7 @@ export function useLab({
 			const documentId = canStart(say);
 			if (!documentId) return null;
 			setBusy({ kind: "rewrite" });
-			await alternativesRef.current.keep();
+			if (!isQuiet) await alternativesRef.current.keep();
 			const handle = resolve()?.handle;
 			const putCaretBack = handle?.checks?.placeCaret(issue.id);
 			const at = putCaretBack ? (handle?.getMarkdownCaret?.() ?? null) : null;
@@ -389,31 +410,48 @@ export function useLab({
 				return null;
 			}
 			const passage = markdown.slice(range.from, range.to);
-			const outcome = await request(documentId, (args, read) => {
-				if (!read.markdown.startsWith(passage, range.from))
-					throw new Error("The draft changed before the request was sent");
-				return runRewrite({
-					...args,
-					passage,
-					passageFrom: range.from,
-					problem: `${issue.message} (${issue.text})`.slice(0, 1_000),
-				});
-			});
+			const place = (text: string) =>
+				placeOf(text, { passage, from: range.from });
+			const saved = resolve()?.controller.getRecordedText() ?? "";
+			const outcome = await request(
+				documentId,
+				(args, read) => {
+					const at = place(read.markdown);
+					if (!at) throw new Error("The saved draft has no such passage");
+					return runRewrite({
+						...args,
+						passage,
+						passageFrom: at.from,
+						problem: `${issue.message} (${issue.text})`.slice(0, 1_000),
+					});
+				},
+				isQuiet || place(saved) ? savedSource : source,
+			);
 			if (outcome.status === "stale") return null;
 			setBusy(null);
 			if (outcome.status === "failed") {
 				say(outcome.message, "error");
 				return null;
 			}
+			const read = place(outcome.source.markdown);
 			return {
 				passage,
 				from: range.from,
-				texts: outcome.result.rewrites.filter((text) =>
-					keepsMarkup(outcome.source.markdown, range, text),
+				texts: outcome.result.rewrites.filter(
+					(text) => read && keepsMarkup(outcome.source.markdown, read, text),
 				),
 			};
 		},
-		[canStart, setBusy, resolve, live, request, runRewrite],
+		[
+			canStart,
+			setBusy,
+			resolve,
+			live,
+			request,
+			runRewrite,
+			source,
+			savedSource,
+		],
 	);
 
 	const applyRewrite = useCallback(
