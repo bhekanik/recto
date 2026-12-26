@@ -16,12 +16,15 @@ struct WritingStateSessionTests {
     return { count += 1; return "w\(count)" }
   }
 
-  private func openLocal(_ markdown: String) async throws -> (URL, Harness, String, DocumentSession) {
+  private func openLocal(
+    _ markdown: String, clock: TestClock = TestClock(start: Date().timeIntervalSince1970 * 1000)
+  ) async throws -> (URL, Harness, String, DocumentSession) {
     let directory = Harness.makeDirectory()
     let harness = try Harness(directory: directory, transport: InMemoryTransport())
     let localId = try await harness.createLocalDocument()
     let session = DocumentSession(
-      documentLocalId: localId, store: harness.store, sync: nil, origin: "test", schedulesTimers: false)
+      documentLocalId: localId, store: harness.store, sync: nil, origin: "test",
+      now: clock.read, schedulesTimers: false)
     try await session.open()
     try await session.applyLocalChange(markdown: markdown, selection: nil, structural: true)
     return (directory, harness, localId, session)
@@ -64,7 +67,8 @@ struct WritingStateSessionTests {
 
   @Test("typing beside and inside a passage keeps it, even inside one grouped node")
   func typing() async throws {
-    let (directory, harness, localId, session) = try await openLocal(draft)
+    let clock = TestClock(start: Date().timeIntervalSince1970 * 1000)
+    let (directory, harness, localId, session) = try await openLocal(draft, clock: clock)
     defer { try? FileManager.default.removeItem(at: directory) }
     _ = try await addPressure(session, to: draft)
     let nodes = try await harness.store.nodes(documentLocalId: localId).count
@@ -88,6 +92,7 @@ struct WritingStateSessionTests {
     #expect(await session.currentState?.writing.alternatives.first?.active?.text == "tensiom")
 
     // Typing before the word on its own derives through the patch, storing nothing.
+    clock.advance(by: 900)
     try await session.applyLocalChange(markdown: "So much of the tensioms in design.", selection: nil, structural: true)
     let last = try #require(try await harness.store.nodes(documentLocalId: localId).max { $0.createdAt < $1.createdAt })
     #expect(last.writing == nil)

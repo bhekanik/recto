@@ -85,6 +85,8 @@ struct AIClient {
         case notSynced
         case consentRequired
         case keyRequired
+        case keyRefused(String)
+        case stillRunning
         case message(String)
 
         var errorDescription: String? {
@@ -92,7 +94,9 @@ struct AIClient {
             case .notSynced: "Some changes haven't synced yet. Assist works on the synced draft. Try again once it has."
             case .consentRequired: "Accept the Assist notice first."
             case .keyRequired: "Add your OpenRouter key to use Assist."
-            case .message(let text): text
+            case .stillRunning:
+                "Assist is still working on this document. If it never finishes, you can start again about half an hour after it began."
+            case .keyRefused(let text), .message(let text): text
             }
         }
     }
@@ -143,16 +147,14 @@ struct AIClient {
     }
 
     /// A run left from before (the app quit mid-request) holds the server's
-    /// one active-run slot; clear it, or wait if it is still going.
+    /// one active-run slot; clear it. The server refuses while the run can still
+    /// finish.
     func clearLeftoverRun(documentId: String, kind: String) async throws {
-        struct Run: Decodable { let requestId: String; let status: String }
+        struct Run: Decodable { let requestId: String }
         let run: Run? = try await cloud.api.query(
             ConvexFunction.aiRunsLatestRecoverable, args: ["documentId": .string(documentId), "kind": .string(kind)])
         guard let run else { return }
-        if ["reserved", "provider_started"].contains(run.status) {
-            throw Failure.message("An Assist request on this document is still running.")
-        }
-        _ = try await acknowledge(run.requestId)
+        guard try await acknowledge(run.requestId) else { throw Failure.stillRunning }
     }
 
     func acknowledge(_ requestId: String) async throws -> Bool {
@@ -284,16 +286,46 @@ struct AIClient {
         return chunks.count
     }
 
-    /// The server's refusals, in words the writer can act on.
+    /// The server's refusals, in words the writer can act on (the web's
+    /// `lib/ai/explain-error.ts`). The server's own message never shows: it
+    /// names requests, providers and nodes.
     static func explain(_ error: any Error) -> any Error {
-        guard let remote = error as? RemoteCallError else { return error }
-        switch remote.code {
+        guard let remote = error as? RemoteCallError, let code = remote.code else { return error }
+        switch code {
         case "ai_consent_required": return Failure.consentRequired
         case "ai_credential_required": return Failure.keyRequired
+        case "ai_credential_refused":
+            return Failure.keyRefused("OpenRouter refused your key. Replace it, then try again.")
+        case "ai_credential_unreadable":
+            return Failure.keyRefused("Your saved OpenRouter key can no longer be read. Add it again, then try again.")
+        case "ai_credit_required":
+            return Failure.message("Your OpenRouter account has no credit left. Add credit there, then try again.")
+        case "ai_provider_unavailable":
+            return Failure.message("OpenRouter could not answer. Try again in a minute.")
+        case "ai_request_invalid":
+            return Failure.message(
+                "OpenRouter did not accept this request. The same request will fail again. A shorter passage may work.")
+        case "ai_request_refused":
+            return Failure.message(
+                "OpenRouter blocked this request. Your key may be over its limit, or the text may break a content rule.")
         case "document_shared": return Failure.message("Assist is off while a document is shared.")
         case "document_changed": return Failure.message("The document changed while the request started. Try again.")
         case "ai_rate_limited": return Failure.message("Too many Assist requests. Wait a minute and try again.")
-        default: return remote
+        case "request_in_progress", "request_outcome_unknown": return Failure.stillRunning
+        case "document_not_found": return Failure.message("This document is no longer available.")
+        case "unauthenticated": return Failure.message("Sign in again to use Assist.")
+        default: return Failure.message("Assist couldn’t finish. Try again.")
+        }
+    }
+
+    /// Why the key was not saved (`explainSaveFailure` on the web).
+    static func explainKey(_ error: any Error) -> String {
+        switch (error as? RemoteCallError)?.code {
+        case "invalid_ai_credential": "OpenRouter did not accept this key. Check it, then try again."
+        case "ai_provider_unavailable":
+            "OpenRouter did not answer, so the key was not saved. Try again in a minute."
+        case "ai_credentials_unavailable": "Recto cannot save keys right now. Try again later."
+        default: "The key was not saved. Check your connection, then try again."
         }
     }
 }

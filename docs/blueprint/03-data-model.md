@@ -271,7 +271,7 @@ docNodes.listRange(args: {
 docNodes.newestPosition(args: { documentId: Id<"documents"> }): number;
 // The position of the newest node, or 0. Splits settled history from the open range.
 
-// query — for the Mac app 0.1.8 and web tabs opened before ADR-44
+// query — for the Mac app 0.1.9 and earlier, and web tabs opened before ADR-44
 docNodes.listSince(args: {
   documentId: Id<"documents">;
   sinceCreatedAt?: number;
@@ -552,7 +552,7 @@ A node is **eligible for pruning** only when it is a **deep, abandoned branch** 
 - **Always query by index.** Every read path above maps to an index in §2.2. There are no full-table scans on any user-facing path.
 - **Document list is metadata-only.** `documents.list` returns title/wordCount/updatedAt via `by_user_updated`, ordered by recency without a post-fetch sort, and **omits `markdown`** so the switcher payload stays tiny.
 - **Body loaded on demand.** `documents.get` returns the full `markdown` only for the document(s) actually open in a pane.
-- **History loaded in bounded ranges.** The web client subscribes to `docNodes.listRange` pages, so a save re-sends only the open range (ADR-44). The undo visualizer reads from the already-hydrated client DAG, not by re-querying per node.
+- **History loaded in bounded ranges.** The web app and the Mac app subscribe to `docNodes.listRange` pages, so a save re-sends only the open range ([ADR-44](./14-tech-decisions.md#adr-44--history-loads-in-ranges-the-server-orders-the-list-reads-summaries)). The Mac starts near the place it read to before ([ADR-33](./14-tech-decisions.md#adr-33--the-mac-reads-history-from-where-it-stopped)). The undo visualizer reads from the already-hydrated client DAG, not by re-querying per node.
 - **Single-state views go server-side.** `docNodes.getSnapshotAt` materializes one historical state without shipping the DAG — used by version preview/restore and undo-jump.
 - **Workspace is one row.** `workspace.get` hits `by_user` for the single row; saves are debounced upserts.
 

@@ -20,7 +20,7 @@ public enum ConflictResolution: Sendable, Equatable {
   /// Neither head reaches the other. Both branches are kept — the DAG allows it
   /// — and the UI offers keep local / keep remote / edit merged.
   case diverged(local: String, remote: String)
-  /// The remote head is not in the local DAG yet. Pull `docNodes.listSince` and
+  /// The remote head is not in the local DAG yet. Pull its history and
   /// decide again; guessing here is how you lose a branch.
   case awaitingNodes(remoteHeadNodeId: String)
 }

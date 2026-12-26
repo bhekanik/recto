@@ -2137,5 +2137,27 @@
 				}
 			]
 		}
+	],
+	"previewLimitCases": [
+		{
+			"replaced": 750,
+			"granularity": "word",
+			"runCount": 2250
+		},
+		{
+			"replaced": 751,
+			"granularity": "word",
+			"runCount": null
+		},
+		{
+			"replaced": 750,
+			"granularity": "line",
+			"runCount": 2250
+		},
+		{
+			"replaced": 751,
+			"granularity": "line",
+			"runCount": 2
+		}
 	]
 }

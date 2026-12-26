@@ -23,6 +23,7 @@ const studio = vi.hoisted(() => ({
 	reported: [] as string[],
 	reportedText: [] as (string | undefined)[],
 	saved: [] as string[],
+	markedText: [] as string[],
 }));
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ getToken: vi.fn() }) }));
@@ -105,6 +106,7 @@ vi.mock("@/lib/editor/milkdown", () => ({
 			getPmView: () => null,
 			getParser: () => null,
 			reportLastEdit: report,
+			hasUnreportedEdit: () => isUnreported.current,
 			getRootElement: () => null,
 			isFocused: () => true,
 			exportCaret: () => ({ offset: 0, anchor: 0, head: 0 }),
@@ -112,7 +114,9 @@ vi.mock("@/lib/editor/milkdown", () => ({
 			focus: () => {},
 			setMeta: () => {},
 			setCommentHighlights: () => {},
-			setWritingMarks: () => {},
+			setWritingMarks: () => {
+				studio.markedText.push(editor.current.text);
+			},
 			setLabMarks: () => {},
 		}));
 		return null;
@@ -133,6 +137,7 @@ describe("typing in a pane", () => {
 		studio.reported = [];
 		studio.reportedText = [];
 		studio.saved = [];
+		studio.markedText = [];
 		root = createRoot(document.body.appendChild(document.createElement("div")));
 	});
 
@@ -198,6 +203,16 @@ describe("typing in a pane", () => {
 		studio.editor?.type("Last words in this pane.");
 		show("a", "rich", false);
 		expect(studio.reportedText).toEqual(["Last words in this pane."]);
+	});
+
+	it("gets its ghosts and alternatives once the writer pauses", async () => {
+		show("a");
+		await wait(100);
+		studio.editor?.type("Still typing.");
+		await wait(150);
+		expect(studio.markedText).toEqual([]);
+		await wait(200);
+		expect(studio.markedText).toEqual(["Still typing."]);
 	});
 
 	it("is not overwritten by the older text of a preview the writer leaves", async () => {

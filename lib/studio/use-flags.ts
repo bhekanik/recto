@@ -1,15 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useDebouncedCallback } from "use-debounce";
 
-import type { Id } from "@/convex/_generated/dataModel";
 import { FLAG_CLICK_EVENT, type FlagClickDetail } from "@/lib/editor/flags";
-import type { EditorHandle } from "@/lib/editor/handle";
 import { dispatchModeSwitch } from "@/lib/keyboard/app-shortcuts";
 import { type Flag, findFlags } from "@/lib/markdown/flags";
-import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
-import type { WorkspaceState } from "@/lib/workspace/types";
+
+import { type ShownMarkdownArgs, useShownMarkdown } from "./use-shown-markdown";
 
 /**
  * The note field that is open: for a new flag, where it will go (it is
@@ -27,15 +24,6 @@ export function draftKey(draft: FlagNoteDraft): string {
 		? `new-${draft.target.at}`
 		: `flag-${draft.target.index}`;
 }
-
-type UseFlagsArgs = {
-	activeDocId: Id<"documents"> | null;
-	workspace: WorkspaceState | null;
-	registry: DocumentModelRegistry;
-	/** Synced markdown — the change SIGNAL that re-arms the debounced refresh. */
-	syncedMarkdown: string;
-	notesOpen: boolean;
-};
 
 export type UseFlagsResult = {
 	flags: Flag[];
@@ -55,42 +43,14 @@ export type UseFlagsResult = {
 
 /**
  * Writing flags for the active document. The list is read from the live editor
- * on a debounce (like the outline) so typing stays off the parse path; edits go
- * through the active pane's editor so they land in its history and sync like
- * any other keystroke.
+ * while a panel shows it (like the outline) so typing stays off the parse
+ * path; edits go through the active pane's editor so they land in its history
+ * and sync like any other keystroke.
  */
-export function useFlags({
-	activeDocId,
-	workspace,
-	registry,
-	syncedMarkdown,
-	notesOpen,
-}: UseFlagsArgs): UseFlagsResult {
-	const [markdown, setMarkdown] = useState("");
+export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
+	const { activeDocId } = source;
+	const { markdown, getHandle, refresh } = useShownMarkdown(source);
 	const [draft, setDraft] = useState<FlagNoteDraft | null>(null);
-
-	const getHandle = useCallback((): EditorHandle | null => {
-		if (!activeDocId || !workspace) return null;
-		return (
-			registry.getPrimaryHandle(activeDocId, workspace.activePaneId) ?? null
-		);
-	}, [activeDocId, workspace, registry]);
-
-	const refresh = useCallback(() => {
-		const handle = getHandle();
-		setMarkdown(handle?.getCanonicalMarkdown() ?? syncedMarkdown);
-	}, [getHandle, syncedMarkdown]);
-
-	// The arg is the change signal only; the refresh re-reads the live handle.
-	const debouncedRefresh = useDebouncedCallback((_signal: string) => {
-		refresh();
-	}, 250);
-	useEffect(() => {
-		debouncedRefresh(syncedMarkdown);
-	}, [syncedMarkdown, debouncedRefresh]);
-	useEffect(() => {
-		if (notesOpen) refresh();
-	}, [notesOpen, refresh]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the document changes
 	useEffect(() => {

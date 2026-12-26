@@ -35,7 +35,7 @@ struct KeyboardNavigationTests {
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
-            styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: RectoCloudRootView(model: model))
         if key { window.makeKeyAndOrderFront(nil) } else { window.orderFront(nil) }
         return (model, window)

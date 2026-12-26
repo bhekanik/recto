@@ -298,7 +298,7 @@ struct SyncEngineTests {
     // The device's root is gone; the child now hangs off the server's root, so
     // its patch still applies to the same (empty) base.
     let serverRootId = try #require(
-      try await transport.listNodes(documentId: convexId, sinceCreatedAt: nil)
+      try await transport.history(documentId: convexId).nodes
         .first { $0.parentNodeId == nil }?.nodeId)
     #expect(serverRootId != localRoot)
     #expect(try await store.node(documentLocalId: localId, nodeId: localRoot) == nil)

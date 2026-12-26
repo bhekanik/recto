@@ -3,6 +3,7 @@ import OSLog
 import RectoAuth
 import RectoHistory
 import RectoStore
+import Synchronization
 
 /// What the sync engine tells the UI and the open `DocumentSession`s.
 public enum SyncEvent: Sendable, Equatable {
@@ -409,8 +410,10 @@ public actor SyncEngine: SyncControlling {
   }
 
   private func serverRootNodeId(for summary: RemoteDocumentSummary) async throws -> String? {
-    return try await transport.listNodes(documentId: summary.id, sinceCreatedAt: nil)
-      .first { $0.parentNodeId == nil }?.nodeId
+    // The server makes the root with the document, before any other node.
+    try await transport.nodePage(
+      documentId: summary.id, range: NodeRange(after: 0, through: nil)
+    ).nodes.first { $0.parentNodeId == nil }?.nodeId
   }
 
   /// Pull the body and adopt it as a server draft — but only when the server
@@ -447,7 +450,8 @@ public actor SyncEngine: SyncControlling {
 
   /// Pull a document this device has never seen.
   ///
-  /// Both fetches complete before anything is written, and the row and its DAG
+  /// The history is read again if a parent is missing (see `pullWholeHistory`).
+  /// All reads complete before anything is written, and the row and its DAG
   /// go in together: a document whose head node never arrived can never
   /// materialize, and `mirrorLibrary` would skip re-pulling it because the title
   /// and `serverBodySeenAt` already match.
@@ -456,7 +460,11 @@ public actor SyncEngine: SyncControlling {
   {
     let generation = generation ?? lifecycle
     guard let remote = try await transport.getDocument(documentId: convexId) else { return }
-    let nodes = try await transport.listNodes(documentId: remote.id, sinceCreatedAt: nil)
+    var history = try await transport.history(documentId: remote.id)
+    if history.isMissingParents {
+      history = try await transport.history(documentId: remote.id)
+    }
+    let nodes = history.nodes
     guard nodes.contains(where: { $0.nodeId == remote.currentNodeId }) else {
       logger.error(
         "refusing to hydrate \(convexId, privacy: .public): head node is missing from the DAG")
@@ -479,6 +487,7 @@ public actor SyncEngine: SyncControlling {
       remoteTitleUpdatedAt: remote.updatedAt,
       remotePointerRevision: remote.pointerRevision,
       remoteMarkdownHeadNodeId: remote.markdownHeadNodeId,
+      historyPosition: history.position,
       syncState: .synced,
       updatedAt: remote.updatedAt,
       createdAt: remote.createdAt)
@@ -587,27 +596,78 @@ public actor SyncEngine: SyncControlling {
   }
 
   private func followNodes(localId: String, convexId: String, generation: Int) async -> Bool {
-    var applied = false
-    // Deliberately no `sinceCreatedAt` cursor: `mergeRemoteNodes` is idempotent,
-    // a reconnect re-delivers the whole result anyway, and a cursor would drop a
-    // node whose `createdAt` came from a device with a skewed clock.
+    let applied = Mutex(false)
     do {
-      for try await nodes in await transport.nodesStream(
-        documentId: convexId, sinceCreatedAt: nil)
-      {
-        guard isCurrent(generation), !Task.isCancelled else { return applied }
-        try await store.mergeRemoteNodes(
-          documentLocalId: localId, nodes: nodes.map { $0.record(documentLocalId: localId) })
-        try await reconcileHead(localId: localId, generation: generation)
-        emit(.documentChanged(localId: localId))
-        applied = true
+      try await transport.followHistory(
+        documentId: convexId, after: unreadHistoryStart(localId: localId)
+      ) { history in
+        try await self.applyHistory(
+          history, localId: localId, convexId: convexId, generation: generation)
+        applied.withLock { $0 = true }
       }
+    } catch is CancellationError {
+      return applied.withLock { $0 }
     } catch {
       logger.error(
         "docNodes subscription for \(localId, privacy: .public) ended: \(String(describing: error), privacy: .public)"
       )
     }
-    return applied
+    return applied.withLock { $0 }
+  }
+
+  private func applyHistory(
+    _ history: RemoteHistory, localId: String, convexId: String, generation: Int
+  ) async throws {
+    try Task.checkCancellation()
+    try requireCurrent(generation)
+    if try await !merge(history, localId: localId, requiringParents: true) {
+      try await pullWholeHistory(localId: localId, convexId: convexId, generation: generation)
+    }
+    try await reconcileHead(localId: localId, generation: generation)
+    emit(.documentChanged(localId: localId))
+  }
+
+  /// A minute before the point already read. A transaction can commit after one
+  /// that took a later position, but never by that much: Convex stops a mutation
+  /// long before.
+  private func unreadHistoryStart(localId: String) async throws -> Double {
+    let position = try await store.document(localId: localId)?.historyPosition ?? 0
+    return max(0, position - 60_000)
+  }
+
+  private func merge(_ history: RemoteHistory, localId: String, requiringParents: Bool)
+    async throws -> Bool
+  {
+    try await store.mergeRemoteNodes(
+      documentLocalId: localId, nodes: history.nodes.map { $0.record(documentLocalId: localId) },
+      position: history.position, requiringParents: requiringParents)
+  }
+
+  /// Fetch what is new, or everything when that does not bring `nodeId` with an
+  /// unbroken line of parents.
+  private func pullNodes(reaching nodeId: String, localId: String, convexId: String, generation: Int)
+    async throws
+  {
+    let unread = try await transport.history(
+      documentId: convexId, after: unreadHistoryStart(localId: localId))
+    try requireCurrent(generation)
+    if try await merge(unread, localId: localId, requiringParents: true),
+      try await store.node(documentLocalId: localId, nodeId: nodeId) != nil
+    {
+      return
+    }
+    try await pullWholeHistory(localId: localId, convexId: convexId, generation: generation)
+  }
+
+  /// The pages are separate reads, so a node can arrive without a parent that
+  /// was committed between two of them. A second read has it. A parent missing
+  /// from both is missing on the server too, and its child is taken as it is.
+  private func pullWholeHistory(localId: String, convexId: String, generation: Int) async throws {
+    for requiringParents in [true, false] {
+      let whole = try await transport.history(documentId: convexId)
+      try requireCurrent(generation)
+      if try await merge(whole, localId: localId, requiringParents: requiringParents) { return }
+    }
   }
 
   /// Compare the local head with the server's and apply §4.4.
@@ -663,10 +723,12 @@ public actor SyncEngine: SyncControlling {
           }
           return
         }
-        let missing = try await transport.listNodes(documentId: convexId, sinceCreatedAt: nil)
-        guard isCurrent(generation) else { return }
-        try await store.mergeRemoteNodes(
-          documentLocalId: localId, nodes: missing.map { $0.record(documentLocalId: localId) })
+        do {
+          try await pullNodes(
+            reaching: remoteHead, localId: localId, convexId: convexId, generation: generation)
+        } catch is CancellationError {
+          return
+        }
         hasPulledNodes = true
         continue
 
@@ -1318,7 +1380,9 @@ public actor SyncEngine: SyncControlling {
         }
         // The ancestry has to be local before anything is decided, and pulling
         // it is safe with the job still queued.
-        try await pullRemoteNodes(document: document, generation: generation)
+        try await pullNodes(
+          reaching: remoteHeadNodeId, localId: document.localId, convexId: convexId,
+          generation: generation)
         try requireCurrent(generation)
         guard remoteHeadNodeId != document.localHeadNodeId else {
           // The server's head is where we already are — nothing is contended.
@@ -1508,17 +1572,6 @@ public actor SyncEngine: SyncControlling {
     guard openDocumentIds.contains(document.localId) else { return }
     endNodeSubscription(localId: document.localId)
     subscribeToNodes(localId: document.localId)
-  }
-
-  /// Pull whatever the other client wrote. "Is their head above mine or beside
-  /// it?" cannot be answered without their nodes, and guessing loses a branch.
-  private func pullRemoteNodes(document: DocumentRecord, generation: Int) async throws {
-    guard let convexId = document.convexId else { return }
-    let remoteNodes = try await transport.listNodes(documentId: convexId, sinceCreatedAt: nil)
-    try requireCurrent(generation)
-    try await store.mergeRemoteNodes(
-      documentLocalId: document.localId,
-      nodes: remoteNodes.map { $0.record(documentLocalId: document.localId) })
   }
 
   private func handleSendFailure(

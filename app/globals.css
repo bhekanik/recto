@@ -401,6 +401,11 @@
 	white-space: pre-wrap;
 	word-wrap: break-word;
 }
+.milkdown .ProseMirror img.ProseMirror-separator {
+	display: inline;
+	margin: 0;
+	border: none;
+}
 
 :is(.milkdown, .recto-preview) a {
 	color: var(--color-accent-2);

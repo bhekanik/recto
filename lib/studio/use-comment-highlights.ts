@@ -92,7 +92,7 @@ export function useCommentHighlights({
 	// panel. Debounced off the typing hot path; re-derived from the live editor text.
 	const pushCommentHighlights = useCallback(() => {
 		const comments = activeCommentsRef.current;
-		if (!comments) {
+		if (!comments?.length) {
 			dispatchSetComments({ cm: [], pm: [] });
 			return;
 		}
