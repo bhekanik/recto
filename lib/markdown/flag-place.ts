@@ -43,6 +43,19 @@ export function wordsAt(markdown: string, range: Range): Range | undefined {
 	return from === undefined || to === undefined ? undefined : { from, to };
 }
 
+export function isInFootnote(markdown: string, { from, to }: Range): boolean {
+	const holds = (node: Nodes): boolean => {
+		const start = node.position?.start.offset ?? 0;
+		const end = node.position?.end.offset ?? markdown.length;
+		if (start >= to || end <= from) return false;
+		return (
+			node.type === "footnoteDefinition" ||
+			("children" in node && node.children.some(holds))
+		);
+	};
+	return holds(readTree(markdown));
+}
+
 export function lettersOfBlockAt(
 	markdown: string,
 	range: Range,

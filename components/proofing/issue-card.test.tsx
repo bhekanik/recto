@@ -240,6 +240,7 @@ describe("suggested rewrites", () => {
 		fixes: [],
 	});
 	const rewrites = {
+		documentId: "doc",
 		draft: "These things exist.",
 		passage: "These things exist.",
 		from: 0,
@@ -290,6 +291,7 @@ describe("suggested rewrites", () => {
 
 	it("shows the words without their marks, and uses them with the marks", async () => {
 		const bold = {
+			documentId: "doc",
 			draft: "**These things exist. They** do.",
 			passage: "**These things exist.",
 			from: 0,

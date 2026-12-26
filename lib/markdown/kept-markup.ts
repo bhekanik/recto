@@ -16,14 +16,6 @@ const WHOLE = new Set<Nodes["type"]>([
 	"html",
 ]);
 
-const BLOCKS = new Set<Nodes["type"]>([
-	"heading",
-	"list",
-	"blockquote",
-	"code",
-	"thematicBreak",
-]);
-
 type Markup = { pieces: string[]; html: string[]; marks: Map<string, number> };
 
 function labelsIn(draft: string): Set<string> {
@@ -55,7 +47,9 @@ function markupOf(
 	const source = (isAtStart ? "" : "x ") + passage.replace(/\n[ \t>]+/g, "\n");
 	const definitions = [...used].map((label) => `[${label}]: x`);
 	const root = parseMarkdown([source, ...definitions].join("\n\n"));
-	const pieces: string[] = [];
+	const pieces: string[] = root.children
+		.filter(({ position }) => (position?.start.offset ?? 0) < source.length)
+		.map(({ type }) => type);
 	const html: string[] = [];
 	const marks = new Map<string, number>();
 	const count = (text: string, pattern: RegExp, kind = "") => {
@@ -78,7 +72,6 @@ function markupOf(
 			skip(from, to);
 			return;
 		}
-		if (BLOCKS.has(node.type)) pieces.push(node.type);
 		if (node.type === "text") count(node.value, LITERAL, "shown ");
 		if (!("children" in node)) return;
 		if (node.type !== "link" && node.type !== "linkReference") {

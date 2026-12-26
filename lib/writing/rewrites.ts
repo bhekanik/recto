@@ -1,4 +1,4 @@
-import { wordsAt } from "@/lib/markdown/flag-place";
+import { isInFootnote, wordsAt } from "@/lib/markdown/flag-place";
 import { markupKeeper } from "@/lib/markdown/kept-markup";
 import { passageIn } from "@/lib/markdown/splice";
 import { visibleText } from "@/lib/markdown/visible-text";
@@ -8,16 +8,24 @@ import type { Range } from "./targets";
 
 const NOT_AN_END = /<!--[\s\S]*?-->|!(?=\[)/g;
 const UNBROKEN = "\u2060";
+const BYTE_ORDER_MARK = "\uFEFF";
 
 export type Rewrites = {
+	documentId: string;
 	draft: string;
 	passage: string;
 	from: number;
 	texts: string[];
 };
 
+function rewritableAt(markdown: string, range: Range): Range | undefined {
+	return markdown.startsWith(BYTE_ORDER_MARK) || isInFootnote(markdown, range)
+		? undefined
+		: wordsAt(markdown, range);
+}
+
 export function sentencesAt(markdown: string, { from, to }: Range) {
-	const block = wordsAt(markdown, { from, to: from + 1 });
+	const block = rewritableAt(markdown, { from, to: from + 1 });
 	if (!block) return null;
 	const prose = markdown
 		.slice(block.from, block.to)
@@ -43,7 +51,7 @@ export function fittingRewrites(
 	range: Range,
 	texts: readonly string[],
 ): string[] {
-	const block = wordsAt(draft, range);
+	const block = rewritableAt(draft, range);
 	if (!block) return [];
 	const keeps = markupKeeper(draft, range, range.from === block.from);
 	const before = draft.slice(block.from, range.from);

@@ -40,6 +40,34 @@ describe("sentencesAt", () => {
 	});
 });
 
+describe("where there is no rewrite", () => {
+	const isRefused = (markdown: string, words: string, passage: string) => {
+		const from = markdown.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		return (
+			at(markdown, words) === null &&
+			fittingRewrites(markdown, range, ["It has forms."]).length === 0
+		);
+	};
+
+	it.each([
+		"\uFEFFIt has various forms. Second sentence is very long <!--flag: Keep.-->",
+		"\uFEFFIt has various forms. Second sentence is very long `ok`",
+	])("is a draft that starts with a byte order mark: %j", (markdown) => {
+		expect(isRefused(markdown, "very", markdown.slice(23, -1))).toBe(true);
+		expect(isRefused(markdown, "various", "It has various forms.")).toBe(true);
+	});
+
+	it.each([
+		"[^1]: It has various forms.",
+		"[^1]: One.\n\n    - It has various forms.",
+	])("is a footnote definition: %j", (note) => {
+		const markdown = `Text[^1].\n\n${note}\n`;
+		expect(isRefused(markdown, "various", "It has various forms.")).toBe(true);
+		expect(at(markdown, "Text")).toBe("Text[^1].");
+	});
+});
+
 it("does not split a flag whose note has a full stop", () => {
 	const flag = "<!--flag: Check this. Fix it.-->";
 	const markdown = `It has various${flag} forms. Next.`;
@@ -89,6 +117,9 @@ describe("fittingRewrites", () => {
 		["A note[^1] here.", "A note here."],
 		["A plain one.", "- A list"],
 		["A plain one.", "# A heading"],
+		["[Note] It has various forms.", "[^a]: It has forms."],
+		["[Note] It has various forms.", "[a]: forms"],
+		["It has various forms.", "It has forms.\n\nSecond paragraph."],
 		["Mind this.<!--flag: x-->", "Mind it."],
 		["Has forms[^1].", "Has forms\\[^1]."],
 		[

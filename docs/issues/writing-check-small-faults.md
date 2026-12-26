@@ -11,7 +11,20 @@ Status: open. Found by the independent checks of pull request #118. None of them
 
 - **A draft that is not saved as it shows** gets a button and a message, not suggestions, until the writer edits it once. This happens in Raw and Vim for a draft in another form, and in every mode for a reopened draft whose last words are only autosaved. See [assist-reads-drafts-it-did-not-save.md](assist-reads-drafts-it-did-not-save.md).
 - **Any change to the draft removes the suggestions**, also a change in another paragraph or window. The writer asks again.
-- **A rewrite that swaps `_` for `*`**, or that repeats a very short sentence beside it, is not shown.
+- **A rewrite that swaps `_` for `*`**, or that repeats a very short sentence beside it, is not shown. The same is true of a rewrite that closes a bold run which goes past the sentence.
+- **No rewrite in a footnote, or in a draft that starts with a byte order mark.** In a footnote, the replacement reads the whole draft again for each wording. With a byte order mark, every place in the parsed draft is one too small.
+- **No rewrite in Rich mode** when the draft has inline code on two lines, or a code for two characters such as `&fjlig;`.
+- **The first check of a long draft is slower.** On 300 KB it takes about 0.3 seconds, and 0.02 seconds after that.
+- **Two spaces in code, a flag or a link title** can become one space in a rewrite.
+- **Marks that the sentence shows as plain text** can move. If it has a plain `<`, `*` or `_`, a rewrite can use that character to open HTML or italics. `\*a\*` can become italic if the sentence also had italics.
+- **Words can leave a link or an HTML tag.** `[the guide](address)` can become `[.](address)`, and `<span>various</span>` can become `<span></span>`.
+- **Two sentences are taken as one** when the first ends in `!` directly before a link, or when inline code before and after them holds `<!--` and `-->`.
+- **A useful answer is dropped** when it ends in the abbreviation that starts the next sentence, such as "Acme Inc.".
+- **A repeated heading with a full stop added** is not dropped. An empty link whose address has two levels of brackets is also not dropped.
+- **A draft that contains `⟦…⟧`** gives Assist two equal marks for the gap.
+- **The message can be wrong.** If the writer types during the wait for a save, or another window has newer words, the button says to edit the draft once.
+- **A marked word that was edited in place** can still get suggestions until the next check.
+- **Thousands of nested brackets** in one sentence take about 0.2 seconds.
 
 ## Metaphors
 

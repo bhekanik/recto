@@ -875,6 +875,7 @@ describe("a click on a marked word", () => {
 		const from = markdown.lastIndexOf(COPY);
 		const { ask, flush } = await mount(markdown, markdown, from);
 		expect(await ask()).toEqual({
+			documentId: "document",
 			draft: markdown,
 			passage: COPY,
 			from,
@@ -963,6 +964,17 @@ describe("a click on a marked word", () => {
 		expect(surface.read()).toBe(edited);
 		expect(flush).not.toHaveBeenCalled();
 		expect(commitWriting).not.toHaveBeenCalled();
+	});
+
+	it("does not use an answer in another document with the same words", async () => {
+		const { ask, lab, commitWriting } = await mount(COPY, COPY);
+		const answer = await ask();
+		if (!answer) throw new Error("no answer");
+		expect(answer.documentId).toBe("document");
+		const elsewhere = { ...answer, documentId: "another" };
+		expect(lab().applyRewrite(elsewhere, "It has forms.")).toBe(false);
+		expect(commitWriting).not.toHaveBeenCalled();
+		expect(lab().applyRewrite(answer, "It has forms.")).toBe(true);
 	});
 
 	it.each([

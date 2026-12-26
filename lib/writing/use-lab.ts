@@ -438,16 +438,19 @@ export function useLab({
 				return null;
 			}
 			const texts = fittingRewrites(draft, range, outcome.result.rewrites);
-			return { draft, passage, from: range.from, texts };
+			return { documentId, draft, passage, from: range.from, texts };
 		},
 		[canStart, setBusy, resolve, live, request, runRewrite, savedAs],
 	);
 
 	const applyRewrite = useCallback(
-		({ draft, passage, from }: Rewrites, text: string): boolean => {
+		({ documentId, draft, passage, from }: Rewrites, text: string): boolean => {
 			const target = resolve();
 			if (!target) return false;
-			if (target.handle.getCanonicalMarkdown() !== draft) {
+			if (
+				documentRef.current !== documentId ||
+				target.handle.getCanonicalMarkdown() !== draft
+			) {
 				toast(DRAFT_CHANGED, "info");
 				return false;
 			}
