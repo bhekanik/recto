@@ -263,9 +263,14 @@ const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
  * index is what protects a reference written while the sweep is under way,
  * because every write path updates it in the same transaction. A history node
  * is indexed by its rebuilt text around the change as well as by its patch,
- * since a patch trims the shared prefix and suffix and can hold half a URL. If
- * anything could not be indexed, by the sweep or by a write while it is under
- * way, the run deletes nothing. `graceMs` is overridable for tests only.
+ * since a patch trims the shared prefix and suffix and can hold half a URL.
+ *
+ * A document whose history cannot be indexed is skipped and counted in the run's
+ * saved state. History rows are never rewritten and a file's URL does not exist
+ * before the file, so such a document can only use files stored before its last
+ * history row: those are all kept, whoever owns them, and newer ones are swept.
+ * If a document's current text could not be indexed, or a write while the sweep
+ * is under way, the run deletes nothing. `graceMs` is overridable for tests only.
  */
 export const orphanSweep = internalMutation({
 	args: { graceMs: v.optional(v.number()) },
@@ -334,9 +339,10 @@ export const claimMark = internalMutation({
 		});
 		return {
 			documentId: skipped ? null : (document?._id ?? null),
+			skippedId: skipped ? document._id : undefined,
 			cursor: result.continueCursor,
 			last: result.isDone,
-			complete: complete && !skipped,
+			complete,
 		};
 	},
 });
@@ -364,16 +370,27 @@ export const advanceMark = internalMutation({
 		cursor: v.string(),
 		last: v.boolean(),
 		complete: v.boolean(),
+		skippedId: v.optional(v.id("documents")),
 	},
 	handler: async (ctx, args) => {
 		const state = await readSweep(ctx, "orphanSweep", args.run);
 		if (!state) return;
+		const { skippedId } = args;
+		const lastNode =
+			skippedId &&
+			(await ctx.db
+				.query("docNodes")
+				.withIndex("by_document", (q) => q.eq("documentId", skippedId))
+				.order("desc")
+				.first());
 		await saveSweep(ctx, "orphanSweep", {
 			...state,
 			cursor: args.last ? null : args.cursor,
 			documentsDone: args.last,
 			attempts: 0,
 			complete: state.complete && args.complete,
+			skipped: state.skipped + (skippedId || !args.complete ? 1 : 0),
+			keepUntil: Math.max(state.keepUntil, lastNode?._creationTime ?? 0),
 		});
 		await ctx.scheduler.runAfter(
 			0,
@@ -388,12 +405,13 @@ export const markNext = internalAction({
 	handler: async (ctx, args): Promise<void> => {
 		const claim: {
 			documentId: Id<"documents"> | null;
+			skippedId?: Id<"documents">;
 			cursor: string;
 			last: boolean;
 			complete: boolean;
 		} | null = await ctx.runMutation(internal.files.claimMark, args);
 		if (!claim) return;
-		let complete = claim.complete;
+		let skippedId = claim.skippedId;
 		if (claim.documentId) {
 			try {
 				await markHistory(ctx, claim.documentId);
@@ -403,14 +421,15 @@ export const markNext = internalAction({
 					claim.documentId,
 					error,
 				);
-				complete = false;
+				skippedId = claim.documentId;
 			}
 		}
 		await ctx.runMutation(internal.files.advanceMark, {
 			run: args.run,
 			cursor: claim.cursor,
 			last: claim.last,
-			complete,
+			complete: claim.complete,
+			skippedId,
 		});
 	},
 });
@@ -427,9 +446,18 @@ export const sweepFiles = internalMutation({
 			await saveSweep(ctx, "orphanSweep", state, true);
 			return;
 		}
+		if (state.keepUntil >= state.cutoff) {
+			console.error("orphanSweep: a skipped history could use every file, nothing deleted");
+			await saveSweep(ctx, "orphanSweep", state, true);
+			return;
+		}
 		const result = await ctx.db.system
 			.query("_storage")
-			.withIndex("by_creation_time", (q) => q.lt("_creationTime", state.cutoff))
+			.withIndex("by_creation_time", (q) =>
+				q
+					.gt("_creationTime", state.keepUntil)
+					.lt("_creationTime", state.cutoff),
+			)
 			.paginate({ numItems: FILE_PAGE, cursor: state.cursor });
 		for (const file of result.page) {
 			const url = await ctx.storage.getUrl(file._id);
