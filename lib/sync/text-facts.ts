@@ -3,6 +3,7 @@ import {
 	deriveTitleFromMdast,
 	splitFrontmatter,
 } from "@/lib/markdown";
+import { bodyOf } from "@/lib/markdown/frontmatter";
 import { readTree } from "@/lib/markdown/parse";
 
 export type TextFacts = { wordCount: number; title: string };
@@ -18,7 +19,7 @@ export function readTextFacts(markdown: string): TextFacts {
 			? splitFrontmatter(`---\n${first.value}\n---\n`).meta.title.trim()
 			: "";
 	const facts = {
-		wordCount: countWords(mdast),
+		wordCount: countWords(bodyOf(mdast, markdown)),
 		title: frontmatterTitle || deriveTitleFromMdast(mdast),
 	};
 	latest = { markdown, facts };

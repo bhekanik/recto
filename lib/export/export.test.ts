@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { diffLines } from "@/lib/history/diff";
-import { generateEmailHtml } from "./email";
+import { renderPreviewHtml } from "@/lib/preview/render";
+import { emailInboxModel, generateEmailHtml } from "./email";
 import { safeFilename } from "./file";
 import { generateExportHtml } from "./html";
 
@@ -35,7 +36,40 @@ describe("generateExportHtml", () => {
 		const html = generateExportHtml("# Heading\n\nBody.\n", "My Doc");
 		expect(html).toContain("<title>My Doc</title>");
 		expect(html).not.toContain('<header class="recto-doc-header">');
-		expect(html).toContain("<h1>Heading</h1>");
+		expect(html).toContain('<h1 id="heading">Heading</h1>');
+	});
+
+	it("keeps a first passage between two rules in the page, the email and both previews", () => {
+		const md = "---\n\nIntro the writer typed.\n\n---\n\nBody.\n";
+		const email = emailInboxModel(md, "T");
+		for (const text of [
+			generateExportHtml(md, "T"),
+			email.bodyHtml,
+			email.preview,
+			renderPreviewHtml(md),
+		])
+			expect(text).toMatch(/Intro the writer typed\.[\s\S]*Body\./);
+	});
+
+	it("keeps footnote and heading links inside the page, each with a target", () => {
+		const md =
+			"One[^1], [first](#café-notes), [second](#café-notes-1), [top](/doc/abc).\n\n## Café *notes*\n\n## Café notes!\n\n[^1]: The note.\n";
+		for (const html of [
+			generateExportHtml(md, "T"),
+			generateEmailHtml(md),
+			renderPreviewHtml("One[^1].\n\n[^1]: The note.\n"),
+		]) {
+			const page = new DOMParser().parseFromString(html, "text/html");
+			const links = [...page.querySelectorAll("a[href^='#']")];
+			expect(links.length).toBeGreaterThan(1);
+			for (const link of links) {
+				const id = decodeURIComponent(link.getAttribute("href") ?? "").slice(1);
+				expect(page.querySelectorAll(`[id="${id}"]`)).toHaveLength(1);
+			}
+		}
+		expect(generateExportHtml(md, "T")).toContain(
+			`href="${window.location.origin}/doc/abc"`,
+		);
 	});
 
 	it("renders GFM tables", () => {

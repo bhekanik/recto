@@ -1,4 +1,4 @@
-import { parseMarkdown } from "@/lib/markdown/parse";
+import { parseBody } from "@/lib/markdown/frontmatter";
 import { extractOutlineFromMdast } from "./extract";
 
 /**
@@ -8,10 +8,8 @@ import { extractOutlineFromMdast } from "./extract";
  * up to that heading, minus frontmatter. `offset` indexes the string passed in.
  */
 export function sectionAtOffset(markdown: string, offset: number): string {
-	const root = parseMarkdown(markdown);
-	const first = root.children[0];
-	const bodyStart =
-		first?.type === "yaml" ? (first.position?.end.offset ?? 0) : 0;
+	const root = parseBody(markdown);
+	const bodyStart = root.children[0]?.position?.start.offset ?? markdown.length;
 	const headings = extractOutlineFromMdast(root);
 	const current = headings.findLast((heading) => heading.offset <= offset);
 	const next = current

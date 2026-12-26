@@ -1,6 +1,6 @@
 import type { Nodes } from "mdast";
 
-import { parseMarkdown } from "./parse";
+import { parseBody } from "./frontmatter";
 
 const NOT_LETTERS = /[^\p{L}\p{M}\p{N}]+/gu;
 const LINK_DEFINITION = /^ {0,3}\[[^\]^\n][^\]\n]*\]:.*$/gm;
@@ -30,7 +30,7 @@ function parsePassage(passage: string, markdown: string) {
 	const definitions = passage.includes("[")
 		? (markdown.match(LINK_DEFINITION) ?? [])
 		: [];
-	return parseMarkdown([passage, ...definitions].join("\n\n"));
+	return parseBody([passage, ...definitions].join("\n\n"));
 }
 
 export function readVisible(passage: string, markdown: string): VisibleText {
