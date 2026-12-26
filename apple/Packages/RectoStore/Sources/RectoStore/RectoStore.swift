@@ -115,13 +115,28 @@ private struct OrderedEditorIngressState: Sendable {
   var acknowledgements: [String: (markdown: String, title: String)] = [:]
   var headResetCutoffs: [String: Int] = [:]
   var adoptions: [String: [HeadAdoption]] = [:]
+  var serverDraftsTypedOver: [String: [Int: String]] = [:]
+
+  mutating func forget(_ documentLocalId: String) {
+    adoptions[documentLocalId] = nil
+    serverDraftsTypedOver[documentLocalId] = nil
+  }
 }
 
 private struct HeadAdoption: Sendable {
   var draftRevision: Int
   var replacedHeadNodeId: String
+  var replacedMarkdown: String
   var adoptedHeadNodeId: String
   var remotePointerRevision: Double?
+  var serverBodySeenAt: Double?
+
+  func followed(by next: HeadAdoption) -> HeadAdoption {
+    var merged = self
+    merged.draftRevision = next.draftRevision
+    merged.adoptedHeadNodeId = next.adoptedHeadNodeId
+    return merged
+  }
 }
 
 /// The local SQLite mirror (plan 023 §4.2).
@@ -431,6 +446,7 @@ public actor RectoStore {
     title: String? = nil,
     preserveQueuedDraftJob: Bool = false,
     retainNewerEditorIngress: Bool = false,
+    replacesDraft: Bool = false,
     expectedHeadNodeId: String,
     expectedDraftRevision: Int? = nil,
     overflowMove: OverflowMoveIntent? = nil,
@@ -487,7 +503,7 @@ public actor RectoStore {
             || preserveQueuedDraftJob)
           && !committedAcknowledgedIngress
           // A move replaces the drained draft wholesale, as a head move does.
-          && overflowMove == nil
+          && overflowMove == nil && !replacesDraft
         var retainedDraftJob: OutboxJob?
         if job != nil {
           let queuedDraft = try OutboxJob
@@ -729,17 +745,20 @@ public actor RectoStore {
     // Receipt lock precedes the SQL writer for both acceptance and acknowledgement.
     // Register only after commit succeeds, while acknowledgement is still excluded.
     try orderedEditorReceipts.withLock { receipts in
-      let revision = try writer.write { db in
+      let (revision, typedOver): (Int, String?) = try writer.write { db in
         guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId) else {
           throw StoreError.documentNotFound(documentLocalId)
         }
         if try Self.keepUneditedServerDraft(db, &document, markdown: markdown, selection: selection) {
-          return document.draftRevision
+          return (document.draftRevision, nil)
         }
+        var typedOver: String?
         if let textRevision, document.draftRevision > textRevision {
           try Self.setAsideUnseenServerText(
             db, &document, replacedBy: markdown, typedAfter: textRevision,
             adoptions: receipts.adoptions[documentLocalId] ?? [], now: now)
+        } else if document.holdsServerDraft {
+          typedOver = document.draftMarkdown
         }
         document.draftFromServer = false
         document.draftMarkdown = markdown
@@ -769,9 +788,12 @@ public actor RectoStore {
           payload: draftPayload,
           createdAt: now)
         try job.insert(db)
-        return document.draftRevision
+        return (document.draftRevision, typedOver)
       }
       receipts.adoptions[documentLocalId] = nil
+      if let typedOver {
+        receipts.serverDraftsTypedOver[documentLocalId, default: [:]][revision] = typedOver
+      }
       if let orderedReceipt { receipts.pending[documentLocalId, default: []].insert(orderedReceipt) }
       return revision
     }
@@ -785,18 +807,56 @@ public actor RectoStore {
       adoptions.last?.adoptedHeadNodeId == document.localHeadNodeId
     {
       guard !(document.displayMarkdown as NSString).isEqual(to: markdown) else { return }
-      let key = ["documentLocalId": document.localId, "nodeId": unseen.replacedHeadNodeId]
-      document.markdown =
-        try DocNodeRecord.fetchOne(db, key: key)?.materialized
-        ?? Self.materialize(
-          db, documentLocalId: document.localId, nodeId: unseen.replacedHeadNodeId)
+      document.markdown = unseen.replacedMarkdown
       document.localHeadNodeId = unseen.replacedHeadNodeId
       document.remotePointerRevision = unseen.remotePointerRevision
+      document.serverBodySeenAt = unseen.serverBodySeenAt
     } else if document.holdsServerDraft, let text = document.draftMarkdown {
-      try DocNodeRecord(
-        documentLocalId: document.localId, nodeId: ulid(), parentNodeId: document.localHeadNodeId,
-        patch: computePatch(document.markdown, text).encoded, origin: "server", createdAt: now
-      ).insert(db)
+      try keepServerText(
+        db, documentLocalId: document.localId, text: text, on: document.localHeadNodeId,
+        headMarkdown: document.markdown, now: now)
+    }
+  }
+
+  private static func keepServerText(
+    _ db: Database, documentLocalId: String, text: String, on headNodeId: String,
+    headMarkdown: String, now: Double
+  ) throws {
+    let patch = computePatch(headMarkdown, text).encoded
+    let isKept =
+      try DocNodeRecord
+      .filter(Column("documentLocalId") == documentLocalId)
+      .filter(Column("parentNodeId") == headNodeId)
+      .filter(Column("origin") == "server" && Column("synced") == false)
+      .filter(Column("patch") == patch)
+      .fetchCount(db) > 0
+    guard !isKept else { return }
+    try DocNodeRecord(
+      documentLocalId: documentLocalId, nodeId: ulid(), parentNodeId: headNodeId,
+      patch: patch, origin: "server", createdAt: now
+    ).insert(db)
+  }
+
+  public func keepReplacedServerText(
+    documentLocalId: String, text: String, headNodeId: String,
+    now: Double = Date().timeIntervalSince1970 * 1000
+  ) throws {
+    try writer.write { db in
+      try Self.keepServerText(
+        db, documentLocalId: documentLocalId, text: text, on: headNodeId,
+        headMarkdown: Self.materialize(db, documentLocalId: documentLocalId, nodeId: headNodeId),
+        now: now)
+    }
+  }
+
+  public nonisolated func takeServerDraftTypedOver(documentLocalId: String, by revision: Int)
+    -> String?
+  {
+    orderedEditorReceipts.withLock { receipts in
+      let typedOver = receipts.serverDraftsTypedOver[documentLocalId]?[revision]
+      receipts.serverDraftsTypedOver[documentLocalId] =
+        receipts.serverDraftsTypedOver[documentLocalId]?.filter { $0.key > revision }
+      return typedOver
     }
   }
 
@@ -879,18 +939,19 @@ public actor RectoStore {
   /// Clear a clean-head ingress only after the server accepted its exact body
   /// and, in derived mode, its exact title. A body-only acknowledgement leaves
   /// the marker for relaunch recovery if the async title worker dies.
+  @discardableResult
   public func acknowledgeEditorIngress(
     documentLocalId: String,
     markdown: String,
     title: String?
-  ) throws {
+  ) throws -> Bool {
     try orderedEditorReceipts.withLock { receipts in
       try writer.write { db in
         guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId),
           document.editorIngressRevision != nil,
           document.draftMarkdown.map({ ($0 as NSString).isEqual(to: markdown) }) == true,
           document.titleMode == .manual || (title != nil && document.title == title)
-        else { return }
+        else { return false }
         if receipts.pending[documentLocalId]?.isEmpty == false {
           receipts.acknowledgements[documentLocalId] = (markdown, document.title)
         }
@@ -898,7 +959,7 @@ public actor RectoStore {
           receipts.pending[documentLocalId]?.isEmpty != false else {
           document.editorIngressAcknowledged = true
           try document.update(db)
-          return
+          return false
         }
         document.draftMarkdown = nil
         document.draftSelectionAnchor = nil
@@ -907,6 +968,7 @@ public actor RectoStore {
         document.editorIngressAcknowledged = false
         document.draftRevision += 1
         try document.update(db)
+        return true
       }
     }
   }
@@ -978,14 +1040,18 @@ public actor RectoStore {
   /// followed by a separate delete can be interleaved by a live edit.
   @discardableResult
   public func deleteRemotelyRemovedDocument(localId: String) throws -> Bool {
-    try writer.write { db in
-      guard let document = try DocumentRecord.fetchOne(db, key: localId) else { return true }
-      guard !document.hasLocalDraft,
-        try OutboxJob.filter(Column("documentLocalId") == localId).fetchCount(db) == 0,
-        try !Self.hasUnsyncedOverflow(db, localId: localId)
-      else { return false }
-      _ = try DocumentRecord.deleteOne(db, key: localId)
-      return true
+    try orderedEditorReceipts.withLock { receipts in
+      let isGone = try writer.write { db in
+        guard let document = try DocumentRecord.fetchOne(db, key: localId) else { return true }
+        guard !document.hasLocalDraft,
+          try OutboxJob.filter(Column("documentLocalId") == localId).fetchCount(db) == 0,
+          try !Self.hasUnsyncedOverflow(db, localId: localId)
+        else { return false }
+        _ = try DocumentRecord.deleteOne(db, key: localId)
+        return true
+      }
+      if isGone { receipts.forget(localId) }
+      return isGone
     }
   }
 
@@ -1086,8 +1152,9 @@ public actor RectoStore {
 
         let adoption = HeadAdoption(
           draftRevision: document.draftRevision + 1, replacedHeadNodeId: document.localHeadNodeId,
-          adoptedHeadNodeId: remoteHeadNodeId,
-          remotePointerRevision: document.remotePointerRevision)
+          replacedMarkdown: document.markdown, adoptedHeadNodeId: remoteHeadNodeId,
+          remotePointerRevision: document.remotePointerRevision,
+          serverBodySeenAt: document.serverBodySeenAt)
         document.localHeadNodeId = remoteHeadNodeId
         document.remoteHeadNodeId = remoteHeadNodeId
         if let remoteUpdatedAt {
@@ -1116,8 +1183,11 @@ public actor RectoStore {
       }
       guard let adoption else { return false }
       receipts.headResetCutoffs[documentLocalId] = adoption.draftRevision
-      receipts.adoptions[documentLocalId] =
-        ((receipts.adoptions[documentLocalId] ?? []) + [adoption]).suffix(Self.rememberedAdoptions)
+      var adoptions = (receipts.adoptions[documentLocalId] ?? []) + [adoption]
+      if adoptions.count > Self.rememberedAdoptions {
+        adoptions.replaceSubrange(0...1, with: [adoptions[0].followed(by: adoptions[1])])
+      }
+      receipts.adoptions[documentLocalId] = adoptions
       return true
     }
   }
@@ -2105,9 +2175,12 @@ public actor RectoStore {
   /// Remove a document the server no longer has, everything keyed to it, and its
   /// queued jobs: nothing can send them any more.
   public func deleteDocumentRow(localId: String) throws {
-    try writer.write { db in
-      _ = try DocumentRecord.deleteOne(db, key: localId)
-      _ = try OutboxJob.filter(Column("documentLocalId") == localId).deleteAll(db)
+    try orderedEditorReceipts.withLock { receipts in
+      try writer.write { db in
+        _ = try DocumentRecord.deleteOne(db, key: localId)
+        _ = try OutboxJob.filter(Column("documentLocalId") == localId).deleteAll(db)
+      }
+      receipts.forget(localId)
     }
   }
 

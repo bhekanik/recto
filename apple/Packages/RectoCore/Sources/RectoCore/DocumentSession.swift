@@ -476,7 +476,10 @@ public actor DocumentSession {
     let timestamp = now()
 
     let generation: Int
+    let serverDraft: String?
     if let persistedGeneration {
+      serverDraft = store.takeServerDraftTypedOver(
+        documentLocalId: documentLocalId, by: persistedGeneration)
       guard let stored = try await store.document(localId: documentLocalId) else {
         throw SessionError.notOpen
       }
@@ -502,6 +505,8 @@ public actor DocumentSession {
         // A post-reset accepted callback may start the new cohort. Rebuild
         // from its head, leaving the newer durable buffer for queued callbacks.
         try await rebuildControllerFromStore(restoreDraft: !preserveAcceptedOrder)
+      } else {
+        document = stored
       }
       // Later callbacks are already durable. Their snapshots still follow this
       // one in the ordered lane, so retain its grouping boundary without replacing them.
@@ -513,6 +518,7 @@ public actor DocumentSession {
       // Write-ahead: the text is on disk BEFORE any in-memory state moves. A
       // crash between here and the commit loses nothing.
       editorTitleLaneOwnsDraft = false
+      serverDraft = document.flatMap { $0.holdsServerDraft ? $0.displayMarkdown : nil }
       generation = try await store.saveDraft(
         documentLocalId: documentLocalId, markdown: markdown, selection: selection,
         wordCount: countWords(markdown), title: derivedTitle(for: markdown), job: nil,
@@ -523,14 +529,17 @@ public actor DocumentSession {
     // Stage the grouping decision in a copy; the live controller is only
     // replaced once every store write for it has succeeded.
     var staged = controller!
-    if document.holdsServerDraft {
-      guard !Self.sameText(document.displayMarkdown, markdown) else { return }
-      staged.restorePendingDraft(
-        markdown: document.displayMarkdown, selection: nil, now: timestamp)
+    if document.holdsServerDraft, Self.sameText(document.displayMarkdown, markdown) { return }
+    syncLiveWriting()
+    var commits: [GroupCommit] = []
+    if let serverDraft {
+      staged.restorePendingDraft(markdown: serverDraft, selection: nil, now: timestamp)
+      if let commit = staged.flush() { commits.append(commit) }
+      advanceLiveWriting(to: serverDraft)
     }
     let previousWriting = liveWriting
     let previousWritingMarkdown = liveWritingMarkdown
-    let commits = staged.record(
+    commits += staged.record(
       markdown: markdown, selection: selection, structural: structural, now: timestamp)
     advanceLiveWriting(to: markdown)
 
@@ -540,7 +549,8 @@ public actor DocumentSession {
       for (index, commit) in commits.enumerated() {
         // An override (an AI edit's `ai:<label>`) names this change's own node,
         // the last commit; a draft it closed on the way keeps the device origin.
-        let isThisChange = index == commits.count - 1
+        let isThisChange =
+          index == commits.count - 1 && Self.sameText(commit.markdown, markdown)
         let persisted = try await persist(
           commit, base: head, expectedDraftRevision: expectedGeneration,
           includeDerivedTitle: !editorTitleLaneOwnsDraft,
@@ -688,6 +698,7 @@ public actor DocumentSession {
     includeDerivedTitle: Bool = true,
     origin: String? = nil,
     retainNewerEditorIngress: Bool = false,
+    replacesDraft: Bool = false,
     overflowMove: OverflowMoveIntent? = nil,
     live: WritingState? = nil,
     at timestamp: Double
@@ -699,7 +710,7 @@ public actor DocumentSession {
       documentLocalId: documentLocalId, node: staged.draft.node, markdown: commit.markdown,
       wordCount: staged.words, title: staged.title,
       preserveQueuedDraftJob: !includeDerivedTitle,
-      retainNewerEditorIngress: retainNewerEditorIngress,
+      retainNewerEditorIngress: retainNewerEditorIngress, replacesDraft: replacesDraft,
       expectedHeadNodeId: base, expectedDraftRevision: expectedDraftRevision,
       overflowMove: overflowMove, job: staged.draft.job, now: timestamp)
     writingByNode[commit.nodeId] = staged.writing
@@ -1113,7 +1124,8 @@ public actor DocumentSession {
       markdown: markdown, selection: nodesById[nodeId]?.selection, structural: true, now: now())
     for commit in commits {
       _ = try await persist(
-        commit, base: base, expectedDraftRevision: document.draftRevision, live: state, at: now())
+        commit, base: base, expectedDraftRevision: document.draftRevision,
+        replacesDraft: !document.hasLocalDraft, live: state, at: now())
     }
     controller = staged
     try await reload()
