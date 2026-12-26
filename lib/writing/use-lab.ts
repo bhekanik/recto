@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { EDIT_FIRST } from "@/lib/ai/held-text";
 import {
 	type LabBaseArgs,
 	type LabSource,
@@ -171,9 +172,14 @@ export function useLab({
 	/**
 	 * Push this device's edits and name the synced head, as the Mac's
 	 * `AIClient.source` does: the server reads the Lab's text at that node.
+	 * Another device's text stays held, and a pass that stores its answer does
+	 * not start on it.
 	 */
 	const source = useCallback(
-		async (signal: AbortSignal): Promise<LabSource | { error: string }> => {
+		async (
+			signal: AbortSignal,
+			{ storesAnswer = false } = {},
+		): Promise<LabSource | { error: string }> => {
 			if (!resolve()) return { error: SWITCH_MODE };
 			const deadline = Date.now() + SYNC_WAIT_MS;
 			while (!signal.aborted) {
@@ -183,10 +189,16 @@ export function useLab({
 				const isSaving = () =>
 					controller.hasPendingWrites || controller.hasQueuedWrites();
 				// Text typed during the wait is a new node to wait for.
-				if (!isSaving()) controller.flush();
+				if (!isSaving()) controller.flush({ typedOnly: true });
 				const sourceNodeId = controller.getHeadNodeId();
-				if (sourceNodeId && !isSaving())
-					return { sourceNodeId, markdown: handle.getCanonicalMarkdown() };
+				if (sourceNodeId && !isSaving()) {
+					const markdown = handle.getCanonicalMarkdown();
+					const held = controller.getHeldText();
+					if (storesAnswer && held !== null) return { error: EDIT_FIRST };
+					return markdown === (held ?? controller.getRecordedText())
+						? { sourceNodeId, markdown }
+						: { error: NEEDS_EDIT };
+				}
 				if (Date.now() >= deadline) break;
 				await sleep(100);
 			}
@@ -230,7 +242,8 @@ export function useLab({
 		<T>(
 			documentId: Id<"documents">,
 			call: (args: LabBaseArgs, source: LabSource) => Promise<T>,
-			read: (signal: AbortSignal) => ReturnType<typeof source> = source,
+			read: (signal: AbortSignal) => ReturnType<typeof source> = (signal) =>
+				source(signal),
 		) =>
 			runLabRequest(
 				{
@@ -363,17 +376,21 @@ export function useLab({
 			const placeIn = alternativesRef.current.follow(range);
 			await alternativesRef.current.keep();
 			let place = range;
-			const outcome = await request(documentId, async (args, read) => {
-				const found = placeIn(read.markdown);
-				if (!found) throw new ConvexError({ code: "document_changed" });
-				place = found;
-				return await runAlternatives({
-					...args,
-					passage: read.markdown.slice(place.from, place.to),
-					passageFrom: place.from,
-					scope,
-				});
-			});
+			const outcome = await request(
+				documentId,
+				async (args, read) => {
+					const found = placeIn(read.markdown);
+					if (!found) throw new ConvexError({ code: "document_changed" });
+					place = found;
+					return await runAlternatives({
+						...args,
+						passage: read.markdown.slice(place.from, place.to),
+						passageFrom: place.from,
+						scope,
+					});
+				},
+				(signal) => source(signal, { storesAnswer: true }),
+			);
 			if (outcome.status === "stale") return;
 			setBusy(null);
 			if (outcome.status === "failed") {
@@ -392,7 +409,7 @@ export function useLab({
 				outcome.source.markdown,
 			);
 		},
-		[canStart, setBusy, request, runAlternatives],
+		[canStart, setBusy, request, runAlternatives, source],
 	);
 
 	const rewriteIssue = useCallback(
@@ -548,7 +565,7 @@ export function useLab({
 			toast(SWITCH_MODE, "info");
 			return;
 		}
-		target.controller.flush();
+		target.controller.flush({ typedOnly: true });
 		const markdown = target.handle.getCanonicalMarkdown();
 		if (markdown !== current.base) {
 			toast("The draft changed since this review. Run it again.", "error");

@@ -167,6 +167,7 @@ const SAVED = {
 	getHeadNodeId: (): string | null => "node",
 	flush(_?: { typedOnly?: boolean }) {},
 	hasPendingDraft: () => false,
+	getHeldText: () => null,
 	hasPendingWrites: false,
 	hasQueuedWrites: () => false,
 };

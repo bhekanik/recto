@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Id } from "@/convex/_generated/dataModel";
+import { EDIT_FIRST } from "@/lib/ai/held-text";
 import { type EditorHandle, SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import type { Mode } from "@/lib/modes/types";
@@ -564,17 +565,21 @@ export function useAlternatives({
 
 	/**
 	 * Add the AI's wordings for `range` as one history node, only while the
-	 * draft is still `base`, the text they were suggested for. True when the
-	 * passage has them, added now or before.
+	 * draft is still `base`, the text they were suggested for, and this device
+	 * holds all of it. True when the passage has them, added now or before.
 	 */
 	const addSuggested = useCallback(
 		(texts: readonly string[], scope: Scope, range: Range, base: string) => {
 			const target = resolve();
 			if (!target) return false;
-			target.controller.flush();
+			target.controller.flush({ typedOnly: true });
 			const markdown = target.handle.getCanonicalMarkdown();
 			if (markdown !== base) {
 				toast("The draft changed in the meantime. Try again.", "info");
+				return false;
+			}
+			if (target.controller.getHeldText() !== null) {
+				toast(EDIT_FIRST, "info");
 				return false;
 			}
 			const state = stateOn(markdown, target.controller);
