@@ -1,4 +1,4 @@
-import type { GenericMutationCtx } from "convex/server";
+import type { GenericMutationCtx, GenericQueryCtx } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { DataModel, Id } from "./_generated/dataModel";
@@ -152,38 +152,26 @@ export const getLegacyUploadCutover = internalQuery({
 	},
 });
 
+async function ownFileUrl(
+	ctx: GenericQueryCtx<DataModel>,
+	storageId: Id<"_storage">,
+): Promise<string | null> {
+	const userId = await requireUserId(ctx);
+	const blob = await ctx.db
+		.query("blobs")
+		.withIndex("by_storage", (q) => q.eq("storageId", storageId))
+		.unique();
+	if (blob?.ownerUserId !== userId) return null;
+	return await ctx.storage.getUrl(storageId);
+}
+
 /**
- * Record who owns a freshly uploaded blob, and hand back its servable URL.
- *
- * The signed-upload-URL pattern means the bytes never pass through a mutation,
- * so this is the first moment the server learns the storage id exists. Without
- * it a blob has no owner at all: account deletion would have to guess from
- * "whose markdown mentions this URL", which deletes someone else's file as soon
- * as a URL is shared and misses files referenced only from history (ADR-21).
- *
- * Replaces the `getImageUrl` round trip the upload path used to make — same one
- * call, now with ownership recorded. Idempotent on `storageId`.
+ * The URL of a file this account uploaded. Only tabs that still run the old
+ * two-step upload call it: `claimUpload` has already recorded the owner.
  */
 export const registerUpload = mutation({
 	args: { storageId: v.id("_storage") },
-	handler: async (ctx, args) => {
-		const userId = await requireUserId(ctx);
-
-		const existing = await ctx.db
-			.query("blobs")
-			.withIndex("by_storage", (q) => q.eq("storageId", args.storageId))
-			.unique();
-		if (!existing) {
-			await ctx.db.insert("blobs", {
-				storageId: args.storageId,
-				ownerUserId: userId,
-				kind: "upload",
-				createdAt: Date.now(),
-			});
-		}
-
-		return await ctx.storage.getUrl(args.storageId);
-	},
+	handler: (ctx, args) => ownFileUrl(ctx, args.storageId),
 });
 
 /**
@@ -214,13 +202,10 @@ export const registerExport = internalMutation({
 	},
 });
 
-/** Resolve a stored file id to a servable URL (null if missing). Auth-gated. */
+/** The URL of a file this account uploaded, or null. */
 export const getImageUrl = query({
 	args: { storageId: v.id("_storage") },
-	handler: async (ctx, args) => {
-		await requireUserId(ctx);
-		return await ctx.storage.getUrl(args.storageId);
-	},
+	handler: (ctx, args) => ownFileUrl(ctx, args.storageId),
 });
 
 /**

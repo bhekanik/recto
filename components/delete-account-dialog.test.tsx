@@ -74,6 +74,19 @@ async function settleFocus() {
 	);
 }
 
+function typePhrase() {
+	const input = document.querySelector("#delete-account-phrase");
+	if (!(input instanceof HTMLInputElement)) throw new Error("no input");
+	act(() => {
+		const setValue = Object.getOwnPropertyDescriptor(
+			HTMLInputElement.prototype,
+			"value",
+		)?.set;
+		setValue?.call(input, "delete my account");
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+}
+
 describe("DeleteAccountDialog", () => {
 	beforeEach(() => {
 		(
@@ -83,6 +96,24 @@ describe("DeleteAccountDialog", () => {
 		mocks.deleteEverything.mockReset();
 		mocks.rememberOwnDocuments.mockReset();
 		mocks.convex.query.mockResolvedValue([{ _id: "draft-1" }]);
+	});
+
+	it("deletes the account when the list of drafts cannot be read", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		mocks.convex.query.mockRejectedValue(new Error("Too much data"));
+		mocks.deleteEverything.mockResolvedValue(undefined);
+		const onDeleted = vi.fn();
+		const view = mount(onDeleted);
+		view.click(view.findButton("Open delete account"));
+		typePhrase();
+
+		view.click(view.findButton("Delete everything"));
+		await settleFocus();
+
+		expect(mocks.deleteEverything).toHaveBeenCalledWith({});
+		expect(onDeleted).toHaveBeenCalledTimes(1);
+		view.unmount();
+		warn.mockRestore();
 	});
 
 	it("uses alert-dialog semantics and focuses the confirmation field", async () => {
@@ -121,16 +152,7 @@ describe("DeleteAccountDialog", () => {
 		expect(deleteButton).toBeInstanceOf(HTMLButtonElement);
 		expect((deleteButton as HTMLButtonElement).disabled).toBe(true);
 
-		const input = document.querySelector("#delete-account-phrase");
-		if (!(input instanceof HTMLInputElement)) throw new Error("no input");
-		act(() => {
-			const setValue = Object.getOwnPropertyDescriptor(
-				HTMLInputElement.prototype,
-				"value",
-			)?.set;
-			setValue?.call(input, "delete my account");
-			input.dispatchEvent(new Event("input", { bubbles: true }));
-		});
+		typePhrase();
 		expect((deleteButton as HTMLButtonElement).disabled).toBe(false);
 
 		view.click(deleteButton);

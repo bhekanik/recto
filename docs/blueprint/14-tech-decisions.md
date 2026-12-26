@@ -1135,13 +1135,13 @@ Ownership alone still cannot answer "is anyone else pointing at this file?", and
 
 `migrations.backfillBlobOwners` attributes pre-existing files, and deliberately leaves a file referenced by more than one user unattributed rather than guessing. It is fed by `scanDocumentRefs` / `scanNodeRefs`, which build the permanent reference index in cursor pages capped by both rows and bytes, with progress in `migrationProgress`. `cleanupBlobRefs` remains as a no-op for older runbooks.
 
-**4c. Suggestion nodes are attributed and purged one document at a time.** A reviewer's nodes live in the document OWNER's `docNodes` rows, so nothing keyed to the reviewer reaches them; `docNodes.authorUserId` (indexed `by_author_document`) is what makes them findable.
+**4c. Suggestion nodes are attributed, and purged unless the owner built on them.** A reviewer's nodes live in the document OWNER's `docNodes` rows, so nothing keyed to the reviewer reaches them; `docNodes.authorUserId` (indexed `by_author_document`) is what makes them findable.
 
-The decision is structural, not branch-status based. Full and partial acceptance write a new owner-authored merge snapshot, so accepted text survives there. Reviewer nodes not on the owner's current ancestor chain are deleted; this avoids preserving rejected hunks merely because the branch was marked `accepted`. A reviewer node on the ancestor chain stays because the owner may have navigated onto it and typed from there, making it load-bearing.
+The decision is structural, not branch-status based. Full and partial acceptance write a new owner-authored merge snapshot, so accepted text survives there. A reviewer node stays in three cases: the owner's document is on it, a tagged version names it, or another node was written from it. The owner may have navigated onto it and typed there, and may have moved away since. Every other reviewer node is deleted; this avoids preserving rejected hunks merely because the branch was marked `accepted`.
 
 Every node that is kept is de-attributed on the spot (`authorUserId` and `branchId` cleared, origin rewritten to `review:deleted-user`), removing the departed user's id and ensuring later passes do not reconsider it.
 
-Work is bounded by **one document per pass**. The authored-node page is byte-bounded, and the ancestor walk checks live transaction metrics with reserved query/byte headroom. If the walk cannot finish safely, the page is kept and de-attributed; every pass still makes progress. `migrations.backfillNodeAuthors` fills `authorUserId` from the existing `review:<userId>` origin. `backfillNodeBranches` remains for the stored branch metadata but deletion no longer depends on it.
+Nodes go newest first, so a branch that nobody built on is removed from its tip down. Each node needs three small reads and no walk up the history. `PurgePass` ends the pass at its row, byte or query limit, and every pass makes progress. `migrations.backfillNodeAuthors` fills `authorUserId` from the existing `review:<userId>` origin. `backfillNodeBranches` remains for the stored branch metadata but deletion no longer depends on it.
 
 **5. `documents.create` takes an optional `documentUuid`.** A second call with the same uuid returns the first call's document and root node instead of a duplicate holding the same text. Scoped per user (`by_user_uuid`). `documents.rootNodeId` is stored so a replay can hand the root back without walking the history.
 
@@ -1181,7 +1181,7 @@ And deleting the Clerk user does not cover it: Clerk's own Sign in with Apple gu
 - Image uploads now go to `POST {NEXT_PUBLIC_CONVEX_SITE_URL}/upload-image` with a Convex-templated Clerk JWT, not to a signed storage URL. That is a different origin from the app, so the route answers a CORS preflight.
 - Storage tokens are extracted by one function (`convex/storageTokens.ts`) on both sides of every comparison. Deriving one side with `new URL(url).pathname.split("/").pop()` and the other with a regex looks equivalent and is not — a token containing `/` is truncated by the split and kept whole by the regex, and the two then never match.
 - `docNodes.origin` is no longer the only reviewer attribution; `authorUserId` is the indexed one, and `review.listOpenBranches` still reads the origin string for labelling. A kept-but-de-attributed node carries `review:deleted-user`.
-- The upload path calls `files.registerUpload` instead of the `files.getImageUrl` query. Same single round trip; it now records ownership and returns the URL.
+- `files.registerUpload` and `files.getImageUrl` stay for tabs that still run the old two-step upload. Both return a URL only to the account that owns the file; `/upload-image-legacy` has already recorded the owner.
 
 ### References
 

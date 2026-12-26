@@ -11,6 +11,8 @@ export type AccountSettings = { json: string; unsent: string[] };
 
 const ownDocumentsKey = (userId: string) => `recto:own-documents:${userId}`;
 
+const ownDocuments = new Map<string, string[]>();
+
 function stringsIn(value: unknown): string[] {
 	return Array.isArray(value)
 		? value.filter((item): item is string => typeof item === "string")
@@ -53,22 +55,27 @@ export function takeUnsentWithoutAccount(): string[] {
 	return unsent;
 }
 
+function knownOwnDocuments(userId: string): string[] {
+	return [
+		...stringsIn(readItem(ownDocumentsKey(userId))),
+		...(ownDocuments.get(userId) ?? []),
+	];
+}
+
 export function rememberOwnDocuments(
 	userId: string,
 	documentIds: readonly string[],
 ): void {
-	const known = stringsIn(readItem(ownDocumentsKey(userId)));
-	writeAccountItem(
-		userId,
-		ownDocumentsKey(userId),
-		JSON.stringify([...new Set([...known, ...documentIds])]),
-	);
+	const known = [...new Set([...knownOwnDocuments(userId), ...documentIds])];
+	ownDocuments.set(userId, known);
+	writeAccountItem(userId, ownDocumentsKey(userId), JSON.stringify(known));
 }
 
 export function forgetAccount(userId: string): void {
-	const ownDocuments = stringsIn(readItem(ownDocumentsKey(userId)));
+	const documentIds = knownOwnDocuments(userId);
 	closeAccountStorage(userId);
-	forgetDocuments(ownDocuments);
+	ownDocuments.delete(userId);
+	forgetDocuments(documentIds);
 	try {
 		for (const key of [SETTINGS_STORAGE_KEY, SETTINGS_DIRTY_STORAGE_KEY])
 			window.localStorage.removeItem(key);

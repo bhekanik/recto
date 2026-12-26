@@ -16,7 +16,6 @@ import { aiError } from "./ai/errors";
 import { sha256 } from "./ai/request";
 import { storedDocumentFacts } from "./documentSummaries";
 import { requireOwnedDocument } from "./documents";
-import { PurgePass } from "./purgePass";
 import { hasReadRoom } from "./readRoom";
 
 /**
@@ -49,6 +48,7 @@ const SWEEP_SCAN_LIMIT = SWEEP_DOC_LIMIT;
 const SWEEP_SCAN_BYTES = 8 * 1024 * 1024;
 const SEARCH_READ_RESERVE = 2 * 1024 * 1024;
 const SPENT_OUTPUT_BATCH = 256;
+const SPENT_OUTPUT_BYTES = 4 * 1024 * 1024;
 const EMBED_BATCH = 16;
 
 /** Target chunk window in characters — mirrors CHUNK_TARGET_CHARS in lib/ai/chunk.ts. */
@@ -209,7 +209,7 @@ export const replaceChunks = mutation({
 				updatedAt: now,
 			});
 		}
-		await scheduleOutputClear(ctx, doc);
+		await scheduleOutputClear(ctx, doc, args.embeddedNodeId);
 		return { count: chunks.length };
 	},
 });
@@ -217,12 +217,14 @@ export const replaceChunks = mutation({
 async function scheduleOutputClear(
 	ctx: MutationCtx,
 	doc: Doc<"documents">,
+	sourceNodeId: string,
 ): Promise<void> {
 	await ctx.scheduler.runAfter(0, internal.embeddings.clearSpentOutputs, {
 		userId: doc.userId,
 		documentId: doc._id,
-		after: 0,
+		sourceNodeId,
 		through: Date.now(),
+		cursor: null,
 	});
 }
 
@@ -230,33 +232,34 @@ export const clearSpentOutputs = internalMutation({
 	args: {
 		userId: v.string(),
 		documentId: v.id("documents"),
-		after: v.number(),
+		sourceNodeId: v.string(),
 		through: v.number(),
+		cursor: v.union(v.string(), v.null()),
 	},
 	handler: async (ctx, args) => {
-		const pass = new PurgePass(ctx, SPENT_OUTPUT_BATCH);
-		let after = args.after;
-		const isDone = await pass.drain(
-			ctx.db
-				.query("aiRuns")
-				.withIndex("by_user_document_kind_updated", (q) =>
-					q
-						.eq("userId", args.userId)
-						.eq("documentId", args.documentId)
-						.eq("kind", "embed")
-						.gt("updatedAt", args.after)
-						.lte("updatedAt", args.through),
-				),
-			async (run) => {
-				after = run.updatedAt;
-				if (run.status !== "succeeded" || run.output === undefined) return;
-				await ctx.db.patch(run._id, { output: undefined });
-			},
-		);
+		const { page, isDone, continueCursor } = await ctx.db
+			.query("aiRuns")
+			.withIndex("by_user_document_kind_source_updated", (q) =>
+				q
+					.eq("userId", args.userId)
+					.eq("documentId", args.documentId)
+					.eq("kind", "embed")
+					.eq("sourceNodeId", args.sourceNodeId)
+					.lte("updatedAt", args.through),
+			)
+			.paginate({
+				cursor: args.cursor,
+				numItems: SPENT_OUTPUT_BATCH,
+				maximumBytesRead: SPENT_OUTPUT_BYTES,
+			});
+		for (const run of page) {
+			if (run.status !== "succeeded" || run.output === undefined) continue;
+			await ctx.db.patch(run._id, { output: undefined });
+		}
 		if (!isDone) {
 			await ctx.scheduler.runAfter(0, internal.embeddings.clearSpentOutputs, {
 				...args,
-				after,
+				cursor: continueCursor,
 			});
 		}
 	},
@@ -630,7 +633,7 @@ export const replaceChunksInternal = internalMutation({
 				updatedAt: now,
 			});
 		}
-		await scheduleOutputClear(ctx, doc);
+		await scheduleOutputClear(ctx, doc, args.embeddedNodeId);
 		return { applied: true as const, count: chunks.length };
 	},
 });
