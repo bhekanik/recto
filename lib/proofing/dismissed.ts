@@ -2,16 +2,20 @@
 
 import { useSyncExternalStore } from "react";
 
+import { readDeviceOwner } from "@/lib/studio/device-owner";
+
 const PREFIX = "recto:dismissed-checks:";
 const MAX_PER_DOCUMENT = 2_000;
 const NONE: readonly string[] = [];
 
 const cache = new Map<string, readonly string[]>();
+let loadedFor: string | null = null;
 const listeners = new Set<() => void>();
 
 function load(documentId: string): readonly string[] {
 	const cached = cache.get(documentId);
 	if (cached) return cached;
+	loadedFor ??= readDeviceOwner();
 	let keys = NONE;
 	try {
 		const stored: unknown = JSON.parse(
@@ -29,7 +33,9 @@ function load(documentId: string): readonly string[] {
 function save(documentId: string, keys: readonly string[]): void {
 	cache.set(documentId, keys);
 	try {
-		if (keys.length)
+		if (loadedFor !== null && loadedFor !== readDeviceOwner())
+			console.warn("Another account uses this device now");
+		else if (keys.length)
 			window.localStorage.setItem(PREFIX + documentId, JSON.stringify(keys));
 		else window.localStorage.removeItem(PREFIX + documentId);
 	} catch (error) {
@@ -61,6 +67,7 @@ export function restoreDismissed(documentId: string): void {
 
 export function forgetDismissed(): void {
 	cache.clear();
+	loadedFor = null;
 	try {
 		const { localStorage } = window;
 		const stored = Array.from({ length: localStorage.length }, (_, index) =>

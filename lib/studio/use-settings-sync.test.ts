@@ -529,6 +529,86 @@ describe("a second account on the same browser", () => {
 		reload.mockRestore();
 	});
 
+	it("cancels the waiting save before it reloads for another account", () => {
+		const reload = vi
+			.spyOn(window.location, "reload")
+			.mockImplementation(() => {});
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		act(() => setSettingsExternally?.(mine));
+		state.userId = "writer-b";
+		render(DEFAULTS);
+		act(() => {
+			window.dispatchEvent(new Event("beforeunload"));
+			window.dispatchEvent(new Event("online"));
+		});
+		flushDebounce();
+
+		expect(reload).toHaveBeenCalled();
+		expect(saveMock).not.toHaveBeenCalled();
+		reload.mockRestore();
+	});
+
+	it.each([
+		["deletes the account", null],
+		["signs in as someone else", "writer-b"],
+	])("writes and sends nothing after another tab %s", (_what, owner) => {
+		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
+		render(mine);
+		storageBacking.clear();
+		if (owner) storageBacking.set(SETTINGS_OWNER_STORAGE_KEY, owner);
+		const left = [...storageBacking];
+
+		act(() =>
+			setSettingsExternally?.({ ...latest, dictionary: ["Valkyrie", "Odin"] }),
+		);
+		flushDebounce();
+
+		expect([...storageBacking]).toEqual(left);
+		expect(saveMock).not.toHaveBeenCalled();
+	});
+
+	it("drops words loaded for an account that another tab has deleted since", () => {
+		window.localStorage.setItem(SETTINGS_OWNER_STORAGE_KEY, "writer-b");
+		state.userId = null;
+		render(mine);
+		forgetAccount();
+		state.userId = "writer-a";
+		state.remote = null;
+		render(mine);
+		flushDebounce();
+
+		expect(latest.dictionary).toEqual([]);
+		expect(sentJson(0).dictionary).toEqual([]);
+	});
+
+	it("reloads when another tab already gave the device to this account", () => {
+		const reload = vi
+			.spyOn(window.location, "reload")
+			.mockImplementation(() => {});
+		window.localStorage.setItem(SETTINGS_OWNER_STORAGE_KEY, "writer-b");
+		state.userId = null;
+		render(mine);
+		window.localStorage.setItem(SETTINGS_OWNER_STORAGE_KEY, "writer-a");
+		state.userId = "writer-a";
+		state.remote = null;
+		render(mine);
+		flushDebounce();
+
+		expect(reload).toHaveBeenCalled();
+		expect(saveMock).not.toHaveBeenCalled();
+		reload.mockRestore();
+	});
+
+	it("saves no dismissed issue once the device has another owner", () => {
+		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
+		render(mine);
+		dismissIssues("their-document", ["issue"]);
+		storageBacking.clear();
+		dismissIssues("their-document", ["another"]);
+		expect(dismissed()).toBeNull();
+	});
+
 	it("leaves nothing behind when the account is deleted", () => {
 		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
 		render(mine);

@@ -1,8 +1,10 @@
 import { forgetDismissed } from "@/lib/proofing/dismissed";
 import { SETTINGS_STORAGE_KEY } from "./appearance";
+import { SETTINGS_OWNER_STORAGE_KEY } from "./device-owner";
+
+export { SETTINGS_OWNER_STORAGE_KEY };
 
 export const SETTINGS_DIRTY_STORAGE_KEY = "recto:settings-dirty";
-export const SETTINGS_OWNER_STORAGE_KEY = "recto:settings-owner";
 
 export function claimDevice(userId: string): { wasAnotherAccount: boolean } {
 	try {
