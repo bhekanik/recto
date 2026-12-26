@@ -554,7 +554,12 @@ export const commitEdit = mutation({
 			.unique();
 		if (!existing) {
 			requirePatch(args.node.patch);
-			const node = { documentId: args.documentId, ...args.node };
+			const isDiverged = doc.currentNodeId !== args.expectedHeadNodeId;
+			const node = {
+				documentId: args.documentId,
+				...args.node,
+				...(isDiverged && { offHead: true as const }),
+			};
 			if (!(await canRebuildFrom(ctx, node))) {
 				requireNodeFits(node.patch, args.markdown);
 				node.snapshot = args.markdown;

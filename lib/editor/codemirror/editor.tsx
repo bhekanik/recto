@@ -1,5 +1,6 @@
 "use client";
 
+import { standardKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import {
@@ -34,7 +35,11 @@ import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
 import type { LintIssue } from "@/lib/lint";
 import { normalizeMarkdown } from "@/lib/markdown";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
-import { exportCaretFromCm, importCaretToCm } from "@/lib/modes/caret";
+import {
+	clampOffset,
+	exportCaretFromCm,
+	importCaretToCm,
+} from "@/lib/modes/caret";
 import type { CaretPosition, VimSubMode } from "@/lib/modes/types";
 import { sectionAtOffset } from "@/lib/outline/section";
 import {
@@ -571,6 +576,7 @@ export const CodeMirrorEditor = forwardRef<
 			// AFTER vimExt so vim's keymap wins in normal mode (its `/` search keeps
 			// working); the search keymap only binds panel chords (Mod-F, Enter, etc.).
 			keymap.of(searchKeymap),
+			keymap.of(standardKeymap),
 			updateListener,
 			EditorView.lineWrapping,
 			EditorState.tabSize.of(2),
@@ -688,6 +694,7 @@ export const CodeMirrorEditor = forwardRef<
 					normalizeMarkdown(
 						text.slice(0, head) + CARET_SENTINEL + text.slice(head),
 					),
+					normalizeMarkdown(text),
 				) ?? head
 			);
 		},
@@ -700,6 +707,23 @@ export const CodeMirrorEditor = forwardRef<
 					view.state.selection.main.head,
 				) || null
 			);
+		},
+		importMarkdownCaret(markdown: string, offset: number) {
+			const view = viewRef.current;
+			if (!view) return;
+			const text = view.state.doc.toString();
+			const at =
+				caretOffsetIn(
+					normalizeMarkdown(
+						markdown.slice(0, offset) + CARET_SENTINEL + markdown.slice(offset),
+					),
+					text,
+				) ?? offset;
+			const anchor = clampOffset(at, text.length);
+			view.dispatch({
+				selection: { anchor },
+				effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+			});
 		},
 		importCaret(caret: CaretPosition) {
 			const view = viewRef.current;

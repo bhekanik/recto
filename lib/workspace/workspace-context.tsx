@@ -72,6 +72,8 @@ export type DocumentSyncState = {
 	recordHistory: (opts?: { structural?: boolean }) => void;
 	flushHistory: () => void;
 	hasUnstoredWork: () => boolean;
+	/** Set when the document could not be opened, until the writer tries again. */
+	retryOpen: (() => void) | null;
 };
 
 type WorkspaceContextValue = {
@@ -369,6 +371,7 @@ function OwnerSyncHost({
 		recordHistory: history.recordChange,
 		flushHistory: history.flush,
 		hasUnstoredWork: sync.hasUnstoredWork,
+		retryOpen: history.retryOpen,
 	};
 
 	const historyRef = useRef<HistoryController>(history);
@@ -386,6 +389,7 @@ function OwnerSyncHost({
 		sync.draftConflict,
 		history.hasPendingWrites,
 		history.blockedWrite,
+		history.retryOpen,
 		// The PROJECTION, not documents.markdown: a change that only moves what
 		// the panes should render — an undo, a branch switch, a remote projection
 		// at the same word count — never touched the raw field, so it never
@@ -410,20 +414,26 @@ function OwnerSyncHost({
 	return null;
 }
 
+type OpenedText = {
+	markdown: string;
+	baseNodeId: string;
+	baseMarkdown: string;
+};
+
 /**
  * Reviewer-mode sync/history host (plan 010 Phase C). Mounted INSTEAD of
  * `OwnerSyncHost` for a doc shared-with-me (any non-owner grantee). It
  * deliberately does NOT run `useDocumentSync` (the owner autosave) nor the owner
  * `useDocumentHistory` (which advances the owner pointer). Instead it seeds the
- * editor once from `review.getReviewerDocument` and — for a `suggester` only —
+ * editor once from `review.getReviewerDocument` (for a `suggester`, that includes
+ * their own open suggestions) and — for a `suggester` only —
  * routes edits to the reviewer's shadow branch via `useReviewerHistory` →
  * `review.reviewerAppend`. A `commenter` gets the same read-only seed (so
  * comments anchor against the live text) but its edits are dropped.
  *
  * This is the UI-side isolation boundary: the owner's `documents` row is never
- * written by a grantee's keystrokes. The `DocumentSyncState` it publishes has a
- * neutral "synced" status (reviewer suggestions are append-only and don't carry
- * the owner's save lifecycle) and a no-op `flushMarkdown`/conflict surface.
+ * written by a grantee's keystrokes. The `DocumentSyncState` it publishes carries
+ * the save state of the suggestions and a no-op `flushMarkdown`/conflict surface.
  */
 function ReviewerSyncHost({
 	documentId,
@@ -434,7 +444,21 @@ function ReviewerSyncHost({
 	canSuggest,
 }: SyncHostProps & { canSuggest: boolean }) {
 	const { userId } = useAuth();
-	const shared = useQuery(api.review.getReviewerDocument, { documentId });
+	const [opened, setOpened] = useState<OpenedText | null>(null);
+	const live = useQuery(
+		api.review.getReviewerDocument,
+		opened ? "skip" : { documentId },
+	);
+	const [hostId] = useState(newProjectionId);
+	if (!opened && live) {
+		setOpened(
+			live.suggestions ?? {
+				markdown: live.markdown,
+				baseNodeId: live.baseNodeId,
+				baseMarkdown: live.markdown,
+			},
+		);
+	}
 	const [editorReady, setEditorReady] = useState(false);
 	const seededRef = useRef(false);
 
@@ -443,33 +467,30 @@ function ReviewerSyncHost({
 		[registry, documentId, activePaneId],
 	);
 
-	const enabled = editorReady && shared !== undefined;
-	const wordCount = shared
-		? shared.markdown.trim()
-			? shared.markdown.trim().split(/\s+/).length
-			: 0
-		: 0;
+	const enabled = editorReady && opened !== null;
 
 	const history = useReviewerHistory({
 		documentId,
 		reviewerUserId: userId ?? "",
 		getEditorHandle,
-		seedMarkdown: shared?.markdown,
-		baseNodeId: shared?.baseNodeId,
+		seedMarkdown: opened?.markdown,
+		baseNodeId: opened?.baseNodeId,
+		baseMarkdown: opened?.baseMarkdown,
 		enabled,
 	});
+	const markdown = history.markdown ?? opened?.markdown ?? "";
+	const wordCount = markdown.trim() ? markdown.trim().split(/\s+/).length : 0;
 
-	// Seed the reviewer editor ONCE from the owner's current materialized markdown.
+	// Seed the reviewer editor ONCE from the text the document opened with.
 	// The editor then owns live state — it is NEVER re-bound to this reactive query
 	// (re-seeding would clobber the reviewer's in-progress branch). Retry until the
 	// editor handle is mounted.
 	useEffect(() => {
-		if (!enabled || seededRef.current || shared === undefined || !shared)
-			return;
+		if (!enabled || seededRef.current || !opened) return;
 		const trySeed = (): boolean => {
 			const handle = getEditorHandle();
 			if (!handle) return false;
-			handle.seed(shared.markdown, { programmatic: true });
+			handle.seed(opened.markdown, { programmatic: true });
 			seededRef.current = true;
 			return true;
 		};
@@ -478,15 +499,15 @@ function ReviewerSyncHost({
 			if (trySeed()) window.clearInterval(interval);
 		}, 50);
 		return () => window.clearInterval(interval);
-	}, [enabled, getEditorHandle, shared]);
+	}, [enabled, getEditorHandle, opened]);
 
 	useEffect(() => {
-		if (shared) {
+		if (opened) {
 			const t = setTimeout(() => setEditorReady(true), 50);
 			return () => clearTimeout(t);
 		}
 		setEditorReady(false);
-	}, [shared]);
+	}, [opened]);
 
 	// Only a `suggester` records edits onto a branch; a `commenter` is read-only
 	// (its keystrokes are dropped, never appended — the editor stays a viewer).
@@ -499,37 +520,44 @@ function ReviewerSyncHost({
 	);
 	const noopRecord = useCallback(() => {}, []);
 	const noopFlush = useCallback(() => {}, []);
-	const noopResolveBlocked = useCallback(() => {}, []);
+	const noopDismiss = useCallback(() => {}, []);
 
 	const stateRef = useRef<DocumentSyncState | null>(null);
 	stateRef.current = {
 		wordCount,
-		// Reviewer suggestions are append-only; there is no owner-save lifecycle to
-		// surface, so show a settled status rather than the autosave states.
 		syncStatus: "saved",
 		draftConflict: null,
-		dismissDraftConflict: noopResolveBlocked,
-		markdown: shared?.markdown ?? "",
-		projectionGeneration: "reviewer",
-		hasPendingWrites: false,
-		blockedWrite: null,
-		retryBlockedWrite: noopResolveBlocked,
-		resolveBlockedWrite: noopResolveBlocked,
+		dismissDraftConflict: noopDismiss,
+		markdown,
+		projectionGeneration: `${hostId}:${history.replacements}`,
+		hasPendingWrites: history.hasPendingWrites,
+		blockedWrite: history.blockedWrite,
+		retryBlockedWrite: history.retryBlockedWrite,
+		resolveBlockedWrite: history.resolveBlockedWrite,
 		handleEditorChange,
 		// No owner write path for a grantee — flushing markdown is a no-op.
 		flushMarkdown: async () => {},
 		recordHistory: canSuggest ? history.recordChange : noopRecord,
 		flushHistory: canSuggest ? history.flush : noopFlush,
 		hasUnstoredWork: () => false,
+		retryOpen: null,
 	};
 
 	const historyRef = useRef<HistoryController>(history);
 	historyRef.current = history;
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: word count + seed availability are the display-relevant triggers; body reads live stateRef
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the text and the save state are the display-relevant triggers; body reads live stateRef
 	useEffect(() => {
 		if (stateRef.current) onSyncUpdate(documentId, stateRef.current);
-	}, [documentId, wordCount, shared?.markdown, onSyncUpdate]);
+	}, [
+		documentId,
+		wordCount,
+		markdown,
+		history.replacements,
+		history.hasPendingWrites,
+		history.blockedWrite,
+		onSyncUpdate,
+	]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: pointer + node count are the display-relevant triggers
 	useEffect(() => {
@@ -645,7 +673,8 @@ export function WorkspaceProvider({
 				// learn that their mode snapshot has been superseded.
 				prev.projectionGeneration !== state.projectionGeneration ||
 				prev.hasPendingWrites !== state.hasPendingWrites ||
-				prev.blockedWrite !== state.blockedWrite
+				prev.blockedWrite !== state.blockedWrite ||
+				prev.retryOpen !== state.retryOpen
 			) {
 				setSyncVersion((v) => v + 1);
 			}

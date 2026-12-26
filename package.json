@@ -8,7 +8,7 @@
 		"dev:bridge": "vite",
 		"build": "next build --webpack",
 		"start": "next start",
-		"typecheck": "tsc --noEmit",
+		"typecheck": "tsc --noEmit && tsc --noEmit -p convex",
 		"biome": "biome check .",
 		"test": "vitest run && bun test spikes/undo-tree/tests/convex.bun.test.ts",
 		"test:watch": "vitest",
@@ -36,7 +36,7 @@
 		"character-entities": "2.0.2",
 		"culori": "4.0.2",
 		"postcss": "8.5.23",
-		"shadcn": "^4.11.0",
+		"shadcn": "^4.24.1",
 		"style-dictionary": "5.5.2"
 	},
 	"peerDependencies": {
@@ -75,7 +75,7 @@
 		"convex": "^1.48.0",
 		"convex-test": "^0.0.53",
 		"diff": "^9.0.0",
-		"happy-dom": "^20.10.2",
+		"happy-dom": "^20.14.6",
 		"js-yaml": "^4.3.2",
 		"jsdom": "^29.1.1",
 		"langsmith": "^0.9.0",
@@ -112,8 +112,8 @@
 		"unist-util-visit": "^5.1.0",
 		"use-debounce": "^10.1.1",
 		"vfile": "^6.0.3",
-		"vite": "^8.0.16",
-		"vitest": "^4.1.8",
+		"vite": "^8.4.4",
+		"vitest": "^4.1.12",
 		"write-good": "^1.0.8",
 		"zod": "3.25.76"
 	},
