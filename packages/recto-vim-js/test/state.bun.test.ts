@@ -75,3 +75,30 @@ test("marks are per session, registers are per context", () => {
 	expect(state.marks).toEqual({});
 	expect(state.registers.z.text).toBe("one\n");
 });
+
+test("clearing leaves nothing to paste, repeat, search for, jump to or save", () => {
+	const text = "secret one\nsecret two\n";
+	const host = new TestHost(api);
+	api.init(text, host);
+	api.setCursor(0, 0);
+	press('"ayymaxqqxq/secret<CR>', host);
+	expect(api.saveState()).toContain("secret");
+
+	api.clearState();
+	expect(JSON.parse(api.saveState())).toEqual({ registers: {}, marks: {} });
+	expect(JSON.parse(api.getState()).search).toBeNull();
+
+	const before = api.getText();
+	for (const keys of [".", "p", '"ap', '"1p', '"-p', '"/p', '".p', "@q", "n"]) {
+		press(`${keys}<Esc>`, host);
+	}
+	api.setCursor(1, 0);
+	const { selections } = JSON.parse(api.getState());
+	press("`a", host);
+	expect(JSON.parse(api.getState()).selections).toEqual(selections);
+	expect(api.getText()).toBe(before);
+
+	api.setCursor(0, 0);
+	press("yyp", host);
+	expect(api.getText().split("\n")).toHaveLength(4);
+});
