@@ -117,8 +117,8 @@ export function EditsList({
 	if (focusedIndex !== -1) draw(focusedIndex - 1, focusedIndex + 2);
 
 	const forgetFocus = (event: FocusEvent<HTMLUListElement>) => {
-		const hasLeftWindow = document.activeElement === event.target;
-		if (hasLeftWindow || event.currentTarget.contains(event.relatedTarget)) {
+		const isWindowInactive = document.activeElement === event.target;
+		if (isWindowInactive || event.currentTarget.contains(event.relatedTarget)) {
 			return;
 		}
 		setFocusedId(null);
@@ -128,19 +128,20 @@ export function EditsList({
 		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
 			return;
 		}
-		const targets: Record<string, number> = {
-			ArrowDown: focusedIndex + 1,
-			ArrowUp: focusedIndex - 1,
-			Home: 0,
-			End: rowCount - 1,
-		};
-		const index = targets[event.key];
+		const targets = new Map([
+			["ArrowDown", focusedIndex + 1],
+			["ArrowUp", focusedIndex - 1],
+			["Home", 0],
+			["End", rowCount - 1],
+		]);
+		const index = targets.get(event.key);
 		if (index === undefined || focusedIndex === -1) return;
 		event.preventDefault();
 		const row = rows[index];
 		if (!row) return;
-		const from = (event.target as Element).closest("button");
-		const column = from?.matches("[data-compare]") ? "[data-compare]" : "";
+		const isComparing =
+			event.target instanceof Element && event.target.closest("[data-compare]");
+		const column = isComparing ? "[data-compare]" : "";
 		flushSync(() => setFocusedId(row.node.nodeId));
 		listRef.current
 			?.querySelector<HTMLElement>(
@@ -228,7 +229,12 @@ export function EditsList({
 									</span>
 								)}
 								{newestTag && (
-									<span className="max-w-1/2 shrink-0 truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-wash)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--color-accent-2)]">
+									<span
+										className={cn(
+											"max-w-1/2 shrink-0 truncate rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--color-accent-2)]",
+											!isShown && "bg-[var(--color-accent-wash)]",
+										)}
+									>
 										{newestTag.label}
 									</span>
 								)}

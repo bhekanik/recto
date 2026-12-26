@@ -152,7 +152,8 @@ it("draws only the rows near the view of a long history, with their place in it"
 		return new DOMRect(0, -scrolled, 300, 20_000 * 30);
 	});
 	await act(async () => {
-		const box = document.querySelector("ul")?.parentElement as HTMLElement;
+		const box = document.querySelector("ul")?.parentElement;
+		if (!box) throw new Error("no scroll box");
 		box.scrollTop = 15_000 * 30;
 		box.dispatchEvent(new Event("scroll"));
 	});

@@ -340,6 +340,8 @@ Behaviours:
 - **Click-to-jump.** Clicking a node calls `navigateTo` (§5): it moves `documents.currentNodeId` and re-projects into both editors (§5.2). This is the GUI equivalent of Vim's `g-`/`g+`/`:earlier`/`:later` that `@replit/codemirror-vim` does not provide (§2). A click on a suggestion does not move the pointer: it shows the text and offers the review (ADR-54).
 - **Marking.** The **current node** (`documents.currentNodeId`) is highlighted distinctly. **Tagged nodes** — those referenced by a `versions` row ([`08-version-control.md`](./08-version-control.md)) — are badged with their version label, visually distinguishing durable versions from ordinary history.
 
+- **Long histories.** The web list draws only the rows near the view, plus the focused row and its neighbours (`components/history/edits-list.tsx`). All rows have one height, set in text units, so the scroll bar is right at any text size. Each row carries its position and the total for screen readers. The browser's own Find reaches only the drawn rows.
+
 The visualizer reads the DAG via the `by_document` index and the pointer from `documents.currentNodeId`; it never writes a node directly — all writes go through the debounced model-level mutations described in [`10-sync-persistence.md`](./10-sync-persistence.md).
 
 ---

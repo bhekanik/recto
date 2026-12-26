@@ -77,7 +77,6 @@ export function childrenByParent(
 	return map;
 }
 
-/** Rows for the visualizer: the oldest child stays in its parent's column. */
 export function flattenTree<Node extends DocNode>(
 	nodes: Node[],
 ): { node: Node; depth: number }[] {
@@ -92,12 +91,9 @@ export function flattenTree<Node extends DocNode>(
 		const node = byId.get(id);
 		if (!node) continue;
 		rows.push({ node, depth });
-		const kids = children.get(id) ?? [];
-		for (let i = kids.length - 1; i >= 0; i--) {
-			waiting.push({
-				id: kids[i] as string,
-				depth: i === 0 ? depth : depth + 1,
-			});
+		const kids = [...(children.get(id) ?? []).entries()].reverse();
+		for (const [i, kid] of kids) {
+			waiting.push({ id: kid, depth: i === 0 ? depth : depth + 1 });
 		}
 	}
 	return rows;
