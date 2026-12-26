@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { ASSIST_STILL_RUNNING } from "./explain-error";
 import {
 	canRejectAiCommit,
 	commitTransformAfterAcknowledgement,
@@ -269,7 +270,7 @@ describe("AI transform HTTP errors", () => {
 				),
 			),
 		).resolves.toEqual({
-			message: "This request may already have reached the provider.",
+			message: ASSIST_STILL_RUNNING,
 			outcomeUnknown: true,
 			retrySafe: false,
 			requestInProgress: false,
@@ -288,7 +289,7 @@ describe("AI transform HTTP errors", () => {
 				),
 			),
 		).resolves.toEqual({
-			message: "Another request is already in progress.",
+			message: ASSIST_STILL_RUNNING,
 			outcomeUnknown: false,
 			retrySafe: false,
 			requestInProgress: true,
@@ -304,7 +305,7 @@ describe("AI transform HTTP errors", () => {
 				),
 			),
 		).resolves.toEqual({
-			message: "The document changed.",
+			message: "The document changed while the request started. Try again.",
 			outcomeUnknown: false,
 			retrySafe: true,
 			requestInProgress: false,
@@ -315,7 +316,7 @@ describe("AI transform HTTP errors", () => {
 		await expect(
 			readAiTransformError(new Response("gateway", { status: 503 })),
 		).resolves.toEqual({
-			message: "AI request failed (503)",
+			message: "Assist could not finish. Try again.",
 			outcomeUnknown: false,
 			retrySafe: false,
 			requestInProgress: false,

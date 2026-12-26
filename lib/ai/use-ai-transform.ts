@@ -12,6 +12,7 @@ import { normalizeMarkdown } from "@/lib/markdown";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { applyTransform, type TransformRange } from "./apply-transform";
 import { requireConvexSiteUrl } from "./convex-http";
+import { wordsForAiCode } from "./explain-error";
 import { AiRequestOwner, sha256Text } from "./request-owner";
 
 export type AiTransformStatus =
@@ -324,9 +325,7 @@ export async function readAiTransformError(response: Response): Promise<{
 		.then((value) => aiTransformErrorSchema.safeParse(value))
 		.catch(() => null);
 	return {
-		message: body?.success
-			? body.data.error
-			: `AI request failed (${response.status})`,
+		message: wordsForAiCode(body?.success ? body.data.code : undefined),
 		outcomeUnknown: Boolean(
 			body?.success && body.data.code === "request_outcome_unknown",
 		),
@@ -484,7 +483,11 @@ export function useAiTransform(args: {
 				return;
 			}
 			if (!documentId) {
-				setState({ ...INITIAL, status: "error", error: "No active document" });
+				setState({
+					...INITIAL,
+					status: "error",
+					error: "Open a document first.",
+				});
 				return;
 			}
 			const controller = getController();
@@ -516,7 +519,11 @@ export function useAiTransform(args: {
 			try {
 				const sourceHash = await sha256Text(sourceMarkdown);
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
-				const token = await getToken({ template: "convex" });
+				const token = await getToken({ template: "convex" }).catch(() => {
+					throw new Error(
+						"Assist could not start. Check your connection, then try again.",
+					);
+				});
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
 				if (!token) throw new Error("Sign in to use Assist");
 				if (
@@ -600,7 +607,7 @@ export function useAiTransform(args: {
 					throw new Error(failure.message);
 				}
 				if (!response.body) {
-					throw new Error(`AI request failed (${response.status})`);
+					throw new Error("Assist sent no text");
 				}
 				const reader = response.body.getReader();
 				const decoder = new TextDecoder();
@@ -643,7 +650,7 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error: "The model returned nothing",
+					error: "Assist sent no text back. Try again.",
 				});
 				return;
 			}
@@ -657,7 +664,7 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error: "The document changed. Run the transform again.",
+					error: "The document changed while Assist was writing. Try again.",
 				});
 				return;
 			}
@@ -671,7 +678,8 @@ export function useAiTransform(args: {
 					setState({
 						...INITIAL,
 						status: "error",
-						error: "Lost the selection. Select again and retry.",
+						error:
+							"The selected text changed. Select it again, then try again.",
 					});
 					return;
 				}
@@ -710,7 +718,7 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error: "The document changed. Run the transform again.",
+					error: "The document changed while Assist was writing. Try again.",
 				});
 				return;
 			}

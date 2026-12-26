@@ -5,8 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { RelatedPassage } from "@/convex/embeddings";
+import { explainAiError } from "@/lib/ai/explain-error";
 import { useRag } from "@/lib/ai/use-rag";
-import { classifyRefusal } from "@/lib/sync/refusal";
 
 type Props = {
 	/** The current document id (excluded from results). */
@@ -63,7 +63,7 @@ export function RelatedPassagesPanel({
 		} catch (err) {
 			if (err instanceof Error && err.name === "AbortError") return;
 			setStatus("error");
-			setError(classifyRefusal(err).message);
+			setError(explainAiError(err));
 		}
 	}, [
 		findRelated,

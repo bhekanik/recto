@@ -15,9 +15,11 @@ type AssistPanelProps = {
 	busy: boolean;
 	reviewFirst: boolean;
 	result: ReactNode | null;
+	savedKeyLast4: string | null;
 	onBack: () => void;
 	onReviewFirstChange: () => void;
 	onRun: (id: ActionId) => void;
+	onManageKey: () => void;
 };
 
 const UNAVAILABLE = {
@@ -40,9 +42,11 @@ export function AssistPanel({
 	busy,
 	reviewFirst,
 	result,
+	savedKeyLast4,
 	onBack,
 	onReviewFirstChange,
 	onRun,
+	onManageKey,
 }: AssistPanelProps) {
 	const body = "flex flex-col gap-[var(--space-5)] p-[var(--space-4)]";
 	if (availability === "shared" || availability === "not-owned") {
@@ -139,14 +143,26 @@ export function AssistPanel({
 					onCheckedChange={onReviewFirstChange}
 				/>
 			</div>
-			<Button
-				variant="ghost"
-				size="sm"
-				className="-ml-2 self-start text-[var(--color-ink-tertiary)]"
-				onClick={() => onRun("toggle-ai")}
-			>
-				Turn off Assist
-			</Button>
+			<div className="flex flex-col gap-[var(--space-1)]">
+				<Button
+					variant="ghost"
+					size="sm"
+					className="-ml-2 self-start text-[var(--color-ink-tertiary)]"
+					onClick={onManageKey}
+				>
+					{savedKeyLast4
+						? `OpenRouter key ending ${savedKeyLast4}`
+						: "Add your OpenRouter key"}
+				</Button>
+				<Button
+					variant="ghost"
+					size="sm"
+					className="-ml-2 self-start text-[var(--color-ink-tertiary)]"
+					onClick={() => onRun("toggle-ai")}
+				>
+					Turn off Assist
+				</Button>
+			</div>
 		</div>
 	);
 }

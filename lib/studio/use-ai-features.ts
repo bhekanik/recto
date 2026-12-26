@@ -11,6 +11,7 @@ import {
 import type { AiTransformRequest } from "@/components/ai/ai-transform-popover";
 import type { AssistView } from "@/components/ai/assist-panel";
 import type { Id } from "@/convex/_generated/dataModel";
+import { explainAiError } from "@/lib/ai/explain-error";
 import { AI_TRANSFORM_SUMMON_EVENT, setAiEnabledMirror } from "@/lib/ai/summon";
 import { useAiReview } from "@/lib/ai/use-ai-review";
 import type { AiTransformSnapshot } from "@/lib/ai/use-ai-transform";
@@ -246,7 +247,7 @@ export function useAiFeatures({
 			});
 			toast("Added. Other drafts can now find this one.", "success");
 		} catch (err) {
-			toast(`This draft was not added: ${(err as Error).message}`, "error");
+			toast(`This draft was not added. ${explainAiError(err)}`, "error");
 		}
 	}, [
 		effectiveAiEnabled,

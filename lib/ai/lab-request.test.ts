@@ -2,11 +2,8 @@ import { ConvexError } from "convex/values";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
-import {
-	explainLabError,
-	type LabRequestDeps,
-	runLabRequest,
-} from "./lab-request";
+import { explainAiError } from "./explain-error";
+import { type LabRequestDeps, runLabRequest } from "./lab-request";
 import { AiRequestOwner } from "./request-owner";
 
 const documentId = "doc1" as Id<"documents">;
@@ -118,16 +115,16 @@ describe("a Lab request", () => {
 	it("explains the server's refusals in words the writer can act on", async () => {
 		const refused = (code: string, message = "server words") =>
 			new ConvexError({ code, message });
-		expect(explainLabError(refused("document_changed"))).toBe(
+		expect(explainAiError(refused("document_changed"))).toBe(
 			"The document changed while the request started. Try again.",
 		);
-		expect(explainLabError(refused("ai_rate_limited"))).toBe(
+		expect(explainAiError(refused("ai_rate_limited"))).toBe(
 			"Too many requests. Wait a minute and try again.",
 		);
-		expect(explainLabError(refused("ai_credential_required"))).toBe(
-			"server words",
+		expect(explainAiError(refused("ai_credential_required"))).toBe(
+			"Add your OpenRouter key in the Assist panel, then try again.",
 		);
-		expect(explainLabError(new Error("socket"))).toBe(
+		expect(explainAiError(new Error("socket"))).toBe(
 			"Assist could not finish. Try again.",
 		);
 		const outcome = await runLabRequest(deps(), async () => {

@@ -43,18 +43,18 @@ describe("a related passages search that fails", () => {
 		);
 		const text = (await render()).textContent;
 		expect(text).not.toContain("CONVEX");
-		expect(text).toContain("Try again in a moment.");
+		expect(text).toContain("Assist could not finish. Try again.");
 	});
 
-	it("shows the reason the server gives", async () => {
+	it("says what to do when the server refuses", async () => {
 		findRelated.mockRejectedValue(
 			new ConvexError({
-				code: "quota",
-				message: "Assist is used up for today.",
+				code: "ai_credential_required",
+				message: "server words",
 			}),
 		);
 		expect((await render()).textContent).toContain(
-			"Assist is used up for today.",
+			"Add your OpenRouter key in the Assist panel",
 		);
 	});
 });

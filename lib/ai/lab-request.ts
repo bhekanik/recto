@@ -1,6 +1,5 @@
-import { ConvexError } from "convex/values";
-
 import type { Id } from "@/convex/_generated/dataModel";
+import { ASSIST_STILL_RUNNING, explainAiError } from "./explain-error";
 import { type AiRequestOwner, sha256Text } from "./request-owner";
 
 /** The synced draft a Lab pass reads: the server's head and its text. */
@@ -35,41 +34,7 @@ export type LabRequestDeps = {
 	acknowledge: (requestId: string) => Promise<boolean>;
 };
 
-const STILL_RUNNING =
-	"Assist is still working on this document. If it never finishes, you can start again about half an hour after it began.";
 const UNCLAIMED = "The result could not be loaded. Try again.";
-
-/** The server's refusals, in words the writer can act on (`AIClient.explain`). */
-export function explainLabError(error: unknown): string {
-	if (!(error instanceof ConvexError)) {
-		return "Assist could not finish. Try again.";
-	}
-	const data: unknown = error.data;
-	const code =
-		typeof data === "object" && data !== null && "code" in data
-			? String(data.code)
-			: undefined;
-	const message =
-		typeof data === "object" &&
-		data !== null &&
-		"message" in data &&
-		typeof data.message === "string"
-			? data.message
-			: "Assist could not finish. Try again.";
-	switch (code) {
-		case "document_shared":
-			return "Assist is off on shared documents.";
-		case "document_changed":
-			return "The document changed while the request started. Try again.";
-		case "ai_rate_limited":
-			return "Too many requests. Wait a minute and try again.";
-		case "request_in_progress":
-		case "request_outcome_unknown":
-			return STILL_RUNNING;
-		default:
-			return message;
-	}
-}
 
 /**
  * One Lab request on the transform's lifecycle, as the Mac's `AIClient` runs
@@ -102,10 +67,10 @@ export async function runLabRequest<T>(
 				leftover.status === "provider_started" ||
 				leftover.status === "outcome_unknown"
 			)
-				return fail(STILL_RUNNING);
+				return fail(ASSIST_STILL_RUNNING);
 			const cleared = await deps.acknowledge(leftover.requestId);
 			if (!current()) return { status: "stale" };
-			if (!cleared) return fail(STILL_RUNNING);
+			if (!cleared) return fail(ASSIST_STILL_RUNNING);
 		}
 		const sourceHash = await sha256Text(source.markdown);
 		if (!current() || !owner.markSent(ticket)) return { status: "stale" };
@@ -128,6 +93,6 @@ export async function runLabRequest<T>(
 		return { status: "done", result, source };
 	} catch (error) {
 		if (!current()) return { status: "stale" };
-		return fail(explainLabError(error));
+		return fail(explainAiError(error));
 	}
 }

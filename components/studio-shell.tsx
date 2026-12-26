@@ -1,7 +1,7 @@
 "use client";
 
 import { useClerk } from "@clerk/nextjs";
-import { useConvexAuth, useMutation, useQuery } from "convex/react";
+import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
 	ChevronsUpDown,
 	Command as CommandIcon,
@@ -14,6 +14,7 @@ import { AccountMenu } from "@/components/account-menu";
 import { AiConsentDialog } from "@/components/ai/ai-consent-dialog";
 import { AiReviewPanel } from "@/components/ai/ai-review-panel";
 import { AiTransformPopover } from "@/components/ai/ai-transform-popover";
+import { AssistKeyDialog } from "@/components/ai/assist-key-dialog";
 import { AssistPanel } from "@/components/ai/assist-panel";
 import { RelatedPassagesPanel } from "@/components/ai/related-passages-panel";
 import { AskHost } from "@/components/ask-host";
@@ -48,6 +49,7 @@ import { FindingsPanel } from "@/components/writing/findings-panel";
 import { LabBar } from "@/components/writing/lab-bar";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { aiErrorCode } from "@/lib/ai/explain-error";
 import { dispatchOpenSearch } from "@/lib/editor/codemirror";
 import {
 	EMAIL_FIELDS_EVENT,
@@ -282,6 +284,15 @@ function StudioWorkspace() {
 	const aiConsent = useQuery(api.ai.consent.get, {});
 	const acceptAiConsent = useMutation(api.ai.consent.accept);
 	const [aiConsentOpen, setAiConsentOpen] = useState(false);
+	const [assistKeyOpen, setAssistKeyOpen] = useState(false);
+	const resolveAssistKey = useAction(api.ai.credentials.source);
+	const askForAssistKey = useCallback(() => {
+		resolveAssistKey({}).catch((error) => {
+			if (aiErrorCode(error) === "ai_credential_required") {
+				setAssistKeyOpen(true);
+			}
+		});
+	}, [resolveAssistKey]);
 	const [aiConsentBusy, setAiConsentBusy] = useState(false);
 	const [aiConsentError, setAiConsentError] = useState<string | null>(null);
 	const activeDocShared = activeShareState?.shared ?? false;
@@ -292,6 +303,11 @@ function StudioWorkspace() {
 		aiConsent?.acceptedAt !== null && aiConsent !== undefined;
 	const effectiveAiEnabled =
 		settings.aiEnabled && hasCurrentAiConsent && !activeDocShared;
+	const assistKey = useQuery(
+		api.ai.credentials.status,
+		effectiveAiEnabled ? {} : "skip",
+	);
+	const savedKeyLast4 = assistKey?.configured ? assistKey.last4 : null;
 	const toggleAiEnabled = useCallback(() => {
 		if (settings.aiEnabled) {
 			settings.setAiEnabled(false);
@@ -299,10 +315,11 @@ function StudioWorkspace() {
 		}
 		if (hasCurrentAiConsent) {
 			settings.setAiEnabled(true);
+			askForAssistKey();
 			return;
 		}
 		setAiConsentOpen(true);
-	}, [hasCurrentAiConsent, settings]);
+	}, [askForAssistKey, hasCurrentAiConsent, settings]);
 	const handleAcceptAiConsent = useCallback(async () => {
 		if (!aiConsent) return;
 		setAiConsentBusy(true);
@@ -311,12 +328,13 @@ function StudioWorkspace() {
 			await acceptAiConsent({ version: aiConsent.version });
 			settings.setAiEnabled(true);
 			setAiConsentOpen(false);
+			askForAssistKey();
 		} catch {
 			setAiConsentError("Assist was not turned on. Try again.");
 		} finally {
 			setAiConsentBusy(false);
 		}
-	}, [acceptAiConsent, aiConsent, settings]);
+	}, [acceptAiConsent, aiConsent, askForAssistKey, settings]);
 	const [shareDialogOpen, setShareDialogOpen] = useState(false);
 	const [macNudgeOpen, setMacNudgeOpen] = useState(false);
 	const closeMacNudge = useCallback(() => setMacNudgeOpen(false), []);
@@ -1416,9 +1434,11 @@ function StudioWorkspace() {
 									busy={lab.busy !== null}
 									reviewFirst={settings.aiTransformMode === "pending"}
 									result={assistResult}
+									savedKeyLast4={savedKeyLast4}
 									onBack={leaveAssist}
 									onReviewFirstChange={settings.toggleAiTransformMode}
 									onRun={runAction}
+									onManageKey={() => setAssistKeyOpen(true)}
 								/>
 							),
 						}}
@@ -1553,6 +1573,11 @@ function StudioWorkspace() {
 						if (!open) setAiConsentError(null);
 					}}
 					onAccept={() => void handleAcceptAiConsent()}
+				/>
+				<AssistKeyDialog
+					open={assistKeyOpen}
+					savedLast4={savedKeyLast4}
+					onOpenChange={setAssistKeyOpen}
 				/>
 			</div>
 		</StudioSettingsProvider>
