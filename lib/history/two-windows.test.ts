@@ -1020,6 +1020,24 @@ describe("Assist while the screen shows words that another device saved", () => 
 		own.close();
 	});
 
+	it("stores a wording together with the text that its place is for", async () => {
+		const saved = "Title\n=====\n\nStart *here*.\n";
+		const shown = "# Title\n\nStart _here_.\n";
+		const opened = await open(saved, saved);
+		const { session, own, handle, get, run, answerWith } = opened;
+		handle.text = shown;
+		const from = shown.indexOf("Start");
+		answerWith(PASSES.wordings.reply);
+		await run(() => get().lab.suggest({ from, to: from + 5 }, "word"));
+		await wait(5_000);
+		expect(session.readable.at(-1)).toBe(shown);
+		expect(session.doc.markdown).toBe(shown);
+		expect(
+			JSON.parse(String(session.doc.nodes.at(-1)?.writing)).alternatives,
+		).toMatchObject([{ location: from, length: 5 }]);
+		own.close();
+	});
+
 	it("keeps an edit that another window saves while Assist reads a draft that is not in normal form", async () => {
 		const opened = await open(UNTIDY, UNTIDY);
 		const { session, own, handle, get, run, answerWith } = opened;

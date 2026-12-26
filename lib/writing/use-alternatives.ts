@@ -312,7 +312,7 @@ export function useAlternatives({
 		const valid = validateWritingState(state, text);
 		const nodeId = target.controller.commitWriting(
 			JSON.stringify(valid),
-			markdown,
+			text,
 		);
 		committedRef.current = nodeId
 			? { nodeId, state: valid, markdown: text }
