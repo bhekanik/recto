@@ -31,7 +31,7 @@ import {
 	materialize,
 	unionMerge,
 } from "./materialize";
-import { isSuggestionOrigin } from "./origin";
+import { isKeptDraft, isSuggestionOrigin, ownerOrigin } from "./origin";
 import { computePatch, encodePatch } from "./patch";
 import { useHistoryNodes } from "./use-history-nodes";
 
@@ -277,16 +277,36 @@ export function trustedServerDraft(args: {
 }
 
 function redoTarget(nodeId: string, nodes: HistoryNode[]): string | null {
-	const suggestions = new Set(
+	const skipped = new Set(
 		nodes
-			.filter((node) => isSuggestionOrigin(node.origin))
+			.filter((node) => isSuggestionOrigin(node.origin) || isKeptDraft(node))
 			.map((node) => node.nodeId),
 	);
-	return (
-		childrenByParent(nodes)
-			.get(nodeId)
-			?.findLast((child) => !suggestions.has(child)) ?? null
-	);
+	const children = childrenByParent(nodes);
+	const next = new Set(children.get(nodeId));
+	for (const child of next) {
+		if (!skipped.has(child)) continue;
+		next.delete(child);
+		for (const later of children.get(child) ?? []) next.add(later);
+	}
+	const byAge = nodes
+		.filter((node) => next.has(node.nodeId))
+		.toSorted((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+	return byAge.at(-1)?.nodeId ?? null;
+}
+
+function undoTarget(
+	nodeId: string,
+	nodesById: Map<string, DocNode>,
+): string | null {
+	let id = nodesById.get(nodeId)?.parentNodeId;
+	while (id) {
+		const node = nodesById.get(id);
+		if (!node) return null;
+		if (!isSuggestionOrigin(node.origin)) return id;
+		id = node.parentNodeId;
+	}
+	return null;
 }
 
 /** What to do with a `documents.currentNodeId` value the client just observed. */
@@ -1035,7 +1055,7 @@ export function useDocumentHistory(args: {
 	const onCommit = useCallback(
 		(commit: GroupCommit) => {
 			if (!documentId) return;
-			const commitOrigin = originOverrideRef.current ?? origin;
+			const commitOrigin = ownerOrigin(originOverrideRef.current ?? origin);
 			originOverrideRef.current = null;
 			const writing = writingOverrideRef.current ?? undefined;
 			writingOverrideRef.current = null;
@@ -1402,7 +1422,8 @@ export function useDocumentHistory(args: {
 			if (!documentId) return;
 			const controller = controllerRef.current;
 			const map = nodesByIdRef.current;
-			if (!map.has(nodeId)) return;
+			const target = map.get(nodeId);
+			if (!target || isSuggestionOrigin(target.origin)) return;
 			// Commit any pending draft so we branch from a real node, not mid-edit.
 			flush();
 
@@ -1453,10 +1474,8 @@ export function useDocumentHistory(args: {
 		// device) becomes a node here, and that node is what we undo from. Reading
 		// the pointer before the flush would step back one level too far.
 		flush();
-		const map = nodesByIdRef.current;
-		const node = map.get(currentNodeIdRef.current ?? "");
-		const parent = node?.parentNodeId;
-		if (parent && map.has(parent)) navigateTo(parent);
+		const target = undoTarget(currentNodeIdRef.current, nodesByIdRef.current);
+		if (target) navigateTo(target);
 	}, [flush, navigateTo]);
 
 	const redo = useCallback(() => {
@@ -1549,9 +1568,10 @@ export function useDocumentHistory(args: {
 			const before = controller.currentNodeId;
 			writingOverrideRef.current = writing;
 			const handle = getHandleRef.current();
-			const current = handle?.getCanonicalMarkdown();
-			if (markdown !== undefined && markdown !== current) {
-				handle?.seed(markdown, { programmatic: true });
+			const isShown =
+				markdown === undefined || markdown === handle?.getCanonicalMarkdown();
+			if (!isShown) handle?.seed(markdown, { programmatic: true });
+			if (markdown !== undefined && markdown !== controller.currentMarkdown) {
 				controller.record(markdown, null, { structural: true });
 				controller.flush();
 			} else {
@@ -1759,8 +1779,8 @@ export function useDocumentHistory(args: {
 	}, []);
 
 	const canUndo = useMemo(() => {
-		const node = currentNodeId ? nodesById.get(currentNodeId) : null;
-		return Boolean(node?.parentNodeId && nodesById.has(node.parentNodeId));
+		if (!currentNodeId) return false;
+		return undoTarget(currentNodeId, nodesById) !== null;
 	}, [currentNodeId, nodesById]);
 
 	const canRedo = useMemo(() => {

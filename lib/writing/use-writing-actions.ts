@@ -2,6 +2,7 @@
 
 import { useCallback } from "react";
 import type { Id } from "@/convex/_generated/dataModel";
+import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import type { Mode } from "@/lib/modes/types";
 import { toast } from "@/lib/ui/toast";
@@ -23,8 +24,7 @@ type Deps = {
 
 /**
  * Ghost or revive on the web, recorded on one history node like the Mac. The
- * range is exact: raw and vim give Markdown offsets; rich gives the selected
- * Markdown, which is used only when it occurs once in the draft.
+ * range is exact, or the command refuses.
  */
 export function useWritingActions({
 	registry,
@@ -46,38 +46,22 @@ export function useWritingActions({
 		if (!handle || !controller) return;
 		controller.flush();
 		const markdown = handle.getCanonicalMarkdown();
-		let from: number | null = null;
-		let to: number | null = null;
-		if (activeMode === "rich") {
-			const selected = handle.getSelectedMarkdown?.() ?? null;
-			if (selected) {
-				const at = markdown.indexOf(selected);
-				if (at === -1 || markdown.indexOf(selected, at + 1) !== -1) {
-					toast(
-						"That text appears more than once. Select it in Markdown to leave it out.",
-						"info",
-					);
-					return;
-				}
-				from = at;
-				to = at + selected.length;
-			} else {
-				const caret = handle.getMarkdownCaret?.() ?? null;
-				if (caret !== null) from = to = caret;
-			}
-		} else {
-			const caret = handle.exportCaret();
-			from = Math.min(caret.anchor, caret.head);
-			to = Math.max(caret.anchor, caret.head);
+		const { anchor, head } = handle.exportCaret();
+		const selection = handle.getMarkdownSelection?.() ?? null;
+		if (!selection && anchor !== head) {
+			toast(SELECTION_NOT_FOUND, "info");
+			return;
 		}
-		if (from === null || to === null) return;
 		const current =
 			writingStateFor(markdown, controller) ?? emptyWritingState();
-		const ghost = ghostContaining(current, from);
+		const ghost = selection && ghostContaining(current, selection.from);
 		const next =
-			ghost && to <= ghost.location + ghost.length
+			ghost && selection.to <= ghost.location + ghost.length
 				? reviving(current, ghost.id)
-				: ghosting(current, from, to, () => crypto.randomUUID());
+				: selection &&
+					ghosting(current, selection.from, selection.to, () =>
+						crypto.randomUUID(),
+					);
 		if (!next) {
 			toast(
 				"Select the text to ghost, or put the caret in a ghost to revive it.",

@@ -136,9 +136,11 @@ describe("AI review comment categories", () => {
 });
 
 describe("AI review provider settlement", () => {
-	it("refuses a reply the provider cut off, after its usage is recorded", async () => {
+	it.each([
+		["error", "The provider stopped before the review was complete."],
+		["length", "too long to finish"],
+	])("refuses a reply that ends with %s, after its usage is recorded", async (cutOff, message) => {
 		const settle = vi.fn(async () => {});
-		const cutOff: string = "error";
 		const client: ReviewCompletionClient = {
 			chat: {
 				completions: {
@@ -168,7 +170,7 @@ describe("AI review provider settlement", () => {
 				authorize: async () => {},
 				settle,
 			}),
-		).rejects.toThrow("The provider stopped before the review was complete.");
+		).rejects.toThrow(message);
 		expect(settle).toHaveBeenCalledTimes(1);
 	});
 

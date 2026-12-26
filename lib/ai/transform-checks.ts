@@ -14,7 +14,7 @@ import {
 	countWords,
 	countWordsFromPlainText,
 } from "@/lib/markdown/count-words";
-import { parseMarkdown } from "@/lib/markdown/parse";
+import { parseBody } from "@/lib/markdown/frontmatter";
 import type { TransformPresetId } from "./instructions";
 
 /**
@@ -52,8 +52,8 @@ function structureCounts(root: Root): Map<StructureType, number> {
 }
 
 function droppedMarkdown(original: string, rewritten: string): string | null {
-	const before = structureCounts(parseMarkdown(original));
-	const after = structureCounts(parseMarkdown(rewritten));
+	const before = structureCounts(parseBody(original));
+	const after = structureCounts(parseBody(rewritten));
 	const dropped = [...before].flatMap(([type, count]) => {
 		const lost = count - (after.get(type) ?? 0);
 		if (lost <= 0) return [];
@@ -69,7 +69,7 @@ function droppedMarkdown(original: string, rewritten: string): string | null {
  */
 function proseText(markdown: string): string {
 	const words: string[] = [];
-	visit(parseMarkdown(markdown), (node) => {
+	visit(parseBody(markdown), (node) => {
 		if (node.type === "text" || node.type === "inlineCode")
 			words.push(node.value);
 	});

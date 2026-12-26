@@ -16,8 +16,9 @@ import { useAiReview } from "@/lib/ai/use-ai-review";
 import type { AiTransformSnapshot } from "@/lib/ai/use-ai-transform";
 import { useAiTransform } from "@/lib/ai/use-ai-transform";
 import { useRag } from "@/lib/ai/use-rag";
+import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
-import { caretAtOffset } from "@/lib/modes/caret";
+import { passageIn } from "@/lib/markdown/splice";
 import type { Mode } from "@/lib/modes/types";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { toast } from "@/lib/ui/toast";
@@ -131,14 +132,11 @@ export function useAiFeatures({
 
 	const { reindexDocument } = useRag();
 
-	// Summon the AI transform over the current selection. Works in the CodeMirror
-	// lenses (raw/vim) — where exportCaret offsets ARE markdown offsets — and in the
-	// rich (Milkdown) lens, where the handle serializes the selected slice to
-	// markdown (no position→offset math). Preview has no editable selection.
+	// Summon the AI transform over the current selection, as a range of the
+	// canonical markdown. Preview has no editable selection.
 	const summonAiTransform = useCallback(() => {
 		if (!effectiveAiEnabled) return;
-		const mode = activeMode;
-		if (mode === "preview") {
+		if (activeMode === "preview") {
 			toast(
 				"Preview is read-only. Switch to Rich text, Markdown or Vim, select some text, and try again.",
 				"info",
@@ -156,45 +154,24 @@ export function useAiFeatures({
 		const sourceMarkdown = handle.getCanonicalMarkdown();
 		if (!sourceNodeId || sourceMarkdown !== getActiveMarkdown()) return;
 
-		if (mode === "rich") {
-			// Rich lens: serialize the live selection to canonical markdown. The
-			// offset range is unused on this path (richReplace splices via a PM
-			// transaction at commit time), so carry a placeholder range.
-			const captured = handle.captureAiSelection?.() ?? null;
-			if (!captured) {
-				toast("Select some text first, then choose Rewrite.", "info");
-				return;
-			}
-			aiTransform.reset();
-			setAiPopover({
-				open: true,
-				selection: {
-					sourceNodeId,
-					sourceMarkdown,
-					selection: captured.markdown,
-					range: { from: 0, to: 0 },
-					richReplace: captured.replace,
-				},
-			});
-			return;
-		}
-
 		const caret = handle.exportCaret();
-		const from = Math.min(caret.anchor, caret.head);
-		const to = Math.max(caret.anchor, caret.head);
-		if (from === to) {
+		if (caret.anchor === caret.head) {
 			toast("Select some text first, then choose Rewrite.", "info");
 			return;
 		}
-		const text = sourceMarkdown.slice(from, to);
+		const range = handle.getMarkdownSelection?.() ?? null;
+		if (!range) {
+			toast(SELECTION_NOT_FOUND, "info");
+			return;
+		}
 		aiTransform.reset();
 		setAiPopover({
 			open: true,
 			selection: {
 				sourceNodeId,
 				sourceMarkdown,
-				selection: text,
-				range: { from, to },
+				selection: passageIn(sourceMarkdown, range),
+				range,
 			},
 		});
 	}, [
@@ -218,9 +195,6 @@ export function useAiFeatures({
 
 	const runAiTransform = useCallback(
 		(req: AiTransformRequest) => {
-			// Rich lens: hand the transform a closure that splices the AI text into
-			// the live ProseMirror selection and returns the new full canonical
-			// markdown (committed once by the hook). raw/vim use the offset path.
 			void aiTransform.transform({
 				instruction: req.instruction,
 				instructionLabel: req.instructionLabel,
@@ -270,8 +244,7 @@ export function useAiFeatures({
 					workspace.activePaneId,
 				);
 				if (handle) {
-					const md = handle.getCanonicalMarkdown();
-					handle.importCaret(caretAtOffset(charStart, md.length));
+					handle.showRange?.(charStart, charStart);
 					handle.focus();
 					return;
 				}

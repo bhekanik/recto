@@ -1,4 +1,4 @@
-import type { GenericMutationCtx } from "convex/server";
+import type { GenericMutationCtx, GenericQueryCtx } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { DataModel, Id } from "./_generated/dataModel";
@@ -92,41 +92,18 @@ export const claimUpload = internalMutation({
 	},
 });
 
-/** Consume the capability returned to a pre-deploy browser tab. */
-export const consumeLegacyUpload = internalMutation({
-	args: { token: v.string(), storageId: v.id("_storage") },
-	handler: async (ctx, args) => {
+export const spendLegacyUpload = internalMutation({
+	args: { token: v.string() },
+	handler: async (ctx, args): Promise<string | null> => {
 		const grant = await ctx.db
 			.query("legacyUploadGrants")
 			.withIndex("by_token", (q) => q.eq("token", args.token))
 			.unique();
-		if (!grant || grant.expiresAt <= Date.now()) {
-			if (grant) await ctx.db.delete(grant._id);
-			return { accepted: false as const, url: null };
-		}
-		await assertNotDeleting(ctx, grant.userId);
-		const url = await ctx.storage.getUrl(args.storageId);
-		if (url === null) {
-			await ctx.db.delete(grant._id);
-			return { accepted: false as const, url: null };
-		}
-		const existing = await ctx.db
-			.query("blobs")
-			.withIndex("by_storage", (q) => q.eq("storageId", args.storageId))
-			.unique();
-		if (!existing) {
-			await ctx.db.insert("blobs", {
-				storageId: args.storageId,
-				ownerUserId: grant.userId,
-				kind: "upload",
-				createdAt: Date.now(),
-			});
-		}
+		if (!grant) return null;
 		await ctx.db.delete(grant._id);
-		return {
-			accepted: true as const,
-			url,
-		};
+		if (grant.expiresAt <= Date.now()) return null;
+		await assertNotDeleting(ctx, grant.userId);
+		return grant.userId;
 	},
 });
 
@@ -175,38 +152,26 @@ export const getLegacyUploadCutover = internalQuery({
 	},
 });
 
+async function ownFileUrl(
+	ctx: GenericQueryCtx<DataModel>,
+	storageId: Id<"_storage">,
+): Promise<string | null> {
+	const userId = await requireUserId(ctx);
+	const blob = await ctx.db
+		.query("blobs")
+		.withIndex("by_storage", (q) => q.eq("storageId", storageId))
+		.unique();
+	if (blob?.ownerUserId !== userId) return null;
+	return await ctx.storage.getUrl(storageId);
+}
+
 /**
- * Record who owns a freshly uploaded blob, and hand back its servable URL.
- *
- * The signed-upload-URL pattern means the bytes never pass through a mutation,
- * so this is the first moment the server learns the storage id exists. Without
- * it a blob has no owner at all: account deletion would have to guess from
- * "whose markdown mentions this URL", which deletes someone else's file as soon
- * as a URL is shared and misses files referenced only from history (ADR-21).
- *
- * Replaces the `getImageUrl` round trip the upload path used to make — same one
- * call, now with ownership recorded. Idempotent on `storageId`.
+ * The URL of a file this account uploaded. Only tabs that still run the old
+ * two-step upload call it: `claimUpload` has already recorded the owner.
  */
 export const registerUpload = mutation({
 	args: { storageId: v.id("_storage") },
-	handler: async (ctx, args) => {
-		const userId = await requireUserId(ctx);
-
-		const existing = await ctx.db
-			.query("blobs")
-			.withIndex("by_storage", (q) => q.eq("storageId", args.storageId))
-			.unique();
-		if (!existing) {
-			await ctx.db.insert("blobs", {
-				storageId: args.storageId,
-				ownerUserId: userId,
-				kind: "upload",
-				createdAt: Date.now(),
-			});
-		}
-
-		return await ctx.storage.getUrl(args.storageId);
-	},
+	handler: (ctx, args) => ownFileUrl(ctx, args.storageId),
 });
 
 /**
@@ -237,13 +202,10 @@ export const registerExport = internalMutation({
 	},
 });
 
-/** Resolve a stored file id to a servable URL (null if missing). Auth-gated. */
+/** The URL of a file this account uploaded, or null. */
 export const getImageUrl = query({
 	args: { storageId: v.id("_storage") },
-	handler: async (ctx, args) => {
-		await requireUserId(ctx);
-		return await ctx.storage.getUrl(args.storageId);
-	},
+	handler: (ctx, args) => ownFileUrl(ctx, args.storageId),
 });
 
 /**
@@ -263,9 +225,14 @@ const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
  * index is what protects a reference written while the sweep is under way,
  * because every write path updates it in the same transaction. A history node
  * is indexed by its rebuilt text around the change as well as by its patch,
- * since a patch trims the shared prefix and suffix and can hold half a URL. If
- * anything could not be indexed, by the sweep or by a write while it is under
- * way, the run deletes nothing. `graceMs` is overridable for tests only.
+ * since a patch trims the shared prefix and suffix and can hold half a URL.
+ *
+ * A document whose history cannot be indexed is skipped and counted in the run's
+ * saved state. History rows are never rewritten and a file's URL does not exist
+ * before the file, so such a document can only use files stored before its last
+ * history row: those are all kept, whoever owns them, and newer ones are swept.
+ * If a document's current text could not be indexed, or a write while the sweep
+ * is under way, the run deletes nothing. `graceMs` is overridable for tests only.
  */
 export const orphanSweep = internalMutation({
 	args: { graceMs: v.optional(v.number()) },
@@ -334,9 +301,10 @@ export const claimMark = internalMutation({
 		});
 		return {
 			documentId: skipped ? null : (document?._id ?? null),
+			skippedId: skipped ? document._id : undefined,
 			cursor: result.continueCursor,
 			last: result.isDone,
-			complete: complete && !skipped,
+			complete,
 		};
 	},
 });
@@ -364,16 +332,27 @@ export const advanceMark = internalMutation({
 		cursor: v.string(),
 		last: v.boolean(),
 		complete: v.boolean(),
+		skippedId: v.optional(v.id("documents")),
 	},
 	handler: async (ctx, args) => {
 		const state = await readSweep(ctx, "orphanSweep", args.run);
 		if (!state) return;
+		const { skippedId } = args;
+		const lastNode =
+			skippedId &&
+			(await ctx.db
+				.query("docNodes")
+				.withIndex("by_document", (q) => q.eq("documentId", skippedId))
+				.order("desc")
+				.first());
 		await saveSweep(ctx, "orphanSweep", {
 			...state,
 			cursor: args.last ? null : args.cursor,
 			documentsDone: args.last,
 			attempts: 0,
 			complete: state.complete && args.complete,
+			skipped: state.skipped + (skippedId || !args.complete ? 1 : 0),
+			keepUntil: Math.max(state.keepUntil, lastNode?._creationTime ?? 0),
 		});
 		await ctx.scheduler.runAfter(
 			0,
@@ -388,12 +367,13 @@ export const markNext = internalAction({
 	handler: async (ctx, args): Promise<void> => {
 		const claim: {
 			documentId: Id<"documents"> | null;
+			skippedId?: Id<"documents">;
 			cursor: string;
 			last: boolean;
 			complete: boolean;
 		} | null = await ctx.runMutation(internal.files.claimMark, args);
 		if (!claim) return;
-		let complete = claim.complete;
+		let skippedId = claim.skippedId;
 		if (claim.documentId) {
 			try {
 				await markHistory(ctx, claim.documentId);
@@ -403,14 +383,15 @@ export const markNext = internalAction({
 					claim.documentId,
 					error,
 				);
-				complete = false;
+				skippedId = claim.documentId;
 			}
 		}
 		await ctx.runMutation(internal.files.advanceMark, {
 			run: args.run,
 			cursor: claim.cursor,
 			last: claim.last,
-			complete,
+			complete: claim.complete,
+			skippedId,
 		});
 	},
 });
@@ -427,9 +408,21 @@ export const sweepFiles = internalMutation({
 			await saveSweep(ctx, "orphanSweep", state, true);
 			return;
 		}
+		if (state.keepUntil >= state.cutoff) {
+			console.error(
+				"orphanSweep: a skipped history could use every file, nothing deleted",
+			);
+			await saveSweep(ctx, "orphanSweep", state, true);
+			return;
+		}
 		const result = await ctx.db.system
 			.query("_storage")
-			.withIndex("by_creation_time", (q) => q.lt("_creationTime", state.cutoff))
+			.withIndex("by_creation_time", (q) =>
+				(state.keepUntil > 0 ? q.gt("_creationTime", state.keepUntil) : q).lt(
+					"_creationTime",
+					state.cutoff,
+				),
+			)
 			.paginate({ numItems: FILE_PAGE, cursor: state.cursor });
 		for (const file of result.page) {
 			const url = await ctx.storage.getUrl(file._id);

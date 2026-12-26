@@ -27,7 +27,7 @@ import { blocksInRamp, focusBlurStyle } from "@/lib/editor/focus-blur";
 import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
 import type { EditorHandle } from "@/lib/editor/handle";
-import { CARET_SENTINEL, caretOffsetIn } from "@/lib/editor/markdown-caret";
+import { caretOffsetIn, sentinelsFor } from "@/lib/editor/markdown-caret";
 import { scrollerOf } from "@/lib/editor/scroller";
 import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
@@ -35,6 +35,7 @@ import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
 import { normalizeMarkdown } from "@/lib/markdown";
 import { flagPlaceIn } from "@/lib/markdown/flag-place";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
+import { rangeFinder } from "@/lib/markdown/same-range";
 import {
 	clampOffset,
 	exportCaretFromCm,
@@ -63,7 +64,7 @@ import { codeMirrorFlagEditing, flagHighlight } from "./flags";
 export type CodeMirrorEditorHandle = EditorHandle & {
 	setVimEnabled: (enabled: boolean) => void;
 	getCmView: () => EditorView | null;
-	/** Push display-only comment highlights (full-doc offsets; plan 010 Phase B). */
+	/** Push display-only comment highlights (canonical Markdown offsets; plan 010 Phase B). */
 	setCommentHighlights: (highlights: CommentHighlight[]) => void;
 	setWritingMarks: (marks: WritingMark[]) => void;
 	setLabMarks: (marks: WritingMark[]) => void;
@@ -202,6 +203,36 @@ function focusBlurLines(view: EditorView): DecorationSet {
 				).range(doc.line(index + 1).from),
 		),
 	);
+}
+
+type Range = { from: number; to: number };
+
+function offsetInCanonical(
+	text: string,
+	offset: number,
+	canonical = normalizeMarkdown(text),
+): number | null {
+	const [sentinel] = sentinelsFor(text) ?? [];
+	if (!sentinel) return null;
+	const marked = text.slice(0, offset) + sentinel + text.slice(offset);
+	return caretOffsetIn(normalizeMarkdown(marked), sentinel, canonical);
+}
+
+function rangeInSource(
+	view: EditorView,
+	markdown: string,
+	range: Range,
+): Range {
+	const text = view.state.doc.toString();
+	const placeOf = (offset: number) =>
+		clampOffset(
+			offsetInCanonical(markdown, offset, text) ?? offset,
+			text.length,
+		);
+	const found = rangeFinder(markdown, text)(range, true);
+	return found && found.to <= text.length
+		? found
+		: { from: placeOf(range.from), to: placeOf(range.to) };
 }
 
 /** Glide the editor's scroller so the caret line sits in the middle. */
@@ -650,6 +681,18 @@ export const CodeMirrorEditor = forwardRef<
 		return snapshotRef.current.text;
 	};
 
+	const placedInSource = <Placed extends Range>(
+		ranges: readonly Placed[],
+	): Placed[] => {
+		const snapshot = takeSnapshot();
+		if (ranges.length === 0) return [];
+		const find = rangeFinder(snapshot.toCanonical(), snapshot.typed);
+		return ranges.flatMap((range) => {
+			const place = find(range, true);
+			return place ? [{ ...range, ...place }] : [];
+		});
+	};
+
 	useImperativeHandle(ref, () => ({
 		seed(markdownText: string, opts?: { programmatic?: boolean }) {
 			const view = viewRef.current;
@@ -689,14 +732,16 @@ export const CodeMirrorEditor = forwardRef<
 			if (!view) return null;
 			const text = view.state.doc.toString();
 			const head = view.state.selection.main.head;
-			return (
-				caretOffsetIn(
-					normalizeMarkdown(
-						text.slice(0, head) + CARET_SENTINEL + text.slice(head),
-					),
-					normalizeMarkdown(text),
-				) ?? head
-			);
+			return offsetInCanonical(text, head) ?? head;
+		},
+		getMarkdownSelection() {
+			const view = viewRef.current;
+			if (!view) return null;
+			const { from, to } = view.state.selection.main;
+			const snapshot = takeSnapshot();
+			const { typed } = snapshot;
+			if (from < to && !typed.slice(from, to).trim()) return null;
+			return rangeFinder(typed, snapshot.toCanonical())({ from, to });
 		},
 		getCaretSectionMarkdown() {
 			const view = viewRef.current;
@@ -711,18 +756,26 @@ export const CodeMirrorEditor = forwardRef<
 		importMarkdownCaret(markdown: string, offset: number) {
 			const view = viewRef.current;
 			if (!view) return;
-			const text = view.state.doc.toString();
-			const at =
-				caretOffsetIn(
-					normalizeMarkdown(
-						markdown.slice(0, offset) + CARET_SENTINEL + markdown.slice(offset),
-					),
-					text,
-				) ?? offset;
-			const anchor = clampOffset(at, text.length);
+			const { from: anchor } = rangeInSource(view, markdown, {
+				from: offset,
+				to: offset,
+			});
 			view.dispatch({
 				selection: { anchor },
 				effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+			});
+		},
+		showRange(from: number, to: number) {
+			const view = viewRef.current;
+			if (!view) return;
+			const range = rangeInSource(view, takeSnapshot().toCanonical(), {
+				from,
+				to,
+			});
+			view.dispatch({
+				selection: { anchor: range.from, head: range.to },
+				effects: EditorView.scrollIntoView(range.to, { y: "center" }),
+				annotations: [bridgeOrigin.of(1), Transaction.addToHistory.of(false)],
 			});
 		},
 		importCaret(caret: CaretPosition) {
@@ -778,19 +831,26 @@ export const CodeMirrorEditor = forwardRef<
 		setWritingMarks(marks: WritingMark[]) {
 			const view = viewRef.current;
 			if (!view) return;
-			view.dispatch({ effects: setWritingMarks.of(marks) });
+			view.dispatch({ effects: setWritingMarks.of(placedInSource(marks)) });
 		},
 		setLabMarks(marks: WritingMark[]) {
 			const view = viewRef.current;
 			if (!view) return;
+			const found = marks.filter(({ context }) => context);
+			const cuts = marks.filter(({ context }) => !context);
 			view.dispatch({
-				effects: setLabMarks.of(marksIn(takeSnapshot().typed, marks)),
+				effects: setLabMarks.of([
+					...marksIn(takeSnapshot().typed, found),
+					...placedInSource(cuts),
+				]),
 			});
 		},
 		setCommentHighlights(highlights: CommentHighlight[]) {
 			const view = viewRef.current;
 			if (!view) return;
-			view.dispatch({ effects: setCommentHighlights.of(highlights) });
+			view.dispatch({
+				effects: setCommentHighlights.of(placedInSource(highlights)),
+			});
 		},
 		openSearch() {
 			const view = viewRef.current;

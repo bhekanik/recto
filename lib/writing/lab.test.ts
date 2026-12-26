@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseMarkdown } from "@/lib/markdown/parse";
 import {
 	cutRanges,
 	cutting,
@@ -120,6 +121,49 @@ describe("the Lab's trim proposal", () => {
 		expect(withoutRanges(base, [at("So, "), at(" really")])).toBe(
 			"basically, the plan works. It does work well.",
 		);
+	});
+
+	it("closes the marks that several cuts leave open", () => {
+		const base =
+			"One **two three** four five.\n\nSee [the old site](https://x.y/a) right now and _then_ go.\n";
+		const at = (words: string) => ({
+			from: base.indexOf(words),
+			to: base.indexOf(words) + words.length,
+		});
+		expect(
+			cutting(emptyWritingState(), base, [
+				at(" three** four"),
+				at("old "),
+				at(" and _then_"),
+			])?.markdown,
+		).toBe(
+			"One **two** five.\n\nSee [the site](https://x.y/a) right now go.\n",
+		);
+	});
+
+	it("makes a hundred cuts at the edges of marks without a full read for each", () => {
+		const draft = `${"This is a **typical paragraph** with _italic phrases_ in it.\n\n".repeat(800)}`;
+		const cuts = [...draft.matchAll(/typical/g)]
+			.filter((_, index) => index % 8 === 0)
+			.map(({ index }) => ({ from: index, to: index + "typical".length }));
+		const timeOf = (work: () => void) => {
+			const start = performance.now();
+			work();
+			return performance.now() - start;
+		};
+		const read = timeOf(() => parseMarkdown(draft));
+		let cut: ReturnType<typeof cutting> = null;
+		const cutTime = timeOf(() => {
+			cut = cutting(emptyWritingState(), draft, cuts);
+		});
+		expect(cut).toMatchObject({
+			markdown: draft
+				.replace(/typical/g, (word, at) =>
+					cuts.some(({ from }) => from === at) ? "" : word,
+				)
+				.replaceAll("** paragraph**", " **paragraph**"),
+		});
+		expect(cutTime).toBeLessThan(10 * read);
 	});
 
 	it("refuses cuts that overlap or run past the text", () => {

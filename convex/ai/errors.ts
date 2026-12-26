@@ -6,6 +6,7 @@ export type AiErrorCode =
 	| "ai_consent_required"
 	| "ai_credential_required"
 	| "ai_rate_limited"
+	| "ai_text_too_long"
 	| "document_changed"
 	| "document_not_found"
 	| "document_shared"
@@ -14,6 +15,11 @@ export type AiErrorCode =
 	| "request_in_progress"
 	| "request_outcome_unknown"
 	| "unauthenticated";
+
+export const PASSAGE_TOO_LONG =
+	"This passage is too long to rewrite in one go, so nothing was changed. Select a shorter passage and try again.";
+export const DRAFT_TOO_LONG =
+	"The reply was too long to finish, so nothing from it was used. Try again with a shorter draft.";
 
 export function aiError(code: AiErrorCode, message: string): never {
 	throw new ConvexError({ code, message });
@@ -27,6 +33,10 @@ export function errorCode(error: Error): string {
 	return (
 		errorDataSchema.safeParse(error).data?.data.code ?? "ai_provider_failed"
 	);
+}
+
+export function isTextTooLong(error: Error): boolean {
+	return errorCode(error) === "ai_text_too_long";
 }
 
 export function errorMessage(error: Error): string {
@@ -43,6 +53,8 @@ export function httpStatusForAiError(error: Error): number {
 			return 429;
 		case "invalid_argument":
 			return 400;
+		case "ai_text_too_long":
+			return 413;
 		case "account_deletion_in_progress":
 		case "ai_consent_required":
 		case "ai_credential_required":

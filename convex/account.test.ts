@@ -654,6 +654,69 @@ describe("accountPurge — suggestion nodes inside other people's documents", ()
 		expect(await nodeIds(t)).toContain("owner-suggestion");
 	});
 
+	it("keeps a suggestion the owner built on and then moved away from", async () => {
+		const t = convexTest(schema, modules);
+		const { otherDocumentId } = await seed(t);
+		await t.run(async (ctx) => {
+			await ctx.db.insert("docNodes", {
+				documentId: otherDocumentId,
+				nodeId: "owner-side-draft",
+				parentNodeId: "owner-suggestion",
+				patch: "{}",
+				selection: null,
+				origin: "test",
+				createdAt: Date.now(),
+			});
+		});
+
+		await purgeToCompletion(t, OWNER.subject, OWNER.email);
+
+		const kept = await t.run(async (ctx) =>
+			(await ctx.db.query("docNodes").collect()).find(
+				({ nodeId }) => nodeId === "owner-suggestion",
+			),
+		);
+		expect(kept).toBeDefined();
+		expect(kept?.authorUserId).toBeUndefined();
+		expect(kept?.origin).toBe("review:deleted-user");
+	});
+
+	it("keeps a suggestion the owner tagged as a version, and what it was written from", async () => {
+		const t = convexTest(schema, modules);
+		const { otherDocumentId } = await seed(t);
+		await t.run(async (ctx) => {
+			for (const [nodeId, parentNodeId] of [
+				["second-suggestion", "owner-suggestion"],
+				["third-suggestion", "second-suggestion"],
+			] as const) {
+				await ctx.db.insert("docNodes", {
+					documentId: otherDocumentId,
+					nodeId,
+					parentNodeId,
+					patch: "{}",
+					selection: null,
+					origin: `review:${OWNER.subject}`,
+					authorUserId: OWNER.subject,
+					createdAt: Date.now(),
+				});
+			}
+			await ctx.db.insert("versions", {
+				documentId: otherDocumentId,
+				nodeId: "second-suggestion",
+				label: "Their wording",
+				kind: "manual",
+				createdAt: Date.now(),
+			});
+		});
+
+		await purgeToCompletion(t, OWNER.subject, OWNER.email);
+
+		const left = await nodeIds(t);
+		expect(left).toContain("owner-suggestion");
+		expect(left).toContain("second-suggestion");
+		expect(left).not.toContain("third-suggestion");
+	});
+
 	it("leaves another reviewer's nodes alone", async () => {
 		const t = convexTest(schema, modules);
 		const { otherDocumentId } = await seed(t);
@@ -962,7 +1025,7 @@ describe("accountPurge — reviewer decisions", () => {
 		expect(await nodeIds(t)).toContain("accepted-merge");
 	});
 
-	it("handles one document per pass, so an ancestor walk cannot compound", async () => {
+	it("reaches every document the reviewer wrote on", async () => {
 		const t = convexTest(schema, modules);
 		const { otherDocumentId, acceptedDocumentId } = await seed(t);
 

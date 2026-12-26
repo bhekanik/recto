@@ -3,6 +3,7 @@ import { normalizeMarkdown } from "@/lib/markdown";
 import {
 	claimItems,
 	dropItem,
+	getTabId,
 	holdsItem,
 	KEPT_SLOT_PREFIX,
 	ownSlot,
@@ -36,6 +37,15 @@ export type DraftLineage = {
 	serverHeadNodeIds: string[];
 };
 
+export type SuggestionBase = {
+	nodeId: string;
+	markdown: string;
+	/** The text the unsent changes started from, when it is not the node's own. */
+	startedFrom?: string;
+	/** Every save with no answer yet, as a patch of `markdown`. Any may be on the server. */
+	sent?: { nodeId: string; patch: string }[];
+};
+
 export type DraftRecord = Partial<DraftLineage> & {
 	markdown: string;
 	asTyped?: boolean;
@@ -57,6 +67,7 @@ export type DraftRecord = Partial<DraftLineage> & {
 	projectionKind?: ProjectionKind;
 	/** For pointer work: the node the move was trying to reach. */
 	pointerNodeId?: string;
+	suggestedOn?: SuggestionBase;
 };
 
 export type RecoverableDraft = DraftRecord & { projectionId: string };
@@ -125,6 +136,7 @@ export function saveDraft(
 		kind: ProjectionKind;
 		pointerNodeId?: string;
 		asTyped?: boolean;
+		suggestedOn?: SuggestionBase;
 	},
 ): boolean {
 	const record: DraftRecord = {
@@ -136,6 +148,7 @@ export function saveDraft(
 		pointerNodeId: projection?.pointerNodeId,
 		baseNodeIds: projection?.baseNodeIds,
 		serverHeadNodeIds: projection?.serverHeadNodeIds,
+		suggestedOn: projection?.suggestedOn,
 	};
 	const own = ownKey(documentId);
 	const stranded = strandedInOwnSlot.get(own);
@@ -164,6 +177,17 @@ export function loadDraft(documentId: string): DraftRecord | null {
 	if (strandedInOwnSlot.has(own)) return null;
 	const draft = readDraft(adoptedInPlace.get(own)?.key ?? own);
 	return draft && { ...draft, projectionId: projectionIdOf(draft) };
+}
+
+/** Whether this tab holds text that the server has not confirmed. */
+export function hasDraftInThisTab(): boolean {
+	const ownSuffix = `:${getTabId()}`;
+	return storageKeys().some(
+		(key) =>
+			key.startsWith(DRAFT_PREFIX) &&
+			key.endsWith(ownSuffix) &&
+			readDraft(key) !== null,
+	);
 }
 
 /** Clear this tab's draft after successful sync. */

@@ -4055,6 +4055,80 @@ describe("unsaved text survives (ADR-41)", () => {
 		expect(handle.text).toBe(LOCAL_TEXT);
 		s.unmount();
 	});
+
+	it("redo returns to the writer's own step, not to a later draft that the server kept", async () => {
+		const kept = {
+			...remoteNode(),
+			origin: "server",
+			createdAt: SERVER_CLOCK_AHEAD,
+		};
+		dagRows = [rootNode(), localNode(), kept];
+		const s = mountStudio(fakeHandle());
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+		s.run(() => s.history.undo());
+		expect(s.history.currentNodeId).toBe(ROOT);
+		s.run(() => s.history.redo());
+		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
+
+		s.run(() => s.history.navigateTo(REMOTE));
+		expect(s.history.currentNodeId).toBe(REMOTE);
+		s.unmount();
+	});
+
+	it("redo returns to the newest step, not to an older one that reached the server later", async () => {
+		dagRows = [
+			rootNode(),
+			localNode(),
+			{ ...remoteNode(), createdAt: (localNode().createdAt ?? 0) - 1 },
+		];
+		const s = mountStudio(fakeHandle());
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+		s.run(() => s.history.undo());
+		expect(s.history.currentNodeId).toBe(ROOT);
+		s.run(() => s.history.redo());
+		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
+		s.unmount();
+	});
+
+	it("redoes the owner's edit that was written on a suggestion", async () => {
+		dagRows = [
+			rootNode(),
+			{ ...remoteNode(), origin: "review:someone" },
+			{ ...localNode(), parentNodeId: REMOTE },
+		];
+		const s = mountStudio(fakeHandle());
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+		s.run(() => s.history.undo());
+		expect(s.history.currentNodeId).toBe(ROOT);
+		expect(s.history.canRedo).toBe(true);
+		s.run(() => s.history.redo());
+		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
+		s.unmount();
+	});
+
+	it("SEC-1: neither a choice in History nor undo opens a suggestion", async () => {
+		const suggestion: HistoryNode = {
+			...remoteNode(),
+			origin: "review:someone",
+		};
+		dagRows = [
+			rootNode(),
+			suggestion,
+			{ ...localNode(), parentNodeId: REMOTE },
+		];
+		const handle = fakeHandle();
+		const s = mountStudio(handle);
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+
+		s.run(() => s.history.navigateTo(REMOTE));
+		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
+		expect(callsTo(NAMES.updatePointer)).toHaveLength(0);
+
+		s.run(() => s.history.undo());
+		expect(s.history.currentNodeId).toBe(ROOT);
+		expect(s.history.canUndo).toBe(false);
+		s.unmount();
+	});
 });
 
 describe("typing in a source editor (ADR-46)", () => {

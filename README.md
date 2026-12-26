@@ -68,8 +68,8 @@ project env. These must be set there via `bunx convex env set <NAME> <value> --p
 - `CLERK_JWT_ISSUER_DOMAIN` — Convex-side JWT verification (`convex/auth.config.ts`)
 
 Check presence with `bunx convex env list --prod` (verified 2026-07-05: both set).
-The `embeddings.embeddingHealth` query reports the stale-doc count if the sweep
-ever degrades.
+The `staleCount` in the `embeddingHealthState` table shows if the sweep ever
+degrades. Read it in the Convex dashboard: no public function returns it.
 
 ## Phase 0 spikes
 
