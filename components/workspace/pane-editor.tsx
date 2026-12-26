@@ -166,7 +166,8 @@ export function PaneEditor({
 	// unchanged: pinning the pane to it indefinitely hid every remote projection
 	// and let a switch back flush the stale snapshot under the adopted node.
 	const [paneSnapshot, setPaneSnapshot] = useState<PaneSnapshot>(null);
-	const [pendingCaret, setPendingCaret] = useState<{
+	const [leftCaret, setLeftCaret] = useState<{
+		documentId: Id<"documents"> | null;
 		markdown: string;
 		offset: number;
 	} | null>(null);
@@ -180,6 +181,7 @@ export function PaneEditor({
 	}, []);
 
 	const documentId = leaf.documentId;
+	const pendingCaret = leftCaret?.documentId === documentId ? leftCaret : null;
 	// Image paste/drop (plan 008) — upload to Convex storage, then the editor's
 	// paste/drop handler (CodeMirror or Milkdown) inserts a canonical image. The
 	// URL resolve happens inside an event handler, so use the imperative client
@@ -293,7 +295,7 @@ export function PaneEditor({
 		// from the previous one has to go: a snapshot of A's text seeded into B
 		// gets flushed under B's head, and A's caret offsets mean nothing here.
 		setPaneSnapshot(null);
-		setPendingCaret(null);
+		setLeftCaret(null);
 	}, [documentId, loading]);
 
 	const getEditorHandle = useCallback((): EditorHandle | null => {
@@ -724,7 +726,7 @@ export function PaneEditor({
 					pendingCaret.markdown,
 					pendingCaret.offset,
 				);
-				setPendingCaret(null);
+				setLeftCaret(null);
 			}
 
 			if (isActiveRef.current) focusEditor(handle, () => isActiveRef.current);
@@ -793,7 +795,8 @@ export function PaneEditor({
 			});
 			const isShown = lastModeRef.current === leaf.mode;
 			if (leaf.mode !== "preview" && isShown && incoming !== editor) {
-				setPendingCaret({
+				setLeftCaret({
+					documentId,
 					markdown: live,
 					offset: outgoing.getMarkdownCaret?.() ?? outgoing.exportCaret().head,
 				});
@@ -803,6 +806,7 @@ export function PaneEditor({
 		},
 		[
 			actions,
+			documentId,
 			editor,
 			getEditorHandle,
 			leaf.mode,

@@ -553,6 +553,20 @@ describe("the caret when the mode changes", () => {
 			expect(pmView.state.selection.head).toBe(richPlaceAfter("foxtrot")),
 		);
 	});
+
+	it("stays with its document when the pane goes from Preview to another", async () => {
+		addDocument("a", TEXT);
+		addDocument("c", TEXT);
+		await open(pane("1", "raw"), pane("2", "raw", "c"));
+		editorsOf("1").cmView.dispatch({
+			selection: { anchor: TEXT.indexOf("foxtrot") },
+		});
+		switchModeTo("preview");
+		await wait(100);
+		show({ ...pane("1", "raw", "c"), caret: 40 }, pane("2", "raw", "c"));
+		await wait(100);
+		expect(editorsOf("1").cmView.state.selection.main.head).toBe(40);
+	});
 });
 
 describe("a document whose history is still loading", () => {
