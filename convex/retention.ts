@@ -1,5 +1,6 @@
 import type { GenericActionCtx, PaginationResult } from "convex/server";
 import { v } from "convex/values";
+import { isKeptDraft } from "../lib/history/origin";
 import { internal } from "./_generated/api";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation } from "./_generated/server";
@@ -15,7 +16,7 @@ const PRUNE_QUERY_RESERVE = 1100;
 
 type Node = Pick<
 	Doc<"docNodes">,
-	"_id" | "nodeId" | "parentNodeId" | "createdAt"
+	"_id" | "_creationTime" | "nodeId" | "parentNodeId" | "origin" | "createdAt"
 >;
 
 /**
@@ -46,7 +47,8 @@ function prunable(
 	protect(currentNodeId);
 	for (const id of protectedNodeIds) protect(id);
 	for (const node of nodes) {
-		if (node.createdAt >= now - RETENTION_WINDOW_MS) protect(node.nodeId);
+		const storedAt = isKeptDraft(node) ? node._creationTime : node.createdAt;
+		if (storedAt >= now - RETENTION_WINDOW_MS) protect(node.nodeId);
 	}
 
 	const children = new Map<string, Node[]>();
@@ -251,8 +253,10 @@ async function pruneDocument(
 		for (const node of result.page) {
 			nodes.push({
 				_id: node._id,
+				_creationTime: node._creationTime,
 				nodeId: node.nodeId,
 				parentNodeId: node.parentNodeId,
+				origin: node.origin,
 				createdAt: node.createdAt,
 			});
 		}

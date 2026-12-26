@@ -156,7 +156,7 @@ In a tree, "undo", "redo", and "switch branch" are the same operation: **move `d
 | User action | Pointer move |
 |-------------|--------------|
 | **Undo** (`u`) | move to `parentNodeId`, or to the nearest version above it that is not a suggestion ([ADR-54](./14-tech-decisions.md#adr-54--a-reviewers-unsent-text-stays-on-the-device-and-the-head-never-moves-to-a-suggestion)) |
-| **Redo** (`Ctrl-r`) | move to a child of the current node — if there are several children, the **most recently created** one by default (Vim's behaviour), with branch-switch UI to pick another. Suggestions (`origin` of `review:<user>` or `ai:review:<model>`) are never a redo target |
+| **Redo** (`Ctrl-r`) | move to a child of the current node — if there are several children, the **most recently created** one by default (Vim's behaviour), with branch-switch UI to pick another. Suggestions (`origin` of `review:<user>` or `ai:review:<model>`) are never a redo target, and neither is a draft that the server kept (`origin` of `server` with a parent) |
 | **Switch branch** | move to *any* node in the tree except a suggestion (sibling, distant ancestor/descendant) — chosen from the visualizer (§9) |
 | **Restore a version** | handled by [`08-version-control.md`](./08-version-control.md) — *not* a pointer move into existing history; it **forks forward** by appending a new node. Do not conflate it with branch-switch. |
 

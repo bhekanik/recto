@@ -178,7 +178,7 @@ async function keepUnseenDraft(
 			: { patch }),
 		selection: null,
 		origin: "server",
-		createdAt: Date.now(),
+		createdAt: doc.updatedAt,
 		offHead: true as const,
 	};
 	const nodeRowId = await ctx.db.insert("docNodes", node);

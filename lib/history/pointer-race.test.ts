@@ -4056,6 +4056,25 @@ describe("unsaved text survives (ADR-41)", () => {
 		s.unmount();
 	});
 
+	it("redo returns to the writer's own step, not to a later draft that the server kept", async () => {
+		const kept = {
+			...remoteNode(),
+			origin: "server",
+			createdAt: SERVER_CLOCK_AHEAD,
+		};
+		dagRows = [rootNode(), localNode(), kept];
+		const s = mountStudio(fakeHandle());
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+		s.run(() => s.history.undo());
+		expect(s.history.currentNodeId).toBe(ROOT);
+		s.run(() => s.history.redo());
+		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
+
+		s.run(() => s.history.navigateTo(REMOTE));
+		expect(s.history.currentNodeId).toBe(REMOTE);
+		s.unmount();
+	});
+
 	it("redoes the owner's edit that was written on a suggestion", async () => {
 		dagRows = [
 			rootNode(),

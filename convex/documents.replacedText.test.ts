@@ -115,7 +115,9 @@ describe.each(Object.entries(writes))("%s over a web draft", (name, send) => {
 		await send(rig, rig.seen);
 
 		const kept = await rig.kept();
-		expect(kept).toMatchObject([{ parentNodeId: "one", text: "one web" }]);
+		expect(kept).toMatchObject([
+			{ parentNodeId: "one", text: "one web", createdAt: rig.latest },
+		]);
 		const document = await rig.document();
 		expect(document?.markdown).toBe(
 			name === "updateCurrentNodeId" ? "" : "one mac",
@@ -153,12 +155,22 @@ describe.each(Object.entries(writes))("%s over a web draft", (name, send) => {
 	});
 });
 
-it("keeps the commit as the newest child of its head, which is where redo goes", async () => {
+it("never stores a client's edit as a draft that the server kept", async () => {
 	const rig = await draftOver("one web");
-	await writes.commitEdit(rig, rig.seen);
-
-	const children = (await rig.nodes()).filter((n) => n.parentNodeId === "one");
-	expect(children.map((n) => n.origin)).toEqual(["server", "mac"]);
+	const { documentId, owner } = rig;
+	const edit = rig.write("two", "one", "one mac");
+	await owner.mutation(api.documents.commitEdit, {
+		...edit,
+		node: { ...edit.node, origin: "server" },
+	});
+	await owner.mutation(api.docNodes.append, {
+		documentId,
+		...edit.node,
+		nodeId: "three",
+		origin: "server",
+	});
+	expect(await rig.nodes()).toHaveLength(4);
+	expect(await rig.kept()).toEqual([]);
 });
 
 it("keeps nothing for a write that is refused", async () => {
