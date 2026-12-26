@@ -420,15 +420,20 @@ Text copied out of the drafts goes with them. `RectoAuth.onMirrorPurge` runs jus
 before every purge, and the app uses it to remove Vim's saved registers and marks
 and to clear the live ones, along with search history and macros.
 
-The clean-up that follows a purge is **best-effort maintenance**: a `VACUUM`, then
-a truncating checkpoint. Without the checkpoint, the deleted text stays in the main
-file, because `VACUUM` writes the clean copy to the `-wal` file. The clean-up runs
+The purge transaction turns `secure_delete` on for itself and first fills the pages
+that were already free with zeros, so it needs no `VACUUM`. The file keeps its size,
+and later text uses the free pages. The clean-up that follows a purge is
+**best-effort maintenance**: a truncating checkpoint. Without it, the deleted text
+stays in the main file, because the overwritten pages are in the `-wal` file. Free
+pages that an older build left with text in them are overwritten 256 at a time, each
+step in its own transaction, so neither a launch nor a save waits for all of them.
+The clean-up runs
 after the transaction has committed, so reporting its failure as the failure of the
 identity transition told the caller to retry a decision whose destructive half
 had already happened. The purge records the clean-up as a setting
 (`purge-residue`). If it cannot finish, for example because another connection still
 reads the old pages, the store tries again with a growing delay and at the next
-launch.
+launch. The retry stops when the store goes away.
 
 An owner mismatch on a mirror that still holds unsynced work does **not** purge:
 `status` becomes `.blockedByRetainedWork(owner:count:)` and the UI must offer

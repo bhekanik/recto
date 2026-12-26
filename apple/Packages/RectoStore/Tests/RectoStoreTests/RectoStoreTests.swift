@@ -1374,7 +1374,7 @@ struct Round6StoreTests {
     #expect(recorded.serverBodySeenAt == 200)
   }
 
-  @Test("a failed VACUUM does not fail the purge that already committed")
+  @Test("a failed clean-up does not fail the purge that already committed")
   func maintenanceFailureDoesNotFailTheTransition() async throws {
     let store = try makeStore()
     _ = try await seedDocument(store, markdown: "A's only copy")
@@ -1412,6 +1412,9 @@ struct Round6StoreTests {
     var store: RectoStore? = try RectoStore(url: url)
     _ = try await seedDocument(
       try #require(store), markdown: String(repeating: secret + " ", count: 4_000))
+    let deleted = try await seedDocument(
+      try #require(store), localId: "deleted", markdown: String(repeating: secret + " ", count: 4_000))
+    try await store?.deleteDocumentRow(localId: deleted.localId)
     try await store?.writer.writeWithoutTransaction { db in _ = try db.checkpoint(.truncate) }
 
     var reader: DatabaseSnapshot?
@@ -1422,10 +1425,13 @@ struct Round6StoreTests {
       await store?.setMaintenanceFailureForTesting(MaintenanceFailure())
     }
 
+    let usual = try await store?.secureDelete()
     try await store?.purgeAndSetMirrorOwner(nil)
     #expect(try await store?.documents().isEmpty == true)
+    #expect(try await store?.secureDelete() == usual)
     if cleanUp == "finishes" {
       #expect(try !filesHoldSecret())
+      #expect(try await store?.freePageCount() ?? 0 > 0)
       return
     }
     #expect(try filesHoldSecret())
@@ -1441,6 +1447,46 @@ struct Round6StoreTests {
       try await Task.sleep(for: .milliseconds(20))
     }
     #expect(try !filesHoldSecret())
+  }
+
+  @Test("text that an older build left in free pages goes, while the next person types")
+  func olderResidue() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "recto-residue-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appending(path: "recto.sqlite")
+    let secret = "a private sentence"
+    var store: RectoStore? = try RectoStore(url: url)
+    for index in 0..<8 {
+      _ = try await seedDocument(
+        try #require(store), localId: "old-\(index)", markdown: String(repeating: secret + " ", count: 20_000))
+    }
+    try await store?.writer.write { db in
+      try db.execute(sql: "DELETE FROM documents")
+      try db.execute(sql: "DELETE FROM outbox")
+      try SettingRecord(key: "purge-residue", json: "freedPages", updatedAt: 0, dirty: false).insert(db)
+    }
+    let next = try await seedDocument(try #require(store), markdown: "the next person")
+    store = nil
+
+    store = try RectoStore(url: url)
+    var typed = "the next person"
+    let deadline = ContinuousClock.now + .seconds(30)
+    repeat {
+      typed += "."
+      _ = try store?.saveEditorIngressSynchronously(
+        documentLocalId: next.localId, markdown: typed, selection: nil, wordCount: 3,
+        clientMutationId: ulid(), draftPayload: "{}")
+      await Task.yield()
+    } while try await store?.setting("purge-residue") != nil && ContinuousClock.now < deadline
+
+    #expect(try await store?.setting("purge-residue") == nil)
+    for suffix in ["", "-wal"] {
+      let file = try Data(contentsOf: URL(filePath: url.path + suffix))
+      #expect(file.range(of: Data(secret.utf8)) == nil)
+    }
+    #expect(try await store?.freePageCount() ?? 0 > 0)
+    #expect(try await store?.tableExists("purge_scrub") == false)
+    #expect(try await store?.document(localId: next.localId)?.displayMarkdown == typed)
   }
 
   @Test("a purge keeps the device id but not the account's settings")
@@ -1469,5 +1515,15 @@ struct Round6StoreTests {
 
     #expect(try await store.mirrorOwner() == nil)
     #expect(try await store.setting(RectoStore.deviceOriginKey)?.json == "device-1")
+  }
+}
+
+extension RectoStore {
+  fileprivate func secureDelete() throws -> Int? {
+    try writer.writeWithoutTransaction { try Int.fetchOne($0, sql: "PRAGMA secure_delete") }
+  }
+
+  fileprivate func freePageCount() throws -> Int {
+    try writer.read { try Int.fetchOne($0, sql: "PRAGMA freelist_count") ?? 0 }
   }
 }

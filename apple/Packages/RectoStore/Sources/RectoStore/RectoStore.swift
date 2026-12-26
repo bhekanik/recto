@@ -2153,30 +2153,44 @@ public actor RectoStore {
   /// which is precisely how one account ends up reading another's documents.
   /// Either both happen or neither does.
   public func purgeAndSetMirrorOwner(_ userId: String?) throws {
+    // The device id is not the account's data; keeping it stops one Mac
+    // reappearing as a new device in the history panel after every sign-in.
+    try purge(keepingSettings: [Self.deviceOriginKey]) { db in
+      guard let userId else { return }
+      try SettingRecord(
+        key: Self.mirrorOwnerKey, json: userId,
+        updatedAt: Date().timeIntervalSince1970 * 1000, dirty: false
+      ).insert(db)
+    }
+  }
+
+  private func purge(keepingSettings kept: [String], then finish: (Database) throws -> Void = { _ in })
+    throws
+  {
     try orderedEditorReceipts.withLock { receipts in
-      try writer.write { db in
-        // documents cascades into doc_nodes/versions/comments/review_branches/ai_runs.
-        try db.execute(sql: "DELETE FROM documents")
-        try db.execute(sql: "DELETE FROM outbox")
-        try db.execute(sql: "DELETE FROM writing_stats")
-        // The device id is not the account's data; keeping it stops one Mac
-        // reappearing as a new device in the history panel after every sign-in.
-        try db.execute(
-          sql: "DELETE FROM settings WHERE key <> ?", arguments: [Self.deviceOriginKey])
-        try db.execute(sql: "DELETE FROM window_state")
-        try db.execute(sql: "DELETE FROM ai_runs")
-        if let userId {
-          try SettingRecord(
-            key: Self.mirrorOwnerKey, json: userId,
-            updatedAt: Date().timeIntervalSince1970 * 1000, dirty: false
-          ).insert(db)
+      try writer.writeWithoutTransaction { db in
+        let usual = try Int.fetchOne(db, sql: "PRAGMA secure_delete") ?? 0
+        try db.execute(sql: "PRAGMA secure_delete = ON")
+        defer {
+          try? db.execute(sql: "PRAGMA secure_delete = \(usual == 2 ? "FAST" : String(usual))")
         }
-        try Self.recordPurgeResidue(db)
+        try db.inTransaction {
+          while try Self.overwriteFreePages(db) {}
+          // documents cascades into doc_nodes/versions/comments/review_branches/ai_runs.
+          try db.execute(sql: "DELETE FROM documents")
+          try db.execute(sql: "DELETE FROM outbox")
+          try db.execute(sql: "DELETE FROM writing_stats")
+          try db.execute(
+            sql: "DELETE FROM settings WHERE key NOT IN (\(databaseQuestionMarks(count: kept.count)))",
+            arguments: StatementArguments(kept))
+          try db.execute(sql: "DELETE FROM window_state")
+          try db.execute(sql: "DELETE FROM ai_runs")
+          try finish(db)
+          try Self.recordPurgeResidue(db, .oldPagesInFiles)
+          return .commit
+        }
       }
-      receipts.pending.removeAll()
-      receipts.acknowledgements.removeAll()
-      receipts.headResetCutoffs.removeAll()
-      receipts.adoptions.removeAll()
+      receipts = OrderedEditorIngressState()
     }
     reclaimSpace()
   }
@@ -2200,28 +2214,10 @@ public actor RectoStore {
   /// (plan 023 §4.1(4)); the backend's `account.deleteEverything` action is a
   /// separate, later concern.
   public func purgeEverything() throws {
-    try orderedEditorReceipts.withLock { receipts in
-      try writer.write { db in
-        // documents cascades into doc_nodes/versions/comments/review_branches/ai_runs.
-        try db.execute(sql: "DELETE FROM documents")
-        try db.execute(sql: "DELETE FROM outbox")
-        try db.execute(sql: "DELETE FROM writing_stats")
-        // Every setting except the ownership marker, which has to outlive the
-        // purge so a later cold start can still tell whose database this is, and
-        // the device id, which belongs to the machine rather than the account.
-        try db.execute(
-          sql: "DELETE FROM settings WHERE key NOT IN (?, ?)",
-          arguments: [Self.mirrorOwnerKey, Self.deviceOriginKey])
-        try db.execute(sql: "DELETE FROM window_state")
-        try db.execute(sql: "DELETE FROM ai_runs")
-        try Self.recordPurgeResidue(db)
-      }
-      receipts.pending.removeAll()
-      receipts.acknowledgements.removeAll()
-      receipts.headResetCutoffs.removeAll()
-      receipts.adoptions.removeAll()
-    }
-    reclaimSpace()
+    // Every setting except the ownership marker, which has to outlive the
+    // purge so a later cold start can still tell whose database this is, and
+    // the device id, which belongs to the machine rather than the account.
+    try purge(keepingSettings: [Self.mirrorOwnerKey, Self.deviceOriginKey])
   }
 
   private static let purgeResidueKey = "purge-residue"
@@ -2231,21 +2227,40 @@ public actor RectoStore {
     case oldPagesInFiles
   }
 
-  private static func recordPurgeResidue(_ db: Database, _ residue: PurgeResidue = .freedPages) throws {
+  private static func recordPurgeResidue(_ db: Database, _ residue: PurgeResidue) throws {
     try SettingRecord(
       key: purgeResidueKey, json: residue.rawValue,
       updatedAt: Date().timeIntervalSince1970 * 1000, dirty: false
     ).save(db)
   }
 
+  private static let scrubbedPagesPerStep = 256
+
+  private static func overwriteFreePages(_ db: Database) throws -> Bool {
+    let free = try Int.fetchOne(db, sql: "PRAGMA freelist_count") ?? 0
+    guard free > 0 else {
+      try db.execute(sql: "DROP TABLE IF EXISTS purge_scrub")
+      return false
+    }
+    let pageSize = try Int.fetchOne(db, sql: "PRAGMA page_size") ?? 4096
+    try db.execute(sql: "CREATE TABLE IF NOT EXISTS purge_scrub (zeros BLOB NOT NULL)")
+    try db.execute(
+      sql: "INSERT INTO purge_scrub VALUES (zeroblob(?))",
+      arguments: [min(free, scrubbedPagesPerStep) * (pageSize - 4)])
+    return true
+  }
+
   private var residueRetry: Task<Void, Never>?
 
-  /// Reclaim the pages the purge freed, so the deleted text is not still
-  /// sitting in the file.
+  deinit { residueRetry?.cancel() }
+
+  /// Take the deleted text out of the files.
   ///
-  /// In WAL mode `VACUUM` writes the clean copy to the `-wal` file, and the old
-  /// pages stay in the main file. Only a truncating checkpoint replaces them and
-  /// empties the `-wal` file.
+  /// The purge overwrites the pages it frees, but in WAL mode the clean pages go
+  /// to the `-wal` file and the old ones stay in the main file. Only a truncating
+  /// checkpoint replaces them and empties the `-wal` file. An older build left
+  /// pages that still hold text; those are overwritten first, a few at a time, so
+  /// a save never waits for more than one step.
   ///
   /// Deliberately NOT `throws`. It runs after the purge transaction has
   /// committed, so reporting its failure as the failure of the identity
@@ -2258,40 +2273,54 @@ public actor RectoStore {
   private func reclaimSpace() {
     residueRetry?.cancel()
     residueRetry = nil
-    guard !clearPurgeResidue() else { return }
+    let first = clearPurgeResidue()
+    guard first != .finished else { return }
     residueRetry = Task { [weak self] in
-      var attempts = 1
-      while true {
-        try? await Task.sleep(for: .seconds(outboxBackoff(attempts: attempts)))
-        guard !Task.isCancelled, let self, await !self.clearPurgeResidue() else { return }
-        attempts += 1
+      var failures = first == .failed ? 1 : 0
+      while !Task.isCancelled {
+        if failures > 0 {
+          try? await Task.sleep(for: .seconds(outboxBackoff(attempts: failures)))
+        } else {
+          await Task.yield()
+        }
+        guard !Task.isCancelled, let step = await self?.clearPurgeResidue(), step != .finished
+        else { return }
+        failures = step == .failed ? failures + 1 : 0
       }
     }
   }
 
-  private func clearPurgeResidue() -> Bool {
+  private enum CleanUpStep {
+    case finished
+    case moreToDo
+    case failed
+  }
+
+  private func clearPurgeResidue() -> CleanUpStep {
     do {
       if let injected = maintenanceFailureForTesting { throw injected }
-      try writer.barrierWriteWithoutTransaction { db in
+      let holdsFreedPages = try writer.write { db in
         let residue = try SettingRecord.fetchOne(db, key: Self.purgeResidueKey)
-        if residue?.json != PurgeResidue.oldPagesInFiles.rawValue {
-          try db.execute(sql: "VACUUM")
-          try Self.recordPurgeResidue(db, .oldPagesInFiles)
-        }
+        guard let residue, residue.json != PurgeResidue.oldPagesInFiles.rawValue else { return false }
+        if try !Self.overwriteFreePages(db) { try Self.recordPurgeResidue(db, .oldPagesInFiles) }
+        return true
+      }
+      guard !holdsFreedPages else { return .moreToDo }
+      try writer.barrierWriteWithoutTransaction { db in
         try db.checkpoint(.truncate)
         _ = try SettingRecord.deleteOne(db, key: Self.purgeResidueKey)
       }
-      return true
+      return .finished
     } catch {
       logger.error(
         "clean-up after a purge failed; the transition itself committed: \(error.localizedDescription, privacy: .public)"
       )
-      return false
+      return .failed
     }
   }
 
   /// Forces `reclaimSpace()` to fail. There is no portable way to make SQLite
-  /// refuse a `VACUUM` on demand, and the property under test is precisely that
+  /// refuse a checkpoint on demand, and the property under test is precisely that
   /// a post-commit failure is not reported as a failed transition.
   private var maintenanceFailureForTesting: (any Error)?
 
