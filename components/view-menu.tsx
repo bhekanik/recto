@@ -38,7 +38,7 @@ const CHECKS = [
 		label: "Hard-to-read sentences",
 	},
 	{ id: "adverb", action: "toggle-lint-adverb", label: "Adverbs" },
-	{ id: "weasel", action: "toggle-lint-weasel", label: "Vague words" },
+	{ id: "weasel", action: "toggle-lint-weasel", label: "Wordy or vague" },
 ] as const;
 
 function hint(id: ActionId): string {
@@ -256,7 +256,7 @@ export function ViewMenu({
 
 				<Group title="Checks">
 					<Row
-						label="Spelling"
+						label="Spelling and grammar"
 						action="toggle-spellcheck"
 						checked={settings.spellcheck}
 						onChange={settings.toggleSpellcheck}
@@ -283,6 +283,7 @@ export function ViewMenu({
 								onChange={() => settings.toggleLintCategory(check.id)}
 							/>
 						))}
+					{link("writing-check", "Writing check")}
 				</Group>
 
 				<Group title="Window">

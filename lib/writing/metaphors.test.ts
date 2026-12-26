@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+
+import { followReview, type LabReview, labMarksFor } from "./lab";
+import {
+	currentStop,
+	decideStop,
+	metaphorStops,
+	NEW_WALK,
+	phrases,
+	reworkNote,
+	startWalk,
+	stepBack,
+	wornAlone,
+} from "./metaphors";
+
+const text =
+	"I grasp the idea. The attack was nestled amid war. See what the toolkits buy you when you point them at it.";
+
+function finding(phrase: string, group: number, worn: boolean) {
+	const from = text.indexOf(phrase);
+	return { from, to: from + phrase.length, reason: "", group, worn };
+}
+
+const review: LabReview = {
+	pass: "metaphors",
+	assessment: "",
+	findings: [
+		finding("grasp", 0, true),
+		finding("nestled", 1, false),
+		finding("toolkits", 2, true),
+		finding("buy", 2, true),
+		finding("point", 2, true),
+	],
+	opening: null,
+	openings: [],
+	dropped: 0,
+	text,
+	walk: NEW_WALK,
+};
+
+const kinds = (shown: LabReview) =>
+	labMarksFor(null, shown).map((mark) => [mark.kind, mark.text]);
+
+describe("the metaphor walkthrough", () => {
+	it("stops at fresh metaphors and at worn-out ones that meet, never at a worn-out one alone", () => {
+		expect(metaphorStops(review).map((stop) => phrases(review, stop))).toEqual([
+			["nestled"],
+			["toolkits", "buy", "point"],
+		]);
+		expect(wornAlone(review)).toBe(1);
+	});
+
+	it("records each choice, goes back, and resumes at the first undecided stop", () => {
+		const first = startWalk(review);
+		expect(first.walk?.at).toBe(1);
+		const second = decideStop(first, "keep");
+		expect(second.walk).toEqual({ at: 2, decided: { 1: "keep" } });
+		expect(stepBack(second).walk?.at).toBe(1);
+		expect(stepBack(first)).toBe(first);
+		expect(startWalk(second).walk?.at).toBe(2);
+		const done = decideStop(second, "rework");
+		expect(done.walk).toEqual({
+			at: null,
+			decided: { 1: "keep", 2: "rework" },
+		});
+		expect(startWalk(done).walk?.at).toBe(1);
+	});
+
+	it("keeps the current sentence apart from the rest and quiets what is decided", () => {
+		expect(kinds(review)).toEqual([
+			["lab-metaphor-quiet", "grasp"],
+			["lab-metaphor", "nestled"],
+			["lab-metaphor", "toolkits"],
+			["lab-metaphor", "buy"],
+			["lab-metaphor", "point"],
+		]);
+		expect(kinds(decideStop(startWalk(review), "keep"))).toEqual([
+			["lab-metaphor-quiet", "grasp"],
+			["lab-metaphor-quiet", "nestled"],
+			[
+				"lab-passage",
+				"See what the toolkits buy you when you point them at it.",
+			],
+			["lab-metaphor-current", "toolkits"],
+			["lab-metaphor-current", "buy"],
+			["lab-metaphor-current", "point"],
+		]);
+	});
+
+	it("moves on when the writer deletes the metaphor being judged", () => {
+		const walking = startWalk(review);
+		const edited = text.replace("The attack was nestled amid war. ", "");
+		const followed = followReview(walking, edited);
+		expect(currentStop(followed)?.group).toBe(2);
+	});
+
+	it("quotes the words without their formatting", () => {
+		const bold = "Two **overarching** pillars.";
+		const shown: LabReview = {
+			...review,
+			text: bold,
+			findings: [{ from: 4, to: 27, reason: "", group: 0, worn: false }],
+		};
+		const stop = metaphorStops(shown)[0];
+		expect(stop && phrases(shown, stop)).toEqual(["overarching pillars"]);
+	});
+
+	it("names the words to rework in the flag", () => {
+		const stop = metaphorStops(review)[1];
+		expect(stop && reworkNote(review, stop)).toBe(
+			"Rework the metaphor: toolkits, buy, point",
+		);
+	});
+});

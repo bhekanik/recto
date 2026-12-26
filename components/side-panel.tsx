@@ -8,6 +8,7 @@ import {
 	ListTree,
 	type LucideIcon,
 	MessageSquare,
+	SpellCheck,
 	X,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -22,6 +23,7 @@ const TOOL: Record<SideTool, { label: string; icon: LucideIcon }> = {
 	overflow: { label: "Overflow", icon: Archive },
 	comments: { label: "Comments", icon: MessageSquare },
 	history: { label: "History", icon: History },
+	check: { label: "Writing check", icon: SpellCheck },
 	assist: { label: "Assist", icon: Lightbulb },
 };
 

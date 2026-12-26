@@ -1,3 +1,4 @@
+import type { CheckSurface } from "@/lib/editor/checks";
 import type { FlagEditing } from "@/lib/editor/flags";
 import type { FormatCommand } from "@/lib/editor/format";
 import type { TextSnapshot } from "@/lib/editor/text-snapshot";
@@ -48,6 +49,12 @@ export type EditorHandle = {
 	getCaretSectionMarkdown?: () => string | null;
 	/** Writing flags in this surface; absent where the text can't be edited. */
 	flags?: FlagEditing;
+	metaphor?: {
+		reveal: () => void;
+		end: () => number | null;
+	};
+	/** Writing-check marks and fixes; absent where the text can't be edited. */
+	checks?: CheckSurface;
 	/** Capture selected Markdown and its replacement transaction from one editor state. */
 	captureAiSelection?: () => {
 		markdown: string;

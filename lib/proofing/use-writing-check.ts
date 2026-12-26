@@ -1,0 +1,168 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useDebouncedCallback } from "use-debounce";
+
+import type { CheckSource, CheckSurface } from "@/lib/editor/checks";
+import type { StudioSettings } from "@/lib/studio/settings-schema";
+import { publishCheck } from "./active-check";
+import { holdChecker, requestCheck } from "./client";
+import { useDismissed } from "./dismissed";
+import type { CheckOptions, CheckResult } from "./types";
+import { resolveVariety } from "./variety";
+
+const DEBOUNCE_MS = 400;
+
+type Args = {
+	documentId: string | null;
+	settings: Pick<
+		StudioSettings,
+		| "spellcheck"
+		| "lint"
+		| "lintCategories"
+		| "englishVariety"
+		| "readingAudience"
+		| "dictionary"
+		| "checksOff"
+	>;
+	isActive: boolean;
+	isEditing: boolean;
+	getSurface: () => CheckSurface | null;
+	getAllSurfaces: () => (CheckSurface | null | undefined)[];
+	beforeFix: () => void;
+	signal: unknown;
+};
+
+type Checked = { source: CheckSource; result: CheckResult };
+
+export function useWritingCheck({
+	documentId,
+	settings,
+	isActive,
+	isEditing,
+	getSurface,
+	getAllSurfaces,
+	beforeFix,
+	signal,
+}: Args): { needsBrowserSpelling: boolean } {
+	const {
+		spellcheck,
+		lint,
+		lintCategories,
+		englishVariety,
+		readingAudience,
+		dictionary,
+		checksOff,
+	} = settings;
+	const on = documentId !== null && (spellcheck || lint);
+	const running = on && isEditing;
+	const options = useMemo<CheckOptions>(
+		() => ({
+			correctness: spellcheck,
+			style: lint ? lintCategories : null,
+			variety: resolveVariety(englishVariety),
+			audience: readingAudience,
+			dictionary,
+			checksOff,
+		}),
+		[
+			spellcheck,
+			lint,
+			lintCategories,
+			englishVariety,
+			readingAudience,
+			dictionary,
+			checksOff,
+		],
+	);
+
+	const [checked, setChecked] = useState<Checked | null>(null);
+	const dismissed = useDismissed(documentId);
+
+	const live = useRef({ options, getSurface, getAllSurfaces, beforeFix });
+	live.current = { options, getSurface, getAllSurfaces, beforeFix };
+	const generation = useRef(0);
+	const inFlight = useRef(false);
+	const queued = useRef(false);
+
+	const check = useDebouncedCallback(() => {
+		if (inFlight.current) {
+			queued.current = true;
+			return;
+		}
+		const source = live.current.getSurface()?.read();
+		if (!source) {
+			check();
+			return;
+		}
+		const started = generation.current;
+		inFlight.current = true;
+		requestCheck(source.markdown, live.current.options, (result, final) => {
+			if (generation.current !== started) return;
+			setChecked({ source, result });
+			if (!final) return;
+			inFlight.current = false;
+			if (!queued.current) return;
+			queued.current = false;
+			check();
+		});
+	}, DEBOUNCE_MS);
+
+	useEffect(() => {
+		if (on) return holdChecker();
+	}, [on]);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another document or a stopped check makes every earlier result stale
+	useEffect(() => {
+		return () => {
+			generation.current += 1;
+			inFlight.current = false;
+			queued.current = false;
+			check.cancel();
+			setChecked(null);
+			for (const surface of live.current.getAllSurfaces()) surface?.clear();
+		};
+	}, [documentId, running, check]);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: options and signal ask for a fresh check; the callback reads the live values
+	useEffect(() => {
+		if (running) check();
+	}, [running, documentId, options, signal, check]);
+
+	const issues = useMemo(
+		() =>
+			checked?.result.issues.filter(
+				(issue) => !dismissed.includes(issue.key),
+			) ?? [],
+		[checked, dismissed],
+	);
+
+	useEffect(() => {
+		if (!checked) return;
+		if (!checked.source.show(issues)) check();
+	}, [checked, issues, check]);
+
+	const commit = useCallback(() => live.current.beforeFix(), []);
+	useEffect(() => {
+		if (!isActive || !running || !documentId) return;
+		publishCheck({
+			documentId,
+			issues,
+			stats: checked?.result.stats ?? null,
+			engine: checked?.result.engine ?? "loading",
+			surface: live.current.getSurface(),
+			beforeFix: commit,
+		});
+	}, [isActive, running, documentId, issues, checked, commit]);
+
+	useEffect(() => {
+		if (!isActive || !running) return;
+		return () => publishCheck(null);
+	}, [isActive, running]);
+
+	const engine = checked?.result.engine;
+	return {
+		needsBrowserSpelling:
+			spellcheck && (engine === "unavailable" || engine === "not-english"),
+	};
+}

@@ -132,6 +132,19 @@ describe("coerceSettings", () => {
 		).toBe(0);
 	});
 
+	it("cleans the dictionary and turned-off checks it is given", () => {
+		const result = coerceSettings({
+			dictionary: [" Recto ", "Recto", "", 7, "x".repeat(65)],
+			checksOff: ["OxfordComma", null],
+			englishVariety: "klingon",
+			readingAudience: "expert",
+		});
+		expect(result.dictionary).toEqual(["Recto"]);
+		expect(result.checksOff).toEqual(["OxfordComma"]);
+		expect(result.englishVariety).toBe("auto");
+		expect(result.readingAudience).toBe("expert");
+	});
+
 	it("completes a partial lint-category map, defaulting each category on", () => {
 		const result = coerceSettings(
 			{ lintCategories: { passive: false } },

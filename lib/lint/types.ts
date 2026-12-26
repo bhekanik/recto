@@ -28,13 +28,3 @@ export const ALL_CATEGORIES: readonly LintCategory[] = [
 	"adverb",
 	"weasel",
 ];
-
-export type LintWorkerRequest = {
-	id: number;
-	text: string;
-	options: LintOptions;
-};
-export type LintWorkerMessage =
-	| { type: "started" }
-	| { type: "issues"; id: number; issues: LintIssue[] }
-	| { type: "failed"; id: number };

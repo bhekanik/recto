@@ -1,6 +1,8 @@
 import { computePatch } from "@/lib/history/patch";
 import { countWords } from "@/lib/markdown";
+import { contextOf } from "./locate";
 import type { WritingMark } from "./marks";
+import { keepWalkOnAStop, type MetaphorWalk, metaphorMarks } from "./metaphors";
 import { mapWritingState, type WritingState } from "./state";
 import type { Range, Scope } from "./targets";
 
@@ -182,6 +184,9 @@ export const REVIEW_PASSES = [
 	{ pass: "opening", label: "Review the opening" },
 	{ pass: "clarity", label: "Find confusing passages" },
 	{ pass: "voice", label: "Check voice and phrasing" },
+	{ pass: "proofread", label: "Proofread" },
+	{ pass: "tone", label: "Check the tone" },
+	{ pass: "metaphors", label: "Find the metaphors" },
 ] as const;
 
 export type ReviewPass = (typeof REVIEW_PASSES)[number]["pass"];
@@ -190,7 +195,15 @@ export function reviewLabel(pass: ReviewPass): string {
 	return REVIEW_PASSES.find((entry) => entry.pass === pass)?.label ?? "Review";
 }
 
-export type LabFinding = Range & { reason: string; suggestion?: string };
+export type LabFinding = Range & {
+	reason: string;
+	suggestion?: string;
+	group?: number;
+	worn?: boolean;
+	feeling?: string;
+	real?: string;
+	doubt?: string;
+};
 
 export type LabReview = {
 	pass: ReviewPass;
@@ -201,6 +214,7 @@ export type LabReview = {
 	dropped: number;
 	/** The text the ranges are offsets into. */
 	text: string;
+	walk?: MetaphorWalk;
 };
 
 /**
@@ -228,12 +242,12 @@ export function followReview(review: LabReview, markdown: string): LabReview {
 		const moved = shift(finding);
 		if (moved) findings.push({ ...finding, ...moved });
 	}
-	return {
+	return keepWalkOnAStop({
 		...review,
 		findings,
 		opening: review.opening ? shift(review.opening) : null,
 		text: markdown,
-	};
+	});
 }
 
 /** The scope a finding's passage is compared at (`AIController.scope(of:)`). */
@@ -261,14 +275,24 @@ export function labMarksFor(
 			index,
 		});
 	});
-	for (const finding of review?.findings ?? []) {
-		if (!review || finding.to > review.text.length) continue;
-		marks.push({
-			from: finding.from,
-			to: finding.to,
-			kind: "lab-finding",
-			text: review.text.slice(finding.from, finding.to),
+	if (review) {
+		const { text } = review;
+		const mark = (
+			{ from, to }: Range,
+			kind: WritingMark["kind"],
+		): WritingMark => ({
+			from,
+			to,
+			kind,
+			text: text.slice(from, to),
+			context: contextOf(text, from, to),
 		});
+		marks.push(
+			...(review.pass === "metaphors"
+				? metaphorMarks(review, mark)
+				: review.findings.map((finding) => mark(finding, "lab-finding"))
+			).filter(({ to }) => to <= text.length),
+		);
 	}
 	return marks.sort((a, b) => a.from - b.from);
 }

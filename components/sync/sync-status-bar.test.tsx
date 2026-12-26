@@ -13,7 +13,8 @@ import { SyncStatusBar } from "./sync-status-bar";
 const CHROME = {
 	mode: "rich" as const,
 	onModeChange: () => {},
-	styleCheck: null,
+	suggestions: null,
+	onOpenWritingCheck: () => {},
 	wordCount: 120,
 	readingMinutes: 1,
 	sessionWords: 0,

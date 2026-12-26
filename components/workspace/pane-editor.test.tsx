@@ -55,7 +55,6 @@ class FakeEditor {
 				if (studio.isViewLive) this.carets.push(head);
 			},
 			setMeta: () => {},
-			setLintIssues: () => {},
 			setCommentHighlights: () => {},
 			setWritingMarks: () => {},
 			setLabMarks: () => {},
@@ -81,8 +80,8 @@ const studio = vi.hoisted(() => ({
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ getToken: vi.fn() }) }));
 vi.mock("convex/react", () => ({ useQuery: () => [] }));
-vi.mock("@/lib/lint/use-prose-lint", () => ({
-	useProseLint: () => ({ docIssues: [], bodyIssues: [], count: 0 }),
+vi.mock("@/lib/proofing/use-writing-check", () => ({
+	useWritingCheck: () => ({ needsBrowserSpelling: false }),
 }));
 vi.mock("@/lib/ui/toast", () => ({
 	toast: (message: string) => studio.toasts.push(message),

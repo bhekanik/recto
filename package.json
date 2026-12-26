@@ -76,6 +76,7 @@
 		"convex-test": "^0.0.53",
 		"diff": "^9.0.0",
 		"happy-dom": "^20.10.2",
+		"harper.js": "3.2.0",
 		"js-yaml": "^4.3.2",
 		"jsdom": "^29.1.1",
 		"langsmith": "^0.9.0",

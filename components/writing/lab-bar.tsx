@@ -11,12 +11,20 @@ import {
 	trimLabel,
 } from "@/lib/writing/lab";
 import type { LabController } from "@/lib/writing/use-lab";
+import { type MetaphorLab, MetaphorWalk } from "./metaphor-walk";
 
 type LabBarProps = {
 	lab: Pick<
 		LabController,
-		"busy" | "proposal" | "makeCuts" | "walk" | "decide" | "dismissProposal"
-	>;
+		| "busy"
+		| "proposal"
+		| "review"
+		| "makeCuts"
+		| "walk"
+		| "decide"
+		| "dismissProposal"
+	> &
+		MetaphorLab;
 };
 
 /**
@@ -32,7 +40,8 @@ export function LabBar({ lab }: LabBarProps) {
 			: busy?.kind === "review"
 				? reviewLabel(busy.pass)
 				: null;
-	if (!reading && !proposal) return null;
+	const metaphors = lab.review?.walk ? lab.review : null;
+	if (!reading && !proposal && !metaphors) return null;
 	return (
 		<section
 			aria-label="Suggested cuts"
@@ -50,6 +59,8 @@ export function LabBar({ lab }: LabBarProps) {
 				<Walkthrough lab={lab} proposal={proposal} index={proposal.walking} />
 			) : proposal ? (
 				<Summary lab={lab} proposal={proposal} />
+			) : metaphors ? (
+				<MetaphorWalk lab={lab} review={metaphors} />
 			) : null}
 		</section>
 	);

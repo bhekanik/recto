@@ -12,6 +12,7 @@ import {
 	isStashKey,
 	isToggleNotesKey,
 	shouldInterceptFind,
+	writingCheckChord,
 } from "./app-shortcuts";
 
 function findEvent(overrides: Partial<KeyboardEvent> = {}): KeyboardEvent {
@@ -100,6 +101,33 @@ describe("spellcheck chord", () => {
 		handle(event);
 		expect(actions).toEqual([{ type: "toggle-spellcheck" }]);
 		expect(event.defaultPrevented).toBe(true);
+	});
+});
+
+describe("writing check chords", () => {
+	const semicolon = (init: KeyboardEventInit) =>
+		new KeyboardEvent("keydown", {
+			key: ";",
+			code: "Semicolon",
+			cancelable: true,
+			...init,
+		});
+
+	it("⌘⇧; opens the check and ⌘⌥; goes to the next issue", () => {
+		const on = (init: KeyboardEventInit, mac: boolean) =>
+			writingCheckChord(semicolon(init), mac);
+		expect(on({ key: ":", metaKey: true, shiftKey: true }, true)).toBe(
+			"writing-check",
+		);
+		expect(on({ key: "…", metaKey: true, altKey: true }, true)).toBe(
+			"next-issue",
+		);
+		expect(on({ ctrlKey: true, altKey: true }, false)).toBe("next-issue");
+	});
+
+	it("leaves ⌘; and plain typing alone", () => {
+		expect(writingCheckChord(semicolon({ metaKey: true }), true)).toBeNull();
+		expect(writingCheckChord(semicolon({ shiftKey: true }), true)).toBeNull();
 	});
 });
 

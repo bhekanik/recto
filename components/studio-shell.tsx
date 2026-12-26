@@ -30,6 +30,8 @@ import {
 } from "@/components/history/history-panel";
 import { OutlinePanel } from "@/components/outline/outline-panel";
 import { OverflowPanel } from "@/components/overflow/overflow-panel";
+import { CheckPanel } from "@/components/proofing/check-panel";
+import { IssueCard } from "@/components/proofing/issue-card";
 import { CommentsPanel } from "@/components/review/comments-panel";
 import { ReviewSurface } from "@/components/review/review-surface";
 import { ShareDialog } from "@/components/share-dialog";
@@ -53,8 +55,6 @@ import {
 	EMAIL_FIELDS_EVENT,
 	HISTORY_REDO_EVENT,
 	HISTORY_UNDO_EVENT,
-	LINT_COUNT_EVENT,
-	type LintCountDetail,
 } from "@/lib/events";
 import type { ExportSource } from "@/lib/export";
 import {
@@ -79,6 +79,12 @@ import { readingTimeMinutes } from "@/lib/markdown";
 import { headingsWithFlags } from "@/lib/outline/flagged-headings";
 import { useOverflowMoves } from "@/lib/overflow/use-overflow-moves";
 import { useOverflowNotes } from "@/lib/overflow/use-overflow-notes";
+import {
+	openNextIssue,
+	suggestionCount,
+	useActiveCheck,
+} from "@/lib/proofing/active-check";
+import { type Issue, isCorrectness } from "@/lib/proofing/types";
 import { createActionMap } from "@/lib/studio/action-map";
 import { latestDocumentId } from "@/lib/studio/latest-document";
 import { StudioSettingsProvider } from "@/lib/studio/settings-context";
@@ -94,6 +100,7 @@ import { useResolvedAppearance } from "@/lib/studio/use-resolved-appearance";
 import { useStudioSettings } from "@/lib/studio/use-studio-settings";
 import { useWritingStats } from "@/lib/studio/use-writing-stats";
 import { useZenMode } from "@/lib/studio/use-zen-mode";
+import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { countPanes, findLeaf } from "@/lib/workspace/queries";
 import {
@@ -134,6 +141,8 @@ const DOCUMENT_ACTIONS: ReadonlySet<ActionId> = new Set([
 	"redo",
 	"add-flag",
 	"toggle-notes",
+	"writing-check",
+	"next-issue",
 	"copy-rich",
 	"copy-markdown",
 	"export-md",
@@ -198,17 +207,8 @@ function StudioWorkspace() {
 	);
 	const [shortcutsOpen, setShortcutsOpen] = useState(false);
 	const [statusVisible, setStatusVisible] = useState(true);
-	// Active pane's prose-lint issue count, fed by a window event from PaneEditor.
-	const [lintCount, setLintCount] = useState<number | null>(0);
-
-	useEffect(() => {
-		const onCount = (event: CustomEvent<LintCountDetail>) => {
-			setLintCount(event.detail.count);
-		};
-		window.addEventListener(LINT_COUNT_EVENT, onCount as EventListener);
-		return () =>
-			window.removeEventListener(LINT_COUNT_EVENT, onCount as EventListener);
-	}, []);
+	const { check: activeCheck } = useActiveCheck();
+	const checksOn = settings.spellcheck || settings.lint;
 
 	// Zen mode: hide all chrome but the canvas; reveal on mouse move, re-hide on
 	// idle (and stay revealed while the pointer is over the chrome). Also takes
@@ -378,7 +378,7 @@ function StudioWorkspace() {
 	const tools = useMemo(
 		() =>
 			SIDE_TOOLS.filter((id) => {
-				if (id === "outline" || id === "notes") return true;
+				if (id === "outline" || id === "notes" || id === "check") return true;
 				if (id === "comments") return canComment;
 				return id === "assist" || activeDocIsOwned;
 			}),
@@ -633,6 +633,11 @@ function StudioWorkspace() {
 		getController: () => activeHistoryRef.current,
 		alternatives,
 	});
+	const canUseLab = effectiveAiEnabled && activeDocIsOwned;
+	const rewriteIssue = (issue: Issue) => {
+		if (!activeCheck?.surface?.reveal(issue.id, true)) return;
+		lab.suggestAtCaret();
+	};
 	const writingActions = useWritingActions({
 		registry,
 		activeDocId,
@@ -643,13 +648,15 @@ function StudioWorkspace() {
 
 	const { reset: resetDraftReview, run: runDraftReview } = aiReview;
 	const { dismissReview, startReview } = lab;
+	const isWalkingMetaphors = Boolean(lab.review?.walk);
 	const leaveAssist = useCallback(() => {
-		dismissReview();
+		if (!isWalkingMetaphors) dismissReview();
 		if (assistView === "review" && aiReview.state !== "loading") {
 			resetDraftReview();
 		}
 		setAssistView("menu");
 	}, [
+		isWalkingMetaphors,
 		dismissReview,
 		assistView,
 		setAssistView,
@@ -677,6 +684,10 @@ function StudioWorkspace() {
 		},
 		[sideTool, closeSidePanel, setSideTool],
 	);
+	const goToNextIssue = useCallback(() => {
+		if (!checksOn) setSideTool("check");
+		else if (!openNextIssue()) toast("Nothing to fix here.", "info");
+	}, [checksOn, setSideTool]);
 	const showHistory = useCallback(
 		(view: HistoryView) => {
 			if (sideTool === "history" && historyView === view) {
@@ -721,7 +732,7 @@ function StudioWorkspace() {
 	const reviewPart = useCallback(
 		(pass: ReviewPass) => {
 			setAssistView("menu");
-			setSideTool("assist");
+			setSideTool(pass === "metaphors" ? null : "assist");
 			startReview(pass);
 		},
 		[setAssistView, setSideTool, startReview],
@@ -763,6 +774,7 @@ function StudioWorkspace() {
 				summonAiTransform,
 				summonAddComment,
 				addFlag: flagState.addFlag,
+				goToNextIssue,
 				stashInOverflow,
 				toggleGhost: writingActions.toggleGhost,
 				openAlternatives: alternatives.open,
@@ -809,6 +821,7 @@ function StudioWorkspace() {
 			summonAiTransform,
 			summonAddComment,
 			flagState.addFlag,
+			goToNextIssue,
 			stashInOverflow,
 			writingActions.toggleGhost,
 			alternatives.open,
@@ -921,6 +934,7 @@ function StudioWorkspace() {
 			"toggle-outline": sideTool === "outline",
 			"toggle-notes": sideTool === "notes",
 			"toggle-overflow": sideTool === "overflow",
+			"writing-check": sideTool === "check",
 			"toggle-comments": sideTool === "comments",
 			"toggle-assist": sideTool === "assist",
 			"toggle-ai": settings.aiEnabled && hasCurrentAiConsent,
@@ -1049,6 +1063,12 @@ function StudioWorkspace() {
 					case "toggle-spellcheck":
 						dispatchRef.current("toggle-spellcheck");
 						return;
+					case "writing-check":
+						dispatchRef.current("writing-check");
+						return;
+					case "next-issue":
+						dispatchRef.current("next-issue");
+						return;
 					case "add-flag":
 						dispatchRef.current("add-flag");
 						return;
@@ -1113,6 +1133,17 @@ function StudioWorkspace() {
 		setDraftToCompare(null);
 		setSideTool(tool);
 	};
+	const suggestions = checksOn
+		? { count: suggestionCount(activeCheck, () => true) }
+		: null;
+	const styleCheck = settings.lint
+		? {
+				count: suggestionCount(
+					activeCheck,
+					(issue) => !isCorrectness(issue.category),
+				),
+			}
+		: null;
 	const goFromPanel = (go: () => void) => {
 		if (isMobile) setSideTool(null);
 		go();
@@ -1124,30 +1155,31 @@ function StudioWorkspace() {
 			: effectiveAiEnabled
 				? "ready"
 				: "off";
-	const assistResult = lab.review ? (
-		<FindingsPanel review={lab.review} lab={lab} />
-	) : assistView === "review" && aiReview.state !== "idle" ? (
-		<AiReviewPanel
-			review={aiReview}
-			onRetry={reviewDraft}
-			onOpenReview={() => {
-				leaveAssist();
-				setSideTool("comments");
-				if (hasOpenBranches) setReviewOpen(true);
-			}}
-		/>
-	) : assistView === "related" ? (
-		<RelatedPassagesPanel
-			activeDocumentId={activeDocId}
-			getSourceMarkdown={getActiveMarkdown}
-			getQueryText={getActiveCaretSection}
-			getSourceNodeId={() => activeHistoryRef.current?.currentNodeId ?? null}
-			onOpenPassage={(documentId, charStart) =>
-				goFromPanel(() => openRelatedPassage(documentId, charStart))
-			}
-			onRefresh={handleReindex}
-		/>
-	) : null;
+	const assistResult =
+		lab.review && !lab.review.walk ? (
+			<FindingsPanel review={lab.review} lab={lab} />
+		) : assistView === "review" && aiReview.state !== "idle" ? (
+			<AiReviewPanel
+				review={aiReview}
+				onRetry={reviewDraft}
+				onOpenReview={() => {
+					leaveAssist();
+					setSideTool("comments");
+					if (hasOpenBranches) setReviewOpen(true);
+				}}
+			/>
+		) : assistView === "related" ? (
+			<RelatedPassagesPanel
+				activeDocumentId={activeDocId}
+				getSourceMarkdown={getActiveMarkdown}
+				getQueryText={getActiveCaretSection}
+				getSourceNodeId={() => activeHistoryRef.current?.currentNodeId ?? null}
+				onOpenPassage={(documentId, charStart) =>
+					goFromPanel(() => openRelatedPassage(documentId, charStart))
+				}
+				onRefresh={handleReindex}
+			/>
+		) : null;
 	const panelOpen =
 		sideTool !== null || (activeDocIsOwned && alternatives.targets !== null);
 	const chromeHidden = zen && !chromeRevealed;
@@ -1260,7 +1292,7 @@ function StudioWorkspace() {
 									<ViewMenu
 										settings={settings}
 										darkPalettes={darkPalettes}
-										styleCheck={settings.lint ? { count: lintCount } : null}
+										styleCheck={styleCheck}
 										statusVisible={statusVisible}
 										zen={zen}
 										canSplit={!isMobile}
@@ -1410,6 +1442,18 @@ function StudioWorkspace() {
 									onViewChange={setHistoryView}
 								/>
 							),
+							check: activeDocId && (
+								<CheckPanel
+									key={activeDocId}
+									documentId={activeDocId}
+									isPreview={activeMode === "preview"}
+									onGoTo={goFromPanel}
+									onRewrite={canUseLab ? rewriteIssue : undefined}
+									onProofread={
+										canUseLab ? () => runAction("lab-proofread") : undefined
+									}
+								/>
+							),
 							assist: (
 								<AssistPanel
 									availability={assistAvailability}
@@ -1435,7 +1479,8 @@ function StudioWorkspace() {
 							sync={activeSync}
 							mode={activeMode}
 							onModeChange={dispatchModeSwitch}
-							styleCheck={settings.lint ? { count: lintCount } : null}
+							suggestions={suggestions}
+							onOpenWritingCheck={() => toggleTool("check")}
 							wordCount={activeSync.wordCount}
 							readingMinutes={readingTimeMinutes(activeSync.wordCount)}
 							sessionWords={sessionWords}
@@ -1477,6 +1522,10 @@ function StudioWorkspace() {
 					canSplit={!isMobile}
 					documentActions={documentActions}
 				/>
+
+				{!showEmpty && activeDocId && (
+					<IssueCard onRewrite={canUseLab ? rewriteIssue : undefined} />
+				)}
 
 				<ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
 

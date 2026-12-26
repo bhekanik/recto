@@ -42,6 +42,7 @@ export type ActionMapDeps = {
 	summonAiTransform: () => void;
 	summonAddComment: () => void;
 	addFlag: () => void;
+	goToNextIssue: () => void;
 	stashInOverflow: () => void;
 	toggleGhost: () => void;
 	openAlternatives: () => void;
@@ -240,6 +241,8 @@ export function createActionMap(
 		"zoom-reset": () => settings.zoomReset(),
 		"toggle-spellcheck": () => settings.toggleSpellcheck(),
 		"toggle-lint": () => settings.toggleLint(),
+		"writing-check": () => deps.toggleTool("check"),
+		"next-issue": () => deps.goToNextIssue(),
 		"toggle-lint-passive": () => settings.toggleLintCategory("passive"),
 		"toggle-lint-readability": () => settings.toggleLintCategory("readability"),
 		"toggle-lint-adverb": () => settings.toggleLintCategory("adverb"),
@@ -280,6 +283,9 @@ function labActions(
 	| "lab-opening"
 	| "lab-clarity"
 	| "lab-voice"
+	| "lab-proofread"
+	| "lab-tone"
+	| "lab-metaphors"
 	| "lab-trim-10"
 	| "lab-trim-20"
 	| "lab-trim-30"
@@ -294,6 +300,9 @@ function labActions(
 		"lab-opening": gated(() => deps.labReview("opening")),
 		"lab-clarity": gated(() => deps.labReview("clarity")),
 		"lab-voice": gated(() => deps.labReview("voice")),
+		"lab-proofread": gated(() => deps.labReview("proofread")),
+		"lab-tone": gated(() => deps.labReview("tone")),
+		"lab-metaphors": gated(() => deps.labReview("metaphors")),
 		"lab-trim-10": gated(() => deps.labTrim(10)),
 		"lab-trim-20": gated(() => deps.labTrim(20)),
 		"lab-trim-30": gated(() => deps.labTrim(30)),

@@ -217,6 +217,7 @@ or about the **screen in front of them**.
 |---|---|
 | `theme` | Taste, not environment. The palette is part of how the writer's studio looks to them, and it should follow onto a new machine. (`appearance` decides *whether* a dark palette applies at all, which is why the two split differently.) |
 | `readingFont`, `spellcheck`, `smartPaste` | How the writer works with text. |
+| `englishVariety`, `readingAudience`, `dictionary`, `checksOff` | What the writing check accepts (ADR-22). |
 | `diffGranularity`, `diffLayout` | How they read their own history. |
 | `wordGoalTarget`, `wordGoalKind`, `dailyGoalTarget`, `goalStyle`, `goalScope` | Goals belong to the writer. The streak data behind them (`writingStats`) is already per-user, so keeping the target per-device would have shown one person two different goals against one streak. |
 | `typewriter`, `focusDim`, `focusDimScope` | Focus-mode habits. |
