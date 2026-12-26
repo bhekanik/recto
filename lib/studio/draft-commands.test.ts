@@ -30,7 +30,6 @@ vi.mock("convex/react", () => ({
 	useAction: () => unanswered,
 	useConvex: () => convex,
 	useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }),
-	useQuery: () => undefined,
 	useQueries: (requests: Record<string, { query: never }>) =>
 		Object.fromEntries(
 			Object.entries(requests).map(([key, { query }]) => [
@@ -49,7 +48,7 @@ vi.mock("@clerk/nextjs", () => ({
 	useAuth: () => auth,
 }));
 vi.mock("@/lib/review/use-access-query", () => ({
-	useAccessQuery: () => comments,
+	useAccessQuery: () => ({ data: comments, error: null }),
 }));
 
 const { useDocumentHistory } = await import(

@@ -78,11 +78,10 @@ export function useCommentHighlights({
 		commentingFlag.set(canComment);
 	}, [canComment]);
 
-	const activeComments = useAccessQuery(
+	const { data: activeComments } = useAccessQuery(
 		api.review.listComments,
 		activeDocId && canComment ? { documentId: activeDocId } : "skip",
 	);
-	if (activeComments instanceof Error) throw activeComments;
 	const activeCommentsRef = useRef(activeComments);
 	activeCommentsRef.current = activeComments;
 

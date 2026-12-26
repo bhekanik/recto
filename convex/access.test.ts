@@ -488,7 +488,9 @@ async function outcome(
 		const { data, message } = error as Error & { data?: { code?: string } };
 		const reason = data?.code ?? message;
 		if (/validator|validation/i.test(reason)) throw error;
-		answers.push(NOT_ALLOWED.test(reason) ? "refused" : "stopped");
+		const isPlain = registered.isQuery && !data?.code;
+		const refusal = isPlain ? "refused without a code" : "refused";
+		answers.push(NOT_ALLOWED.test(reason) ? refusal : "stopped");
 	}
 	if ((await ownerRows(t)) === before) return answers.join("+");
 	return [...answers.filter((answer) => answer === "reads"), "writes"].join(

@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth, useClerk } from "@clerk/nextjs";
-import { useConvexAuth, useMutation, useQuery } from "convex/react";
+import { useConvexAuth, useMutation } from "convex/react";
 import {
 	ChevronsUpDown,
 	Command as CommandIcon,
@@ -73,6 +73,7 @@ import {
 	dispatchModeSwitch,
 	resolveModeAction,
 } from "@/lib/keyboard/app-shortcuts";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import { useLazyModule } from "@/lib/loading/lazy-module";
 import { readingTimeMinutes } from "@/lib/markdown";
 import { headingsWithFlags } from "@/lib/outline/flagged-headings";
@@ -92,6 +93,7 @@ import { SIDE_TOOLS, type SideTool } from "@/lib/studio/settings-schema";
 import { useAiFeatures } from "@/lib/studio/use-ai-features";
 import { useCommentHighlights } from "@/lib/studio/use-comment-highlights";
 import { useDocumentActions } from "@/lib/studio/use-document-actions";
+import { useDocumentSharing } from "@/lib/studio/use-document-sharing";
 import { draftKey, useFlags } from "@/lib/studio/use-flags";
 import { useIsMobile } from "@/lib/studio/use-is-mobile";
 import { useOutline } from "@/lib/studio/use-outline";
@@ -161,6 +163,12 @@ const NEEDS_OWNER: Unavailable = {
 const NEEDS_SHARE: Unavailable = {
 	reason: "This document is no longer shared with you.",
 };
+const SHARING_UNKNOWN: Unavailable = {
+	reason: "Recto is still checking who can see this document.",
+};
+const CONSENT_UNKNOWN: Unavailable = {
+	reason: "Recto is still checking if Assist can be used.",
+};
 const NEEDS_MAC: Unavailable = { reason: "It needs a Mac." };
 
 function StudioWorkspace() {
@@ -174,8 +182,11 @@ function StudioWorkspace() {
 		getDocumentSync,
 	} = useWorkspace();
 
-	const documents = useQuery(api.documents.list, {});
-	const sharedWithMe = useQuery(api.review.listSharedWithMe, {});
+	const { data: documents, error: documentsError } = useLiveQuery(
+		api.documents.list,
+		{},
+	);
+	const { data: sharedWithMe } = useLiveQuery(api.review.listSharedWithMe, {});
 	const documentActions = useDocumentActions();
 	const {
 		create: createDocument,
@@ -249,9 +260,10 @@ function StudioWorkspace() {
 	const linkSettled = useDocumentDeepLink({
 		enabled: !loading && workspace !== null,
 		documents,
+		canOpenUnlisted: documentsError !== null,
 		activePaneId: workspace?.activePaneId,
 		setPaneDocument: (paneId, documentId) => {
-			actions.setPaneDocument(paneId, documentId);
+			actions.setPaneDocument(paneId, documentId, "automatic");
 		},
 	});
 	const [isAtList, setIsAtList] = useState(isDocumentListLink);
@@ -275,13 +287,14 @@ function StudioWorkspace() {
 
 	const activePaneId = workspace?.activePaneId;
 	const fallbackDocumentId =
-		latestDocumentId(documents) ?? latestDocumentId(sharedWithMe);
+		documents &&
+		(latestDocumentId(documents) ?? latestDocumentId(sharedWithMe));
 	const { setPaneDocument } = actions;
 	useEffect(() => {
 		if (!linkSettled || isAtList || creating || activeDocId || !activePaneId)
 			return;
 		if (!fallbackDocumentId) return;
-		setPaneDocument(activePaneId, fallbackDocumentId);
+		setPaneDocument(activePaneId, fallbackDocumentId, "automatic");
 		dispatchFocusEditor();
 	}, [
 		linkSettled,
@@ -297,28 +310,36 @@ function StudioWorkspace() {
 	// Is the active document shared (owner has invited reviewers) OR shared-with-me?
 	// While true, AI is forced OFF for everyone (plan 010 cross-cutting rule): a
 	// reviewer must never trigger the owner's spend and AI must not muddy the
-	// suggestion/branch flow mid-review. Read once per active doc; null while
-	// loading or for a doc the caller can't see.
-	const activeShareState = useQuery(
-		api.review.documentShareState,
-		activeDocId ? { documentId: activeDocId } : "skip",
-	);
-	const aiConsent = useQuery(api.ai.consent.get, {});
+	// suggestion/branch flow mid-review. It is also off until the answer is known.
+	// The owner can manage sharing; a grantee cannot. Comments (plan 010 Phase B)
+	// need at least commenter access: the owner always has it, and any share role
+	// is ≥ commenter.
+	const {
+		isUnknown: isSharingUnknown,
+		isShared: activeDocShared,
+		isOwned: activeDocIsOwned,
+		canComment,
+		canAssist,
+		retry: retrySharing,
+	} = useDocumentSharing({
+		documentId: activeDocId,
+		isListedAsOwned: ownedDocument !== undefined,
+		hasShareEnded,
+	});
+	const {
+		data: aiConsent,
+		error: consentError,
+		retry: retryConsent,
+	} = useLiveQuery(api.ai.consent.get, {});
 	const acceptAiConsent = useMutation(api.ai.consent.accept);
 	const [aiConsentOpen, setAiConsentOpen] = useState(false);
 	const [aiConsentBusy, setAiConsentBusy] = useState(false);
 	const [aiConsentError, setAiConsentError] = useState<string | null>(null);
-	const activeDocShared = activeShareState?.shared ?? false;
-	// The owner can manage sharing; a grantee cannot.
-	const activeDocIsOwned =
-		ownedDocument !== undefined || activeShareState?.role === "owner";
+	const isConsentUnknown = settings.aiEnabled && aiConsent === undefined;
 	const hasCurrentAiConsent =
 		aiConsent?.acceptedAt !== null && aiConsent !== undefined;
 	const effectiveAiEnabled =
-		settings.aiEnabled &&
-		hasCurrentAiConsent &&
-		!activeDocShared &&
-		!hasShareEnded;
+		settings.aiEnabled && hasCurrentAiConsent && canAssist;
 	const toggleAiEnabled = useCallback(() => {
 		if (settings.aiEnabled) {
 			settings.setAiEnabled(false);
@@ -331,7 +352,11 @@ function StudioWorkspace() {
 		setAiConsentOpen(true);
 	}, [hasCurrentAiConsent, settings]);
 	const handleAcceptAiConsent = useCallback(async () => {
-		if (!aiConsent) return;
+		if (!aiConsent) {
+			if (consentError) retryConsent();
+			setAiConsentError("Assist was not turned on. Try again.");
+			return;
+		}
 		setAiConsentBusy(true);
 		setAiConsentError(null);
 		try {
@@ -343,32 +368,22 @@ function StudioWorkspace() {
 		} finally {
 			setAiConsentBusy(false);
 		}
-	}, [acceptAiConsent, aiConsent, settings]);
+	}, [acceptAiConsent, aiConsent, consentError, retryConsent, settings]);
 	const [shareDialogOpen, setShareDialogOpen] = useState(false);
 	const [macNudgeOpen, setMacNudgeOpen] = useState(false);
 	const closeMacNudge = useCallback(() => setMacNudgeOpen(false), []);
-
-	// Comments (plan 010 Phase B). Available whenever the caller can see the active
-	// doc with at least commenter access: the owner always can; a grantee can (any
-	// share role is ≥ commenter). `documentShareState` returns null for a doc the
-	// caller can't see, and a role for any doc they can.
-	const canComment =
-		activeDocId !== null &&
-		!hasShareEnded &&
-		(activeShareState === undefined ||
-			activeShareState === null ||
-			Boolean(activeShareState.role));
 
 	// Owner review surface (plan 010 Phase C). The owner of the active doc sees
 	// open reviewer suggestion branches; a subtle header indicator appears when
 	// there are any. `openBranchCount` is owner-only (it throws for a non-owner),
 	// so only query it when the active doc is owned.
-	const openBranchCount = useQuery(
+	const { data: openBranchCount, error: branchesError } = useLiveQuery(
 		api.review.openBranchCount,
 		activeDocId && activeDocIsOwned ? { documentId: activeDocId } : "skip",
 	);
 	const hasOpenBranches = (openBranchCount ?? 0) > 0;
 	const canReview = activeDocIsOwned && hasOpenBranches;
+	const areBranchesUnread = !hasOpenBranches && branchesError !== null;
 	const [reviewOpen, setReviewOpen] = useState(false);
 
 	// --- Word goals, session stats, and the cross-device streak (plan 002) ---
@@ -900,7 +915,8 @@ function StudioWorkspace() {
 	const whyUnavailable = useCallback(
 		(id: ActionId): Unavailable | null => {
 			const noDocument = activeDocId === null ? NEEDS_DOCUMENT : null;
-			const notOwned = noDocument ?? (activeDocIsOwned ? null : NEEDS_OWNER);
+			const needsOwner = isSharingUnknown ? SHARING_UNKNOWN : NEEDS_OWNER;
+			const notOwned = noDocument ?? (activeDocIsOwned ? null : needsOwner);
 			if (id === "download-mac-app") return isMac ? null : NEEDS_MAC;
 			if (id === "open-in-mac-app") return isMac ? noDocument : NEEDS_MAC;
 			if (id === "split-v" || id === "split-h") {
@@ -918,6 +934,11 @@ function StudioWorkspace() {
 			}
 			if (id === "review-surface") {
 				if (notOwned) return notOwned;
+				if (areBranchesUnread) {
+					return {
+						reason: "The suggestions did not load. Recto is trying again.",
+					};
+				}
 				return canReview
 					? null
 					: { reason: "No one has suggested changes to this document." };
@@ -925,7 +946,7 @@ function StudioWorkspace() {
 			if (id === "add-comment" || id === "toggle-comments") {
 				if (noDocument) return noDocument;
 				if (hasShareEnded) return NEEDS_SHARE;
-				return canComment ? null : NEEDS_OWNER;
+				return canComment ? null : needsOwner;
 			}
 			if (id === "toggle-assist") return noDocument;
 			const shared = activeDocShared
@@ -934,9 +955,12 @@ function StudioWorkspace() {
 						fix: { id: "manage-sharing" as const, label: "Stop sharing…" },
 					}
 				: null;
-			if (id === "toggle-ai") return shared;
+			const unknownConsent = isConsentUnknown ? CONSENT_UNKNOWN : null;
+			if (id === "toggle-ai") return shared ?? unknownConsent;
 			if (id.startsWith("lab-") || id.startsWith("ai-")) {
-				if (notOwned ?? shared) return notOwned ?? shared;
+				const unknown = isSharingUnknown ? SHARING_UNKNOWN : unknownConsent;
+				const blocked = notOwned ?? shared ?? unknown;
+				if (blocked) return blocked;
 				return effectiveAiEnabled
 					? null
 					: { reason: "Assist is off.", fix: { id: "toggle-ai" } };
@@ -966,6 +990,9 @@ function StudioWorkspace() {
 			activeDocId,
 			activeDocIsOwned,
 			activeDocShared,
+			isSharingUnknown,
+			isConsentUnknown,
+			areBranchesUnread,
 			isMac,
 			isMobile,
 			paneCount,
@@ -1190,13 +1217,19 @@ function StudioWorkspace() {
 		if (isMobile) setSideTool(null);
 		go();
 	};
-	const assistAvailability = !activeDocIsOwned
-		? "not-owned"
-		: activeDocShared
-			? "shared"
-			: effectiveAiEnabled
-				? "ready"
-				: "off";
+	const assistAvailability =
+		isSharingUnknown ||
+		(activeDocIsOwned && !activeDocShared && isConsentUnknown)
+			? "unknown"
+			: !activeDocIsOwned
+				? "not-owned"
+				: activeDocShared
+					? "shared"
+					: effectiveAiEnabled
+						? "ready"
+						: "off";
+	const retryAssist =
+		retrySharing ?? (isConsentUnknown && consentError ? retryConsent : null);
 	const assistResult =
 		lab.review && !lab.review.walk ? (
 			resultsUi ? (
@@ -1501,6 +1534,7 @@ function StudioWorkspace() {
 							assist: (
 								<AssistPanel
 									availability={assistAvailability}
+									onCheckAgain={retryAssist}
 									busy={lab.busy !== null}
 									reviewFirst={settings.aiTransformMode === "pending"}
 									result={assistResult}

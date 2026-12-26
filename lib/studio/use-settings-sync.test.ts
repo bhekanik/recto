@@ -1,7 +1,7 @@
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
+import { answeringClient, asQueryResult } from "@/lib/live-query/fake-server";
 import { dismissIssues } from "@/lib/proofing/dismissed";
 import {
 	accountSettingsKey,
@@ -24,7 +24,11 @@ import { SETTINGS_RETRY_BASE_MS } from "./use-settings-sync";
  * a real ConvexProvider would only add a socket to that. The mutation and the
  * query results are the contract `convex/settings.test.ts` pins on the server.
  */
-type RemoteSettings = { json: string; updatedAt: number } | null | undefined;
+type RemoteSettings =
+	| Error
+	| { json: string; updatedAt: number }
+	| null
+	| undefined;
 
 const state = {
 	isAuthenticated: true,
@@ -56,12 +60,13 @@ function sentJson(call: number): Record<string, unknown> {
 }
 
 vi.mock("convex/react", () => ({
+	useConvex: () => answeringClient,
 	useConvexAuth: () => ({
 		isAuthenticated: state.isAuthenticated,
 		isLoading: false,
 	}),
-	useQuery: (_reference: unknown, args: unknown) =>
-		args === "skip" ? undefined : state.remote,
+	useQuery_experimental: ({ args }: { args: unknown }) =>
+		asQueryResult(args === "skip" ? undefined : state.remote),
 	useMutation: () => saveMock,
 }));
 
@@ -284,7 +289,7 @@ describe("useSettingsSync", () => {
 			json: serializeSynced({ ...DEFAULTS, readingFont: "serif" }),
 			updatedAt: 20,
 		};
-		// Re-render so the mocked `useQuery` is read again with the new state.
+		// Re-render so the mocked query is read again with the new state.
 		render(DEFAULTS);
 
 		expect(latest.readingFont).toBe("serif");
@@ -308,7 +313,7 @@ describe("useSettingsSync", () => {
 			json: serializeSynced({ ...DEFAULTS, theme: "aurora" }),
 			updatedAt: 30,
 		};
-		// Re-render so the mocked `useQuery` is read again with the new state.
+		// Re-render so the mocked query is read again with the new state.
 		render(DEFAULTS);
 		flushDebounce();
 
@@ -610,6 +615,44 @@ describe("a second account on the same browser", () => {
 		expect(itemsWith("Valkyrie")).toEqual([accountSettingsKey("writer-a")]);
 		expect(storageBacking.get(accountSettingsKey("writer-a"))).toBe(before);
 		reload.mockRestore();
+	});
+
+	it.each([
+		["are still loading", undefined],
+		["did not load", new Error("Function execution timed out")],
+	])("sends nothing on any path while the stored ones %s, then sends the change on top of them", async (_, remote) => {
+		state.remote = remote;
+		storageBacking.set(
+			accountSettingsKey("writer-a"),
+			JSON.stringify({
+				json: JSON.stringify({ readingFont: "serif" }),
+				unsent: ["readingFont"],
+			}),
+		);
+		render(DEFAULTS);
+		const hidden = vi
+			.spyOn(document, "visibilityState", "get")
+			.mockReturnValue("hidden");
+		act(() => {
+			for (const event of ["online", "visibilitychange", "beforeunload"]) {
+				window.dispatchEvent(new Event(event));
+			}
+		});
+		hidden.mockRestore();
+		flushDebounce();
+		act(() => root.unmount());
+		expect(saveMock).not.toHaveBeenCalled();
+
+		root = createRoot(container);
+		const theirs = JSON.stringify({ newerSetting: "kept" });
+		state.remote = { json: theirs, updatedAt: 5 };
+		render(DEFAULTS);
+		flushDebounce();
+		expect(saveMock.mock.calls[0]?.[0].expectedUpdatedAt).toBe(5);
+		expect(sentJson(0)).toMatchObject({
+			readingFont: "serif",
+			newerSetting: "kept",
+		});
 	});
 
 	it("saves again after the browser's storage was cleared", () => {

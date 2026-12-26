@@ -111,6 +111,21 @@ public final class RectoVimController {
 
     public func restoreState(_ json: String) { engine?.restoreState(json) }
 
+    public func clearState() {
+        guard let engine else { return }
+        do {
+            let result = try engine.clearState()
+            guard let textView else { return }
+            if textView.hasMarkedText() {
+                status = VimStatus(result: result)
+            } else {
+                try apply(result)
+            }
+        } catch {
+            Self.log.error("clearing vim's state failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+
     /// Whether a key layer is installed on a live editor.
     public var isAttached: Bool { textView != nil }
 

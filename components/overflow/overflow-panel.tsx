@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 
+import { QueryFailed } from "@/components/query-failed";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -59,6 +60,13 @@ export function OverflowPanel({ notes, onMoveIntoDraft }: OverflowPanelProps) {
 					}}
 				/>
 			</div>
+			{notes.retryLoad && (
+				<div className="px-[var(--space-4)] pb-[var(--space-3)]">
+					<QueryFailed onRetry={notes.retryLoad}>
+						These notes did not load.
+					</QueryFailed>
+				</div>
+			)}
 			{notes.conflict && (
 				<div className="px-[var(--space-4)] pb-[var(--space-3)]">
 					<Alert>
@@ -96,7 +104,11 @@ export function OverflowPanel({ notes, onMoveIntoDraft }: OverflowPanelProps) {
 				</div>
 			)}
 			<div className="flex items-center justify-between gap-[var(--space-2)] border-t border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-				<span role="status">{notes.error ?? STATUS_LABEL[notes.status]}</span>
+				<span role="status">
+					{notes.retryLoad
+						? "Not loaded"
+						: (notes.error ?? STATUS_LABEL[notes.status])}
+				</span>
 				{notes.status === "error" && (
 					<Button variant="ghost" size="sm" onClick={() => void notes.flush()}>
 						Retry saving

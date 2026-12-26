@@ -164,8 +164,11 @@ struct AIClient {
     }
 
     /// `ai/transform:run`, then acknowledge so the result is this Mac's to apply.
-    func transform(_ source: Source, instruction: String, selection: String) async throws -> String {
+    func transform(
+        _ source: Source, instruction: String, selection: String, isWanted: () -> Bool
+    ) async throws -> String {
         try await clearLeftoverRun(documentId: source.documentId, kind: "transform")
+        guard isWanted() else { throw CancellationError() }
         let requestId = UUID().uuidString
         let result: TransformResult = try await cloud.api.action(ConvexFunction.aiTransformRun, args: [
             "requestId": .string(requestId), "documentId": .string(source.documentId),
