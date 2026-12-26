@@ -671,27 +671,53 @@
 	}
 }
 
-/* Prose-lint highlights (plan 004) — display-only wavy underlines, shared by both
-   editors (CM marks and PM inline decorations carry the same class names). Underline
-   only so the highlight never reflows the text. Per-category colour from OKLCH tokens. */
-.recto-lint {
-	text-decoration-line: underline;
-	text-decoration-style: wavy;
-	text-decoration-thickness: 1px;
+/* Writing-check marks (ADR-22), shared by both editors. A word gets an underline
+   and a sentence a wash, so the two can overlap; neither moves the text. */
+.recto-check--spelling {
+	--check-color: var(--color-danger);
+}
+.recto-check--grammar,
+.recto-check--punctuation {
+	--check-color: var(--color-accent);
+}
+.recto-check--passive {
+	--check-color: var(--color-lint-passive);
+}
+.recto-check--readability {
+	--check-color: var(--color-lint-readability);
+}
+.recto-check--adverb {
+	--check-color: var(--color-lint-adverb);
+}
+.recto-check--weasel {
+	--check-color: var(--color-lint-weasel);
+}
+.recto-check:not(.recto-check--readability) {
+	text-decoration: underline 1.5px var(--check-color);
 	text-underline-offset: 3px;
 	text-decoration-skip-ink: none;
+	cursor: pointer;
 }
-.recto-lint--passive {
-	text-decoration-color: var(--color-lint-passive);
+.recto-check--spelling.recto-check,
+.recto-check--grammar.recto-check,
+.recto-check--punctuation.recto-check {
+	text-decoration-style: wavy;
+	text-decoration-thickness: 1px;
 }
-.recto-lint--readability {
-	text-decoration-color: var(--color-lint-readability);
+.recto-check.recto-check--readability {
+	background: color-mix(in oklab, var(--check-color) 12%, transparent);
+	border-radius: 2px;
 }
-.recto-lint--adverb {
-	text-decoration-color: var(--color-lint-adverb);
+.recto-check.recto-check--severe {
+	background: color-mix(in oklab, var(--color-danger) 16%, transparent);
 }
-.recto-lint--weasel {
-	text-decoration-color: var(--color-lint-weasel);
+.recto-check-dot {
+	display: inline-block;
+	flex: none;
+	width: 0.5rem;
+	height: 0.5rem;
+	border-radius: 999px;
+	background: var(--check-color);
 }
 
 /* Comment-anchor highlights (plan 010 Phase B) — a filled background tint plus a
@@ -1021,4 +1047,32 @@
 	text-decoration: underline var(--color-accent-2);
 	text-decoration-thickness: 1.5px;
 	text-underline-offset: 3px;
+}
+
+.recto-writing-lab-metaphor {
+	background: color-mix(in oklab, var(--color-accent-2) 16%, transparent);
+	border-radius: 2px;
+}
+.recto-writing-lab-metaphor-quiet {
+	text-decoration: underline dotted var(--color-ink-tertiary);
+	text-decoration-thickness: 1px;
+	text-underline-offset: 3px;
+}
+.recto-writing-lab-metaphor-current {
+	background: color-mix(in oklab, var(--color-accent-2) 28%, transparent);
+	border-radius: 2px;
+	text-decoration: underline var(--color-accent-2);
+	text-decoration-thickness: 1.5px;
+	text-underline-offset: 3px;
+}
+:is(.ProseMirror, .cm-content):has(.recto-writing-lab-passage),
+:is(.ProseMirror, .cm-content):has(.recto-writing-lab-passage)
+	:is(h1, h2, h3, h4, h5, h6, a, strong, em, blockquote) {
+	color: var(--color-ink-tertiary);
+}
+:is(.ProseMirror, .cm-content) .recto-writing-lab-passage,
+:is(.ProseMirror, .cm-content):has(.recto-writing-lab-passage)
+	.recto-writing-lab-passage
+	:is(a, strong, em) {
+	color: var(--color-ink-primary);
 }

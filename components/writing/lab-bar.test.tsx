@@ -2,7 +2,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type LabProposal, proposalFor, toggleCut } from "@/lib/writing/lab";
+import {
+	type LabProposal,
+	type LabReview,
+	proposalFor,
+	toggleCut,
+} from "@/lib/writing/lab";
 import type { LabController } from "@/lib/writing/use-lab";
 import { LabBar } from "./lab-bar";
 
@@ -30,10 +35,15 @@ function lab(overrides: Partial<BarLab> = {}): BarLab {
 	return {
 		busy: null,
 		proposal: null,
+		review: null,
 		makeCuts: vi.fn(async () => {}),
 		walk: vi.fn(),
 		decide: vi.fn(),
 		dismissProposal: vi.fn(),
+		dismissReview: vi.fn(),
+		walkMetaphors: vi.fn(),
+		previousMetaphor: vi.fn(),
+		decideMetaphor: vi.fn(),
 		...overrides,
 	} satisfies Partial<LabController>;
 }
@@ -91,6 +101,91 @@ describe("the Lab bar", () => {
 		const all = toggleCut(toggleCut(made(), 0), 1);
 		const { button } = await render(lab({ proposal: all }));
 		expect(button("Make the cuts")?.disabled).toBe(true);
+	});
+
+	it("asks about a group of metaphors and keeps the Lab's view back until asked", async () => {
+		const text = "See what the toolkits buy you when you point them at it.";
+		const at = (phrase: string) => ({
+			from: text.indexOf(phrase),
+			to: text.indexOf(phrase) + phrase.length,
+			reason: "You aim a box of tools and receive goods.",
+			group: 0,
+			worn: true,
+			feeling: "The sentence is neutral.",
+			real: "No: aiming tools does not buy anything.",
+			doubt: "Nobody buys by aiming tools.",
+		});
+		const review: LabReview = {
+			pass: "metaphors",
+			assessment: "",
+			findings: [at("toolkits"), at("buy"), at("point")],
+			opening: null,
+			openings: [],
+			dropped: 0,
+			text,
+			walk: { at: 0, decided: {} },
+		};
+		const props = lab({ review });
+		const { host, button } = await render(props);
+		expect(host.textContent).toContain("1 of 1 · “toolkits” “buy” “point”");
+		expect(host.textContent).toContain(
+			"Taken literally: You aim a box of tools and receive goods.",
+		);
+		expect(host.textContent).not.toContain("Nobody buys");
+		expect(host.textContent).not.toContain("Feeling:");
+		expect(host.textContent).not.toContain("Could it happen?");
+		await act(async () => button("Show Assist’s view")?.click());
+		expect(host.textContent).toContain("Feeling: The sentence is neutral.");
+		expect(host.textContent).toContain(
+			"Could it happen? No: aiming tools does not buy anything.",
+		);
+		expect(host.textContent).toContain("Nobody buys by aiming tools.");
+		await act(async () => button("Keep")?.click());
+		await act(async () => button("Rework")?.click());
+		expect(props.decideMetaphor).toHaveBeenNthCalledWith(1, "keep");
+		expect(props.decideMetaphor).toHaveBeenNthCalledWith(2, "rework");
+	});
+
+	it("offers the Lab's view even when it has no doubt, so the button gives nothing away", async () => {
+		const review: LabReview = {
+			pass: "metaphors",
+			assessment: "",
+			findings: [{ from: 0, to: 3, reason: "", group: 0, worn: false }],
+			opening: null,
+			openings: [],
+			dropped: 0,
+			text: "Sea of troubles",
+			walk: { at: 0, decided: {} },
+		};
+		const { host, button } = await render(lab({ review }));
+		await act(async () => button("Show Assist’s view")?.click());
+		expect(host.textContent).toContain("it sees no problem here");
+	});
+
+	it("does not call a picture fine when it could not happen", async () => {
+		const review: LabReview = {
+			pass: "metaphors",
+			assessment: "",
+			findings: [
+				{
+					from: 0,
+					to: 3,
+					reason: "",
+					real: "No: nobody does this.",
+					group: 0,
+					worn: false,
+				},
+			],
+			opening: null,
+			openings: [],
+			dropped: 0,
+			text: "Sea of troubles",
+			walk: { at: 0, decided: {} },
+		};
+		const { host, button } = await render(lab({ review }));
+		await act(async () => button("Show Assist’s view")?.click());
+		expect(host.textContent).not.toContain("no problem");
+		expect(host.textContent).toContain("Look closely.");
 	});
 
 	it("walks through one cut at a time with its reason", async () => {

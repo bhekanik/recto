@@ -61,7 +61,6 @@ import { isImageFile } from "@/lib/editor/image-upload";
 import { CARET_SENTINEL, caretOffsetIn } from "@/lib/editor/markdown-caret";
 import { scrollerOf } from "@/lib/editor/scroller";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
-import type { LintIssue } from "@/lib/lint";
 import {
 	CANONICAL_STRINGIFY,
 	composeFrontmatter,
@@ -81,11 +80,11 @@ import {
 import { askLink } from "@/lib/ui/ask";
 import type { WritingMark } from "@/lib/writing/marks";
 import { caretSectionRange } from "./caret-section";
+import { checksPlugin, milkdownChecks } from "./checks";
 import { canonicalCommonmark } from "./commonmark";
 import { flagPlugin, milkdownFlagEditing } from "./flags";
 import { canonicalGfm } from "./gfm";
 import { keepSourceOfEditedDocuments } from "./kept-source";
-import { lintPlugin, setLintMeta } from "./lint-plugin";
 import {
 	plainTextOf,
 	sliceToInsert,
@@ -96,6 +95,7 @@ import { replaceMarkdownSelection } from "./replace-selection";
 import { SelectionToolbarView } from "./selection-toolbar-view";
 import { SlashMenuView } from "./slash-menu-view";
 import {
+	currentMetaphor,
 	labPluginKey,
 	setLabMeta,
 	setWritingMeta,
@@ -109,8 +109,6 @@ export type MilkdownEditorHandle = EditorHandle & {
 	setMeta: (meta: DocumentMeta) => void;
 	showHeader: (meta: DocumentMeta, frontmatter: string) => void;
 	reportLastEdit: () => void;
-	/** Push display-only prose-lint decorations (body-relative offsets, text re-search). */
-	setLintIssues: (issues: LintIssue[]) => void;
 	/** Push display-only comment highlights (located by quote text; plan 010 Phase B). */
 	setCommentHighlights: (marks: CommentMark[]) => void;
 	setWritingMarks: (marks: WritingMark[]) => void;
@@ -614,10 +612,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 							}),
 					),
 				)
-				// Prose-lint decorations (plan 004) — a separate, display-only $prose
-				// plugin alongside the focus one. Issues arrive via tr meta; it never
-				// edits the document, history, or selection.
-				.use($prose(() => lintPlugin()))
+				.use($prose(() => checksPlugin()))
 				// Comment highlights (plan 010 Phase B) — display-only $prose plugin;
 				// marks arrive via tr meta and are located by searching for the quote.
 				.use($prose(() => commentPlugin()))
@@ -874,13 +869,22 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					// editor still mounting / command unavailable — ignore
 				}
 			},
-			flags: milkdownFlagEditing(() => {
-				try {
-					return editorRef.current?.ctx.get(editorViewCtx) ?? null;
-				} catch {
-					return null;
-				}
-			}),
+			flags: milkdownFlagEditing(getViewRef.current),
+			checks: milkdownChecks(getViewRef.current),
+			metaphor: {
+				reveal() {
+					const view = getViewRef.current();
+					const range = view && currentMetaphor(view.state);
+					if (!range) return;
+					const { node } = view.domAtPos(range.from);
+					const element = node instanceof Element ? node : node.parentElement;
+					element?.scrollIntoView({ block: "center" });
+				},
+				end() {
+					const view = getViewRef.current();
+					return (view && currentMetaphor(view.state)?.to) ?? null;
+				},
+			},
 			getPmView() {
 				const editor = editorRef.current;
 				if (!editor) return null;
@@ -967,16 +971,6 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					};
 				} catch {
 					return null;
-				}
-			},
-			setLintIssues(issues: LintIssue[]) {
-				const editor = editorRef.current;
-				if (!editor) return;
-				try {
-					const view = editor.ctx.get(editorViewCtx);
-					view.dispatch(view.state.tr.setMeta(setLintMeta, issues));
-				} catch {
-					// editor still mounting — next push will land once the view exists
 				}
 			},
 			setWritingMarks(marks: WritingMark[]) {

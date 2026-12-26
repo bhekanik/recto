@@ -14,12 +14,30 @@ The proposal belongs to the text it was made for. If you type while it is showin
 
 ## Review the opening, clarity and voice
 
-The same menu has three editorial passes. On the web they are under `Review` in the Assist tab. Each reads the whole draft and opens a review beside it; none of them changes your text.
+The same menu has editorial passes. On the web they are under `Review` in the Assist tab. Each reads the whole draft and opens a review beside it; none of them changes your text.
 
 - Review the opening: an assessment of how your first paragraph sets up the piece, and up to three alternative openings built only from what the draft already says. `Compare openings` adds them as alternatives for that paragraph, so you step through them in place with the arrow keys and keep the one you want.
 - Find confusing passages: places a reader would stumble, each with the concrete difficulty.
 - Check voice and phrasing: wording that does not sound like the rest of your draft.
 
+The web app has three more:
+
+- Proofread: up to 25 definite errors that depend on the meaning of the sentence, which the [writing check](./check-spelling-grammar-and-style.md) can miss.
+- Check the tone: how the draft sounds to a reader, and passages that work against it.
+- Find the metaphors: every metaphor in the draft, so that you can judge each one. It works differently from the other passes: see [below](#judge-the-metaphors).
+
 Each point quotes the exact passage, which is underlined in the draft. `Show` takes you there. Where there is a restrained rewrite, `Compare wording` adds it to that passage's alternatives and opens the alternatives panel, so you read it in its sentence before deciding. `Dismiss` drops the point. When a fix needs something only you know, the point asks you for it instead of inventing it. Points move with the text as you edit; one an edit cuts across is dropped.
+
+## Judge the metaphors
+
+Metaphors are easy to read past, and two that are fine alone can clash when they are together. `Find the metaphors` makes you stop at them. You decide which ones work.
+
+1. Choose `Find the metaphors` in the Assist tab or the command palette. The side panel closes, so that you see only the draft. Recto highlights each metaphor in the draft. It also highlights words whose feeling does not fit the sentence, such as an attack that is "nestled" in a year of war.
+2. Choose `Walk through`. The rest of the draft fades. The bar quotes the metaphors that you read together and says what would happen if they were literally true.
+3. Choose `Keep`, or choose `Rework` to leave a writing flag after the words. You can also edit the sentence there. `Back` returns to the last stop.
+
+`Show Assist’s view` gives the feeling of the sentence and any word that does not share it, says if the literal picture could happen, and then gives an opinion. An impossible picture can still be a good metaphor: "time flies" is one. The view stays hidden until you ask, so that you judge first.
+
+A worn-out metaphor, such as "grasp an idea", gets a faint dotted line and no stop. When two or more are close together, they do get a stop. `Done` removes the highlights and leaves your flags. Assist can miss some metaphors, and its opinion can change if you run it again. If the literal picture could not happen but Assist found no fault, the view tells you to look closely.
 
 [Return to the macOS app guide](../../apple/RectoApp/README.md).

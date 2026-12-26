@@ -1581,3 +1581,48 @@ Each feature had added its own button and its own panel. With one document open 
 
 - The Mac app uses the same names and the same search ranking (`PaletteSearch` in `apple/RectoApp/Sources/PaletteModel.swift`). In both apps, a search that finds only commands that can't run now says why, and offers the command that fixes it.
 - The blueprint keeps the architecture terms (pane, mode, checkpoint).
+## ADR-22 — Writing check: Harper in a worker, with our own style rules
+
+**Status:** accepted 2026-12-25.
+
+### Context
+
+The writer asked for spelling and grammar checking with the features of Hemingway and Grammarly. Recto had the browser's spelling underline, and four style categories that showed marks without corrections.
+
+### Decision
+
+- **[Harper](https://github.com/automattic/harper) (`harper.js`, Apache-2.0) does spelling, grammar and punctuation.** It is WebAssembly and runs in the browser, so a draft does not leave the device. The slim file is 20 MB, about 8 MB compressed. It loads when the writer first turns on a check.
+- **One worker serves all panes** (`lib/proofing/client.ts`) and stops when no pane uses it. While Harper loads, the worker sends style results first.
+- **Our rules do style and readability** (`style.ts`, `simpler-wording.ts`, `readability.ts`). A sentence is graded with the Automated Readability Index, in each paragraph on its own. Sentences with fewer than 14 words are never hard.
+- **`spellcheck` now means spelling and grammar; `lint` means style and readability.** Both stay off by default.
+- **Positions are exact.** Each editor gives the text it wants checked and keeps the map back to its own positions. Rich mode no longer searches the document for the words, which could mark the wrong copy. A correction applies only if the words are unchanged.
+- **Corrections win over style notes** when both cover the same words.
+- **Opinionated Harper rules are off:** `UseTitleCase`, `OxfordComma`, `LongSentences`, `DisjointPrefixes` and `Expand*`. They caused most of the false reports over 20,000 words of our own prose.
+- **The browser's spelling check is the fallback** when Harper cannot load, or when more than 40% of the words are unknown. Harper's `isLikelyEnglish` accepted a French sentence, so we do not use it.
+- **Settings that belong to the writer sync** (English, audience, dictionary, checks turned off). Dismissed issues stay on the device.
+- **Meaning-level checks are Lab passes** (`proofread`, `tone`, `metaphors`), behind the same consent as the rest of the Lab.
+- **The metaphors pass finds, and the writer judges.** Asked if a metaphor is good, a model tends to agree. So the pass asks small questions in order: what is the feeling of the sentence and which words do not share it, what would literally happen, could it happen, and does the picture still help the reader. The writer always sees the literal picture. The answers and the opinion stay hidden until the writer asks. It stops at each group of metaphors that are read together, because the clash is usually between them.
+- **The metaphors pass reads the draft three times at once and joins the results.** One reading found between 3 and 10 of the 10 metaphors listed by hand in one note. Three readings together found all 10 in three trials. A doubt needs most of the readings that judged the group.
+- **Model thinking is off for this pass.** With it on, a 640-word note used the whole output limit and returned nothing. With it off, a reading takes seconds and the clashes are still found.
+- **Lab rewrites must not bring in a new metaphor.** The prompts for reviews and alternatives say so.
+- **The writing check is a tab of the side panel** (ADR-50). The metaphors pass closes the side panel, and closing the panel does not end the walkthrough, because the writer reads the draft itself.
+- **A failed check says so** in the status bar and the panel. It never shows zero suggestions.
+
+### Two build faults it depends on
+
+Both came from dependencies, and both stopped the earlier style check in production builds.
+
+- `decode-named-character-reference` resolves to a build that needs `document`, so the worker failed when it started and the checks ran on the main thread. `next.config.ts` points both bundlers to its DOM-free file.
+- The production minifier corrupted the pattern in `adverb-where`, so every style check threw an error. `patches/adverb-where@0.2.6.patch` builds the same pattern another way. Webpack caches packages by version: delete `.next/cache` after you change a patch.
+
+### Alternatives rejected
+
+- **LanguageTool.** It needs a Java server or a paid service, and drafts would leave the device.
+- **An AI model for all checks.** It costs money for each pause in typing, is slow, and sends every draft to a third party.
+- **The browser's spelling check alone.** It gives no grammar check and no access to its results.
+- **`retext-simplify`.** It marked words such as "selection", "type" and "function". A short list of our own replaces it.
+
+### Consequences
+
+- The Mac app does not have this check: [`../issues/mac-writing-check-parity.md`](../issues/mac-writing-check-parity.md).
+- There is no plagiarism check and no overall score.

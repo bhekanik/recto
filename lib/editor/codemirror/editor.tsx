@@ -31,7 +31,6 @@ import { scrollerOf } from "@/lib/editor/scroller";
 import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
 import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
-import type { LintIssue } from "@/lib/lint";
 import { normalizeMarkdown } from "@/lib/markdown";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
 import { exportCaretFromCm, importCaretToCm } from "@/lib/modes/caret";
@@ -46,18 +45,17 @@ import { dispatchOpenComment } from "@/lib/review/summon";
 import { askLink } from "@/lib/ui/ask";
 import type { WritingMark } from "@/lib/writing/marks";
 import {
+	currentMetaphor,
 	setLabMarks,
 	setWritingMarks,
 	writingMarksExtension,
 } from "@/lib/writing/writing-decorations-cm";
+import { checksExtension, codeMirrorChecks } from "./checks";
 import { codeMirrorFlagEditing, flagHighlight } from "./flags";
-import { lintExtension, setLintIssues } from "./lint-extension";
 
 export type CodeMirrorEditorHandle = EditorHandle & {
 	setVimEnabled: (enabled: boolean) => void;
 	getCmView: () => EditorView | null;
-	/** Push display-only prose-lint decorations (full-doc offsets). */
-	setLintIssues: (issues: LintIssue[]) => void;
 	/** Push display-only comment highlights (full-doc offsets; plan 010 Phase B). */
 	setCommentHighlights: (highlights: CommentHighlight[]) => void;
 	setWritingMarks: (marks: WritingMark[]) => void;
@@ -563,7 +561,7 @@ export const CodeMirrorEditor = forwardRef<
 					return false;
 				},
 			}),
-			lintExtension(),
+			checksExtension(),
 			commentHighlightExtension(),
 			writingMarksExtension(),
 			search({ top: true }),
@@ -735,12 +733,22 @@ export const CodeMirrorEditor = forwardRef<
 		getCmView() {
 			return viewRef.current;
 		},
-		setLintIssues(issues: LintIssue[]) {
-			const view = viewRef.current;
-			if (!view) return;
-			view.dispatch({ effects: setLintIssues.of(issues) });
-		},
 		flags: codeMirrorFlagEditing(() => viewRef.current),
+		checks: codeMirrorChecks(() => viewRef.current),
+		metaphor: {
+			reveal() {
+				const view = viewRef.current;
+				const range = view && currentMetaphor(view.state);
+				if (!range) return;
+				view.dispatch({
+					effects: EditorView.scrollIntoView(range.from, { y: "center" }),
+				});
+			},
+			end() {
+				const view = viewRef.current;
+				return (view && currentMetaphor(view.state)?.to) ?? null;
+			},
+		},
 		setWritingMarks(marks: WritingMark[]) {
 			const view = viewRef.current;
 			if (!view) return;

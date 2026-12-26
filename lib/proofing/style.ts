@@ -1,0 +1,112 @@
+import { analyze, maskNonProse } from "@/lib/lint/analyze";
+import { analyzeInParts } from "@/lib/lint/in-parts";
+import type { LintIssue, LintOptions } from "@/lib/lint/types";
+import { simplerWording } from "./simpler-wording";
+import type { FoundIssue, IssueFix } from "./types";
+
+const EMPTY_INTENSIFIERS = new Set(["quite", "rather", "somewhat", "very"]);
+
+const MEANING_BEARING_ADVERBS = new Set([
+	"allegedly",
+	"barely",
+	"daily",
+	"early",
+	"hardly",
+	"likely",
+	"mostly",
+	"nearly",
+	"only",
+	"partially",
+	"partly",
+	"possibly",
+	"presumably",
+	"probably",
+	"rarely",
+	"reportedly",
+	"roughly",
+	"scarcely",
+	"seldom",
+	"seemingly",
+	"usually",
+	"weekly",
+]);
+
+function isRemovable(word: string): boolean {
+	const lower = word.toLowerCase();
+	if (EMPTY_INTENSIFIERS.has(lower)) return true;
+	return /^\p{L}+ly$/u.test(lower) && !MEANING_BEARING_ADVERBS.has(lower);
+}
+
+function removal(source: string, issue: LintIssue): IssueFix[] {
+	if (!isRemovable(issue.text)) return [];
+	const before = source.slice(Math.max(0, issue.from - 24), issue.from);
+	const previous = /([\p{L}'’]+) $/u.exec(before)?.[1]?.toLowerCase();
+	if (!previous || !/^[ .,;:!?)]/.test(source.slice(issue.to))) return [];
+	if (["a", "an", "not", "never", "so", "as", "too", "how"].includes(previous))
+		return [];
+	if (/n['’]t$/.test(previous)) return [];
+	return [{ from: issue.from - 1, to: issue.to, text: "" }];
+}
+
+function styleRule(issue: LintIssue): { rule: string; message: string } | null {
+	const text = issue.text.replaceAll("\n", " ");
+	if (issue.category === "passive")
+		return {
+			rule: "passive-voice",
+			message: `“${text}” is in the passive voice. Say who does it, if that matters.`,
+		};
+	if (issue.category === "adverb")
+		return {
+			rule: "adverb",
+			message: `“${text}” is an adverb. Cut it, or choose a stronger verb.`,
+		};
+	if (/is repeated/i.test(issue.message)) return null;
+	if (/clich/i.test(issue.message))
+		return {
+			rule: "cliche",
+			message: `“${text}” is a cliché. Say it your own way.`,
+		};
+	if (/wordy or unneeded/i.test(issue.message))
+		return {
+			rule: "wordy",
+			message: `“${text}” is wordy. Cut it, or use fewer words.`,
+		};
+	if (/weasel word/i.test(issue.message))
+		return {
+			rule: "filler",
+			message: `“${text}” is vague. Cut it, or say exactly what you mean.`,
+		};
+	return {
+		rule: "weak-opening",
+		message: `“${text}” delays the point. Start with the subject.`,
+	};
+}
+
+export async function checkStyle(
+	markdown: string,
+	options: LintOptions,
+	isWanted: () => Promise<boolean>,
+): Promise<FoundIssue[]> {
+	const lint =
+		(await analyzeInParts(
+			markdown,
+			(part) => analyze(part, { ...options, readability: false }),
+			isWanted,
+		)) ?? [];
+	const issues = lint.flatMap((issue): FoundIssue[] => {
+		const described = styleRule(issue);
+		if (!described) return [];
+		return [
+			{
+				from: issue.from,
+				to: issue.to,
+				category: issue.category,
+				...described,
+				fixes: issue.category === "passive" ? [] : removal(markdown, issue),
+			},
+		];
+	});
+	return options.weasel
+		? [...simplerWording(maskNonProse(markdown)), ...issues]
+		: issues;
+}

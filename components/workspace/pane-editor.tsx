@@ -40,14 +40,11 @@ import {
 	FOCUS_EDITOR_EVENT,
 	FOCUS_PANE_EVENT,
 	LAB_MARKS_EVENT,
-	LINT_COUNT_EVENT,
-	type LintCountDetail,
 	SWITCH_MODE_EVENT,
 } from "@/lib/events";
 import { exportHtml } from "@/lib/export/load";
 import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import { proseAnalysis } from "@/lib/lint/load";
-import { useProseLint } from "@/lib/lint/use-prose-lint";
 import { useLazyModule } from "@/lib/loading/lazy-module";
 import { whenIdle } from "@/lib/loading/when-idle";
 import {
@@ -56,6 +53,8 @@ import {
 	normalizeMarkdown,
 } from "@/lib/markdown";
 import type { CaretPosition, Mode, VimSubMode } from "@/lib/modes/types";
+import { writingChecks } from "@/lib/proofing/load";
+import { useWritingCheck } from "@/lib/proofing/use-writing-check";
 import {
 	SET_COMMENTS_EVENT,
 	type SetCommentsDetail,
@@ -135,16 +134,9 @@ export function PaneEditor({
 }: PaneEditorProps) {
 	const { actions, registry, workspace, getDocumentHistory } = useWorkspace();
 	const activePaneId = workspace?.activePaneId ?? null;
-	const {
-		spellcheck,
-		smartPaste,
-		typewriter,
-		focusDim,
-		focusDimScope,
-		focusBlur,
-		lint,
-		lintCategories,
-	} = useStudioSettingsContext();
+	const settings = useStudioSettingsContext();
+	const { smartPaste, typewriter, focusDim, focusDimScope, focusBlur } =
+		settings;
 	// Typewriter fights the mobile soft keyboard (which manages the viewport
 	// itself), so disable centering on phones; dimming stays on for all viewports.
 	// Focus blur brings typewriter scrolling with it: the sharp line stays put.
@@ -278,11 +270,8 @@ export function PaneEditor({
 		return createPreviewHandle(() => paneMarkdownRef.current ?? markdown);
 	}, [markdown]);
 
-	// Prose linter (plan 004). It re-analyzes on a per-keystroke tick (incremented
-	// from the editors' onChange) and when the document is opened or replaced, which
-	// onChange doesn't report. It reads live editor text, never a reactive query, so
-	// the editor keeps owning live state. The hook debounces + runs off the typing
-	// hot path (worker, idle fallback).
+	// The writing check's re-check signal: it reads live editor text, never a
+	// reactive query, so the editor keeps owning live state.
 	const [changeTick, setChangeTick] = useState(0);
 	const handleEditorChange = useCallback(
 		(handle: EditorHandle | null, change?: EditorChange) => {
@@ -304,36 +293,16 @@ export function PaneEditor({
 		[handleEditorChange],
 	);
 
-	const {
-		docIssues,
-		bodyIssues,
-		count: lintCount,
-	} = useProseLint(
-		() => getEditorHandle()?.getCanonicalMarkdown() ?? "",
-		lintCategories,
-		lint,
-		`${changeTick}:${editorReady}:${loadedEditors}:${sync?.projectionGeneration}`,
-	);
-
-	// Push fresh issues into whichever surfaces are mounted: CM takes full-doc
-	// offsets, Milkdown takes body-relative issues (it re-searches by text). Also
-	// re-pushes on a mode switch so a freshly mounted editor shows current marks.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: leaf.mode and loadedEditors re-push current issues into the editor that just became active or mounted
-	useEffect(() => {
-		cmRef.current?.setLintIssues(docIssues);
-		richRef.current?.setLintIssues(bodyIssues);
-	}, [docIssues, bodyIssues, leaf.mode, loadedEditors]);
-
-	// Surface the active pane's issue count to the status bar via a window event
-	// (avoids prop-drilling through the recursive pane renderer).
-	useEffect(() => {
-		if (!isActive) return;
-		window.dispatchEvent(
-			new CustomEvent(LINT_COUNT_EVENT, {
-				detail: { count: lint ? lintCount : 0 } satisfies LintCountDetail,
-			}),
-		);
-	}, [isActive, lint, lintCount]);
+	const { needsBrowserSpelling } = useWritingCheck({
+		documentId,
+		settings,
+		isActive,
+		isEditing: editorReady && leaf.mode !== "preview",
+		getSurface: () => getEditorHandle()?.checks ?? null,
+		getAllSurfaces: () => [richRef.current?.checks, cmRef.current?.checks],
+		beforeFix: () => sync?.flushHistory(),
+		signal: `${changeTick}:${leaf.mode}:${loadedEditors}:${sync?.projectionGeneration ?? ""}`,
+	});
 
 	// Comment highlights (plan 010 Phase B): studio-shell owns the comment query +
 	// anchoring and pushes located marks here for the ACTIVE pane only. We forward
@@ -404,7 +373,7 @@ export function PaneEditor({
 	}, [leaf.mode, loadedEditors]);
 
 	// Re-apply the latest comment marks into the editor that just became active on a
-	// mode switch (mirrors the lint re-push on leaf.mode change).
+	// mode switch (the fresh editor starts without them).
 	// biome-ignore lint/correctness/useExhaustiveDependencies: leaf.mode and loadedEditors re-apply current marks into the freshly mounted editor
 	useEffect(() => {
 		cmRef.current?.setCommentHighlights(lastCommentsRef.current.cm);
@@ -749,7 +718,11 @@ export function PaneEditor({
 		if (!documentId || isWaitingForEditor) return;
 		return whenIdle(() => {
 			void loadEditors();
-			void Promise.allSettled([proseAnalysis.load(), exportHtml.load()]);
+			void Promise.allSettled([
+				proseAnalysis.load(),
+				writingChecks.load(),
+				exportHtml.load(),
+			]);
 		});
 	}, [documentId, isWaitingForEditor]);
 
@@ -921,20 +894,24 @@ export function PaneEditor({
 									onChange={handleMetaChange}
 									onEnterBody={() => richRef.current?.focus()}
 								/>
-								<MilkdownEditor
-									key={documentId}
-									ref={richRef}
-									bridgeSession={leaf.mode === "rich" ? bridgeSession : null}
-									onChange={leaf.mode === "rich" ? handleRichChange : undefined}
-									onMeta={handleEditorMeta}
-									typewriter={typewriterEffective}
-									focusDim={focusDim}
-									focusDimScope={focusDimScope}
-									focusBlur={focusBlur}
-									smartPaste={smartPaste}
-									onUploadImage={handleRichImage}
-									className="milkdown"
-								/>
+								<div className="contents" spellCheck={needsBrowserSpelling}>
+									<MilkdownEditor
+										key={documentId}
+										ref={richRef}
+										bridgeSession={leaf.mode === "rich" ? bridgeSession : null}
+										onChange={
+											leaf.mode === "rich" ? handleRichChange : undefined
+										}
+										onMeta={handleEditorMeta}
+										typewriter={typewriterEffective}
+										focusDim={focusDim}
+										focusDimScope={focusDimScope}
+										focusBlur={focusBlur}
+										smartPaste={smartPaste}
+										onUploadImage={handleRichImage}
+										className="milkdown"
+									/>
+								</div>
 							</div>
 						) : (
 							leaf.mode === "rich" && <EditorLoading load={richEditor.load} />
@@ -949,7 +926,7 @@ export function PaneEditor({
 								bridgeSession={isCode ? bridgeSession : null}
 								onChange={isCode ? handleCodeChange : undefined}
 								onVimModeChange={setVimSubMode}
-								spellcheck={spellcheck}
+								spellcheck={needsBrowserSpelling}
 								smartPaste={smartPaste}
 								typewriter={typewriterEffective}
 								focusDim={focusDim}

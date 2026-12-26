@@ -1,0 +1,192 @@
+import {
+	type BinaryModule,
+	Dialect,
+	type Lint,
+	type LintConfig,
+	LocalLinter,
+	SuggestionKind,
+} from "harper.js";
+import { visit } from "unist-util-visit";
+
+import { parseMarkdown } from "@/lib/markdown/parse";
+import type {
+	CheckOptions,
+	CorrectnessEngine,
+	EnglishVariety,
+	FoundIssue,
+	IssueCategory,
+	IssueFix,
+} from "./types";
+
+const DIALECTS: Record<EnglishVariety, Dialect> = {
+	american: Dialect.American,
+	british: Dialect.British,
+	australian: Dialect.Australian,
+	canadian: Dialect.Canadian,
+	indian: Dialect.Indian,
+};
+
+const OPINIONATED_RULES =
+	/^(UseTitleCase|OxfordComma|LongSentences|DisjointPrefixes|Expand.*)$/;
+
+const CATEGORY_BY_KIND: Record<string, IssueCategory | null> = {
+	Spelling: "spelling",
+	Typo: "spelling",
+	Punctuation: "punctuation",
+	Formatting: "punctuation",
+	Capitalization: "punctuation",
+	Style: "weasel",
+	Enhancement: "weasel",
+	Redundancy: "weasel",
+	Readability: null,
+};
+
+const MAX_FIXES = 4;
+const MIN_WORDS_FOR_LANGUAGE = 20;
+const FOREIGN_SHARE = 0.4;
+
+export type Proofreader = {
+	proofread: (
+		markdown: string,
+		options: CheckOptions,
+	) => Promise<CorrectnessEngine>;
+};
+
+function withoutFrontmatter(markdown: string): string {
+	const first = parseMarkdown(markdown).children[0];
+	const end = first?.type === "yaml" ? first.position?.end.offset : undefined;
+	if (end === undefined) return markdown;
+	return markdown.slice(0, end).replace(/[^\n]/g, " ") + markdown.slice(end);
+}
+
+function linkTargets(markdown: string): [number, number][] {
+	const targets: [number, number][] = [];
+	visit(parseMarkdown(markdown), "link", (node) => {
+		const label = node.children.at(-1)?.position?.end.offset;
+		const end = node.position?.end.offset;
+		if (label !== undefined && end !== undefined) targets.push([label, end]);
+	});
+	return targets;
+}
+
+export function isTechnicalToken(
+	markdown: string,
+	from: number,
+	to: number,
+): boolean {
+	const word = markdown.slice(from, to);
+	if (/\p{Ll}\p{Lu}/u.test(word) || /\p{N}/u.test(word)) return true;
+	const start = markdown.slice(0, from).search(/\S+$/);
+	const head = start < 0 ? "" : markdown.slice(start, from);
+	const tail = /^\S*/.exec(markdown.slice(to))?.[0] ?? "";
+	return (
+		/[\p{L}\p{N}][./@_\\]$/u.test(head) ||
+		/^[./@_\\]+[\p{L}\p{N}]/u.test(tail) ||
+		(word.endsWith(".") && /^[\p{L}\p{N}]/u.test(tail)) ||
+		/[@#/]$/.test(head)
+	);
+}
+
+function fixesOf(lint: Lint, from: number, to: number): IssueFix[] {
+	const seen = new Set<string>();
+	const fixes: IssueFix[] = [];
+	for (const suggestion of lint.suggestions()) {
+		const kind = suggestion.kind();
+		const fix =
+			kind === SuggestionKind.InsertAfter
+				? { from: to, to, text: suggestion.get_replacement_text() }
+				: {
+						from,
+						to,
+						text:
+							kind === SuggestionKind.Remove
+								? ""
+								: suggestion.get_replacement_text(),
+					};
+		suggestion.free();
+		const key = `${fix.from}:${fix.text}`;
+		if (seen.has(key) || fixes.length >= MAX_FIXES) continue;
+		seen.add(key);
+		fixes.push(fix);
+	}
+	return fixes;
+}
+
+export async function createProofreader(
+	binary: BinaryModule,
+): Promise<Proofreader> {
+	const linter = new LocalLinter({ binary });
+	await linter.setup();
+	const defaults = await linter.getDefaultLintConfig();
+	let configured = "";
+
+	const configure = async (options: CheckOptions) => {
+		const key = JSON.stringify([options.variety, options.checksOff]);
+		if (key === configured) return;
+		await linter.setDialect(DIALECTS[options.variety]);
+		const config: LintConfig = { ...defaults };
+		for (const rule of Object.keys(config))
+			if (OPINIONATED_RULES.test(rule)) config[rule] = false;
+		for (const rule of options.checksOff)
+			if (rule in config) config[rule] = false;
+		await linter.setLintConfig(config);
+		configured = key;
+	};
+
+	return {
+		async proofread(markdown, options) {
+			await configure(options);
+			const known = new Set(
+				options.dictionary.map((word) => word.toLowerCase()),
+			);
+			const source = withoutFrontmatter(markdown);
+			const targets = linkTargets(markdown);
+			const groups = await linter.organizedLints(source, {
+				language: "markdown",
+			});
+			const issues: FoundIssue[] = [];
+			let unknownWords = 0;
+			for (const [rule, lints] of Object.entries(groups)) {
+				for (const lint of lints) {
+					const span = lint.span();
+					const { start: from, end: to } = span;
+					span.free();
+					const kind = lint.lint_kind();
+					const mapped = CATEGORY_BY_KIND[kind];
+					const category = mapped === undefined ? "grammar" : mapped;
+					const text = markdown.slice(from, to);
+					const word = text.replace(/['’]s?$/, "").toLowerCase();
+					const skip =
+						category === null ||
+						from >= to ||
+						targets.some(([start, end]) => from < end && to > start) ||
+						(category === "spelling" &&
+							(known.has(word) ||
+								known.has(text.toLowerCase()) ||
+								isTechnicalToken(markdown, from, to)));
+					if (rule === "SpellCheck" && !skip) unknownWords += 1;
+					if (!skip)
+						issues.push({
+							from,
+							to,
+							rule,
+							category,
+							message:
+								rule === "SpellCheck"
+									? `“${text}” is not in the dictionary.`
+									: lint.message().replace(/`([^`]*)`/g, "“$1”"),
+							fixes: fixesOf(lint, from, to),
+						});
+					lint.free();
+				}
+			}
+			const words = source.match(/\p{L}+/gu)?.length ?? 0;
+			if (
+				words >= MIN_WORDS_FOR_LANGUAGE &&
+				unknownWords / words > FOREIGN_SHARE
+			)
+				return { state: "not-english", issues: [] };
+			return { state: "ready", issues };
+		},
+	};
+}

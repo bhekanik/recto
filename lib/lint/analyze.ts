@@ -119,7 +119,7 @@ async function writeGoodIssues(text: string): Promise<LintIssue[]> {
  * sentence that links it. Each masked character becomes one space (newlines kept),
  * so every offset still points into the original string.
  */
-function maskNonProse(text: string): string {
+export function maskNonProse(text: string): string {
 	const ranges: [number, number][] = [];
 	const mask = (from: number | undefined, to: number | undefined) => {
 		if (from !== undefined && to !== undefined && from < to)

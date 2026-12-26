@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import type { ReadingAudience } from "@/lib/proofing/types";
 import type { GoalKind } from "@/lib/stats/streak";
 import { SETTINGS_STORAGE_KEY } from "@/lib/studio/appearance";
 import type {
@@ -8,6 +9,7 @@ import type {
 	Appearance,
 	DiffGranularity,
 	DiffLayout,
+	EnglishVarietySetting,
 	FocusScope,
 	GoalScope,
 	GoalStyle,
@@ -22,6 +24,8 @@ import {
 	APPEARANCE_IDS,
 	clampGoalTarget,
 	clampScale,
+	cleanChecksOff,
+	cleanDictionary,
 	coerceSettings,
 	DEFAULTS,
 	READING_SCALE_STEP,
@@ -34,6 +38,7 @@ export type {
 	Appearance,
 	DiffGranularity,
 	DiffLayout,
+	EnglishVarietySetting,
 	FocusScope,
 	GoalScope,
 	GoalStyle,
@@ -80,6 +85,11 @@ export type StudioSettingsApi = StudioSettings & {
 	zoomReset: () => void;
 	toggleSpellcheck: () => void;
 	toggleFormattingToolbar: () => void;
+	setEnglishVariety: (variety: EnglishVarietySetting) => void;
+	setReadingAudience: (audience: ReadingAudience) => void;
+	addToDictionary: (word: string) => void;
+	removeFromDictionary: (word: string) => void;
+	setCheckOff: (rule: string, off: boolean) => void;
 	toggleSmartPaste: () => void;
 	setDiffGranularity: (g: DiffGranularity) => void;
 	toggleDiffGranularity: () => void;
@@ -184,6 +194,40 @@ export function useStudioSettings(): StudioSettingsApi {
 
 	const toggleFormattingToolbar = useCallback(() => {
 		setSettings((s) => ({ ...s, formattingToolbar: !s.formattingToolbar }));
+	}, []);
+
+	const setEnglishVariety = useCallback(
+		(englishVariety: EnglishVarietySetting) => {
+			setSettings((s) => ({ ...s, englishVariety }));
+		},
+		[],
+	);
+
+	const setReadingAudience = useCallback((readingAudience: ReadingAudience) => {
+		setSettings((s) => ({ ...s, readingAudience }));
+	}, []);
+
+	const addToDictionary = useCallback((word: string) => {
+		setSettings((s) => ({
+			...s,
+			dictionary: cleanDictionary([...s.dictionary, word]),
+		}));
+	}, []);
+
+	const removeFromDictionary = useCallback((word: string) => {
+		setSettings((s) => ({
+			...s,
+			dictionary: s.dictionary.filter((known) => known !== word),
+		}));
+	}, []);
+
+	const setCheckOff = useCallback((rule: string, off: boolean) => {
+		setSettings((s) => ({
+			...s,
+			checksOff: off
+				? cleanChecksOff([...s.checksOff, rule])
+				: s.checksOff.filter((known) => known !== rule),
+		}));
 	}, []);
 
 	const toggleSmartPaste = useCallback(() => {
@@ -334,6 +378,11 @@ export function useStudioSettings(): StudioSettingsApi {
 		zoomReset,
 		toggleSpellcheck,
 		toggleFormattingToolbar,
+		setEnglishVariety,
+		setReadingAudience,
+		addToDictionary,
+		removeFromDictionary,
+		setCheckOff,
 		toggleSmartPaste,
 		setDiffGranularity,
 		toggleDiffGranularity,
