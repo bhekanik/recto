@@ -60,7 +60,7 @@ await registry.release(documentLocalId)                          // flushes when
 |---|---|
 | `applyLocalChange(markdown:selection:structural:)` | Feed canonical Markdown after every change. Grouping decides whether a node closes. Pass `structural: true` for a paste, a block change or a mode switch. |
 | `tickIdle()` | The 500 ms idle boundary. Called for you unless `schedulesTimers: false`. |
-| `undo()` / `redo()` | Pointer moves. `undo` takes the nearest ancestor that is not a suggestion. `redo` takes the most recently created child (vim's rule, and the web's) that is not a suggestion, and does not move from a suggestion or below one. Return `false` at the ends, and when text was typed while the move was prepared: the text stays. |
+| `undo()` / `redo()` | Pointer moves. `undo` takes the nearest ancestor that is not a suggestion. `redo` takes the most recently created child (vim's rule, and the web's) that is not a suggestion or a draft that the server kept (`isKeptDraft`), and does not move from a suggestion or below one. It goes past a kept draft to the steps written on it. Return `false` at the ends, and when text was typed while the move was prepared: the text stays. |
 | `navigate(to:)` | Jump anywhere in the DAG. Flushes the pending draft first so you branch from a real node. Returns `false` when text was typed while the jump was prepared: the text stays. A node the server refused is committed again as a copy, because the server cannot point at it. |
 | `selection(at:)` | The caret stored on a node, to restore after a navigation. |
 | `flush()` | Commit the pending draft and push the queue. Call on background, window close, scene disconnect and mode switch. |
@@ -233,15 +233,23 @@ advanced — would be told `diverged` instead of getting its original answer.
   `lastError`, because a lost CAS is not a stuck queue). Completing it there
   treated a rejection as an acknowledgement and deleted the only retry, so the
   queue could settle to `synced` with the final draft in SQLite alone.
-- **Text that our write replaces is kept first.** `commitEdit` and `pointerMove`
-  do not check the time of the server's text, and a retried `draftSave` carries the
-  new time. So before each of them the engine reads the document. If its text is
-  newer than `serverBodySeenAt`, differs from the head, and is not text that this
-  engine sent, it becomes an unsynced `server` node in this Mac's history
-  (`keepReplacedServerText`). A `draftSave` reads only when `remoteUpdatedAt` is
-  newer than `serverBodySeenAt`. A `draftSave` that only repeats the head's text is
-  dropped instead, and the reconciliation takes the web draft in. A web draft that
-  lands between the read and the write is still replaced without a copy.
+- **The server keeps text that our write replaces.** `commitEdit`, `pointerMove` and
+  `draftSave` send `textSeenAt`, which is `serverBodySeenAt`. If the server's text is
+  newer than that, belongs to its head, and differs from the head and from the new
+  text, the server puts it in the history as a `server` node in the same mutation.
+  The Mac reads nothing before a write, and the node arrives like every other node. A
+  server without this argument refuses the call, so the functions go live first.
+- **A `draftSave` that only repeats the head's text must not replace newer text.** It
+  has nothing new to say, so it sends `serverBodySeenAt` as the expected time and the
+  server refuses it when anything newer is there. After a refusal the engine reads the
+  document. Text of another device is taken in, and the save is dropped. A rename, or
+  text that does not belong to the head, is marked as seen, and the save is sent again
+  with its title. There is one exception. A draft that the Mac sent, and whose reply
+  was lost, can be on the server when the writer takes it back with Backspace.
+  `unconfirmedDraftHeadNodeId` names the head on which such a draft was sent, and is
+  cleared when the Mac next sees the server's text. While it names the current head,
+  the save replaces what is there. The server cannot tell that draft from web text, so
+  it can stay in the history as one more `server` node.
 - **A commit that had already landed says nothing about the text.** The web can
   have typed on it since, so `serverBodySeenAt` stays where it was.
 
@@ -332,18 +340,19 @@ adopted a web head after that revision, `saveEditorIngressSynchronously` goes ba
 to the head it replaced in the same transaction, and `serverBodySeenAt` goes back
 with it, so a web draft on the adopted head is read again after the choice. The
 commit then lands on the old head, the server answers `diverged`, and the writer
-chooses. If it took in a server draft instead, that draft becomes a node in this
-Mac's history before the typed text replaces it. If the writer did see the draft,
-the store hands its text to the session (`takeServerDraftTypedOver`), which commits
-it as one step and the edit as the next.
+chooses. If it took in a server draft that the writer did not see, or if the editor
+does not know its revision, `serverBodySeenAt` goes back to just before that draft,
+and the server keeps the draft when the typed text replaces it. If the writer did see
+the draft, the same transaction commits it as one step and puts the typed text on top
+as the next, so a crash or a move in another window cannot lose it.
 
-The store keeps the replaced heads and their text in memory only, because the text
-on screen does not survive a relaunch. It keeps 16 for each document and then joins
-the two oldest, so the first unseen move is never forgotten. A save clears them, and
-so does the removal of the document. Other head moves leave them in place: an entry
-counts only while its adopted head is still the local head and its revision is newer
-than the text on screen. Clearing them there would forget the first unseen move when
-another adoption follows.
+The store keeps the replaced heads in memory only, because the text on screen does
+not survive a relaunch. An entry holds ids and revisions. The text comes from the
+history, and the entry keeps its own copy only when the history cannot rebuild it. A
+save clears the entries, and so does the removal of the document. Other head moves
+leave them in place: an entry counts only while its adopted head is still the local
+head and its revision is newer than the text on screen. Clearing them there would
+forget the first unseen move when another adoption follows.
 
 ## Conflict states (plan 023 §4.4)
 
@@ -445,20 +454,24 @@ start over an owned mirror. A sign-out that is refused or cancelled does not run
 The app uses it to remove Vim's saved registers and marks and to clear the live ones,
 along with search history, macros, open prompts and the insert or visual mode.
 
-The purge transaction turns `secure_delete` on for itself and first fills the pages
-that were already free with zeros, so it needs no `VACUUM`. The file keeps its size,
-and later text uses the free pages. The clean-up that follows a purge is
-**best-effort maintenance**: a truncating checkpoint. Without it, the deleted text
-stays in the main file, because the overwritten pages are in the `-wal` file. Free
-pages that an older build left with text in them are overwritten 256 at a time, each
-step in its own transaction, so neither a launch nor a save waits for all of them.
-The clean-up runs
-after the transaction has committed, so reporting its failure as the failure of the
-identity transition told the caller to retry a decision whose destructive half
-had already happened. The purge records the clean-up as a setting
-(`purge-residue`). If it cannot finish, for example because another connection still
-reads the old pages, the store tries again with a growing delay and at the next
-launch. The retry stops when the store goes away.
+The purge transaction only deletes, with `secure_delete` on. When the disk is too full
+for that, it deletes with `secure_delete = FAST`, which writes less. The clean-up that
+follows is **best-effort maintenance** in three phases, and no phase needs a `VACUUM`:
+
+1. A table of zeros takes every free page, at most 256 pages in each transaction.
+2. Its rows are deleted one at a time with `secure_delete` on, which clears each page
+   to its last byte. The table is then dropped.
+3. A truncating checkpoint replaces the old pages in the main file, because until then
+   the clean ones are only in the `-wal` file.
+
+A save never waits for more than one step. The file keeps its size, and later text
+uses the free pages. The clean-up runs after the transaction has committed, so
+reporting its failure as the failure of the identity transition told the caller to
+retry a decision whose destructive half had already happened. The purge records the
+phase as a setting (`purge-residue`). If a phase cannot finish, for example because
+another connection still reads the old pages or the disk is full, the store tries that
+phase again with a growing delay of at most five minutes and at the next launch. The
+retry stops when the store goes away.
 
 An owner mismatch on a mirror that still holds unsynced work does **not** purge:
 `status` becomes `.blockedByRetainedWork(owner:count:)` and the UI must offer
