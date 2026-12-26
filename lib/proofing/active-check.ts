@@ -2,8 +2,8 @@
 
 import { useSyncExternalStore } from "react";
 
-import type { CheckSurface } from "@/lib/editor/checks";
-import type { DraftStats, EngineState, Issue, IssueFix } from "./types";
+import type { CheckSurface, Correction } from "@/lib/editor/checks";
+import type { DraftStats, EngineState, Issue } from "./types";
 
 export type ActiveCheck = {
 	documentId: string;
@@ -21,8 +21,11 @@ export function hasFailed(check: ActiveCheck | null): boolean {
 	return check !== null && check.stats === null && check.engine !== "loading";
 }
 
-export function suggestionCount(check: ActiveCheck | null): number | null {
-	return hasFailed(check) ? null : (check?.issues.length ?? 0);
+export function suggestionCount(
+	check: ActiveCheck,
+): number | "checking" | "failed" {
+	if (hasFailed(check)) return "failed";
+	return check.stats ? check.issues.length : "checking";
 }
 
 type Snapshot = { check: ActiveCheck | null; open: OpenIssue | null };
@@ -95,17 +98,17 @@ export function setAside(isHandled: (issue: Issue) => boolean): void {
 	update({ check: { ...check, issues }, open: null });
 }
 
-type Change = { issue: Issue; fix: IssueFix };
-
-export function applyFixes(changes: readonly Change[]): number {
+export function applyFixes(changes: readonly Correction[]): number {
 	const { check } = snapshot;
 	const { surface } = check ?? {};
 	if (!check || !surface) return 0;
 	check.beforeFix();
-	const fixed = changes
-		.toSorted((a, b) => b.issue.from - a.issue.from)
-		.filter(({ issue, fix }) => surface.replace(issue, fix))
-		.map(({ issue }) => issue.id);
+	const lastFirst = changes.toSorted((a, b) => b.issue.from - a.issue.from);
+	const fixed =
+		surface.replaceAll?.(lastFirst) ??
+		lastFirst
+			.filter(({ issue, fix }) => surface.replace(issue, fix))
+			.map(({ issue }) => issue.id);
 	if (fixed.length === 0) return 0;
 	update({
 		check: {

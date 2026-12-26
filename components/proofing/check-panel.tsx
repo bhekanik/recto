@@ -509,7 +509,9 @@ export function CheckPanel({
 	const statusRef = useRef<HTMLParagraphElement>(null);
 	const issues = check?.issues ?? [];
 	const on = settings.spellcheck || settings.lint;
-	const note = check ? engineNote(check.engine, settings.spellcheck) : null;
+	const note = check?.stats
+		? engineNote(check.engine, settings.spellcheck)
+		: null;
 	const summary = !on
 		? "Find spelling mistakes, grammar slips and hard sentences, and fix them one by one. Your text stays on this device."
 		: isPreview

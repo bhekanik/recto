@@ -130,7 +130,7 @@ export function useWritingCheck({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: options, signal and focus ask for a fresh check; the callback reads the live values
 	useEffect(() => {
 		if (running) check();
-	}, [running, isActive, documentId, options, signal, check]);
+	}, [running, isActive, documentId, editor, options, signal, check]);
 
 	useEffect(() => {
 		if (!running) return;

@@ -11,6 +11,8 @@ import { gfm } from "@milkdown/preset-gfm";
 import { $prose, getMarkdown } from "@milkdown/utils";
 import { vim } from "@replit/codemirror-vim";
 import { slimBinaryInlined } from "harper.js/slimBinaryInlined";
+import type { Root } from "mdast";
+import { visit } from "unist-util-visit";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { CheckSurface } from "@/lib/editor/checks";
@@ -19,6 +21,7 @@ import {
 	codeMirrorChecks,
 } from "@/lib/editor/codemirror/checks";
 import { checksPlugin, milkdownChecks } from "@/lib/editor/milkdown/checks";
+import { parseMarkdown } from "@/lib/markdown/parse";
 import { runStyle, toResult } from "./check";
 import { createProofreader, type Proofreader } from "./harper";
 import type { CheckOptions, Issue } from "./types";
@@ -52,7 +55,17 @@ type Open = {
 	checks: CheckSurface;
 	markdown: () => string;
 	overwrite: (words: string, text: string) => void;
+	edits: () => number;
 };
+
+function referencesIn(root: Root): string[] {
+	const found: string[] = [];
+	visit(root, (node) => {
+		if (node.type === "footnoteReference" || node.type === "linkReference")
+			found.push(`${node.type} ${node.identifier}`);
+	});
+	return found;
+}
 
 async function openRich(markdown: string): Promise<Open> {
 	const root = document.body.appendChild(document.createElement("div"));
@@ -69,6 +82,7 @@ async function openRich(markdown: string): Promise<Open> {
 	return {
 		checks: milkdownChecks(() => view),
 		markdown: () => editor.action(getMarkdown()).trim(),
+		edits: () => 0,
 		overwrite(words, text) {
 			const at = view.state.doc.textContent.indexOf(words) + 1;
 			view.dispatch(view.state.tr.insertText(text, at, at + words.length));
@@ -77,16 +91,21 @@ async function openRich(markdown: string): Promise<Open> {
 }
 
 function openCode(markdown: string, isVim: boolean): Open {
+	let edits = 0;
+	const countEdits = EditorView.updateListener.of(({ docChanged }) => {
+		if (docChanged) edits += 1;
+	});
 	const view = new EditorView({
 		state: EditorState.create({
 			doc: markdown,
-			extensions: [isVim ? vim() : [], checksExtension()],
+			extensions: [isVim ? vim() : [], checksExtension(), countEdits],
 		}),
 		parent: document.body,
 	});
 	return {
 		checks: codeMirrorChecks(() => view),
 		markdown: () => view.state.doc.toString(),
+		edits: () => edits,
 		overwrite(words, text) {
 			const from = view.state.doc.toString().indexOf(words);
 			view.dispatch({
@@ -155,5 +174,42 @@ describe.each(EDITORS)("a correction in %s", (_name, open) => {
 		editor.overwrite(",", typed);
 		expect(editor.checks.replace(issue, fix)).toBe(false);
 		expect(editor.markdown()).toBe(after);
+	});
+});
+
+describe.each(EDITORS.slice(1))("references in %s", (_name, open) => {
+	it.each([
+		"I saw the[^1] the cat.\n\n[^1]: Note.",
+		"I saw the [^1] the cat.\n\n[^1]: Note.",
+		"We could[^1] of gone home.\n\n[^1]: Note.",
+		`Read [teh][] now.\n\n[teh]: ${LINK}`,
+		`Click [in order to] proceed.\n\n[in order to]: ${LINK}`,
+	])("survive every correction offered for %j", async (before) => {
+		const editor = await open(before);
+		const references = () =>
+			referencesIn(parseMarkdown(editor.markdown())).toSorted();
+		const kept = references();
+		for (const issue of await showIssues(editor))
+			for (const fix of issue.fixes.slice(0, 1))
+				editor.checks.replace(issue, fix);
+		expect(kept.length).toBeGreaterThan(0);
+		expect(references()).toEqual(kept);
+	});
+
+	it("changes every match in one edit", async () => {
+		const editor = await open("One teh, two **teh** and [teh](https://a.b).");
+		const issues = await showIssues(editor);
+		const before = editor.edits();
+		const corrections = issues.flatMap((issue) =>
+			issue.text === "teh" && issue.fixes[0]
+				? [{ issue, fix: issue.fixes[0] }]
+				: [],
+		);
+		expect(corrections).toHaveLength(3);
+		expect(editor.checks.replaceAll?.(corrections)).toHaveLength(3);
+		expect(editor.markdown()).toBe(
+			"One the, two **the** and [the](https://a.b).",
+		);
+		expect(editor.edits() - before).toBe(1);
 	});
 });

@@ -33,7 +33,7 @@ export type StatusBarProps = {
 	onModeChange: (mode: Mode) => void;
 	syncStatus: SyncStatus;
 	onShowBlocked?: () => void;
-	suggestions: { count: number | null } | null;
+	suggestions: { count: number | "checking" | "failed" } | null;
 	onOpenWritingCheck: () => void;
 	wordCount: number;
 	readingMinutes: number;
@@ -247,9 +247,11 @@ export function StatusBar({
 						title={withShortcut("Writing check", "writing-check")}
 						onClick={onOpenWritingCheck}
 					>
-						{suggestions.count === null
+						{suggestions.count === "failed"
 							? "Writing check failed"
-							: `${suggestions.count.toLocaleString()} ${suggestions.count === 1 ? "suggestion" : "suggestions"}`}
+							: suggestions.count === "checking"
+								? "Checking"
+								: `${suggestions.count.toLocaleString()} ${suggestions.count === 1 ? "suggestion" : "suggestions"}`}
 					</button>
 				)}
 				<GoalPopover

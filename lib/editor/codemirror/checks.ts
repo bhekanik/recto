@@ -4,6 +4,7 @@ import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
 import {
 	type CheckMark,
 	type CheckSurface,
+	type Correction,
 	cardAnchor,
 	checkClass,
 	checkPicker,
@@ -88,6 +89,50 @@ export function codeMirrorChecks(
 	const find = (view: EditorView, id: string) =>
 		marksIn(view).find((mark) => mark.issue.id === id);
 
+	const changeFor = (
+		{ state }: EditorView,
+		mark: FoundMark | undefined,
+		{ issue, fix }: Correction,
+	) => {
+		if (!mark || state.sliceDoc(mark.from, mark.to) !== issue.text) return null;
+		const edit = fix.edit ?? fix;
+		const from = mark.from + edit.from - issue.from;
+		const to = mark.from + edit.to - issue.from;
+		if (from < 0 || to > state.doc.length) return null;
+		if (from === to && state.sliceDoc(mark.to, mark.to + 1) !== mark.after)
+			return null;
+		if (from < mark.from && state.sliceDoc(from, mark.from) !== " ")
+			return null;
+		return { from, to, insert: edit.text };
+	};
+
+	const replaceAll = (corrections: readonly Correction[]): string[] => {
+		const view = getView();
+		if (!view || view.state.readOnly) return [];
+		const marks = new Map(marksIn(view).map((mark) => [mark.issue.id, mark]));
+		const accepted: { id: string; from: number; to: number; insert: string }[] =
+			[];
+		for (const correction of corrections) {
+			const { id } = correction.issue;
+			const change = changeFor(view, marks.get(id), correction);
+			if (
+				change &&
+				!accepted.some(({ from, to }) => change.from < to && from < change.to)
+			)
+				accepted.push({ id, ...change });
+		}
+		const first = accepted.toSorted((a, b) => a.from - b.from)[0];
+		if (!first) return [];
+		view.dispatch({
+			changes: accepted.map(({ from, to, insert }) => ({ from, to, insert })),
+			selection: { anchor: first.from + first.insert.length },
+			effects: accepted.map(({ id }) => dropCheck.of(id)),
+			userEvent: "input",
+			scrollIntoView: true,
+		});
+		return accepted.map(({ id }) => id);
+	};
+
 	return {
 		read() {
 			const view = getView();
@@ -105,31 +150,8 @@ export function codeMirrorChecks(
 		clear() {
 			getView()?.dispatch({ effects: setChecks.of([]) });
 		},
-		replace(issue, fix) {
-			const view = getView();
-			const mark = view && find(view, issue.id);
-			if (!view || !mark || view.state.readOnly) return false;
-			if (view.state.sliceDoc(mark.from, mark.to) !== issue.text) return false;
-			const edit = fix.edit ?? fix;
-			const from = mark.from + edit.from - issue.from;
-			const to = mark.from + edit.to - issue.from;
-			if (from < 0 || to > view.state.doc.length) return false;
-			if (
-				from === to &&
-				view.state.sliceDoc(mark.to, mark.to + 1) !== mark.after
-			)
-				return false;
-			if (from < mark.from && view.state.sliceDoc(from, mark.from) !== " ")
-				return false;
-			view.dispatch({
-				changes: { from, to, insert: edit.text },
-				selection: { anchor: from + edit.text.length },
-				effects: dropCheck.of(issue.id),
-				userEvent: "input",
-				scrollIntoView: true,
-			});
-			return true;
-		},
+		replace: (issue, fix) => replaceAll([{ issue, fix }]).length > 0,
+		replaceAll,
 		reveal(id, select = false) {
 			const view = getView();
 			const mark = view && find(view, id);

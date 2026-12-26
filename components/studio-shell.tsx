@@ -1163,7 +1163,7 @@ function StudioWorkspace() {
 		setSideTool(tool);
 	};
 	const suggestions =
-		checksOn && activeMode !== "preview"
+		checksOn && activeCheck && activeMode !== "preview"
 			? { count: suggestionCount(activeCheck) }
 			: null;
 	const goFromPanel = (go: () => void) => {

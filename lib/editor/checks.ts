@@ -5,10 +5,13 @@ export type CheckSource = {
 	show: (issues: readonly Issue[]) => boolean;
 };
 
+export type Correction = { issue: Issue; fix: IssueFix };
+
 export type CheckSurface = {
 	read: () => CheckSource | null;
 	clear: () => void;
 	replace: (issue: Issue, fix: IssueFix) => boolean;
+	replaceAll?: (corrections: readonly Correction[]) => string[];
 	reveal: (id: string, select?: boolean) => boolean;
 	rect: (id: string) => DOMRect | null;
 	element: () => HTMLElement | null;
