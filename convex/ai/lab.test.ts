@@ -1,3 +1,4 @@
+import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
 import {
 	locateCuts,
@@ -266,6 +267,16 @@ describe("Lab metaphors", () => {
 				throw new Error("down");
 			}),
 		).rejects.toThrow("down");
+	});
+
+	it("reports the reading with an unknown outcome when every reading fails", async () => {
+		const refused = new OpenAI.APIError(429, undefined, "refused", undefined);
+		const lost = new OpenAI.APIConnectionTimeoutError();
+		await expect(
+			readAll(2, async (index) => {
+				throw index === 0 ? refused : lost;
+			}),
+		).rejects.toBe(lost);
 	});
 
 	it("refuses a reply without groups", () => {
