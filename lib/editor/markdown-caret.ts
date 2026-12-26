@@ -8,8 +8,37 @@
  */
 export const CARET_SENTINEL = "";
 
-/** The sentinel's offset in `marked` canonical Markdown, or null if lost. */
-export function caretOffsetIn(marked: string): number | null {
+const isPadding = (character: string | undefined): boolean =>
+	character === " " || character === "-";
+
+/**
+ * The sentinel's place as an offset into `markdown`, or null if lost. In a
+ * table the sentinel can widen its column, so `marked` may hold more padding
+ * than `markdown`: everything else is counted, then the padding at the caret.
+ */
+export function caretOffsetIn(marked: string, markdown: string): number | null {
 	const at = marked.indexOf(CARET_SENTINEL);
-	return at < 0 ? null : at;
+	if (at < 0) return null;
+	const before = marked.slice(0, at);
+	if (markdown.startsWith(before)) return at;
+
+	let written = 0;
+	let padding = 0;
+	for (const character of before) {
+		if (isPadding(character)) padding += 1;
+		else {
+			written += character.length;
+			padding = 0;
+		}
+	}
+	let offset = 0;
+	while (written > 0 && offset < markdown.length) {
+		if (!isPadding(markdown[offset])) written -= 1;
+		offset += 1;
+	}
+	while (padding > 0 && isPadding(markdown[offset])) {
+		padding -= 1;
+		offset += 1;
+	}
+	return offset;
 }
