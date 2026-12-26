@@ -31,6 +31,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     @Published private(set) var isAccepting = true
     private(set) var lastAcceptedMarkdown: String
     var onAcceptanceChanged: ((Bool) -> Void)?
+    var beforeDrain: (() async -> Void)?
 
     private let store: RectoStore
     private let documentLocalId: String
@@ -168,10 +169,12 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     }
 
     func drain() async {
+        await beforeDrain?()
         await waitUntilDrained()
     }
 
     func freezeAndDrain() async {
+        await beforeDrain?()
         isAccepting = false
         onAcceptanceChanged?(false)
         await waitUntilDrained()

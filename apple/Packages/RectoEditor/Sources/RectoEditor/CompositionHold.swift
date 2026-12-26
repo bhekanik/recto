@@ -1,6 +1,14 @@
 import AppKit
 import MarkdownEngine
 
+extension RectoTextStorage {
+    public static func replaying(_ edited: String, typedOver base: String, onto current: String) -> String {
+        let patch = CompositionHold.rebase(
+            MarkdownTextPatch.diff(from: base, to: edited), from: base, onto: current)
+        return (current as NSString).replacingCharacters(in: patch.range, with: patch.replacement)
+    }
+}
+
 @MainActor
 final class CompositionHold {
     let viewText: String
