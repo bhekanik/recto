@@ -323,6 +323,7 @@ export function useReviewerHistory(args: {
 		() => controllerRef.current?.currentMarkdown ?? null,
 		[],
 	);
+	const noHeldText = useCallback(() => null, []);
 	const noPendingDraft = useCallback(() => false, []);
 	const noRemoteToReconcile = useCallback(() => true, []);
 	const retrySave = useCallback(() => {
@@ -370,6 +371,7 @@ export function useReviewerHistory(args: {
 		materializeAt,
 		getHeadNodeId,
 		getRecordedText,
+		getHeldText: noHeldText,
 		hasPendingWrites: saveState.isPending || hasDraft,
 		hasQueuedWrites: () => saveState.isPending || hasDraft,
 		blockedWrite,
