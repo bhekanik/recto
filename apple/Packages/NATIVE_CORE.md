@@ -233,6 +233,17 @@ advanced — would be told `diverged` instead of getting its original answer.
   `lastError`, because a lost CAS is not a stuck queue). Completing it there
   treated a rejection as an acknowledgement and deleted the only retry, so the
   queue could settle to `synced` with the final draft in SQLite alone.
+- **Text that our write replaces is kept first.** `commitEdit` and `pointerMove`
+  do not check the time of the server's text, and a retried `draftSave` carries the
+  new time. So before each of them the engine reads the document. If its text is
+  newer than `serverBodySeenAt`, differs from the head, and is not text that this
+  engine sent, it becomes an unsynced `server` node in this Mac's history
+  (`keepReplacedServerText`). A `draftSave` reads only when `remoteUpdatedAt` is
+  newer than `serverBodySeenAt`. A `draftSave` that only repeats the head's text is
+  dropped instead, and the reconciliation takes the web draft in. A web draft that
+  lands between the read and the write is still replaced without a copy.
+- **A commit that had already landed says nothing about the text.** The web can
+  have typed on it since, so `serverBodySeenAt` stays where it was.
 
 Nothing reaches the network until `SyncEngine.start()`. `requestDrain()` and
 `openDocument(_:)` on a stopped engine record the intent and return — `start()`
@@ -318,11 +329,21 @@ row. It must not stop an adoption, or the Mac no longer follows the document.
 `draftRevision` of the text on screen, or `nil` while the session still shows an
 older text than the store. The editor sends it with each save. If the store
 adopted a web head after that revision, `saveEditorIngressSynchronously` goes back
-to the head it replaced in the same transaction. The commit then lands on the old
-head, the server answers `diverged`, and the writer chooses. If it took in a
-server draft instead, that draft becomes a node in this Mac's history before the
-typed text replaces it. The store keeps the replaced heads in memory only, because
-the text on screen does not survive a relaunch.
+to the head it replaced in the same transaction, and `serverBodySeenAt` goes back
+with it, so a web draft on the adopted head is read again after the choice. The
+commit then lands on the old head, the server answers `diverged`, and the writer
+chooses. If it took in a server draft instead, that draft becomes a node in this
+Mac's history before the typed text replaces it. If the writer did see the draft,
+the store hands its text to the session (`takeServerDraftTypedOver`), which commits
+it as one step and the edit as the next.
+
+The store keeps the replaced heads and their text in memory only, because the text
+on screen does not survive a relaunch. It keeps 16 for each document and then joins
+the two oldest, so the first unseen move is never forgotten. A save clears them, and
+so does the removal of the document. Other head moves leave them in place: an entry
+counts only while its adopted head is still the local head and its revision is newer
+than the text on screen. Clearing them there would forget the first unseen move when
+another adoption follows.
 
 ## Conflict states (plan 023 §4.4)
 
