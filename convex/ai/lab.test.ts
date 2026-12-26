@@ -75,12 +75,28 @@ describe("rewrites", () => {
 		const reply = JSON.stringify({
 			alternatives: ["It’s so.", "It isn't.", "One.\nTwo.", "Three.", "Four."],
 		});
-		expect(parseRewrites(reply, "It’s so.", "It’s so. More.")).toEqual({
+		expect(parseRewrites(reply, "It’s so.", "It’s so. More.", 0)).toEqual({
 			rewrites: ["It isn’t.", "One. Two.", "Three."],
 		});
-		expect(parseRewrites(reply, "Other.", "It's so.").rewrites[1]).toBe(
-			"It isn't.",
-		);
+		expect(
+			parseRewrites(reply, "Other.", "Other. It's so.", 0).rewrites[1],
+		).toBe("It isn't.");
+	});
+
+	it("drops one that repeats the sentence before or after the passage", () => {
+		const source =
+			"**We looked at it. It has various papers. It never explains** why. More.";
+		const passage = "It has various papers.";
+		const reply = JSON.stringify({
+			alternatives: [
+				"It has papers. It never explains** why.",
+				"We looked at it. It has papers.",
+				"It has papers. More came.",
+			],
+		});
+		expect(
+			parseRewrites(reply, passage, source, source.indexOf(passage)),
+		).toEqual({ rewrites: ["It has papers. More came."] });
 	});
 });
 
