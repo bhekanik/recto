@@ -223,18 +223,21 @@ export function useLab({
 	);
 
 	/** Whether a pass may start now; says why not when it may not. */
-	const canStart = useCallback((): Id<"documents"> | null => {
-		if (!enabled || !activeDocId) return null;
-		if (!resolve()) {
-			toast(SWITCH_MODE, "info");
-			return null;
-		}
-		if (busyRef.current) {
-			toast(BUSY, "info");
-			return null;
-		}
-		return activeDocId;
-	}, [enabled, activeDocId, resolve]);
+	const canStart = useCallback(
+		(say = toast): Id<"documents"> | null => {
+			if (!enabled || !activeDocId) return null;
+			if (!resolve()) {
+				say(SWITCH_MODE, "info");
+				return null;
+			}
+			if (busyRef.current) {
+				say(BUSY, "info");
+				return null;
+			}
+			return activeDocId;
+		},
+		[enabled, activeDocId, resolve],
+	);
 
 	const live = useCallback(
 		() => resolve()?.handle.getCanonicalMarkdown() ?? null,
@@ -359,15 +362,21 @@ export function useLab({
 	);
 
 	const rewriteIssue = useCallback(
-		async (issue: Issue): Promise<Rewrites | null> => {
-			const documentId = canStart();
+		async (
+			issue: Issue,
+			{ isQuiet }: { isQuiet: boolean },
+		): Promise<Rewrites | null> => {
+			const say: typeof toast = (...args) => {
+				if (!isQuiet) toast(...args);
+			};
+			const documentId = canStart(say);
 			if (!documentId) return null;
 			setBusy({ kind: "rewrite" });
 			await alternativesRef.current.keep();
 			const handle = resolve()?.handle;
-			const at = handle?.checks?.placeCaret(issue.id)
-				? (handle.getMarkdownCaret?.() ?? null)
-				: null;
+			const putCaretBack = handle?.checks?.placeCaret(issue.id);
+			const at = putCaretBack ? (handle?.getMarkdownCaret?.() ?? null) : null;
+			putCaretBack?.();
 			const length = issue.text.replaceAll("\\", "").length;
 			const markdown = live();
 			const range =
@@ -376,10 +385,7 @@ export function useLab({
 					: sentencesAt(markdown, at, length);
 			if (!range || markdown === null) {
 				setBusy(null);
-				toast(
-					"This passage cannot be rewritten here. Edit it instead.",
-					"info",
-				);
+				say("This passage cannot be rewritten here. Edit it instead.", "info");
 				return null;
 			}
 			const passage = markdown.slice(range.from, range.to);
@@ -396,7 +402,7 @@ export function useLab({
 			if (outcome.status === "stale") return null;
 			setBusy(null);
 			if (outcome.status === "failed") {
-				toast(outcome.message, "error");
+				say(outcome.message, "error");
 				return null;
 			}
 			return {

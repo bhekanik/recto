@@ -165,9 +165,10 @@ export function codeMirrorChecks(
 		placeCaret(id) {
 			const view = getView();
 			const mark = view && find(view, id);
-			if (!view || !mark) return false;
+			if (!view || !mark) return null;
+			const { selection } = view.state;
 			view.dispatch({ selection: { anchor: mark.from } });
-			return true;
+			return () => view.dispatch({ selection });
 		},
 		rect(id) {
 			const view = getView();

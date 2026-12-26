@@ -12,7 +12,10 @@ import type { Rewrites } from "@/lib/writing/rewrites";
 export type RewriteSource = {
 	availability: AssistAvailability;
 	turnOn: () => void;
-	ask: (issue: Issue) => Promise<Rewrites | null>;
+	ask: (
+		issue: Issue,
+		options: { isQuiet: boolean },
+	) => Promise<Rewrites | null>;
 	apply: (rewrites: Rewrites, text: string) => boolean;
 };
 
@@ -36,13 +39,13 @@ function Changed({ before, after }: { before: string; after: string }) {
 		});
 }
 
-type RewriteListProps = {
+type SuggestionsProps = {
 	source: RewriteSource;
 	rewrites: Rewrites | null;
 	onUse: (text: string) => void;
 };
 
-function Suggestions({ source, rewrites, onUse }: RewriteListProps) {
+function Suggestions({ source, rewrites, onUse }: SuggestionsProps) {
 	if (source.availability === "shared")
 		return (
 			<p className={note}>
@@ -54,8 +57,8 @@ function Suggestions({ source, rewrites, onUse }: RewriteListProps) {
 		return (
 			<div className="flex flex-col items-start gap-2">
 				<p className={note}>
-					Assist writes the suggestions, and it is off. When you ask for one, it
-					sends this draft to the AI service.
+					Assist writes the suggestions, and it is off. When it is on, a click
+					on a marked word sends this draft to the AI service.
 				</p>
 				<Button size="sm" variant="outline" onClick={source.turnOn}>
 					Turn on Assist
@@ -64,10 +67,10 @@ function Suggestions({ source, rewrites, onUse }: RewriteListProps) {
 		);
 	if (!rewrites)
 		return (
-			<p role="status" className={`flex items-center gap-2 ${note}`}>
+			<p role="status" className={`flex min-h-36 items-start gap-2 ${note}`}>
 				<LoaderCircle
 					aria-hidden
-					className="size-3 animate-spin motion-reduce:animate-none"
+					className="mt-1 size-3 animate-spin motion-reduce:animate-none"
 				/>
 				Writing suggestions…
 			</p>
@@ -98,16 +101,25 @@ function Suggestions({ source, rewrites, onUse }: RewriteListProps) {
 	);
 }
 
-export function RewriteList(props: RewriteListProps) {
+export function RewriteList({
+	takesFocus,
+	...props
+}: SuggestionsProps & { takesFocus: boolean }) {
 	const { rewrites, source } = props;
 	const ref = useRef<HTMLDivElement>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: new content is what moves the focus
 	useEffect(() => {
+		if (!takesFocus) return;
 		const root = ref.current;
 		(root?.querySelector("button") ?? root)?.focus({ preventScroll: true });
-	}, [rewrites, source.availability]);
+	}, [rewrites, source.availability, takesFocus]);
 	return (
-		<div ref={ref} tabIndex={-1} className="outline-none">
+		<div
+			ref={ref}
+			tabIndex={-1}
+			aria-live={takesFocus ? undefined : "polite"}
+			className="outline-none"
+		>
 			<Suggestions {...props} />
 		</div>
 	);

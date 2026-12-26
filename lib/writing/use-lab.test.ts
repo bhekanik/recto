@@ -778,7 +778,8 @@ const SEEN =
 it.each(MODES)("rewrites the marked sentence in %s", async (mode) => {
 	const surface = await open(mode, SEEN);
 	const markdown = surface.handle.getCanonicalMarkdown();
-	const placeCaret = vi.fn(() => true);
+	const putCaretBack = vi.fn();
+	const placeCaret = vi.fn(() => putCaretBack);
 	Object.assign(surface.handle, {
 		checks: { placeCaret },
 		getMarkdownCaret: () => markdown.indexOf("various"),
@@ -799,7 +800,8 @@ it.each(MODES)("rewrites the marked sentence in %s", async (mode) => {
 	const issue = { id: "x", text: "various", message: "Vague." } as Issue;
 	const answer: { current: Rewrites | null } = { current: null };
 	await act(async () => {
-		answer.current = await lab().rewriteIssue(issue);
+		answer.current = await lab().rewriteIssue(issue, { isQuiet: true });
+		expect(putCaretBack).toHaveBeenCalledOnce();
 	});
 	const passage =
 		"The _film_ explores [love](https://a.b) in its various forms.";

@@ -37,6 +37,7 @@ import type { Rewrites } from "@/lib/writing/rewrites";
 import { RewriteList, type RewriteSource } from "./rewrite-list";
 
 const LEAVE_MS = 300;
+const SETTLE_MS = 250;
 
 export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 	const { check, open } = useActiveCheck();
@@ -53,28 +54,62 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 		id: string;
 		rewrites: Rewrites;
 	} | null>(null);
-	const askingRef = useRef<string | null>(null);
+	const [isAsking, setIsAsking] = useState(false);
+	const [failedId, setFailedId] = useState<string | null>(null);
 	const rewritingRef = useRef(rewriting);
 	rewritingRef.current = rewriting;
 	const wantedRef = useRef(issue);
 	wantedRef.current = issue;
 
+	const word = issue && dictionaryWord(issue);
+	const canRewrite =
+		issue !== undefined &&
+		rewriting !== undefined &&
+		rewriting.availability !== "not-owned" &&
+		!word &&
+		!(isCorrectness(issue.category) && issue.fixes.length > 0);
+	const isRequested = open?.wantsRewrite === true;
+	const isAutomatic =
+		!isRequested &&
+		open?.by === "click" &&
+		rewriting?.availability === "ready" &&
+		failedId !== issue?.id;
+	const isRewriting = canRewrite && (isRequested || isAutomatic);
+
 	const wantedId =
-		open?.wantsRewrite &&
+		isRewriting &&
+		!isAsking &&
 		rewriting?.availability === "ready" &&
 		answer?.id !== issue?.id
 			? issue?.id
 			: undefined;
 	useEffect(() => {
-		const wanted = wantedRef.current;
-		if (!wantedId || !wanted || askingRef.current === wantedId) return;
-		askingRef.current = wantedId;
-		void rewritingRef.current?.ask(wanted).then((rewrites) => {
-			if (askingRef.current === wantedId) askingRef.current = null;
+		if (!wantedId) return;
+		const ask = async () => {
+			const wanted = wantedRef.current;
+			const source = rewritingRef.current;
+			if (!wanted || !source) return;
+			setIsAsking(true);
+			const rewrites = await source
+				.ask(wanted, { isQuiet: isAutomatic })
+				.finally(() => setIsAsking(false));
+			if (wantedRef.current?.id !== wantedId) return;
 			if (rewrites) setAnswer({ id: wantedId, rewrites });
-			else stopRewrite(wantedId);
-		});
-	}, [wantedId]);
+			else {
+				setFailedId(wantedId);
+				stopRewrite(wantedId);
+			}
+		};
+		const timer = setTimeout(ask, isAutomatic ? SETTLE_MS : 0);
+		return () => clearTimeout(timer);
+	}, [wantedId, isAutomatic]);
+
+	const openId = issue?.id;
+	useEffect(() => {
+		if (openId) return;
+		setAnswer(null);
+		setFailedId(null);
+	}, [openId]);
 
 	useEffect(() => {
 		const onPick = (event: Event) => {
@@ -128,14 +163,7 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 
 	if (!issue || !check || !open) return null;
 
-	const word = dictionaryWord(issue);
 	const isKeyboard = open.by === "keyboard";
-	const canRewrite =
-		rewriting !== undefined &&
-		rewriting.availability !== "not-owned" &&
-		!word &&
-		!(isCorrectness(issue.category) && issue.fixes.length > 0);
-	const isRewriting = canRewrite && open.wantsRewrite === true;
 	const rewriteButton = canRewrite && !isRewriting && (
 		<Button
 			ref={issue.fixes.length === 0 ? firstRef : undefined}
@@ -259,6 +287,7 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 				{isRewriting && (
 					<RewriteList
 						source={rewriting}
+						takesFocus={isRequested}
 						rewrites={answer?.id === issue.id ? answer.rewrites : null}
 						onUse={(text) => {
 							if (!answer) return;

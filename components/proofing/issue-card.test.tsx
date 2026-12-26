@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CheckSurface } from "@/lib/editor/checks";
 import { pickCheck } from "@/lib/editor/checks";
-import { openNextIssue, publishCheck } from "@/lib/proofing/active-check";
+import {
+	closeIssue,
+	openNextIssue,
+	publishCheck,
+} from "@/lib/proofing/active-check";
 import type { DraftStats, Issue } from "@/lib/proofing/types";
 import { StudioSettingsProvider } from "@/lib/studio/settings-context";
 import { DEFAULTS } from "@/lib/studio/settings-schema";
@@ -129,7 +133,7 @@ beforeEach(async () => {
 		clear: () => {},
 		replace: vi.fn(() => true),
 		reveal: vi.fn(() => true),
-		placeCaret: () => true,
+		placeCaret: () => null,
 		rect: () => new DOMRect(10, 10, 20, 10),
 		element: () => editor,
 		next: (among) => [FIRST.id, SECOND.id].find((id) => among.has(id)) ?? null,
@@ -261,42 +265,100 @@ describe("suggested rewrites", () => {
 			target.click();
 		});
 
-	it("asks only when the writer wants it, then replaces the sentence", async () => {
+	const settle = () => act(() => vi.advanceTimersByTimeAsync(300));
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("shows them after a click, without taking the focus", async () => {
 		await open("ready");
-		expect(ask).not.toHaveBeenCalled();
-		await inCard("Suggest a rewrite");
-		expect(ask).toHaveBeenCalledOnce();
-		expect(document.activeElement?.textContent).toBe("Desire exists.");
+		const focused = document.activeElement;
+		await settle();
+		expect(ask).toHaveBeenCalledExactlyOnceWith(VAGUE, { isQuiet: true });
+		expect(card()?.textContent).toContain("Desire exists.");
+		expect(document.activeElement).toBe(focused);
 		await inCard("Both exist.");
 		expect(apply).toHaveBeenCalledWith(rewrites, "Both exist.");
 		expect(card()).toBeNull();
 	});
 
+	it("sends nothing when the writer goes on typing at once", async () => {
+		await open("ready");
+		await act(async () => closeIssue());
+		await settle();
+		expect(ask).not.toHaveBeenCalled();
+	});
+
+	it("waits for a button when the card opened without a click", async () => {
+		await open("ready");
+		await act(async () => closeIssue());
+		await act(async () => pick(VAGUE, "hover"));
+		await settle();
+		expect(ask).not.toHaveBeenCalled();
+		await inCard("Suggest a rewrite");
+		await settle();
+		expect(ask).toHaveBeenCalledExactlyOnceWith(VAGUE, { isQuiet: false });
+		expect(document.activeElement?.textContent).toBe("Desire exists.");
+	});
+
+	it("asks for the next word when the first answer is in", async () => {
+		const OTHER = issue("stuff", { ...VAGUE, id: "stuff", text: "stuff" });
+		await open("ready");
+		let answer: (rewrites: Rewrites) => void = () => {};
+		ask.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+		);
+		await act(async () => publish([VAGUE, OTHER]));
+		await settle();
+		await act(async () => pick(OTHER));
+		await settle();
+		expect(ask).toHaveBeenCalledOnce();
+		await act(async () => answer({ ...rewrites, texts: ["Old answer."] }));
+		await settle();
+		expect(ask).toHaveBeenLastCalledWith(OTHER, { isQuiet: true });
+		expect(card()?.textContent).toContain("Desire exists.");
+	});
+
 	it("asks again when the sentence changed in the meantime", async () => {
 		await open("ready");
-		await inCard("Suggest a rewrite");
+		await settle();
 		apply.mockReturnValueOnce(false);
 		await inCard("Both exist.");
+		await settle();
 		expect(ask).toHaveBeenCalledTimes(2);
 		expect(card()?.textContent).toContain("Both exist.");
 	});
 
-	it("offers the button again after a failure", async () => {
+	it("offers the button after a failure, and does not ask by itself", async () => {
 		await open("ready");
 		ask.mockResolvedValueOnce(null);
+		await settle();
+		await settle();
+		expect(ask).toHaveBeenCalledOnce();
 		await inCard("Suggest a rewrite");
-		expect(card()?.textContent).toContain("Suggest a rewrite");
+		await settle();
+		expect(card()?.textContent).toContain("Desire exists.");
 	});
 
 	it("says that Assist is off, and asks as soon as it is on", async () => {
 		await open("off");
+		await settle();
 		await inCard("Suggest a rewrite");
+		await settle();
 		expect(ask).not.toHaveBeenCalled();
 		await inCard("Turn on Assist");
 		expect(turnOn).toHaveBeenCalledOnce();
 		await act(async () =>
 			root.render(panel({}, { availability: "ready", turnOn, ask, apply })),
 		);
+		await settle();
 		expect(card()?.textContent).toContain("Desire exists.");
 	});
 
@@ -305,7 +367,9 @@ describe("suggested rewrites", () => {
 		expect(card()?.textContent).not.toContain("Suggest a rewrite");
 		await open("ready");
 		await act(async () => pick(FIRST));
+		await settle();
 		expect(card()?.textContent).not.toContain("Suggest a rewrite");
+		expect(ask).not.toHaveBeenCalled();
 	});
 
 	it("starts from the panel too", async () => {
@@ -316,6 +380,7 @@ describe("suggested rewrites", () => {
 				.find(({ textContent }) => textContent === "Suggest a rewrite")
 				?.click();
 		});
+		await settle();
 		expect(card()?.textContent).toContain("Desire exists.");
 	});
 });

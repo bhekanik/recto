@@ -374,10 +374,14 @@ export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
 		placeCaret(id) {
 			const view = getView();
 			const mark = view && find(view, id);
-			if (!view || !mark) return false;
-			const { tr } = view.state;
+			if (!view || !mark) return null;
+			const { tr, selection } = view.state;
+			const before = selection.getBookmark();
 			view.dispatch(tr.setSelection(TextSelection.create(tr.doc, mark.from)));
-			return true;
+			return () => {
+				const { tr } = view.state;
+				view.dispatch(tr.setSelection(before.resolve(tr.doc)));
+			};
 		},
 		rect(id) {
 			const view = getView();

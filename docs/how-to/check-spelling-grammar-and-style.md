@@ -7,13 +7,13 @@ The writing check works on the web when you write in rich text, Markdown or Vim.
 
 When you turn on a check, the Writing check tab opens in the side panel with every issue: mistakes first, then style.
 
-The first check downloads about 8 MB. After that, the browser keeps it. Your text stays in the browser: the writing check does not send it to a server.
+The first check downloads about 8 MB. After that, the browser keeps it. The check itself does not send your text to a server. Only Assist does, when it is on.
 
 ## Fix an issue
 
 Point at a marked word or sentence. A card explains the problem and shows the possible corrections. Choose one to replace the word. Undo brings the old word back. `Edit it` selects the words when there is no short correction. On a touch screen, tap an underlined word, or use the list in the panel.
 
-For a style note, or a mistake without a correction, choose `Suggest a rewrite`. The card shows up to three versions of the whole sentence, with the new words in bold. Choose one to replace the sentence. Undo brings the old sentence back. Assist writes these versions, so it reads the draft when you ask. If Assist is off, the card says so and lets you turn it on.
+For a style note, or a mistake without a correction, click the marked word. The card shows up to three versions of the whole sentence, with the new words in bold. When you only point at the word, or go through the issues with the arrows, choose `Suggest a rewrite`. Choose one to replace the sentence. Undo brings the old sentence back. Assist writes these versions. If Assist is on, each click on such a word sends the draft to the AI service. If Assist is off, the card says so and lets you turn it on.
 
 To work through the draft, choose `Fix them one by one` in the panel. The arrows in the card go to the next and the previous issue.
 
