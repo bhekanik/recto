@@ -307,6 +307,27 @@ describe("Lab metaphors", () => {
 		]);
 	});
 
+	it("adds a worn phrase most readings marked to the stop in its sentence", () => {
+		const reading = JSON.stringify({
+			groups: [
+				{ metaphors: [{ text: "undergird" }], picture: "Held up." },
+				{ metaphors: [{ text: "plan", worn: true }], picture: "" },
+				{ metaphors: [{ text: "wide", worn: true }], picture: "" },
+			],
+		});
+		expect(
+			parseMetaphors([reading, reading, reading], draft).findings.map((f) => [
+				draft.slice(f.from, f.to),
+				f.group,
+				f.reason,
+			]),
+		).toEqual([
+			["wide", 0, ""],
+			["undergird", 1, "Held up."],
+			["plan", 1, "Held up."],
+		]);
+	});
+
 	it("uses the readings that arrived and fails only when none did", async () => {
 		const some = await readAll(3, async (index) => {
 			if (index === 1) throw new Error("timeout");

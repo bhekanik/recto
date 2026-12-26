@@ -853,29 +853,38 @@ const endOf = ({ findings }: SettledGroup) =>
 
 const SENTENCE_END = /[.!?…]["'”’)\]*_]*\s|\n/;
 
+function shareSentence(a: SettledGroup, b: SettledGroup, source: string) {
+	const [first, second] = startOf(a) <= startOf(b) ? [a, b] : [b, a];
+	return !SENTENCE_END.test(source.slice(endOf(first), startOf(second)));
+}
+
 function joinSentences(
 	groups: readonly SettledGroup[],
 	source: string,
 ): SettledGroup[] {
-	const joined = groups.filter(isQuiet);
-	let last: SettledGroup | undefined;
-	for (const group of groups
-		.filter((group) => !isQuiet(group))
-		.sort((a, b) => startOf(a) - startOf(b))) {
-		if (last && !SENTENCE_END.test(source.slice(endOf(last), startOf(group)))) {
-			last.findings.push(...group.findings);
-			const doubts =
-				Number(!!group.answers.doubt) - Number(!!last.answers.doubt);
-			if (doubts > 0 || (doubts === 0 && group.votes > last.votes)) {
-				last.answers = group.answers;
-				last.votes = group.votes;
-			}
-		} else {
-			last = group;
-			joined.push(group);
+	const stops: SettledGroup[] = [];
+	const faint: SettledGroup[] = [];
+	for (const group of groups.filter((group) => !isQuiet(group))) {
+		const stop = stops.find((other) => shareSentence(other, group, source));
+		if (!stop) {
+			stops.push(group);
+			continue;
+		}
+		stop.findings.push(...group.findings);
+		const doubts = Number(!!group.answers.doubt) - Number(!!stop.answers.doubt);
+		if (doubts > 0 || (doubts === 0 && group.votes > stop.votes)) {
+			stop.answers = group.answers;
+			stop.votes = group.votes;
 		}
 	}
-	return joined.sort((a, b) => startOf(a) - startOf(b));
+	for (const group of groups.filter(isQuiet)) {
+		const stop =
+			group.votes > 1 &&
+			stops.find((other) => shareSentence(other, group, source));
+		if (stop) stop.findings.push(...group.findings);
+		else faint.push(group);
+	}
+	return [...stops, ...faint].sort((a, b) => startOf(a) - startOf(b));
 }
 
 export function parseMetaphors(
