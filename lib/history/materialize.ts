@@ -77,6 +77,32 @@ export function childrenByParent(
 	return map;
 }
 
+/** Rows for the visualizer: the oldest child stays in its parent's column. */
+export function flattenTree<Node extends DocNode>(
+	nodes: Node[],
+): { node: Node; depth: number }[] {
+	const children = childrenByParent(nodes);
+	const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+	const rows: { node: Node; depth: number }[] = [];
+	const waiting = (children.get(null) ?? [])
+		.map((id, depth) => ({ id, depth }))
+		.reverse();
+	for (let next = waiting.pop(); next; next = waiting.pop()) {
+		const { id, depth } = next;
+		const node = byId.get(id);
+		if (!node) continue;
+		rows.push({ node, depth });
+		const kids = children.get(id) ?? [];
+		for (let i = kids.length - 1; i >= 0; i--) {
+			waiting.push({
+				id: kids[i] as string,
+				depth: i === 0 ? depth : depth + 1,
+			});
+		}
+	}
+	return rows;
+}
+
 /** The set of nodeIds on the path from root to the given node (the live spine). */
 export function ancestorChain(
 	nodeId: string,

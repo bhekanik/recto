@@ -1,8 +1,8 @@
 "use client";
 
 import { useMutation, useQuery } from "convex/react";
-import { ArrowLeftRight, Check, GitBranch, History } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { GitBranch, History } from "lucide-react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -13,16 +13,7 @@ import { ReviewSurface } from "@/components/review/review-surface";
 import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import {
-	diffRuns,
-	nodeLabel,
-	withoutUnchangedFrontmatter,
-} from "@/lib/history/diff";
-import {
-	childrenByParent,
-	type DocNode,
-	indexNodes,
-} from "@/lib/history/materialize";
+import { diffRuns, withoutUnchangedFrontmatter } from "@/lib/history/diff";
 import { isSuggestionOrigin } from "@/lib/history/origin";
 import { saveVersion } from "@/lib/history/save-version";
 import type { HistoryNode } from "@/lib/history/use-document-history";
@@ -31,6 +22,8 @@ import { askConfirm, askText } from "@/lib/ui/ask";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { useDocumentHistoryFor } from "@/lib/workspace/workspace-context";
+
+import { centreIn, EditsList, formatTime } from "./edits-list";
 
 export type HistoryView = "tree" | "versions";
 
@@ -49,29 +42,6 @@ type Version = {
 	createdAt: number;
 };
 
-/** Undo-tree style indent: the primary (oldest) child line stays put; branches indent. */
-function flattenTree(
-	nodes: HistoryNode[],
-): { node: HistoryNode; depth: number }[] {
-	const children = childrenByParent(nodes as DocNode[]);
-	const byId = indexNodes(nodes as DocNode[]);
-	const out: { node: HistoryNode; depth: number }[] = [];
-	const visit = (id: string, depth: number) => {
-		const node = byId.get(id) as HistoryNode | undefined;
-		if (!node) return;
-		out.push({ node, depth });
-		const kids = children.get(id) ?? [];
-		kids.forEach((kid, i) => {
-			visit(kid, i === 0 ? depth : depth + 1);
-		});
-	};
-	const roots = children.get(null) ?? [];
-	roots.forEach((root, i) => {
-		visit(root, i === 0 ? 0 : i);
-	});
-	return out;
-}
-
 function isInOpenBranch(
 	nodeId: string,
 	branches: { headNodeId: string }[],
@@ -86,23 +56,6 @@ function isInOpenBranch(
 		}
 		return false;
 	});
-}
-
-function formatTime(ms: number): string {
-	const d = new Date(ms);
-	const today = new Date();
-	const sameDay = d.toDateString() === today.toDateString();
-	return sameDay
-		? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-		: d.toLocaleDateString([], { month: "short", day: "numeric" });
-}
-
-function centreIn(box: HTMLElement | null, selector: string): void {
-	const target = box?.querySelector(selector);
-	if (!box || !target) return;
-	const { top, height } = box.getBoundingClientRect();
-	const at = target.getBoundingClientRect();
-	box.scrollTop += at.top + at.height / 2 - (top + height / 2);
 }
 
 function showFirstChange(comparison: HTMLElement | null): void {
@@ -153,17 +106,13 @@ export function HistoryPanel({
 		return map;
 	}, [versions]);
 
-	const rows = useMemo(
-		() => (history ? flattenTree(history.nodes) : []),
-		[history],
-	);
-
 	const suggestionText = suggestionId && history?.materializeAt(suggestionId);
+	const nodes = history?.nodes;
 	const isWaiting = useMemo(
 		() =>
 			suggestionId !== null &&
-			isInOpenBranch(suggestionId, openBranches ?? [], history?.nodes ?? []),
-		[suggestionId, openBranches, history],
+			isInOpenBranch(suggestionId, openBranches ?? [], nodes ?? []),
+		[suggestionId, openBranches, nodes],
 	);
 
 	const compareTexts = useMemo(() => {
@@ -187,12 +136,6 @@ export function HistoryPanel({
 	}, [history]);
 
 	const listRef = useRef<HTMLDivElement>(null);
-	const ready = history !== null;
-	useEffect(() => {
-		if (ready && view === "tree") {
-			centreIn(listRef.current, "[aria-current]");
-		}
-	}, [ready, view]);
 
 	const deleteVersion = useCallback(
 		async (version: Version) => {
@@ -273,107 +216,16 @@ export function HistoryPanel({
 				className="min-h-0 flex-1 overflow-y-auto px-[var(--space-2)] py-[var(--space-2)] outline-none"
 			>
 				{view === "tree" ? (
-					<ul className="flex flex-col">
-						{rows.map(({ node, depth }) => {
-							const isCurrent = node.nodeId === history.currentNodeId;
-							const [newestTag, ...olderTags] =
-								taggedByNode.get(node.nodeId) ?? [];
-							const compareSelected = compareSel.includes(node.nodeId);
-							const isSuggestion = isSuggestionOrigin(node.origin);
-							const isShown = suggestionId === node.nodeId;
-							return (
-								<li key={node.nodeId} className="recto-item flex items-center">
-									<button
-										type="button"
-										style={{ paddingInlineStart: `${depth * 16 + 8}px` }}
-										onMouseEnter={() =>
-											setPreview(history.materializeAt(node.nodeId))
-										}
-										onFocus={() =>
-											setPreview(history.materializeAt(node.nodeId))
-										}
-										onClick={() => {
-											if (isSuggestion) {
-												setSuggestionId(isShown ? null : node.nodeId);
-												return;
-											}
-											setSuggestionId(null);
-											history.navigateTo(node.nodeId);
-										}}
-										aria-current={isCurrent || undefined}
-										aria-pressed={isSuggestion ? isShown : undefined}
-										className={cn(
-											"flex min-w-0 flex-1 items-center gap-[var(--space-2)] px-[var(--space-2)] py-1.5 text-left text-[length:var(--text-ui-sm)]",
-											isShown &&
-												"rounded-[var(--radius-sm)] bg-[var(--color-accent-wash)]",
-										)}
-									>
-										<span
-											aria-hidden
-											className={cn(
-												"size-2 shrink-0 rounded-full border",
-												isCurrent
-													? "border-[var(--color-accent)] bg-[var(--color-accent)]"
-													: "border-[var(--color-line-strong)] bg-transparent",
-											)}
-										/>
-										<span
-											className={cn(
-												"min-w-0 flex-1 truncate",
-												isCurrent
-													? "text-[var(--color-ink-primary)]"
-													: "text-[var(--color-ink-secondary)]",
-											)}
-										>
-											{nodeLabel(node.patch, node.parentNodeId, node.origin)}
-										</span>
-										{isSuggestion && (
-											<span className="shrink-0 text-[0.6875rem] text-[var(--color-ink-tertiary)]">
-												Suggestion
-											</span>
-										)}
-										{newestTag && (
-											<span className="max-w-1/2 shrink-0 truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-wash)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--color-accent-2)]">
-												{newestTag.label}
-											</span>
-										)}
-										{olderTags.length > 0 && (
-											<span
-												title={olderTags.map((t) => t.label).join(", ")}
-												className="shrink-0 text-[0.6875rem] text-[var(--color-accent-2)]"
-											>
-												<span aria-hidden>+{olderTags.length}</span>
-												<span className="sr-only">
-													{olderTags.map((t) => t.label).join(", ")}
-												</span>
-											</span>
-										)}
-										<span className="shrink-0 text-[var(--color-ink-tertiary)]">
-											{formatTime(node.createdAt)}
-										</span>
-									</button>
-									<button
-										type="button"
-										onClick={() => setCompareSelection(node.nodeId)}
-										className={cn(
-											"flex size-6 shrink-0 items-center justify-center transition-colors",
-											compareSelected
-												? "text-[var(--color-accent)]"
-												: "text-[var(--color-ink-tertiary)] hover:text-[var(--color-ink-primary)]",
-										)}
-										aria-label="Select for compare"
-										aria-pressed={compareSelected}
-									>
-										{compareSelected ? (
-											<Check aria-hidden className="size-3.5" />
-										) : (
-											<ArrowLeftRight aria-hidden className="size-3.5" />
-										)}
-									</button>
-								</li>
-							);
-						})}
-					</ul>
+					<EditsList
+						key={history.currentNodeId === null ? "opening" : "open"}
+						history={history}
+						labelsByNode={taggedByNode}
+						comparedIds={compareSel}
+						shownSuggestionId={suggestionId}
+						onPreview={setPreview}
+						onShowSuggestion={setSuggestionId}
+						onCompare={setCompareSelection}
+					/>
 				) : (
 					<div className="flex flex-col gap-[var(--space-2)]">
 						<button
