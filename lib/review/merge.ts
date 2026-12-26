@@ -2,7 +2,7 @@ import { diffLines, diffWordsWithSpace } from "diff";
 import type { DiffGranularity, DiffRun } from "../history/diff";
 import type { TextPatch } from "../history/patch";
 
-type Range = { from: number; to: number };
+export type Range = { from: number; to: number };
 
 export type MergeConflict = { current: Range; merged: Range };
 
@@ -140,7 +140,7 @@ function changedRanges(ours: SlidingEdit[], theirs: SlidingEdit[]): Range[] {
 	return joined;
 }
 
-function render(base: string, range: Range, edits: TextPatch[]): string {
+export function render(base: string, range: Range, edits: TextPatch[]): string {
 	let out = "";
 	let cursor = range.from;
 	for (const edit of edits) {
@@ -155,6 +155,7 @@ export function mergeBranch(
 	current: string,
 	branch: string,
 	maxEditLength = MAX_EDIT_LENGTH,
+	keepBoth?: (place: Range, own: string, other: string) => string | null,
 ): BranchMerge {
 	if (current === base || current === branch) {
 		return { markdown: branch, conflicts: [], kept: [] };
@@ -196,13 +197,15 @@ export function mergeBranch(
 			keep(own, true);
 			continue;
 		}
-		if (nextOurs > firstOurs) {
+		const both =
+			nextOurs > firstOurs ? (keepBoth?.(range, own, other) ?? null) : null;
+		if (nextOurs > firstOurs && both === null) {
 			conflicts.push({
 				current: { from: currentOffset, to: currentOffset + own.length },
 				merged: { from: markdown.length, to: markdown.length + text.length },
 			});
 		}
-		markdown += text;
+		markdown += both ?? text;
 		currentOffset += own.length;
 	}
 	keep(base.slice(cursor), false);
