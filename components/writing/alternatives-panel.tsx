@@ -68,7 +68,12 @@ export function AlternativesPanel({
 					<Button
 						key={option.scope}
 						size="sm"
-						variant={option.scope === current ? "secondary" : "ghost"}
+						variant="ghost"
+						className={
+							option.scope === current
+								? "bg-[var(--color-accent-wash)] text-[var(--color-ink-primary)] hover:bg-[var(--color-accent-wash)] dark:hover:bg-[var(--color-accent-wash)]"
+								: "text-[var(--color-ink-tertiary)]"
+						}
 						disabled={
 							!targets.ranges[option.scope] ||
 							alternatives.previewShownId !== null
