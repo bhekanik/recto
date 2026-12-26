@@ -231,12 +231,9 @@ final class VimHostState {
 
     private func detach() {
         guard controller.isAttached else { return }
-        if forgetsOnDetach {
-            controller.clearState()
-        } else if let saved = controller.saveState() {
-            memory.saved = saved
-        }
+        if !forgetsOnDetach, let saved = controller.saveState() { memory.saved = saved }
         controller.attach(to: nil)
+        if forgetsOnDetach { controller.clearState() }
     }
 
     fileprivate func forget() {

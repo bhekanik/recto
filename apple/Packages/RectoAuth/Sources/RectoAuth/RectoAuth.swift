@@ -189,10 +189,10 @@ public final class RectoAuth {
     self.sessions = sessions
   }
 
-  public var onMirrorPurge: (@MainActor () -> Void)?
+  public var onAccountEnd: (@MainActor () -> Void)?
 
   private func purgeMirror(newOwner userId: String?) async throws {
-    onMirrorPurge?()
+    onAccountEnd?()
     try await store.purgeAndSetMirrorOwner(userId)
   }
 
@@ -394,6 +394,7 @@ public final class RectoAuth {
             "mirror belongs to \(owner, privacy: .public) and holds \(retained) unsynced change(s); refusing to sign in as another account"
           )
           retainedUnsyncedWork = retained
+          onAccountEnd?()
           status = .blockedByRetainedWork(owner: owner, count: retained)
           return false
         }
@@ -407,6 +408,7 @@ public final class RectoAuth {
         guard stray == 0 || discardingRetainedWork else {
           logger.error("unowned mirror holds \(stray) unsynced change(s); refusing to claim it")
           retainedUnsyncedWork = stray
+          onAccountEnd?()
           status = .blockedByRetainedWork(owner: "an earlier session", count: stray)
           return false
         }
@@ -423,6 +425,7 @@ public final class RectoAuth {
         // Signed out with data still on disk: leave it, it belongs to `owner`
         // and they may come back.
         _ = owner
+        onAccountEnd?()
 
       case (nil, nil):
         break
@@ -433,6 +436,7 @@ public final class RectoAuth {
       // previous account's documents under a new session.
       logger.error(
         "could not establish mirror ownership: \(error.localizedDescription, privacy: .public)")
+      onAccountEnd?()
       status = .signedOut
       return false
     }
@@ -801,6 +805,7 @@ public final class RectoAuth {
         logger.error(
           "could not count unsynced work after revocation; retaining the mirror: \(error.localizedDescription, privacy: .public)"
         )
+        onAccountEnd?()
         status = .signedOut
         return
       }
@@ -815,6 +820,7 @@ public final class RectoAuth {
           "session revoked with \(pending) unsynced change(s); retaining them for the previous account"
         )
         retainedUnsyncedWork = pending
+        onAccountEnd?()
         status = .signedOut
         return
       }
@@ -871,6 +877,7 @@ public final class RectoAuth {
   /// Abandon the attempted account switch without touching the retained mirror.
   public func cancelBlockedSignIn() async throws {
     guard case .blockedByRetainedWork = status else { return }
+    onAccountEnd?()
     beginTransition()
     expectedIdentity = nil
     defer { transitionCount -= 1 }

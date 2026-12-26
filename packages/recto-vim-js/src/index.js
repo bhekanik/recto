@@ -731,16 +731,25 @@ const RectoVim = {
 	},
 
 	clearState() {
-		Vim.resetVimGlobalState_();
 		const vim = session?.cm.state.vim;
-		if (!vim) return;
+		if (vim) {
+			vim.insertModeRepeat = undefined;
+			session._cancelPendingCommand();
+		}
+		Vim.resetVimGlobalState_();
+		if (!vim) return "{}";
 		for (const name of Object.keys(vim.marks)) {
 			vim.marks[name]?.clear?.();
 			delete vim.marks[name];
 		}
 		vim.lastEditInputState = undefined;
 		vim.lastEditActionCommand = undefined;
+		vim.lastSelection = null;
+		vim.lastPastedText = undefined;
+		session.cm.$lastChangeEndOffset = 0;
+		session.cm.$notification = null;
 		session.cm.removeOverlay();
+		return session._result(true);
 	},
 
 	/** Escape hatch for debugging from the Swift side. */

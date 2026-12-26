@@ -102,3 +102,47 @@ test("clearing leaves nothing to paste, repeat, search for, jump to or save", ()
 	press("yyp", host);
 	expect(api.getText().split("\n")).toHaveLength(4);
 });
+
+test.each([
+	["a search prompt", "/secret"],
+	["an ex prompt", ":s/secret/LEAK/"],
+	["insert mode", "i"],
+	["a counted insert", "3ix"],
+	["replace mode", "R"],
+	["visual mode", "vll"],
+	["a waiting operator", '"a2d'],
+	["a failed search's message", "/absent<CR>"],
+])("clearing ends %s", (_, keys) => {
+	const host = new TestHost(api);
+	api.init("secret one\nsecret two\n", host);
+	api.setCursor(0, 0);
+	press(keys, host);
+	const before = api.getText();
+
+	const cleared = JSON.parse(api.clearState());
+	expect(cleared.mode).toBe("normal");
+	const state = JSON.parse(api.getState());
+	expect(state.mode).toBe("normal");
+	expect(state.prompt).toBeNull();
+	expect(cleared.status ?? "").toBe("");
+	expect(cleared.notification ?? null).toBeNull();
+
+	press("<CR><Esc>", host);
+	expect(api.getText()).toBe(before);
+	expect(JSON.parse(api.saveState())).toEqual({ registers: {}, marks: {} });
+	press("ix<Esc>", host);
+	expect(api.getText()).toHaveLength(before.length + 1);
+});
+
+test("clearing leaves no selection for gv and no last insert for gi", () => {
+	const host = new TestHost(api);
+	api.init("secret one\nsecret two\n", host);
+	api.setCursor(1, 2);
+	press("ix<Esc>vll<Esc>", host);
+	api.clearState();
+	api.setCursor(0, 3);
+	press("gv", host);
+	expect(JSON.parse(api.getState()).mode).toBe("normal");
+	press("gi", host);
+	expect(JSON.parse(api.getState()).selections[0].head).toBe(0);
+});

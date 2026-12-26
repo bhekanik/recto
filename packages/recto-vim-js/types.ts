@@ -92,5 +92,5 @@ export type RectoVimApi = {
 	/** Registers and marks as JSON, for persistence across a relaunch. */
 	saveState: () => string;
 	restoreState: (json: string) => string;
-	clearState: () => void;
+	clearState: () => string;
 };

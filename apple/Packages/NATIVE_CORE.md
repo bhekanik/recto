@@ -437,9 +437,13 @@ destroy. Only `mirror-owner` and `device-origin` survive a purge: the first so a
 cold start can still tell whose database this is, the second because it
 identifies the machine rather than the account.
 
-Text copied out of the drafts goes with them. `RectoAuth.onMirrorPurge` runs just
-before every purge, and the app uses it to remove Vim's saved registers and marks
-and to clear the live ones, along with search history and macros.
+Text copied out of the drafts does not stay with them. `RectoAuth.onAccountEnd` runs
+just before every purge. It also runs when an account's session ends, or is found to
+have ended, and its documents stay: a revoked session with unsynced work, a count or
+an owner check that fails, a blocked account switch and its cancel, and a signed-out
+start over an owned mirror. A sign-out that is refused or cancelled does not run it.
+The app uses it to remove Vim's saved registers and marks and to clear the live ones,
+along with search history, macros, open prompts and the insert or visual mode.
 
 The purge transaction turns `secure_delete` on for itself and first fills the pages
 that were already free with zeros, so it needs no `VACUUM`. The file keeps its size,

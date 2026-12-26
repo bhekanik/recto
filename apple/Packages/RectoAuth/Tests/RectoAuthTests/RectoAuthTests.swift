@@ -629,23 +629,74 @@ struct SignOutTests {
   }
 
   @Test(
-    "every purge of the mirror is announced, and keeping it is not",
-    arguments: ["sign-out", "revoked", "deleted", "other account", "same account"])
+    "every end of an account's session is announced, and keeping it is not",
+    arguments: ["sign-out", "revoked", "deleted", "other account", "signed-out start", "same account"])
   @MainActor
-  func purgeIsAnnounced(change: String) async throws {
+  func accountEndIsAnnounced(change: String) async throws {
     let store = try RectoStore.inMemory()
     try await store.setMirrorOwner("user_A")
     let auth = RectoAuth(store: store)
     var announced = 0
-    auth.onMirrorPurge = { announced += 1 }
+    auth.onAccountEnd = { announced += 1 }
     switch change {
     case "sign-out": try await auth.signOut()
     case "revoked": await auth.handleSessionRevokedForTesting(previousUserId: "user_A")
     case "deleted": await auth.handleAccountDeletedForTesting()
     case "other account": #expect(try await auth.claimMirrorForTesting(userId: "user_B"))
+    case "signed-out start":
+      await auth.restoreSessionForTesting(userId: nil)
+      #expect(auth.status == .signedOut)
     default: #expect(try await auth.claimMirrorForTesting(userId: "user_A"))
     }
     #expect(announced == (change == "same account" ? 0 : 1))
+  }
+
+  @Test(
+    "an account that ends with unsynced work is announced and keeps the work; a refused sign-out is not",
+    arguments: ["revoked", "blocked switch", "cancelled switch", "unowned mirror", "refused sign-out"])
+  @MainActor
+  func accountEndKeepsUnsyncedWork(change: String) async throws {
+    let store = try RectoStore.inMemory()
+    if change != "unowned mirror" { try await store.setMirrorOwner("user_A") }
+    try await store.save(
+      DocumentRecord(
+        localId: "doc-1", title: "t", markdown: "committed", draftMarkdown: "typed", wordCount: 1,
+        localHeadNodeId: "root", updatedAt: 0, createdAt: 0))
+    let auth = RectoAuth(store: store)
+    var announced = 0
+    auth.onAccountEnd = { announced += 1 }
+    switch change {
+    case "revoked": await auth.handleSessionRevokedForTesting(previousUserId: "user_A")
+    case "refused sign-out":
+      await #expect(throws: RectoAuthError.unsyncedWork(count: 1)) { try await auth.signOut() }
+    default:
+      #expect(try await auth.claimMirrorForTesting(userId: "user_B") == false)
+      if change == "cancelled switch" {
+        announced = 0
+        try await auth.cancelBlockedSignIn()
+      }
+    }
+    #expect(announced == (change == "refused sign-out" ? 0 : 1))
+    #expect(try await store.unsyncedWorkCount() == 1)
+    #expect(try await store.document(localId: "doc-1")?.draftMarkdown == "typed")
+  }
+
+  @Test("an account is announced as ended when its unsynced work cannot be counted", arguments: [true, false])
+  @MainActor
+  func accountEndSurvivesAFailedCount(revoked: Bool) async throws {
+    let store = try RectoStore.inMemory()
+    try await store.setMirrorOwner("user_A")
+    let auth = RectoAuth(store: store)
+    var announced = 0
+    auth.onAccountEnd = { announced += 1 }
+    try await store.closeForTesting()
+    if revoked {
+      await auth.handleSessionRevokedForTesting(previousUserId: "user_A")
+    } else {
+      #expect(try await auth.claimMirrorForTesting(userId: "user_B") == false)
+    }
+    #expect(announced == 1)
+    #expect(auth.status == .signedOut)
   }
 
   @Test("a clean store signs out without ceremony")
