@@ -1,5 +1,6 @@
 import type { Element, Root as HastRoot } from "hast";
 import type { Root as MdastRoot } from "mdast";
+import rehypeSanitize from "rehype-sanitize";
 import rehypeStringify from "rehype-stringify";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
@@ -9,6 +10,7 @@ import { unified } from "unified";
 import { visit } from "unist-util-visit";
 
 import { type DocumentMeta, splitFrontmatter } from "@/lib/markdown";
+import { EXPORT_SANITIZE_SCHEMA } from "./sanitize";
 
 /** Origin against which root-relative URLs are absolutized for export. */
 function appOrigin(): string {
@@ -46,9 +48,9 @@ function absolutizeUrls(origin: string) {
 
 /**
  * The EXPORT html pipeline (blueprint 11 §6) — distinct from the in-app preview
- * pipeline. No rehype-sanitize: export targets foreign consumers (Word / Docs /
- * Pages) and the input is the user's own dialect-only document (single-user, D5).
- * Frontmatter is stripped; root-relative URLs are absolutized.
+ * pipeline. It targets foreign consumers (Word / Docs / Pages). A document can
+ * hold another person's text (shares, imports), so the tree is sanitized after
+ * URLs are absolutized. Frontmatter is stripped.
  */
 function buildProcessor() {
 	return unified()
@@ -58,6 +60,7 @@ function buildProcessor() {
 		.use(stripFrontmatter)
 		.use(remarkRehype, { allowDangerousHtml: false })
 		.use(() => absolutizeUrls(appOrigin()))
+		.use(rehypeSanitize, EXPORT_SANITIZE_SCHEMA)
 		.use(rehypeStringify);
 }
 

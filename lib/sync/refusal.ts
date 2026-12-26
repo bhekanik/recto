@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 
-import { TERMINAL_REFUSAL_CODES } from "@/convex/documents";
+import { TERMINAL_REFUSAL_CODES } from "@/convex/refusalCodes";
 
 /**
  * What a rejected Convex mutation promise actually means.
