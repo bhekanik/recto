@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 
-import { TERMINAL_REFUSAL_CODES } from "@/convex/documents";
+import { TERMINAL_REFUSAL_CODES } from "@/convex/refusalCodes";
 
 /**
  * What a rejected Convex mutation promise actually means.
@@ -33,6 +33,8 @@ export type Refusal = {
 	retryAfterMs?: number;
 };
 
+const UNEXPLAINED_REFUSAL = "That didn't go through. Try again in a moment.";
+
 /** Read `data` off a ConvexError without trusting its shape. */
 function errorData(error: unknown): Record<string, unknown> | null {
 	if (!(error instanceof ConvexError)) return null;
@@ -42,7 +44,6 @@ function errorData(error: unknown): Record<string, unknown> | null {
 }
 
 export function classifyRefusal(error: unknown): Refusal {
-	const message = error instanceof Error ? error.message : String(error);
 	const data = errorData(error);
 	const code = data && typeof data.code === "string" ? data.code : undefined;
 	// The Convex rate limiter throws a ConvexError carrying `retryAfter` and no
@@ -50,9 +51,14 @@ export function classifyRefusal(error: unknown): Refusal {
 	const retryAfterMs =
 		data && typeof data.retryAfter === "number" ? data.retryAfter : undefined;
 	return {
-		// A ConvexError's own `message` is the JSON of its data, so the readable
-		// one is inside. Everything that renders a message must go through here.
-		message: data && typeof data.message === "string" ? data.message : message,
+		// Only `data.message` is written for people: a ConvexError's own `message`
+		// is the JSON of its data, and any other failure is Convex's raw text,
+		// which the client already logs. Everything that renders a message must
+		// go through here.
+		message:
+			data && typeof data.message === "string"
+				? data.message
+				: UNEXPLAINED_REFUSAL,
 		terminal:
 			code !== undefined &&
 			(TERMINAL_REFUSAL_CODES as ReadonlySet<string>).has(code),

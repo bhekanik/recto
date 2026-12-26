@@ -3,16 +3,16 @@
 /// the Mac from the palette too.
 enum CommandSection: String, CaseIterable, Sendable {
     case documents = "Documents"
-    case modes = "Modes"
+    case modes = "Writing view"
     case format = "Format"
-    case panes = "Panes"
-    case navigate = "Navigate"
+    case panes = "Side by side"
+    case navigate = "Find your way"
     case history = "History"
-    case review = "Review"
-    case ai = "AI"
-    case copyExport = "Copy/Export"
-    case view = "View"
-    case theme = "Theme"
+    case review = "Notes and review"
+    case ai = "Assist"
+    case copyExport = "Copy and export"
+    case view = "Display"
+    case theme = "Colours"
 }
 
 /// One entry of `lib/keyboard/actions.ts`: same id, label, aliases and
@@ -24,6 +24,17 @@ struct CommandAction: Identifiable, Equatable, Sendable {
     let section: CommandSection
     let aliases: [String]
     let shortcut: String
+    var toggle: ToggleLabels?
+
+    struct ToggleLabels: Equatable, Sendable {
+        let whenOff: String
+        let whenOn: String
+    }
+
+    func title(isOn: Bool?) -> String {
+        guard let toggle, let isOn else { return label }
+        return isOn ? toggle.whenOn : toggle.whenOff
+    }
 }
 
 /// The native subset of the web's `ACTIONS`: every action the Mac app can
@@ -32,164 +43,187 @@ struct CommandAction: Identifiable, Equatable, Sendable {
 enum CommandRegistry {
     static let actions: [CommandAction] = [
         CommandAction(id: "new-document", label: "New document", section: .documents,
-                      aliases: ["create", "add"], shortcut: "⌘N"),
+                      aliases: ["write", "blank", "create", "add"], shortcut: "⌘N"),
         CommandAction(id: "open-in-web", label: "Open in web app", section: .documents,
                       aliases: ["browser", "website"], shortcut: ""),
-        CommandAction(id: "mode-rich", label: "Switch to Rich text", section: .modes,
-                      aliases: ["wysiwyg", "rich"], shortcut: "⌃⇧R"),
-        CommandAction(id: "mode-raw", label: "Switch to Raw Markdown", section: .modes,
-                      aliases: ["markdown", "source", "raw"], shortcut: "⌃⇧M"),
-        CommandAction(id: "mode-vim", label: "Switch to Vim", section: .modes,
-                      aliases: ["modal"], shortcut: "⌃⇧V"),
-        CommandAction(id: "mode-preview", label: "Switch to Preview", section: .modes,
-                      aliases: ["read", "rendered", "pv"], shortcut: "⌃⇧P"),
-        CommandAction(id: "cycle-next", label: "Cycle mode forward", section: .modes,
-                      aliases: [], shortcut: "⌃⇧]"),
-        CommandAction(id: "cycle-prev", label: "Cycle mode backward", section: .modes,
-                      aliases: [], shortcut: "⌃⇧["),
+        CommandAction(id: "mode-rich", label: "Write in rich text", section: .modes,
+                      aliases: ["formatted", "mode", "view", "switch", "wysiwyg", "rich"], shortcut: "⌃⇧R"),
+        CommandAction(id: "mode-raw", label: "Write in Markdown", section: .modes,
+                      aliases: ["mode", "view", "switch", "plain text", "markdown", "source", "raw"], shortcut: "⌃⇧M"),
+        CommandAction(id: "mode-vim", label: "Write in Vim", section: .modes,
+                      aliases: ["mode", "view", "switch", "keyboard", "modal"], shortcut: "⌃⇧V"),
+        CommandAction(id: "mode-preview", label: "Preview", section: .modes,
+                      aliases: ["mode", "view", "switch", "read", "rendered", "pv"], shortcut: "⌃⇧P"),
+        CommandAction(id: "cycle-next", label: "Next writing view", section: .modes,
+                      aliases: ["cycle mode forward"], shortcut: "⌃⇧]"),
+        CommandAction(id: "cycle-prev", label: "Previous writing view", section: .modes,
+                      aliases: ["cycle mode backward"], shortcut: "⌃⇧["),
     ] + formatActions + [
-        CommandAction(id: "split-v", label: "Split pane — vertical", section: .panes,
-                      aliases: ["column", "right"], shortcut: "⌘\\"),
-        CommandAction(id: "split-h", label: "Split pane — horizontal", section: .panes,
-                      aliases: ["row", "below"], shortcut: "⌘⇧\\"),
-        CommandAction(id: "close-pane", label: "Close pane", section: .panes,
-                      aliases: [], shortcut: "⌃⇧W"),
-        CommandAction(id: "focus-next", label: "Focus next pane", section: .panes,
-                      aliases: [], shortcut: "⌃⇧→"),
-        CommandAction(id: "focus-prev", label: "Focus previous pane", section: .panes,
-                      aliases: [], shortcut: "⌃⇧←"),
+        CommandAction(id: "split-v", label: "Open side by side", section: .panes,
+                      aliases: ["split", "two documents", "compare", "next to", "column", "right", "split pane — vertical"], shortcut: "⌘\\"),
+        CommandAction(id: "split-h", label: "Open one above the other", section: .panes,
+                      aliases: ["split", "stack", "row", "below", "split pane — horizontal"], shortcut: "⌘⇧\\"),
+        CommandAction(id: "close-pane", label: "Close this side", section: .panes,
+                      aliases: ["split", "pane", "close"], shortcut: "⌃⇧W"),
+        CommandAction(id: "focus-next", label: "Go to the next side", section: .panes,
+                      aliases: ["split", "pane", "focus next pane"], shortcut: "⌃⇧→"),
+        CommandAction(id: "focus-prev", label: "Go to the previous side", section: .panes,
+                      aliases: ["split", "pane", "focus previous pane"], shortcut: "⌃⇧←"),
         CommandAction(id: "go-to-heading", label: "Go to heading…", section: .navigate,
                       aliases: ["outline", "jump", "heading", "section", "toc"], shortcut: "⌃⇧O"),
-        CommandAction(id: "toggle-outline", label: "Toggle outline panel", section: .navigate,
-                      aliases: ["outline", "table of contents", "toc", "sidebar"], shortcut: ""),
-        CommandAction(id: "checkpoint", label: "Create version / checkpoint", section: .history,
-                      aliases: ["tag", "save", "snapshot"], shortcut: "⌘S"),
-        CommandAction(id: "undo-tree", label: "Open undo-tree visualizer", section: .history,
-                      aliases: ["branches"], shortcut: "⌃⇧U"),
-        CommandAction(id: "version-history", label: "Open version history", section: .history,
-                      aliases: ["versions"], shortcut: "⌃⇧H"),
-        CommandAction(id: "undo", label: "Undo", section: .history, aliases: [], shortcut: "⌘Z"),
-        CommandAction(id: "redo", label: "Redo", section: .history, aliases: [], shortcut: "⌘⇧Z"),
-        CommandAction(id: "manage-sharing", label: "Manage sharing…", section: .review,
-                      aliases: ["share", "invite", "collaborate", "reviewer", "comment access"], shortcut: ""),
+        CommandAction(id: "toggle-outline", label: "Outline", section: .navigate,
+                      aliases: ["headings", "structure", "outline", "table of contents", "toc", "sidebar", "toggle outline panel"], shortcut: "",
+                      toggle: .init(whenOff: "Show outline", whenOn: "Hide outline")),
+        CommandAction(id: "checkpoint", label: "Save a version…", section: .history,
+                      aliases: ["version", "checkpoint", "name", "tag", "save", "snapshot", "create version / checkpoint"], shortcut: "⌘S"),
+        CommandAction(id: "undo-tree", label: "Show all edits", section: .history,
+                      aliases: ["undo tree", "timeline", "history", "branches", "open undo-tree visualizer"], shortcut: "⌃⇧U"),
+        CommandAction(id: "version-history", label: "Show version history", section: .history,
+                      aliases: ["restore", "older", "versions", "open version history"], shortcut: "⌃⇧H"),
+        CommandAction(id: "undo", label: "Undo", section: .history,
+                      aliases: [], shortcut: "⌘Z"),
+        CommandAction(id: "redo", label: "Redo", section: .history,
+                      aliases: [], shortcut: "⌘⇧Z"),
+        CommandAction(id: "manage-sharing", label: "Share document…", section: .review,
+                      aliases: ["people", "link", "share", "invite", "collaborate", "reviewer", "comment access", "manage sharing"], shortcut: ""),
         CommandAction(id: "review-surface", label: "Review suggestions…", section: .review,
                       aliases: ["review", "suggestions", "branches", "accept", "reject", "changes", "feedback"], shortcut: ""),
-        CommandAction(id: "toggle-comments", label: "Toggle comments panel", section: .review,
-                      aliases: ["comments", "notes", "feedback", "annotations", "review"], shortcut: ""),
-        CommandAction(id: "add-comment", label: "Add comment on selection", section: .review,
-                      aliases: ["comment", "annotate", "note", "leave a comment"], shortcut: ""),
+        CommandAction(id: "toggle-comments", label: "Comments", section: .review,
+                      aliases: ["reviewers", "comments", "notes", "feedback", "annotations", "review", "toggle comments panel"], shortcut: "",
+                      toggle: .init(whenOff: "Show comments", whenOn: "Hide comments")),
+        CommandAction(id: "add-comment", label: "Comment on selection", section: .review,
+                      aliases: ["comment", "annotate", "note", "leave a comment", "add comment on selection"], shortcut: ""),
         CommandAction(id: "add-flag", label: "Flag this spot…", section: .review,
                       aliases: ["flag", "tk", "placeholder", "missing", "note", "later", "todo"], shortcut: "⌘⇧X"),
-        CommandAction(id: "toggle-overflow", label: "Toggle Overflow", section: .review,
-                      aliases: ["scratchpad", "notes", "overflow", "spare paragraphs"], shortcut: ""),
-        CommandAction(id: "stash-in-overflow", label: "Stash selection in Overflow", section: .review,
+        CommandAction(id: "toggle-overflow", label: "Overflow", section: .review,
+                      aliases: ["scraps", "spare", "scratchpad", "notes", "overflow", "spare paragraphs", "toggle overflow"], shortcut: "",
+                      toggle: .init(whenOff: "Show Overflow", whenOn: "Hide Overflow")),
+        CommandAction(id: "stash-in-overflow", label: "Move selection to Overflow", section: .review,
                       aliases: ["stash", "set aside", "move to overflow", "scratchpad", "cut for later"], shortcut: "⌃⇧X"),
-        CommandAction(id: "ghost", label: "Ghost or revive", section: .review,
-                      aliases: ["ghost", "dim", "set aside", "hide", "revive", "fade", "maybe cut"], shortcut: "⌃/"),
-        CommandAction(id: "alternatives", label: "Alternatives for selection", section: .review,
-                      aliases: ["alternatives", "wordings", "synonyms", "other words", "variants", "compare"], shortcut: "⌃⇧A"),
-        CommandAction(id: "toggle-notes", label: "Toggle notes panel", section: .review,
-                      aliases: ["notes", "flags", "missing", "todo", "tk"], shortcut: "⌃⇧N"),
-        CommandAction(id: "toggle-notes-pin", label: "Pin notes panel open", section: .review,
-                      aliases: ["pin", "keep open", "revision", "notes", "flags"], shortcut: ""),
-        CommandAction(id: "ai-alternatives", label: "AI alternatives for selection", section: .ai,
-                      aliases: ["suggest", "wordings", "synonyms", "alternatives", "other words", "ai"], shortcut: "⌃⇧G"),
-        CommandAction(id: "lab-opening", label: "Lab: improve the opening", section: .ai,
-                      aliases: ["lab", "opening", "intro", "hook", "first paragraph"], shortcut: ""),
-        CommandAction(id: "lab-clarity", label: "Lab: find confusing passages", section: .ai,
-                      aliases: ["lab", "clarity", "confusing", "unclear", "hard to follow"], shortcut: ""),
-        CommandAction(id: "lab-voice", label: "Lab: check voice and phrasing", section: .ai,
-                      aliases: ["lab", "voice", "tone", "phrasing", "register", "cliche"], shortcut: ""),
-        CommandAction(id: "lab-trim-10", label: "Lab: slight trim", section: .ai,
-                      aliases: ["lab", "trim", "tighten", "shorten", "cut", "10%"], shortcut: ""),
-        CommandAction(id: "lab-trim-20", label: "Lab: tighten more", section: .ai,
-                      aliases: ["lab", "trim", "tighten", "shorten", "cut", "20%"], shortcut: ""),
-        CommandAction(id: "lab-trim-30", label: "Lab: even sharper", section: .ai,
-                      aliases: ["lab", "trim", "tighten", "shorten", "cut", "30%"], shortcut: ""),
-        CommandAction(id: "lab-trim-50", label: "Lab: cut in half", section: .ai,
-                      aliases: ["lab", "trim", "halve", "shorten", "cut", "50%"], shortcut: ""),
-        CommandAction(id: "ai-transform", label: "Transform selection with AI…", section: .ai,
-                      aliases: ["rewrite", "tighten", "expand", "fix grammar", "edit", "ai"], shortcut: "⌃⇧I"),
-        CommandAction(id: "ai-critique", label: "AI review (comments)…", section: .ai,
+        CommandAction(id: "ghost", label: "Leave selection out, or put it back", section: .review,
+                      aliases: ["exclude", "ghost", "dim", "set aside", "hide", "revive", "fade", "maybe cut"], shortcut: "⌃/"),
+        CommandAction(id: "alternatives", label: "Try other wordings", section: .review,
+                      aliases: ["alternative", "alternatives", "wordings", "synonyms", "other words", "variants", "compare", "alternatives for selection"], shortcut: "⌃⇧A"),
+        CommandAction(id: "toggle-notes", label: "Notes", section: .review,
+                      aliases: ["notes to self", "notes", "flags", "missing", "todo", "tk", "toggle notes panel"], shortcut: "⌃⇧N",
+                      toggle: .init(whenOff: "Show notes", whenOn: "Hide notes")),
+        CommandAction(id: "toggle-notes-pin", label: "Keep notes open", section: .review,
+                      aliases: ["pin", "keep open", "revision", "notes", "flags", "pin notes panel open"], shortcut: ""),
+        CommandAction(id: "ai-alternatives", label: "Suggest wordings", section: .ai,
+                      aliases: ["suggest", "wordings", "synonyms", "alternatives", "other words", "ai", "ai alternatives for selection"], shortcut: "⌃⇧G"),
+        CommandAction(id: "lab-opening", label: "Review the opening", section: .ai,
+                      aliases: ["improve", "feedback", "lab", "opening", "intro", "hook", "first paragraph"], shortcut: ""),
+        CommandAction(id: "lab-clarity", label: "Find confusing passages", section: .ai,
+                      aliases: ["feedback", "lab", "clarity", "confusing", "unclear", "hard to follow"], shortcut: ""),
+        CommandAction(id: "lab-voice", label: "Check voice and phrasing", section: .ai,
+                      aliases: ["feedback", "style", "lab", "voice", "tone", "phrasing", "register", "cliche"], shortcut: ""),
+        CommandAction(id: "lab-trim-10", label: "Shorten by a tenth", section: .ai,
+                      aliases: ["trim", "tighten", "shorten", "cut", "10%", "lab", "lab: slight trim"], shortcut: ""),
+        CommandAction(id: "lab-trim-20", label: "Shorten by a fifth", section: .ai,
+                      aliases: ["trim", "tighten", "shorten", "cut", "20%", "lab", "lab: tighten more"], shortcut: ""),
+        CommandAction(id: "lab-trim-30", label: "Shorten by a third", section: .ai,
+                      aliases: ["trim", "tighten", "shorten", "cut", "30%", "lab", "lab: even sharper"], shortcut: ""),
+        CommandAction(id: "lab-trim-50", label: "Shorten by half", section: .ai,
+                      aliases: ["trim", "halve", "shorten", "cut", "50%", "lab"], shortcut: ""),
+        CommandAction(id: "ai-transform", label: "Rewrite selection…", section: .ai,
+                      aliases: ["improve", "change tone", "shorten", "rewrite", "tighten", "expand", "fix grammar", "edit", "ai", "transform selection with ai"], shortcut: "⌃⇧I"),
+        CommandAction(id: "ai-critique", label: "Review the whole draft", section: .ai,
                       aliases: ["review", "feedback", "ai review", "comments", "critique", "notes", "ai"], shortcut: "⌃⇧J"),
-        CommandAction(id: "ai-related", label: "Related passages from past drafts…", section: .ai,
-                      aliases: ["rag", "search drafts", "related", "similar", "ai"], shortcut: "⌃⇧K"),
-        CommandAction(id: "ai-reindex", label: "Re-index this draft for search", section: .ai,
-                      aliases: ["embed", "index", "reindex", "rag", "ai"], shortcut: ""),
-        CommandAction(id: "toggle-ai", label: "Toggle AI features", section: .ai,
-                      aliases: ["enable ai", "disable ai", "ai off", "ai on"], shortcut: ""),
-        CommandAction(id: "toggle-transform-mode", label: "Toggle AI transform mode (pending/replace)", section: .ai,
-                      aliases: ["transform mode", "pending", "replace", "confirm", "ai"], shortcut: ""),
+        CommandAction(id: "ai-related", label: "Find related passages", section: .ai,
+                      aliases: ["rag", "search drafts", "related", "similar", "ai", "related passages from past drafts"], shortcut: "⌃⇧K"),
+        CommandAction(id: "ai-reindex", label: "Refresh related passages", section: .ai,
+                      aliases: ["embed", "index", "reindex", "rag", "ai", "re-index this draft for search"], shortcut: ""),
+        CommandAction(id: "toggle-ai", label: "Assist", section: .ai,
+                      aliases: ["artificial intelligence", "assistant", "enable ai", "disable ai", "ai off", "ai on", "toggle ai features"], shortcut: "",
+                      toggle: .init(whenOff: "Turn on Assist", whenOn: "Turn off Assist")),
+        CommandAction(id: "toggle-transform-mode", label: "Ask before a rewrite is kept", section: .ai,
+                      aliases: ["transform mode", "pending", "replace", "confirm", "ai", "toggle ai transform mode (pending/replace)"], shortcut: ""),
         CommandAction(id: "copy-rich", label: "Copy as rich text", section: .copyExport,
                       aliases: ["html", "clipboard"], shortcut: "⌘⇧C"),
         CommandAction(id: "copy-markdown", label: "Copy as Markdown", section: .copyExport,
                       aliases: ["source"], shortcut: "⌘⌥C"),
-        CommandAction(id: "export-md", label: "Export as .md", section: .copyExport,
-                      aliases: ["download markdown"], shortcut: "⌃⇧E"),
-        CommandAction(id: "export-html", label: "Export as rich text (.html)", section: .copyExport,
-                      aliases: ["download html"], shortcut: "⌃⇧E"),
-        CommandAction(id: "export-docx", label: "Export as Word (.docx)", section: .copyExport,
-                      aliases: ["download docx", "word"], shortcut: "⌃⇧E"),
-        CommandAction(id: "find-replace", label: "Find & replace", section: .view,
+        CommandAction(id: "export-md", label: "Export Markdown (.md)", section: .copyExport,
+                      aliases: ["download", "save as", "file", "download markdown"], shortcut: "⌃⇧E"),
+        CommandAction(id: "export-html", label: "Export web page (.html)", section: .copyExport,
+                      aliases: ["download", "save as", "file", "rich text", "download html"], shortcut: "⌃⇧E"),
+        CommandAction(id: "export-docx", label: "Export Word document (.docx)", section: .copyExport,
+                      aliases: ["download", "save as", "file", "download docx", "word"], shortcut: "⌃⇧E"),
+        CommandAction(id: "find-replace", label: "Find and replace…", section: .view,
                       aliases: ["search", "replace", "regex", "find"], shortcut: "⌘F"),
-        CommandAction(id: "toggle-status", label: "Toggle word count / status bar", section: .view,
-                      aliases: [], shortcut: "⌃⇧S"),
-        CommandAction(id: "toggle-focus", label: "Toggle zen mode", section: .view,
-                      aliases: ["focus", "distraction-free", "zen", "fullscreen"], shortcut: "⌃⇧F"),
-        CommandAction(id: "toggle-font", label: "Toggle body font (sans / serif)", section: .view,
-                      aliases: ["serif", "sans", "typeface", "font"], shortcut: ""),
-        CommandAction(id: "zoom-in", label: "Increase text size", section: .view,
-                      aliases: ["zoom in", "bigger text", "larger"], shortcut: ""),
-        CommandAction(id: "zoom-out", label: "Decrease text size", section: .view,
-                      aliases: ["zoom out", "smaller text"], shortcut: ""),
+        CommandAction(id: "toggle-status", label: "Status bar", section: .view,
+                      aliases: ["word count", "toggle word count / status bar"], shortcut: "⌃⇧S",
+                      toggle: .init(whenOff: "Show status bar", whenOn: "Hide status bar")),
+        CommandAction(id: "toggle-focus", label: "Full-screen writing", section: .view,
+                      aliases: ["minimal", "hide everything", "focus", "distraction-free", "zen", "fullscreen", "toggle zen mode"], shortcut: "⌃⇧F",
+                      toggle: .init(whenOff: "Write full screen", whenOn: "Leave full screen")),
+        CommandAction(id: "toggle-font", label: "Serif typeface", section: .view,
+                      aliases: ["reading font", "serif", "sans", "typeface", "font", "toggle body font (sans / serif)"], shortcut: "",
+                      toggle: .init(whenOff: "Use a serif typeface", whenOn: "Use a sans-serif typeface")),
+        CommandAction(id: "zoom-in", label: "Make text larger", section: .view,
+                      aliases: ["increase", "zoom", "zoom in", "bigger text", "larger", "increase text size"], shortcut: ""),
+        CommandAction(id: "zoom-out", label: "Make text smaller", section: .view,
+                      aliases: ["decrease", "zoom", "zoom out", "smaller text", "decrease text size"], shortcut: ""),
         CommandAction(id: "zoom-reset", label: "Reset text size", section: .view,
                       aliases: ["zoom 100", "default size"], shortcut: ""),
-        CommandAction(id: "toggle-spellcheck", label: "Toggle spellcheck", section: .view,
-                      aliases: ["spelling", "squiggles"], shortcut: "⌘;"),
-        CommandAction(id: "toggle-lint-passive", label: "Lint: toggle passive voice", section: .view,
-                      aliases: ["passive", "lint", "prose"], shortcut: ""),
-        CommandAction(id: "toggle-lint-readability", label: "Lint: toggle readability", section: .view,
-                      aliases: ["readability", "hard to read", "lint", "prose"], shortcut: ""),
-        CommandAction(id: "toggle-lint-adverb", label: "Lint: toggle adverbs", section: .view,
-                      aliases: ["adverb", "lint", "prose"], shortcut: ""),
-        CommandAction(id: "toggle-lint-weasel", label: "Lint: toggle weasel words", section: .view,
-                      aliases: ["weasel", "lint", "prose"], shortcut: ""),
-        CommandAction(id: "toggle-smart-paste", label: "Toggle smart paste (HTML → Markdown)", section: .view,
-                      aliases: ["paste", "clean paste", "word", "google docs"], shortcut: ""),
-        CommandAction(id: "toggle-toolbar", label: "Toggle formatting toolbar", section: .view,
-                      aliases: ["top toolbar", "format bar"], shortcut: ""),
-        CommandAction(id: "toggle-typewriter", label: "Toggle typewriter scrolling", section: .view,
-                      aliases: ["typewriter", "center line", "scroll", "focus"], shortcut: "⌃⇧T"),
-        CommandAction(id: "toggle-focus-dim", label: "Toggle focus dimming", section: .view,
-                      aliases: ["dim", "focus text", "highlight current", "spotlight"], shortcut: "⌃⇧D"),
-        CommandAction(id: "toggle-focus-blur", label: "Toggle focus blur", section: .view,
-                      aliases: ["blur", "typewriter", "focus", "current line", "zen"], shortcut: "⌃⇧B"),
-        CommandAction(id: "toggle-quiet-chrome", label: "Toggle quiet chrome while typing", section: .view,
-                      aliases: ["fade", "hide toolbar", "distraction", "quiet"], shortcut: ""),
-        CommandAction(id: "cycle-dim-scope", label: "Focus scope: sentence / paragraph", section: .view,
-                      aliases: ["sentence", "paragraph", "scope", "dim scope"], shortcut: ""),
-        CommandAction(id: "toggle-email-preview", label: "Toggle email/inbox preview", section: .view,
-                      aliases: ["email", "newsletter", "inbox", "preheader", "subject"], shortcut: ""),
-        CommandAction(id: "set-goal", label: "Set word goal…", section: .view,
-                      aliases: ["target", "goal", "words", "ulysses", "scrivener", "streak"], shortcut: ""),
-        CommandAction(id: "toggle-goal-style", label: "Toggle goal display (ring / bar)", section: .view,
-                      aliases: ["ring", "bar", "goal style", "progress"], shortcut: ""),
-        CommandAction(id: "toggle-goal-scope", label: "Toggle goal scope (document / daily)", section: .view,
-                      aliases: ["daily goal", "document goal", "goal scope"], shortcut: ""),
-        CommandAction(id: "appearance-system", label: "Appearance: Match system", section: .theme,
-                      aliases: ["auto", "light", "dark", "system", "os", "prefers-color-scheme"], shortcut: ""),
-        CommandAction(id: "appearance-light", label: "Appearance: Light (Paper)", section: .theme,
-                      aliases: ["light", "paper", "day", "white", "bright"], shortcut: ""),
-        CommandAction(id: "appearance-dark", label: "Appearance: Dark", section: .theme,
-                      aliases: ["dark", "night", "twilight"], shortcut: ""),
-        CommandAction(id: "theme-twilight", label: "Theme: Twilight", section: .theme,
-                      aliases: ["indigo", "periwinkle", "calm", "appearance", "palette", "colour"], shortcut: ""),
-        CommandAction(id: "theme-aurora", label: "Theme: Aurora", section: .theme,
-                      aliases: ["teal", "aqua", "mint", "appearance", "palette", "colour"], shortcut: ""),
-        CommandAction(id: "theme-dawn", label: "Theme: Dawn", section: .theme,
-                      aliases: ["rose", "lavender", "appearance", "palette", "colour"], shortcut: ""),
-        CommandAction(id: "theme-moonlit", label: "Theme: Moonlit", section: .theme,
-                      aliases: ["silver", "cyan", "minimal", "appearance", "palette", "colour"], shortcut: ""),
+        CommandAction(id: "toggle-spellcheck", label: "Spelling check", section: .view,
+                      aliases: ["spellcheck", "typos", "spelling", "squiggles", "toggle spellcheck"], shortcut: "⌘;",
+                      toggle: .init(whenOff: "Turn on spelling check", whenOn: "Turn off spelling check")),
+        CommandAction(id: "toggle-lint-passive", label: "Style check: passive voice", section: .view,
+                      aliases: ["passive", "lint", "prose", "lint: toggle passive voice"], shortcut: "",
+                      toggle: .init(whenOff: "Mark passive voice", whenOn: "Stop marking passive voice")),
+        CommandAction(id: "toggle-lint-readability", label: "Style check: hard sentences", section: .view,
+                      aliases: ["readability", "hard to read", "lint", "prose", "lint: toggle readability"], shortcut: "",
+                      toggle: .init(whenOff: "Mark hard-to-read sentences", whenOn: "Stop marking hard-to-read sentences")),
+        CommandAction(id: "toggle-lint-adverb", label: "Style check: adverbs", section: .view,
+                      aliases: ["adverb", "lint", "prose", "lint: toggle adverbs"], shortcut: "",
+                      toggle: .init(whenOff: "Mark adverbs", whenOn: "Stop marking adverbs")),
+        CommandAction(id: "toggle-lint-weasel", label: "Style check: vague words", section: .view,
+                      aliases: ["vague", "weasel", "lint", "prose", "lint: toggle weasel words"], shortcut: "",
+                      toggle: .init(whenOff: "Mark vague words", whenOn: "Stop marking vague words")),
+        CommandAction(id: "toggle-smart-paste", label: "Tidy pasted text", section: .view,
+                      aliases: ["formatting", "html", "paste", "clean paste", "word", "google docs", "toggle smart paste (html → markdown)"], shortcut: "",
+                      toggle: .init(whenOff: "Turn on tidy paste", whenOn: "Turn off tidy paste")),
+        CommandAction(id: "toggle-toolbar", label: "Formatting toolbar", section: .view,
+                      aliases: ["toolbar", "bold", "buttons", "top toolbar", "format bar", "toggle formatting toolbar"], shortcut: "",
+                      toggle: .init(whenOff: "Show formatting toolbar", whenOn: "Hide formatting toolbar")),
+        CommandAction(id: "toggle-typewriter", label: "Typewriter scrolling", section: .view,
+                      aliases: ["typewriter", "center line", "scroll", "focus", "toggle typewriter scrolling"], shortcut: "⌃⇧T",
+                      toggle: .init(whenOff: "Turn on typewriter scrolling", whenOn: "Turn off typewriter scrolling")),
+        CommandAction(id: "toggle-focus-dim", label: "Dim other text", section: .view,
+                      aliases: ["focus", "dim", "focus text", "highlight current", "spotlight", "toggle focus dimming"], shortcut: "⌃⇧D",
+                      toggle: .init(whenOff: "Turn on text dimming", whenOn: "Turn off text dimming")),
+        CommandAction(id: "toggle-focus-blur", label: "Blur other text", section: .view,
+                      aliases: ["blur", "typewriter", "focus", "current line", "zen", "toggle focus blur"], shortcut: "⌃⇧B",
+                      toggle: .init(whenOff: "Turn on text blur", whenOn: "Turn off text blur")),
+        CommandAction(id: "toggle-quiet-chrome", label: "Fade the bars while typing", section: .view,
+                      aliases: ["fade", "hide toolbar", "distraction", "quiet", "toggle quiet chrome while typing"], shortcut: "",
+                      toggle: .init(whenOff: "Turn on fading bars", whenOn: "Turn off fading bars")),
+        CommandAction(id: "cycle-dim-scope", label: "Dimming keeps the paragraph", section: .view,
+                      aliases: ["sentence", "paragraph", "scope", "dim scope", "focus scope: sentence / paragraph"], shortcut: "",
+                      toggle: .init(whenOff: "Dim all but this paragraph", whenOn: "Dim all but this sentence")),
+        CommandAction(id: "toggle-email-preview", label: "Email preview", section: .view,
+                      aliases: ["mail", "email", "newsletter", "inbox", "preheader", "subject", "toggle email/inbox preview"], shortcut: "",
+                      toggle: .init(whenOff: "Preview as an email", whenOn: "Preview as a document")),
+        CommandAction(id: "set-goal", label: "Set a word goal…", section: .view,
+                      aliases: ["daily", "target", "goal", "words", "ulysses", "scrivener", "streak"], shortcut: ""),
+        CommandAction(id: "toggle-goal-style", label: "Goal as a bar", section: .view,
+                      aliases: ["ring", "bar", "goal style", "progress", "toggle goal display (ring / bar)"], shortcut: ""),
+        CommandAction(id: "toggle-goal-scope", label: "Goal for the day", section: .view,
+                      aliases: ["daily goal", "document goal", "goal scope", "toggle goal scope (document / daily)"], shortcut: ""),
+        CommandAction(id: "appearance-system", label: "Match system appearance", section: .theme,
+                      aliases: ["mode", "auto", "light", "dark", "system", "os", "prefers-color-scheme"], shortcut: ""),
+        CommandAction(id: "appearance-light", label: "Use light appearance", section: .theme,
+                      aliases: ["mode", "theme", "light", "paper", "day", "white", "bright"], shortcut: ""),
+        CommandAction(id: "appearance-dark", label: "Use dark appearance", section: .theme,
+                      aliases: ["mode", "theme", "dark", "night", "twilight"], shortcut: ""),
+        CommandAction(id: "theme-twilight", label: "Use Twilight colours", section: .theme,
+                      aliases: ["theme", "indigo", "periwinkle", "calm", "appearance", "palette", "colour"], shortcut: ""),
+        CommandAction(id: "theme-aurora", label: "Use Aurora colours", section: .theme,
+                      aliases: ["theme", "teal", "aqua", "mint", "appearance", "palette", "colour"], shortcut: ""),
+        CommandAction(id: "theme-dawn", label: "Use Dawn colours", section: .theme,
+                      aliases: ["theme", "rose", "lavender", "appearance", "palette", "colour"], shortcut: ""),
+        CommandAction(id: "theme-moonlit", label: "Use Moonlit colours", section: .theme,
+                      aliases: ["theme", "silver", "cyan", "minimal", "appearance", "palette", "colour"], shortcut: ""),
     ]
 
     /// Mac-only commands: what the web does with a click or has no need of —
@@ -202,18 +236,21 @@ enum CommandRegistry {
                       aliases: ["text", "page", "write", "focus", "type"], shortcut: "⌃⌘2"),
         CommandAction(id: "search-documents", label: "Search documents", section: .documents,
                       aliases: ["find", "filter", "library", "sidebar"], shortcut: "⇧⌘F"),
-        CommandAction(id: "toggle-sidebar", label: "Toggle sidebar", section: .documents,
-                      aliases: ["library", "document list", "hide", "show"], shortcut: "⌃⌘S"),
+        CommandAction(id: "toggle-sidebar", label: "Show or hide the document list", section: .documents,
+                      aliases: ["library", "document list", "hide", "show", "toggle sidebar"], shortcut: "⌃⌘S"),
         CommandAction(id: "open-settings", label: "Settings…", section: .documents,
                       aliases: ["preferences", "markdown files", "default app"], shortcut: "⌘,"),
         CommandAction(id: "sign-out", label: "Sign out", section: .documents,
                       aliases: ["log out", "account", "switch account"], shortcut: ""),
-        CommandAction(id: "toggle-lint", label: "Toggle prose linter", section: .view,
-                      aliases: ["lint", "prose", "suggestions", "style"], shortcut: ""),
-        CommandAction(id: "toggle-compact-status", label: "Toggle compact status bar", section: .view,
-                      aliases: ["status bar", "display", "aa", "controls", "clutter"], shortcut: ""),
-        CommandAction(id: "toggle-sheet", label: "Toggle page sheet", section: .view,
-                      aliases: ["page", "paper", "atmosphere", "flat", "background"], shortcut: ""),
+        CommandAction(id: "toggle-lint", label: "Style check", section: .view,
+                      aliases: ["passive voice", "adverbs", "weasel words", "readability", "grammar", "lint", "prose", "suggestions", "style", "toggle prose linter"], shortcut: "",
+                      toggle: .init(whenOff: "Turn on style check", whenOn: "Turn off style check")),
+        CommandAction(id: "toggle-compact-status", label: "Compact status bar", section: .view,
+                      aliases: ["status bar", "display", "aa", "controls", "clutter", "toggle compact status bar"], shortcut: "",
+                      toggle: .init(whenOff: "Make the status bar compact", whenOn: "Show every status bar control")),
+        CommandAction(id: "toggle-sheet", label: "Page sheet", section: .view,
+                      aliases: ["page", "paper", "atmosphere", "flat", "background", "toggle page sheet"], shortcut: "",
+                      toggle: .init(whenOff: "Show the page as a sheet", whenOn: "Show the page without a sheet")),
     ]
 
     /// The formatting toolbar's buttons, in its order, as `format-<id>`: the
@@ -234,6 +271,45 @@ enum CommandRegistry {
     static let nativeShortcuts: [String: String] = [
         "zoom-in": "⌘=", "zoom-out": "⌘-", "zoom-reset": "⌘0",
     ]
+
+    @MainActor
+    static func title(_ id: String, settings: StudioSettings, editor: EditorHostController?) -> String {
+        action(id)?.title(isOn: isOn(id, settings: settings, editor: editor)) ?? id
+    }
+
+    /// Whether a setting or panel is on; `nil` for a command that has no state.
+    @MainActor
+    static func isOn(_ id: String, settings: StudioSettings, editor: EditorHostController?) -> Bool? {
+        switch id {
+        case "toggle-outline": settings.showOutline
+        case "toggle-notes": editor?.notes.isVisible(settings)
+        case "toggle-notes-pin": settings.notesPinned
+        case "toggle-ai": settings.aiEnabled
+        case "toggle-transform-mode": settings.aiTransformMode == .pending
+        case "toggle-status": settings.showStatusBar
+        case "toggle-compact-status": settings.compactStatusBar
+        case "toggle-toolbar": settings.showToolbar
+        case "toggle-sheet": settings.showsSheet
+        case "toggle-focus": editor?.zen?.isOn
+        case "toggle-font": settings.readingFont == .serif
+        case "toggle-spellcheck": settings.spellcheck
+        case "toggle-smart-paste": settings.smartPaste
+        case "toggle-lint": settings.lint
+        case "toggle-lint-passive": settings.lintCategories.contains(.passive)
+        case "toggle-lint-readability": settings.lintCategories.contains(.readability)
+        case "toggle-lint-adverb": settings.lintCategories.contains(.adverb)
+        case "toggle-lint-weasel": settings.lintCategories.contains(.weasel)
+        case "toggle-typewriter": settings.typewriter
+        case "toggle-focus-dim": settings.focusDim
+        case "toggle-focus-blur": settings.focusBlur
+        case "toggle-quiet-chrome": settings.quietChrome
+        case "cycle-dim-scope": settings.focusDimScope == .paragraph
+        case "toggle-email-preview": settings.previewVariant == .email
+        case "toggle-goal-style": settings.goalStyle == .bar
+        case "toggle-goal-scope": settings.goalScope == .daily
+        default: nil
+        }
+    }
 
     /// The chord for a command, as the palette and tooltips print it, or "".
     static func shortcut(for id: String) -> String {

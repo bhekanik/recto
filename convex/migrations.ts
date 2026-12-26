@@ -12,6 +12,7 @@ import {
 	syncDocumentSummary,
 } from "./documentSummaries";
 import { storageFileTokens } from "./storageTokens";
+import { markSweepIncomplete } from "./sweepRuns";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
 
@@ -281,7 +282,11 @@ export const scanNodeRefs = internalMutation({
 			await syncBlobReferences(ctx, owner, "node", node._id, [
 				node.patch,
 				node.snapshot ?? "",
+				node.writing ?? "",
 			]);
+			if (node.snapshot === undefined) {
+				await markSweepIncomplete(ctx, "orphanSweep", node.documentId);
+			}
 		}
 
 		await writeCursor(ctx, name, result.continueCursor, result.isDone);

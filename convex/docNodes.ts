@@ -5,11 +5,15 @@ import { mutation, query } from "./_generated/server";
 import { syncBlobReferences } from "./blobReferences";
 import { storedDocumentOwner } from "./documentSummaries";
 import {
+	canRebuildFrom,
 	refuse,
+	requireNodeFits,
 	requireOwnedDocument,
+	requirePatch,
 	requireUserId,
 	requireWritingFits,
 } from "./documents";
+import { indexNode } from "./nodeReferences";
 
 const selectionValidator = v.union(
 	v.object({ anchor: v.number(), head: v.number() }),
@@ -59,6 +63,11 @@ export const append = mutation({
 			)
 			.unique();
 		if (existing) return { nodeId: args.nodeId, duplicate: true };
+		requireNodeFits(args.patch, args.snapshot);
+		requirePatch(args.patch, args.snapshot);
+		if (!(await canRebuildFrom(ctx, args))) {
+			refuse("unknown_node", "Parent node not found");
+		}
 
 		const nodeRowId = await ctx.db.insert("docNodes", {
 			documentId: args.documentId,
@@ -71,10 +80,7 @@ export const append = mutation({
 			createdAt: args.createdAt,
 			writing: args.writing,
 		});
-		await syncBlobReferences(ctx, doc.userId, "node", nodeRowId, [
-			args.patch,
-			args.snapshot ?? "",
-		]);
+		await indexNode(ctx, doc.userId, nodeRowId, args);
 		return { nodeId: args.nodeId, duplicate: false };
 	},
 });

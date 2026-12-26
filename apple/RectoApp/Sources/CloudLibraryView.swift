@@ -208,7 +208,7 @@ extension CloudLibraryView {
                     "No document selected",
                     systemImage: "doc.text",
                     description: Text(multiple
-                        ? "Pick a document in the sidebar to show it in this pane."
+                        ? "Choose a document in the list to show it here."
                         : "Press ⌘N to start a document. ⌘K finds every command.")
                 )
                 .contentShape(Rectangle())
@@ -275,7 +275,7 @@ private struct DocumentRow: View {
         case .pending: "Saved locally, waiting to sync"
         case .syncing: "Syncing"
         case .diverged: "Needs review"
-        case .failed: "Sync failed, changes remain local"
+        case .failed: "Sync failed. Your changes are safe on this Mac"
         }
     }
 }

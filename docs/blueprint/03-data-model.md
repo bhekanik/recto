@@ -123,7 +123,8 @@ export default defineSchema({
   })
     .index("by_document", ["documentId"])
     // Direct lookup of a specific node within a document (materialization, restore).
-    .index("by_document_node", ["documentId", "nodeId"]),
+    .index("by_document_node", ["documentId", "nodeId"])
+    .index("by_document_parent", ["documentId", "parentNodeId"]),
 
   versions: defineTable({
     documentId: v.id("documents"),
@@ -169,6 +170,7 @@ export default defineSchema({
 | `documentSummaries` | `by_user_updated` | `["userId", "updatedAt"]` | document list ordered by recency |
 | `docNodes` | `by_document` | `["documentId"]` | load/replay a document's DAG; `listRange`; `listSince`; pruning |
 | `docNodes` | `by_document_node` | `["documentId", "nodeId"]` | resolve a single node for materialization/restore |
+| `docNodes` | `by_document_parent` | `["documentId", "parentNodeId"]` | stop retention deleting a node that has gained a child |
 | `versions` | `by_document` | `["documentId"]` | list tags for a document |
 | `workspaces` | `by_user` | `["userId"]` | the single workspace row per user |
 
@@ -249,6 +251,8 @@ docNodes.append(args: {
 // Inserts one immutable node. Idempotent on (documentId, nodeId): if the node already
 // exists (re-sent after a retry or cross-device union-merge), it is a no-op. Existing
 // nodes are NEVER updated — append-only (D8).
+// A new node whose patch + snapshot exceed 950,000 bytes is refused with `too_large`.
+// One whose patch cannot be parsed is refused with `invalid_argument`; an empty patch needs a snapshot.
 
 // query
 docNodes.listRange(args: {
@@ -513,7 +517,7 @@ From <https://docs.convex.dev/production/state/limits>:
 |-------|-----------------|--------------------|
 | Max size of a single document/value | **~1 MiB** | `documents.markdown` is one article's Markdown — comfortably small; book-length manuscripts are out of scope (README §5). History is **never** an embedded array on the document; each state is its own `docNodes` row. |
 | Max data scanned/written per transaction | **~16 MiB** | We never read or rewrite the whole DAG in one mutation. `append` writes one row. `listRange` reads one bounded page. `remove` cascades in **batches** sized to stay well under the ceiling. |
-| Function execution time | **~1 second** | Hot-path mutations (`updateMarkdown`, `docNodes.append`, `workspace.save`) touch one or two rows. Materialization is bounded by the snapshot cadence (§4.3). Heavy sweeps (retention §6) run as scheduled/batched jobs, not inside an interactive write. |
+| Function execution time | **~1 second** | Hot-path mutations (`updateMarkdown`, `docNodes.append`, `workspace.save`) touch one or two rows; an `append` without a snapshot also reads back to the nearest one to index its stored files. Materialization is bounded by the snapshot cadence (§4.3). Heavy sweeps (retention §6) run as scheduled/batched jobs, not inside an interactive write. |
 | Max array length / object nesting in a value | bounded | `workspaces.paneTree` and `perPaneViewState` are JSON **strings**, not nested validated objects, so deep recursion never hits the nesting limit. |
 
 Design rules that fall out of these limits:
@@ -527,7 +531,7 @@ Design rules that fall out of these limits:
 
 ## 6. Retention and pruning (`docNodes`)
 
-History is append-only, but it is not infinite. The growth risk is called out in the plan's risk register; the policy mirrors its fallback ("cap depth; keep recent + all tagged; prune deep abandoned branches"). Pruning runs as a **scheduled, batched** sweep — never inside an interactive mutation.
+History is append-only, but it is not infinite. The growth risk is called out in the plan's risk register; the policy mirrors its fallback ("cap depth; keep recent + all tagged; prune deep abandoned branches"). Pruning runs as a **scheduled, batched** sweep — never inside an interactive mutation. It takes one document per scheduled step and deletes its abandoned nodes deepest-first in small transactions, each ending before its reads and deletes reach the 16 MiB read limit, so an interrupted run leaves every surviving node materializable ([ADR-42](./14-tech-decisions.md#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence)).
 
 Retention rules, in priority order — a node is **kept** if **any** apply:
 
