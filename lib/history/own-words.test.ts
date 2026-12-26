@@ -17,6 +17,8 @@ describe("replaceShown", () => {
 		["another currency", "Start €5\n", "Start $5\n"],
 		["another Chinese word", "Start 我喜欢茶\n", "Start 我喜欢水\n"],
 		["one of two equal words", "Start tea tea\n", "Start tea\n"],
+		["a plus sign in a line", "Start 1 + 2\n", "Start 1 - 2\n"],
+		["an equals sign in a line", "Start 1 = 2\n", "Start 1 - 2\n"],
 	])("says that a word left: %s", (_name, typed, next) => {
 		expect(isGone("Start\n", typed, next)).toBe(true);
 	});
@@ -46,6 +48,17 @@ describe("replaceShown", () => {
 			`1. x\n2. Alpha\n3. beta\n`,
 			`1. Alpha\n2. beta\n`,
 		],
+		["with another bullet", `${LONG}\n+ Alpha\n`, `${LONG}\n- Alpha\n`],
+		["in a bullet without text", `${LONG}\n+`, `${LONG}\n-`],
+		[
+			"in a nested bullet",
+			`${LONG}\n- Alpha\n  + beta\n`,
+			`${LONG}\n- Alpha\n  - beta\n`,
+		],
+		["a list in a list", `${LONG}\n- 1. Alpha\n`, `${LONG}\n- 2. Alpha\n`],
+		["a quoted list", `${LONG}\n> + 1) Alpha\n`, `${LONG}\n> - 2) Alpha\n`],
+		["a heading", `Alpha\n===\n\n${LONG}`, `# Alpha\n\n${LONG}`],
+		["a second heading", `Alpha\n---\n\n${LONG}`, `## Alpha\n\n${LONG}`],
 	])("says nothing when every word stayed: %s", (_name, typed, next) => {
 		const start = typed.startsWith("1. x") ? "1. x\n" : LONG;
 		expect(isGone(start, typed, next)).toBe(false);

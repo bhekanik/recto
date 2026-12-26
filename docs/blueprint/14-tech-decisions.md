@@ -613,7 +613,9 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 - Every client write of a history node is refused with `invalid_argument` if its patch cannot be parsed. An empty patch is accepted by `docNodes.append` only with a snapshot. A stored node with a snapshot never needs its patch, so a bad one there does not stop the sweep.
 - A client that was offline can write a node whose parent retention has already deleted. Without its own text such a node could never be rebuilt, and every sweep would keep all files older than it. `documents.commitEdit` receives the full text, so it stores that text as the node's snapshot. `docNodes.append` does not, so it refuses the node with `unknown_node`, and the client keeps its copy.
 - The web History lists a node whose parent is gone as a root of its own, and shows the text the server stored with it. A node stored without that text, before the server did this, is listed too. Its text cannot be rebuilt, so a preview or Compare shows none, and a click or a restore shows a notice and leaves the draft alone (`readText`).
-- When the head itself has no text that can be read, the web shows `documents.markdown` as a saved draft on that head. The first edit stores that draft as a node with its full text, and then the edit. A window that is already open follows such a head only if `markdownHeadNodeId` names it. If not, its screen does not change. Unsent text that was written on such a node comes back on the screen or goes to History with its full text.
+- When the head itself has no text that can be read, the web shows `documents.markdown` as a saved draft on that head. The first edit stores that draft as a node with its full text, and then the edit. A window that is already open follows such a head only if `markdownHeadNodeId` names it. If not, its screen does not change. Unsent text that was written on such a node comes back on the screen or goes to History with its full text. Undo on such a head, with nothing typed, shows the notice and saves nothing.
+- A node on a parent whose text is not known always holds its own full text and an empty patch. No patch is computed against text that is not known (`GroupingController`).
+- A head that is not in the loaded history yet is a different case, because the document and its history load separately. The web opens the server's text as the text of that head, with no saved draft. The first edit then also takes a snapshot, because the head can turn out to hold other text. If the head loads before the first edit and its text is not the server's, the text on screen becomes a saved draft on it, with no notice.
 - The server checks only that a node's parent is stored, not that the parent's text can be rebuilt. The full check would read the way up on every commit.
 - A node cannot be its own parent: `documents.commitEdit` and `docNodes.append` refuse it. The server does not look for longer loops, because no Recto client can write one. Code that walks up the history stops at a node it already passed (`pathUp`).
 - Retention moves on to the next draft before it reads this one. A draft whose versions or branches cannot be read is logged and skipped, and the sweep continues.
@@ -901,7 +903,8 @@ commitEdit({ documentId, node, markdown, wordCount, expectedHeadNodeId, clientMu
    draft and the editor has been quiet for 2s; a blur is an extra trigger, not
    the condition. The caret is restored by clamped offset and the writer is told
    ("Updated from another window or device") — state changing under them silently is worse
-   than the interruption.
+   than the interruption. When only `updatedAt` moved and the text on screen is
+   already that text, nothing is loaded again and there is no notice.
 
 8. **A draft is only ever retired by a completed projection.** An autosave with
    no known head does not flush at all (there is nothing to compare against),
@@ -1033,9 +1036,10 @@ headless saves outright. That is a follow-up, deliberately not in this change.
   text is gone.
   Any later text from another window or device can take words of this window off
   the screen. The notice then also says that they are in History
-  (`lib/history/own-words.ts`). Words that only moved do not count, and neither
-  does text that an undo, a choice in History or a restore put on the screen. A
-  missed notice is acceptable, a false one is not. Two limits are known. When the
+  (`lib/history/own-words.ts`). Words that only moved do not count, nor do list
+  markers and the line under a heading. Text that an undo, a choice in History or
+  a restore put on the screen does not count either. A missed notice is
+  acceptable, a false one is not. Two limits are known. When the
   other window moves words of this window and later deletes them, no notice says
   so. When one update has more than 1,000 changes, the diff gives up, and the
   notice can be wrong.

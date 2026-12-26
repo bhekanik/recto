@@ -2,6 +2,7 @@ import { TextSnapshot } from "@/lib/editor/text-snapshot";
 
 import {
 	computePatch,
+	EMPTY_PATCH,
 	encodePatch,
 	fitsNodeRow,
 	SNAPSHOT_EVERY_N,
@@ -52,9 +53,11 @@ type ClosedDraft = { text: TextSnapshot; selection: NodeSelection };
  */
 export class GroupingController {
 	private parentNodeId: string;
-	private parentMarkdown: string;
+	/** Null when the node's text cannot be read: the next node holds its own. */
+	private parentMarkdown: string | null;
 	private closed: ClosedDraft[] = [];
-	private closedText: string;
+	/** Null when the draft is still to be stored, whatever its text is. */
+	private closedText: string | null;
 	private draft: TextSnapshot;
 	private draftSelection: NodeSelection = null;
 	private isDraftHeld = false;
@@ -73,7 +76,6 @@ export class GroupingController {
 
 	constructor(opts: {
 		rootNodeId: string;
-		/** Null when the node's text cannot be read: the next node holds its own. */
 		rootMarkdown: string | null;
 		onCommit: (commit: GroupCommit) => void;
 		/** A closed draft whose text turned out to equal the last node's. */
@@ -86,16 +88,12 @@ export class GroupingController {
 		schedule?: boolean;
 	}) {
 		this.parentNodeId = opts.rootNodeId;
-		const rootMarkdown = opts.rootMarkdown ?? "";
-		this.parentMarkdown = rootMarkdown;
-		this.closedText = rootMarkdown;
-		this.draft = new TextSnapshot(rootMarkdown);
+		this.parentMarkdown = opts.rootMarkdown;
+		this.closedText = opts.rootMarkdown ?? "";
+		this.draft = new TextSnapshot(this.closedText);
 		this.onCommit = opts.onCommit;
 		this.onUnchanged = opts.onUnchanged;
-		this.depthSinceSnapshot =
-			opts.rootMarkdown === null
-				? SNAPSHOT_EVERY_N
-				: (opts.depthSinceSnapshot ?? 0);
+		this.depthSinceSnapshot = opts.depthSinceSnapshot ?? 0;
 		this.now = opts.now ?? (() => performance.now());
 		this.schedule = opts.schedule ?? true;
 	}
@@ -104,7 +102,7 @@ export class GroupingController {
 		return this.parentNodeId;
 	}
 
-	get currentMarkdown(): string {
+	get currentMarkdown(): string | null {
 		return this.parentMarkdown;
 	}
 
@@ -148,12 +146,9 @@ export class GroupingController {
 	 * `nodeMarkdown` is null when the node's text cannot be read.
 	 */
 	hold(nodeId: string, nodeMarkdown: string | null, markdown: string): void {
-		this.setCurrent(
-			nodeId,
-			nodeMarkdown ?? "",
-			nodeMarkdown === null ? SNAPSHOT_EVERY_N : 0,
-		);
-		this.draft = new TextSnapshot(markdown);
+		this.setCurrent(nodeId, markdown);
+		this.parentMarkdown = nodeMarkdown;
+		this.closedText = nodeMarkdown;
 		this.isDraftHeld = true;
 	}
 
@@ -221,6 +216,7 @@ export class GroupingController {
 	 */
 	commitUnchanged(selection: NodeSelection = null): boolean {
 		if (this.hasPendingDraft || this.isDraftHeld) return false;
+		if (this.parentMarkdown === null) return false;
 		this.cancelIdle();
 		this.commitNode(this.parentMarkdown, selection);
 		return true;
@@ -262,11 +258,16 @@ export class GroupingController {
 		selection: NodeSelection,
 		nodeId: string = ulid(),
 	): void {
-		const patch = encodePatch(computePatch(this.parentMarkdown, markdown));
+		const parent = this.parentMarkdown;
+		const patch =
+			parent === null
+				? EMPTY_PATCH
+				: encodePatch(computePatch(parent, markdown));
 		this.depthSinceSnapshot += 1;
 		const takeSnapshot =
-			this.depthSinceSnapshot >= SNAPSHOT_EVERY_N &&
-			fitsNodeRow(patch, markdown);
+			parent === null ||
+			(this.depthSinceSnapshot >= SNAPSHOT_EVERY_N &&
+				fitsNodeRow(patch, markdown));
 		const snapshot = takeSnapshot ? markdown : undefined;
 		if (takeSnapshot) this.depthSinceSnapshot = 0;
 

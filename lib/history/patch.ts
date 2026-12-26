@@ -56,6 +56,9 @@ export function computePatch(
 	};
 }
 
+/** The patch of a node that holds its own text, because its parent's is unknown. */
+export const EMPTY_PATCH = encodePatch({ from: 0, to: 0, insert: "" });
+
 /**
  * Snapshot cadence: a full Markdown snapshot is stored on the root node and
  * every Nth node along a branch, bounding materialization replay length

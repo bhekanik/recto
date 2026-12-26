@@ -80,6 +80,14 @@ export function readText(
 	}
 }
 
+/** Whether a node is loaded, and its text cannot be read. */
+export function isTextLost(
+	nodeId: string,
+	nodesById: Map<string, DocNode>,
+): boolean {
+	return nodesById.has(nodeId) && readText(nodeId, nodesById) === null;
+}
+
 /** Build a nodeId → node map from a flat node list. */
 export function indexNodes(nodes: DocNode[]): Map<string, DocNode> {
 	return new Map(nodes.map((n) => [n.nodeId, n]));

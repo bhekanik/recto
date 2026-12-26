@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { MAX_MARKDOWN_LENGTH } from "@/convex/documents";
 import { materialize as materializeOnServer } from "@/convex/history";
-import { GroupingController } from "./grouping";
+import { type GroupCommit, GroupingController } from "./grouping";
 import {
 	ancestorChain,
 	type DocNode,
@@ -307,6 +307,40 @@ describe("grouping (G4 — boundary heuristics)", () => {
 			"text from another device",
 			"text from another device",
 		]);
+	});
+
+	it.each([
+		["a short text", "Text.\n"],
+		["390 KB of short lines", "a\n".repeat(195_000)],
+		["900 KB", "a".repeat(900_000)],
+		["no text", ""],
+	])("stores the whole text on a parent whose text is unknown: %s", (_name, text) => {
+		const commits: GroupCommit[] = [];
+		const make = () =>
+			new GroupingController({
+				rootNodeId: "cut-off",
+				rootMarkdown: null,
+				schedule: false,
+				onCommit: (commit) => commits.push(commit),
+			});
+		const held = make();
+		held.hold("cut-off", null, text);
+		expect(held.hasPendingDraft).toBe(false);
+		expect(held.commitUnchanged()).toBe(false);
+		held.flush();
+		make().commitAs("saved", text);
+		const typed = make();
+		typed.record(`${text}More.\n`, null);
+		typed.flush();
+
+		const empty = encodePatch({ from: 0, to: 0, insert: "" });
+		expect(commits.map(({ patch }) => patch)).toEqual([empty, empty, empty]);
+		expect(commits.map(({ snapshot }) => snapshot === text)).toEqual([
+			true,
+			true,
+			false,
+		]);
+		expect(commits[2]?.snapshot === `${text}More.\n`).toBe(true);
 	});
 
 	it("never commits a node for a selection-only move", () => {

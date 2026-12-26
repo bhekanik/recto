@@ -4,8 +4,12 @@ import { type Range, textEdits } from "@/lib/review/merge";
 export type OwnWords = { text: string; own: Range[] };
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
-/** What Markdown writes around words: the space at an edge, and list numbers. */
-const LAYOUT = /&#x20;|^[ \t>]*\d+[.)](?=\s)/gm;
+/**
+ * What Markdown writes around words: the space at an edge, the markers of list
+ * items, and the line under a heading.
+ */
+const LAYOUT =
+	/&#x20;|^(?:[ \t>]*(?:[-+*]|\d+[.)])(?=\s|$))+|^[ \t>]*=+[ \t]*$/gm;
 /** Spaces, punctuation, and the other marks that Markdown uses. */
 const NO_WORD = /^[\s\p{P}`|~<>]*$/u;
 
