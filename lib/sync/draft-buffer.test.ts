@@ -63,6 +63,20 @@ describe("drafts kept per tab", () => {
 		expect(b.loadDraft(DOC_ID)).toBeNull();
 	});
 
+	it("lets no open tab keep a reviewer's suggestion again after their account is deleted", async () => {
+		const a = await openTab("a");
+		const { closeAccountStorage } = await import(
+			"@/lib/studio/account-storage"
+		);
+		const scope = `review:user_1:${DOC_ID}`;
+		a.saveDraft(scope, "Suggested words.", "from-a");
+		closeAccountStorage("user_1");
+		expect(a.saveDraft(scope, "Later words.", "from-a")).toBe(false);
+		expect(a.saveDraft(`review:user_2:${DOC_ID}`, "Words.", "from-a")).toBe(
+			true,
+		);
+	});
+
 	it("recovers every closed tab's draft and leaves nothing behind", async () => {
 		const a = await openTab("a");
 		a.saveDraft(DOC_ID, "Tab A's sentence.", "from-a");

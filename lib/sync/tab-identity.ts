@@ -1,3 +1,5 @@
+import { isAccountDeleted } from "@/lib/studio/account-storage";
+
 const TAB_ID_KEY = "recto:tab-id";
 const LOCK_PREFIX = "recto:tab:";
 const ITEM_LOCK_PREFIX = "recto:item:";
@@ -136,11 +138,10 @@ export function storageKeys(): string[] {
 }
 
 function isForgotten(key: string): boolean {
-	const [app, , documentId] = key.split(":");
+	const [app, , ...ids] = key.split(":");
 	return (
 		app === "recto" &&
-		documentId !== undefined &&
-		forgottenDocuments.has(documentId)
+		ids.some((id) => forgottenDocuments.has(id) || isAccountDeleted(id))
 	);
 }
 
