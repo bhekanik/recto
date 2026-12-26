@@ -232,7 +232,8 @@ describe("documents.commitEdit", () => {
 		const first = await owner.mutation(api.documents.commitEdit, args);
 		const retry = await owner.mutation(api.documents.commitEdit, args);
 
-		expect(retry).toEqual(first);
+		expect(first).not.toHaveProperty("isReplay");
+		expect(retry).toEqual({ ...first, isReplay: true });
 		const nodes = await owner.query(api.docNodes.listSince, { documentId });
 		expect(nodes.filter((n) => n.nodeId === "node-1")).toHaveLength(1);
 	});
@@ -528,7 +529,11 @@ describe("documents.commitEdit", () => {
 			...commit,
 			clientMutationId: "commit-1-retry",
 		});
-		expect(retried).toMatchObject({ committed: true, headNodeId: "node-1" });
+		expect(retried).toMatchObject({
+			committed: true,
+			headNodeId: "node-1",
+			isReplay: true,
+		});
 
 		// Another client moves the pointer (an undo) before the retry is
 		// replayed. A pointer move does not touch lastCommit, so the retry must
@@ -546,7 +551,11 @@ describe("documents.commitEdit", () => {
 			...commit,
 			clientMutationId: "commit-1-retry",
 		});
-		expect(replayed).toMatchObject({ committed: true, headNodeId: "node-1" });
+		expect(replayed).toMatchObject({
+			committed: true,
+			headNodeId: "node-1",
+			isReplay: true,
+		});
 		// The replay answers; it does not re-move the pointer.
 		expect(
 			(await owner.query(api.documents.get, { documentId }))?.currentNodeId,

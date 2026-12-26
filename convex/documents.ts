@@ -615,6 +615,7 @@ export const commitEdit = mutation({
 				updatedAt: doc.lastCommit.updatedAt,
 				pointerRevision:
 					doc.lastCommit.pointerRevision ?? doc.pointerRevision ?? 0,
+				isReplay: true,
 			};
 		}
 
@@ -679,6 +680,7 @@ export const commitEdit = mutation({
 				headNodeId: doc.currentNodeId,
 				updatedAt: doc.updatedAt,
 				pointerRevision,
+				isReplay: true,
 			};
 		}
 
