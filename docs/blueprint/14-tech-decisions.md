@@ -1187,9 +1187,11 @@ A reviewer who reopened a shared draft saw only the owner's text. Their next sug
 
 **1. The server returns the reviewer's own open suggestions.** `getReviewerDocument` adds `suggestions` for a `suggester` who has an open branch. It never returns another reviewer's branch. The older fields keep their meaning, so a page from before the release still works.
 
-**2. Text that merges cleanly is shown merged.** If the owner has written since, and nothing conflicts, the reviewer sees the owner's newer text with their suggestions in it. Their next suggestion is written on the owner's current node, so the merge in ADR-40 still starts from an owner node. If something conflicts, the reviewer continues on their own version and the owner decides.
+The server returns `suggestions` only if the version they start from was the owner's text at some time since the share. Without this rule, a reviewer who knew the id of an older version could write a suggestion on it and read that version back. The rule is on the read. A page that was open before the owner's latest edit can still save. `reviewerAppend` also refuses a suggestion written on another reviewer's or the assistant's version.
 
-**3. The browser saves text, one state at a time.** `SuggestionSaver` sends the newest text as a child of the last node the server accepted. Undo is saved the same way, so the branch ends at what the reviewer sees. A failed save keeps the text, shows "Not synced" and offers another try. The next edit also sends everything that is missing.
+**2. Text that merges cleanly is shown merged.** If the owner has written since, and nothing conflicts, the reviewer sees the owner's newer text with their suggestions in it. Their next suggestion is written on the owner's current node, so the merge in ADR-40 still starts from an owner node. If something conflicts, or the two texts differ by more than 250 edits, the reviewer continues on their own version and the owner decides. The limit keeps the read short for heavily rewritten drafts.
+
+**3. The browser saves text, one state at a time.** `SuggestionSaver` sends the newest text as a child of the last node the server accepted. Undo is saved the same way, so the branch ends at what the reviewer sees. A failed save keeps the text, shows "Not synced" and offers another try. The next edit also sends everything that is missing. Typed text counts as unsaved until the server has it, and closing the tab before then asks first.
 
 **4. The page does not follow the owner's later edits while it is open.** An unfocused pane used to take the owner's new text and drop the reviewer's.
 
@@ -1201,11 +1203,12 @@ A reviewer who reopened a shared draft saw only the owner's text. Their next sug
 ### Consequences
 
 - When a suggestion conflicts with the owner's newer text, the reviewer does not see that newer text until the owner accepts or rejects.
+- If the owner goes back to a version from before the share and then forward again without an edit, suggestions written on that older version are not shown to the reviewer when they reopen the draft. The owner still has them until the reviewer's next suggestion.
 - Two open tabs of the same reviewer still replace each other's suggestions: see [`../issues/reviewer-suggestions-in-two-tabs.md`](../issues/reviewer-suggestions-in-two-tabs.md).
 
 ### References
 
-- `lib/review/reviewer-sessions.test.ts` · `lib/review/suggestion-saver.test.ts`
+- `lib/review/reviewer-sessions.test.ts` · `lib/review/suggestion-saver.test.ts` · `lib/review/use-reviewer-history.test.ts`
 
 ---
 

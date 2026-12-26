@@ -28,9 +28,11 @@ export const SUGGESTIONS_SAVED: SuggestionSaveState = {
 };
 
 export class SuggestionSaver {
-	private savedNodeId: string;
-	private savedMarkdown: string;
+	private parentNodeId: string;
+	private parentMarkdown: string;
+	private branchMarkdown: string;
 	private wanted: { markdown: string; selection: NodeSelection } | null = null;
+	private unanswered: { node: SuggestionNode; markdown: string } | null = null;
 	private isSending = false;
 	private failure: Refusal | null = null;
 	private nodesSinceSnapshot = 0;
@@ -38,15 +40,24 @@ export class SuggestionSaver {
 	private readonly onChange: (state: SuggestionSaveState) => void;
 
 	constructor(opts: {
-		savedNodeId: string;
-		savedMarkdown: string;
+		parentNodeId: string;
+		parentMarkdown: string;
+		branchMarkdown: string;
 		send: (node: SuggestionNode) => Promise<{ nodeId: string }>;
 		onChange: (state: SuggestionSaveState) => void;
 	}) {
-		this.savedNodeId = opts.savedNodeId;
-		this.savedMarkdown = opts.savedMarkdown;
+		this.parentNodeId = opts.parentNodeId;
+		this.parentMarkdown = opts.parentMarkdown;
+		this.branchMarkdown = opts.branchMarkdown;
 		this.send = opts.send;
 		this.onChange = opts.onChange;
+	}
+
+	get hasUnsavedText(): boolean {
+		return (
+			this.isSending ||
+			(this.wanted !== null && this.wanted.markdown !== this.branchMarkdown)
+		);
 	}
 
 	save(markdown: string, selection: NodeSelection): void {
@@ -59,13 +70,23 @@ export class SuggestionSaver {
 		void this.sendWanted();
 	}
 
+	clearFailure(): void {
+		if (!this.failure) return;
+		this.failure = null;
+		this.onChange({ isPending: this.hasUnsavedText, failure: null });
+	}
+
 	private async sendWanted(): Promise<void> {
 		if (this.isSending) return;
 		this.isSending = true;
-		while (this.wanted && this.wanted.markdown !== this.savedMarkdown) {
+		while (this.wanted && this.wanted.markdown !== this.branchMarkdown) {
 			this.onChange({ isPending: true, failure: this.failure });
 			const { markdown, selection } = this.wanted;
-			const node = this.nextNode(markdown, selection);
+			const node =
+				this.unanswered?.markdown === markdown
+					? this.unanswered.node
+					: this.nextNode(markdown, selection);
+			this.unanswered = { node, markdown };
 			try {
 				await this.send(node);
 			} catch (error) {
@@ -74,8 +95,10 @@ export class SuggestionSaver {
 				this.onChange({ isPending: true, failure: this.failure });
 				return;
 			}
-			this.savedNodeId = node.nodeId;
-			this.savedMarkdown = markdown;
+			this.unanswered = null;
+			this.parentNodeId = node.nodeId;
+			this.parentMarkdown = markdown;
+			this.branchMarkdown = markdown;
 			this.nodesSinceSnapshot = node.snapshot ? 0 : this.nodesSinceSnapshot + 1;
 			this.failure = null;
 		}
@@ -85,13 +108,13 @@ export class SuggestionSaver {
 	}
 
 	private nextNode(markdown: string, selection: NodeSelection): SuggestionNode {
-		const patch = encodePatch(computePatch(this.savedMarkdown, markdown));
+		const patch = encodePatch(computePatch(this.parentMarkdown, markdown));
 		const isSnapshotDue =
 			this.nodesSinceSnapshot + 1 >= SNAPSHOT_EVERY_N &&
 			fitsNodeRow(patch, markdown);
 		return {
 			nodeId: ulid(),
-			parentNodeId: this.savedNodeId,
+			parentNodeId: this.parentNodeId,
 			patch,
 			snapshot: isSnapshotDue ? markdown : undefined,
 			selection,

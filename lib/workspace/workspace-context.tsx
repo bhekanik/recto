@@ -440,8 +440,12 @@ function ReviewerSyncHost({
 	canSuggest,
 }: SyncHostProps & { canSuggest: boolean }) {
 	const { userId } = useAuth();
-	const live = useQuery(api.review.getReviewerDocument, { documentId });
 	const [opened, setOpened] = useState<OpenedText | null>(null);
+	const live = useQuery(
+		api.review.getReviewerDocument,
+		opened ? "skip" : { documentId },
+	);
+	const [hostId] = useState(newProjectionId);
 	if (!opened && live) {
 		setOpened(
 			live.suggestions ?? {
@@ -521,7 +525,7 @@ function ReviewerSyncHost({
 		draftConflict: null,
 		dismissDraftConflict: noopDismiss,
 		markdown,
-		projectionGeneration: "reviewer",
+		projectionGeneration: `${hostId}:${history.replacements}`,
 		hasPendingWrites: history.hasPendingWrites,
 		blockedWrite: history.blockedWrite,
 		retryBlockedWrite: history.retryBlockedWrite,
@@ -544,6 +548,7 @@ function ReviewerSyncHost({
 		documentId,
 		wordCount,
 		markdown,
+		history.replacements,
 		history.hasPendingWrites,
 		history.blockedWrite,
 		onSyncUpdate,

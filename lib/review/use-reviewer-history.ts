@@ -57,6 +57,8 @@ export function useReviewerHistory(args: {
 	enabled: boolean;
 }): HistoryController & {
 	markdown: string | null;
+	/** Counts the times the whole text was replaced: on open, undo and redo. */
+	replacements: number;
 	recordChange: (opts?: {
 		structural?: boolean;
 		handle?: EditorHandle | null;
@@ -79,6 +81,8 @@ export function useReviewerHistory(args: {
 	const [localNodes, setLocalNodes] = useState<HistoryNode[]>([]);
 	const [currentNodeId, setCurrentNodeId] = useState<string | null>(null);
 	const [markdown, setMarkdown] = useState<string | null>(null);
+	const [replacements, setReplacements] = useState(0);
+	const [hasDraft, setHasDraft] = useState(false);
 	const [saveState, setSaveState] =
 		useState<SuggestionSaveState>(SUGGESTIONS_SAVED);
 
@@ -89,12 +93,26 @@ export function useReviewerHistory(args: {
 	const currentNodeIdRef = useRef<string | null>(null);
 	const saverRef = useRef<SuggestionSaver | null>(null);
 
-	useEffect(
-		() => () => {
-			controllerRef.current?.flush();
-		},
+	const flush = useCallback(() => {
+		getHandleRef.current()?.reportLastEdit?.();
+		controllerRef.current?.flush();
+	}, []);
+	const noteDraft = useCallback(
+		() => setHasDraft(controllerRef.current?.hasPendingDraft ?? false),
 		[],
 	);
+
+	useEffect(() => {
+		const warnIfUnsaved = (event: BeforeUnloadEvent) => {
+			flush();
+			if (saverRef.current?.hasUnsavedText) event.preventDefault();
+		};
+		window.addEventListener("beforeunload", warnIfUnsaved);
+		return () => {
+			window.removeEventListener("beforeunload", warnIfUnsaved);
+			flush();
+		};
+	}, [flush]);
 
 	const nodes = localNodes;
 	const nodesById = useMemo(() => indexNodes(nodes), [nodes]);
@@ -124,9 +142,10 @@ export function useReviewerHistory(args: {
 			setLocalNodes((prev) => [...prev, historyNode]);
 			setPointer(commit.nodeId);
 			setMarkdown(commit.markdown);
+			noteDraft();
 			saverRef.current?.save(commit.markdown, commit.selection);
 		},
-		[reviewerUserId, setPointer],
+		[reviewerUserId, setPointer, noteDraft],
 	);
 
 	// Hydrate the grouping controller once the seed markdown + base node are known.
@@ -154,9 +173,11 @@ export function useReviewerHistory(args: {
 		setLocalNodes([baseNode]);
 		setPointer(baseNodeId);
 		setMarkdown(seedMarkdown);
+		setReplacements((count) => count + 1);
 		saverRef.current = new SuggestionSaver({
-			savedNodeId: baseNodeId,
-			savedMarkdown: baseMarkdown,
+			parentNodeId: baseNodeId,
+			parentMarkdown: baseMarkdown,
+			branchMarkdown: seedMarkdown,
 			send: (node) => reviewerAppend({ documentId, ...node }),
 			onChange: setSaveState,
 		});
@@ -165,6 +186,7 @@ export function useReviewerHistory(args: {
 			rootNodeId: baseNodeId,
 			rootMarkdown: seedMarkdown,
 			onCommit,
+			onUnchanged: noteDraft,
 		});
 		hydratedRef.current = true;
 	}, [
@@ -176,6 +198,7 @@ export function useReviewerHistory(args: {
 		onCommit,
 		reviewerAppend,
 		setPointer,
+		noteDraft,
 	]);
 
 	const navigatingRef = useRef(false);
@@ -193,16 +216,13 @@ export function useReviewerHistory(args: {
 					{ anchor: caret.anchor, head: caret.head },
 					{ structural: opts?.structural },
 				);
+				noteDraft();
 			} catch {
 				// Append-only — never disturb the edit path.
 			}
 		},
-		[],
+		[noteDraft],
 	);
-
-	const flush = useCallback(() => {
-		controllerRef.current?.flush();
-	}, []);
 
 	const materializeAt = useCallback(
 		(nodeId: string) => {
@@ -221,7 +241,7 @@ export function useReviewerHistory(args: {
 			const controller = controllerRef.current;
 			const map = nodesByIdRef.current;
 			if (!map.has(nodeId)) return;
-			controller?.flush();
+			flush();
 			let markdown: string;
 			try {
 				markdown = materialize(nodeId, map);
@@ -242,20 +262,22 @@ export function useReviewerHistory(args: {
 			controller?.setCurrent(nodeId, markdown);
 			setPointer(nodeId);
 			setMarkdown(markdown);
+			setReplacements((count) => count + 1);
+			noteDraft();
 			saverRef.current?.save(markdown, node?.selection ?? null);
 			window.setTimeout(() => {
 				navigatingRef.current = false;
 			}, 200);
 		},
-		[setPointer],
+		[flush, setPointer, noteDraft],
 	);
 
 	const undo = useCallback(() => {
-		controllerRef.current?.flush();
+		flush();
 		const map = nodesByIdRef.current;
 		const parent = map.get(currentNodeIdRef.current ?? "")?.parentNodeId;
 		if (parent && map.has(parent)) navigateTo(parent);
-	}, [navigateTo]);
+	}, [flush, navigateTo]);
 
 	const redo = useCallback(() => {
 		const id = currentNodeIdRef.current;
@@ -295,14 +317,17 @@ export function useReviewerHistory(args: {
 	const noRemoteToReconcile = useCallback(() => true, []);
 	const retrySave = useCallback(() => saverRef.current?.retry(), []);
 	const keepTextUnsaved = useCallback(
-		() => setSaveState((state) => ({ ...state, failure: null })),
+		() => saverRef.current?.clearFailure(),
 		[],
 	);
 	const blockedWrite = useMemo<BlockedWrite | null>(
 		() =>
 			saveState.failure && {
 				kind: "commit",
-				message: saveState.failure.message,
+				message:
+					saveState.failure.code === "not_found"
+						? "You can no longer suggest changes to this draft. Copy your text to keep it."
+						: saveState.failure.message,
 				terminal: saveState.failure.terminal,
 				code: saveState.failure.code,
 				discards: { commits: 0, aiCommits: 0, pointers: 0, versions: 0 },
@@ -312,6 +337,7 @@ export function useReviewerHistory(args: {
 
 	return {
 		markdown,
+		replacements,
 		nodes,
 		currentNodeId,
 		canUndo,
@@ -329,7 +355,7 @@ export function useReviewerHistory(args: {
 		materializeAt,
 		getHeadNodeId,
 		getRecordedText,
-		hasPendingWrites: saveState.isPending,
+		hasPendingWrites: saveState.isPending || hasDraft,
 		blockedWrite,
 		retryBlockedWrite: retrySave,
 		resolveBlockedWrite: keepTextUnsaved,

@@ -85,6 +85,18 @@ async function setup() {
 		};
 		return { markdown, replace };
 	};
+	const append = (who: typeof OWNER, parentNodeId: string, insert: string) =>
+		t.withIdentity(who).mutation(api.review.reviewerAppend, {
+			documentId,
+			nodeId: crypto.randomUUID(),
+			parentNodeId,
+			patch: encodePatch({ from: 0, to: 0, insert }),
+			selection: null,
+			createdAt: Date.now(),
+		});
+	const assistantSuggests = (branchMarkdown: string) =>
+		owner.mutation(api.review.aiSuggestBranch, { documentId, branchMarkdown });
+	const ownerHead = () => head;
 	const branches = () =>
 		owner.query(api.review.listOpenBranches, { documentId });
 	const diff = (branchId: Id<"reviewBranches">) =>
@@ -115,6 +127,9 @@ async function setup() {
 		share,
 		read,
 		open,
+		append,
+		assistantSuggests,
+		ownerHead,
 		branches,
 		diff,
 		accept,
@@ -205,6 +220,48 @@ describe("what a grantee can read", () => {
 		const seen = await s.read(OTHER);
 		expect(seen.suggestions).toBeNull();
 		expect(JSON.stringify(seen)).not.toContain("still");
+	});
+
+	it("refuses a suggestion written on another reviewer's or the assistant's node", async () => {
+		const s = await setup();
+		await s.share(OTHER.email, "suggester");
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		const { nodeId } = await s.assistantSuggests(`${TEXT} Private.`);
+		const reviewerNode = (await s.branches()).find(
+			(branch) => branch.reviewerUserId === REVIEWER.subject,
+		)?.headNodeId;
+		if (!reviewerNode) throw new Error("No reviewer branch");
+		for (const parent of [reviewerNode, nodeId]) {
+			await expect(s.append(OTHER, parent, "")).rejects.toThrow(
+				"Parent node not found",
+			);
+		}
+		expect((await s.read(OTHER)).suggestions).toBeNull();
+	});
+
+	it.each([
+		["merges", ""],
+		["is too large to merge", "x\n".repeat(1001)],
+	])("returns no text from before the share when a suggestion on it %s", async (_, insert) => {
+		const s = await setup();
+		await s.ownerWrites(`Salary note.\n\n${TEXT}`);
+		const secretNode = s.ownerHead();
+		await s.ownerWrites(TEXT);
+		await s.share(OTHER.email, "suggester");
+		await s.append(OTHER, secretNode, insert);
+		const seen = await s.read(OTHER);
+		expect(seen.suggestions).toBeNull();
+		expect(JSON.stringify(seen)).not.toContain("Salary note");
+	});
+
+	it("keeps a suggestion from a page opened before the owner's latest edit", async () => {
+		const s = await setup();
+		const session = await s.open(REVIEWER);
+		await s.ownerWrites(TEXT.replace("Nobody", "No one"));
+		await session.replace("quiet", "still");
+		expect((await s.open(REVIEWER)).markdown).toBe(
+			TEXT.replace("Nobody", "No one").replace("quiet", "still"),
+		);
 	});
 
 	it("returns none of the owner's older text, wordings or cut passages", async () => {

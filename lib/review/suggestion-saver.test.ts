@@ -8,7 +8,7 @@ import {
 	type SuggestionSaveState,
 } from "./suggestion-saver";
 
-function setup() {
+function setup(branchMarkdown = "Owner text.") {
 	const calls: {
 		node: SuggestionNode;
 		resolve: () => void;
@@ -16,8 +16,9 @@ function setup() {
 	}[] = [];
 	const states: SuggestionSaveState[] = [];
 	const saver = new SuggestionSaver({
-		savedNodeId: "owner-node",
-		savedMarkdown: "Owner text.",
+		parentNodeId: "owner-node",
+		parentMarkdown: "Owner text.",
+		branchMarkdown,
 		send: (node) =>
 			new Promise((resolve, reject) => {
 				calls.push({
@@ -59,6 +60,24 @@ describe("SuggestionSaver", () => {
 
 		await answer(1);
 		expect(states.at(-1)).toEqual({ isPending: false, failure: null });
+	});
+
+	it("sends the owner's own text when that withdraws an earlier suggestion", async () => {
+		const { saver, calls, states, answer } = setup("Suggested text.");
+		saver.save("Owner text.", null);
+		await answer(0);
+		expect(applyPatch("Owner text.", calls[0]?.node.patch ?? "")).toBe(
+			"Owner text.",
+		);
+		expect(states.at(-1)).toEqual({ isPending: false, failure: null });
+	});
+
+	it("tries again with the same node, so a save that did land is not repeated", async () => {
+		const { saver, calls, answer } = setup();
+		saver.save("Owner text. One.", null);
+		await answer(0, new Error("no answer"));
+		saver.retry();
+		expect(calls[1]?.node).toEqual(calls[0]?.node);
 	});
 
 	it("reports a failed save, and saves the whole text on the next edit", async () => {
