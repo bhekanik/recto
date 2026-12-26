@@ -43,14 +43,6 @@ export type EditorHandle = {
 	/** Apply a formatting command (from the top toolbar / floating bar). */
 	runFormat: (command: FormatCommand, opts?: { href?: string }) => void;
 	/**
-	 * Serialize the current selection to canonical Markdown, or `null` when the
-	 * selection is empty. Rich (Milkdown) editors implement this so the AI
-	 * transform can read the selected text without a ProseMirror-position →
-	 * markdown-offset map; CodeMirror surfaces use `getMarkdownSelection` instead
-	 * and may omit it.
-	 */
-	getSelectedMarkdown?: () => string | null;
-	/**
 	 * Markdown of the heading-bounded section holding the caret. Related-passage
 	 * search queries with it: what the writer is working on now, not the head of
 	 * the document.
@@ -68,7 +60,7 @@ export type EditorHandle = {
 	};
 	/** Writing-check marks and fixes; absent where the text can't be edited. */
 	checks?: CheckSurface;
-	/** Capture selected Markdown and its replacement transaction from one editor state. */
+	/** Capture selected Markdown and its removal from one editor state, for Overflow. */
 	captureAiSelection?: () => {
 		markdown: string;
 		replace: (replacement: string) => string | null;
