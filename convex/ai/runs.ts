@@ -888,6 +888,13 @@ export const acknowledge = mutation({
 		if (mayStillSettle(run)) return { acknowledged: false as const };
 		await markReleased(ctx, run);
 		await clearActiveRun(ctx, run);
+		if (run.kind === "transform" && run.status === "failed") {
+			return {
+				acknowledged: false as const,
+				status: run.status,
+				errorCode: run.errorCode,
+			};
+		}
 		return { acknowledged: true as const, status: run.status };
 	},
 });

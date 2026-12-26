@@ -30,7 +30,10 @@ vi.mock("convex/react", () => {
 	const mutate = async (name: string) =>
 		name === "ai/runs:cancel"
 			? { cancelled: false, reason: "not_found" }
-			: { acknowledged: server.run !== null, status: server.run?.status };
+			: {
+					acknowledged: server.run !== null && server.run.status !== "failed",
+					...server.run,
+				};
 	return {
 		useConvex: () => convex,
 		useAction: () => async () => await server.review(),
@@ -64,9 +67,7 @@ function useReviewRequest(): Request {
 	return { status: state, send: run, checkStatus: reconcile };
 }
 
-function useTransformRequest(
-	replace?: (aiText: string) => string | null,
-): Request {
+function useTransformRequest(to = 7): Request {
 	const { state, transform, reconcile } = useAiTransform({
 		documentId: DOC_ID,
 		getController: () => controller,
@@ -83,9 +84,8 @@ function useTransformRequest(
 				snapshot: {
 					sourceNodeId: "head",
 					sourceMarkdown: DRAFT,
-					range: { from: 0, to: 7 },
-					selection: DRAFT.slice(0, 7),
-					richReplace: replace,
+					range: { from: 0, to },
+					selection: DRAFT.slice(0, to),
 				},
 			}),
 		checkStatus: reconcile,
@@ -182,9 +182,11 @@ describe("a rewrite that cannot go into the draft", () => {
 	});
 
 	it.each([
-		["ai_text_too_long", "Select a shorter passage"],
-		["provider_interrupted", "stopped before it finished"],
-	])("says why and can be sent again after the server refused it with %s", async (errorCode, message) => {
+		["ai_text_too_long", "breaks off", "Select a shorter passage"],
+		["ai_text_too_long", "ends", "Select a shorter passage"],
+		["provider_interrupted", "breaks off", "stopped before it finished"],
+		["provider_interrupted", "ends", "stopped before it finished"],
+	])("says why and can be sent again after the server refused it with %s and the stream %s", async (errorCode, how, message) => {
 		server.run = { status: "failed", errorCode };
 		vi.stubGlobal("fetch", async () => {
 			const chunks = [new TextEncoder().encode("Half a sent")];
@@ -193,6 +195,7 @@ describe("a rewrite that cannot go into the draft", () => {
 					pull(controller) {
 						const chunk = chunks.shift();
 						if (chunk) controller.enqueue(chunk);
+						else if (how === "ends") controller.close();
 						else controller.error(new TypeError("Connection closed"));
 					},
 				}),
@@ -213,11 +216,7 @@ describe("a rewrite that cannot go into the draft", () => {
 	it("does not stay on Rewriting when putting it in the draft throws", async () => {
 		server.run = { status: "succeeded" };
 		vi.stubGlobal("fetch", async () => new Response("A better draft."));
-		const request = await open(() =>
-			useTransformRequest(() => {
-				throw new RangeError("Selection is outside the draft");
-			}),
-		);
+		const request = await open(() => useTransformRequest(DRAFT.length + 1));
 		await request.send().catch(() => {});
 		expect(request.status()).toBe("error");
 		await request.close();

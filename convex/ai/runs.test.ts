@@ -1092,6 +1092,28 @@ describe("AI run durability", () => {
 		);
 	});
 
+	it.each([
+		["transform", { acknowledged: false, errorCode: "ai_text_too_long" }],
+		["review", { acknowledged: true }],
+		["lab", { acknowledged: true }],
+	] as const)("answers a failed %s so that no tab applies half of it", async (kind, answer) => {
+		const t = convexTest(schema, modules);
+		const { runId } = await seedRun(t);
+		await t.run((ctx) =>
+			ctx.db.patch(runId, {
+				kind,
+				status: "failed",
+				errorCode: "ai_text_too_long",
+			}),
+		);
+		const run = await t.run((ctx) => ctx.db.get(runId));
+		await expect(
+			t.withIdentity({ subject: USER }).mutation(api.ai.runs.acknowledge, {
+				requestId: run?.requestId ?? "",
+			}),
+		).resolves.toEqual({ ...answer, status: "failed" });
+	});
+
 	it("serializes random ids across tabs and keeps failed acknowledgement locked", async () => {
 		const t = convexTest(schema, modules);
 		registerRateLimiter(t);
