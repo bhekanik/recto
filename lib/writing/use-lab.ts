@@ -41,6 +41,7 @@ import {
 	type MetaphorChoice,
 	NEW_WALK,
 	rememberFlag,
+	rememberFlags,
 	reworkNote,
 	startWalk,
 	stepBack,
@@ -521,7 +522,8 @@ export function useLab({
 
 	const walkMetaphors = useCallback(() => {
 		const current = currentReview();
-		if (current) setReview(startWalk(current));
+		if (current)
+			setReview(rememberFlags(startWalk(current), findFlags(current.text)));
 		else toast(SWITCH_MODE, "info");
 	}, [currentReview, setReview]);
 
@@ -541,14 +543,12 @@ export function useLab({
 			const stop = currentStop(current);
 			if (!stop) return;
 			const note = reworkNote(current, stop);
-			const flagged = flagOfStop(current, stop, findFlags(current.text));
+			let flagged = flagOfStop(current, stop, findFlags(current.text));
 			if (choice === "keep" && flagged !== -1) handle.flags?.remove(flagged);
 			if (choice === "rework" && flagged === -1) {
 				const at = handle.metaphor?.end() ?? null;
-				if (
-					at === null ||
-					(handle.flags?.insertAt(at, note) ?? null) === null
-				) {
+				flagged = at === null ? -1 : (handle.flags?.insertAt(at, note) ?? -1);
+				if (flagged === -1) {
 					toast(
 						"This passage could not be flagged. Edit it in place.",
 						"error",
@@ -558,12 +558,8 @@ export function useLab({
 			}
 			const followed = followReview(current, live() ?? current.text);
 			const next = decideStop(
-				choice === "rework" && flagged === -1
-					? rememberFlag(
-							followed,
-							currentStop(followed) ?? stop,
-							findFlags(followed.text),
-						)
+				choice === "rework"
+					? rememberFlag(followed, stop, findFlags(followed.text)[flagged])
 					: followed,
 				choice,
 			);

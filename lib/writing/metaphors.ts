@@ -46,6 +46,7 @@ export function phrases(review: LabReview, stop: MetaphorStop): string[] {
 	return stop.findings.map(({ from, to }) =>
 		review.text
 			.slice(from, to)
+			.replace(FLAGS, "")
 			.replace(/\*+|~~|`|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, ""),
 	);
 }
@@ -92,15 +93,16 @@ export function keepWalkOnAStop(review: LabReview): LabReview {
 }
 
 const REWORK = "Rework the metaphor: ";
+const EDGE_PUNCTUATION = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+const FLAGS = /\u2060?<!--flag.*?-->/g;
+const CLOSING_MARKUP =
+	/^(?:\]\((?:[^()\n]|\([^()\n]*\))*\)|\]\[[^\]\n]*\]|[^\p{L}\p{N}\s])*$/u;
 
 export function reworkNote(review: LabReview, stop: MetaphorStop): string {
-	return `${REWORK}${phrases(review, stop).join(", ")}`;
-}
-
-const CLOSING_MARKUP = /^[*_~`]*(?:\]\([^)\n]*\))?[*_~`]*$/;
-
-function endOf(stop: MetaphorStop): number {
-	return Math.max(...stop.findings.map(({ to }) => to));
+	const names = phrases(review, stop).map((phrase) =>
+		phrase.replace(EDGE_PUNCTUATION, ""),
+	);
+	return `${REWORK}${names.join(", ")}`;
 }
 
 export function flagOfStop(
@@ -116,25 +118,20 @@ export function flagOfStop(
 	if (followed !== -1) return followed;
 
 	const note = cleanFlagNote(reworkNote(review, stop));
-	const end = endOf(stop);
+	const end = Math.max(...stop.findings.map(({ to }) => to));
 	return flags.findIndex(
 		(flag) =>
 			flag.note === note &&
 			flag.from >= end &&
-			CLOSING_MARKUP.test(review.text.slice(end, flag.from)),
+			CLOSING_MARKUP.test(review.text.slice(end, flag.from).replace(FLAGS, "")),
 	);
 }
 
 export function rememberFlag(
 	review: LabReview,
 	stop: MetaphorStop,
-	flags: readonly Flag[],
+	flag: Flag | undefined,
 ): LabReview {
-	const note = cleanFlagNote(reworkNote(review, stop));
-	const end = endOf(stop);
-	const flag = flags.find(
-		(candidate) => candidate.note === note && candidate.from >= end,
-	);
 	if (!review.walk || !flag) return review;
 	const { from, to } = flag;
 	return {
@@ -144,6 +141,17 @@ export function rememberFlag(
 			flags: { ...review.walk.flags, [stop.group]: { from, to } },
 		},
 	};
+}
+
+export function rememberFlags(
+	review: LabReview,
+	flags: readonly Flag[],
+): LabReview {
+	return metaphorStops(review).reduce(
+		(shown, stop) =>
+			rememberFlag(shown, stop, flags[flagOfStop(shown, stop, flags)]),
+		review,
+	);
 }
 
 const LINE_START = /^(?:\s|[-*+>#]|\d{1,9}[.)]\s)+/;

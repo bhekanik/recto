@@ -50,7 +50,17 @@ describe("finding a Markdown passage in the rich editor", () => {
 			{ text: "Done.", pos: 40 },
 		];
 		expect(seen(runs, mark(markdown, "Two pillars", 1))).toEqual([19, 30]);
-		expect(seen(runs, mark(markdown, "Two pillars hold."))).toEqual([19, 35]);
+		expect(seen(runs, mark(markdown, "Two pillars hold."))).toEqual([19, 36]);
+	});
+
+	it.each([
+		["He called it “a **pillar**.”", "“a **pillar**.”", "a pillar.”"],
+		["A [pillar](https://a.b/c_(d)). An end.", "pillar", "pillar"],
+		["Is it a pillar? It is.", "pillar?", "pillar?"],
+	])("in %j, covers the closing punctuation of the mark", (markdown, phrase, covered) => {
+		const text = markdown.replace(/\]\(.*?\)\)|\*\*|\[/g, "");
+		const place = seen([{ text, pos: 0 }], mark(markdown, phrase));
+		expect(text.slice(...(place ?? [0, 0]))).toBe(covered);
 	});
 
 	it("draws nothing rather than a guess", () => {

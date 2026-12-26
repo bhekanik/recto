@@ -174,7 +174,8 @@ describe("the flag of a stop", () => {
 		const shown = flagAfter(alike, group);
 		const stop = metaphorStops(shown)[group];
 		if (!stop) throw new Error("no stop");
-		return rememberFlag(shown, stop, findFlags(shown.text));
+		const flags = findFlags(shown.text);
+		return rememberFlag(shown, stop, flags[flagOfStop(shown, stop, flags)]);
 	};
 	const edited = (shown: LabReview, words: string, text: string) =>
 		followReview(shown, shown.text.replace(words, text));
@@ -195,5 +196,22 @@ describe("the flag of a stop", () => {
 	it("is never another stop's, even when it was not remembered", () => {
 		const typed = edited(flagAfter(alike, 1), "Another pillar", "A column");
 		expect(flags(typed)).toEqual([-1, -1]);
+	});
+
+	it.each([
+		"[pillar](https://a.b/Pillar_(architecture))",
+		"[pillar][ref]",
+		"“pillar.”",
+		"**pillar**",
+	])("is found again after %j in a later run", (source) => {
+		const note = flagToken("Rework the metaphor: pillar");
+		const text = `A ${source}${note} waits.`;
+		const from = text.indexOf("pillar");
+		const later: LabReview = {
+			...alike,
+			text,
+			findings: [{ from, to: from + 6, reason: "", group: 0 }],
+		};
+		expect(flags(later)).toEqual([0]);
 	});
 });
