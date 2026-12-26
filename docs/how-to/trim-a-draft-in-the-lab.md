@@ -40,6 +40,6 @@ Metaphors are easy to read past, and two that are fine alone can clash when they
 
 The marks of the writing check are hidden until you choose `Done`.
 
-An everyday metaphor, such as "grasp an idea", gets a faint dotted line and no stop. When two or more are close together, they do get a stop. `Done` removes the highlights and leaves your flags. Assist can miss some metaphors, and its opinion can change if you run it again. If the literal picture could not happen but Assist found no fault, the view tells you to look closely.
+An everyday metaphor, such as "grasp an idea", gets a faint dotted line and no stop. So does a phrase that Assist noticed only once and has no doubt about. When two or more are close together, they do get a stop. `Done` removes the highlights and leaves your flags. Assist can miss some metaphors, and its opinion can change if you run it again. If the literal picture could not happen but Assist found no fault, the view tells you to look closely.
 
 [Return to the macOS app guide](../../apple/RectoApp/README.md).

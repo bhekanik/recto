@@ -61,7 +61,7 @@ function Summary({ lab, review }: MetaphorWalkProps) {
 				<p className="text-[var(--color-ink-tertiary)]">
 					{rework > 0 && "Your flags are in Notes. "}
 					{worn > 0 &&
-						`${worn} everyday ${worn === 1 ? "phrase has" : "phrases have"} a faint dotted line and no stop. `}
+						`${worn} more ${worn === 1 ? "phrase has" : "phrases have"} a faint dotted line and no stop. `}
 					{review.dropped > 0 &&
 						`${review.dropped} could not be placed exactly and ${review.dropped === 1 ? "is" : "are"} not marked. `}
 					Assist can miss some.

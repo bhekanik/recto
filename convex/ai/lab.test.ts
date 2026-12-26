@@ -256,6 +256,57 @@ describe("Lab metaphors", () => {
 		]);
 	});
 
+	it("does not stop at what one reading in three marked without a doubt", () => {
+		const reading = (doubt: string, ...phrases: string[]) =>
+			JSON.stringify({
+				groups: phrases.map((text) => ({
+					metaphors: [{ text, worn: false }],
+					picture: "A picture.",
+					doubt,
+				})),
+			});
+		const faint = (...replies: string[]) =>
+			parseMetaphors(replies, draft).findings.map((f) => [
+				draft.slice(f.from, f.to),
+				f.group,
+				f.worn,
+			]);
+		expect(
+			faint(
+				reading("", "wide", "undergird"),
+				reading("", "undergird"),
+				reading("Odd.", "Mind"),
+			),
+		).toEqual([
+			["wide", 0, true],
+			["undergird", 1, false],
+			["Mind", 2, false],
+		]);
+		expect(faint(reading("", "wide"))).toEqual([["wide", 0, false]]);
+	});
+
+	it("gives the phrases of one sentence one stop, with the doubt about any of them", () => {
+		const split = JSON.stringify({
+			groups: [
+				{ metaphors: [{ text: "overarching pillars" }], picture: "Fine." },
+				{ metaphors: [{ text: "undergird" }], picture: "Bad.", doubt: "No." },
+				{ metaphors: [{ text: "Mind" }], picture: "Other." },
+			],
+		});
+		expect(
+			parseMetaphors([split, split, split], draft).findings.map((f) => [
+				draft.slice(f.from, f.to),
+				f.group,
+				f.reason,
+				f.doubt,
+			]),
+		).toEqual([
+			["overarching pillars", 0, "Bad.", "No."],
+			["undergird", 0, "Bad.", "No."],
+			["Mind", 1, "Other.", undefined],
+		]);
+	});
+
 	it("uses the readings that arrived and fails only when none did", async () => {
 		const some = await readAll(3, async (index) => {
 			if (index === 1) throw new Error("timeout");

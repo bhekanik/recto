@@ -42,7 +42,9 @@ export function currentStop(review: LabReview): MetaphorStop | null {
 
 export function phrases(review: LabReview, stop: MetaphorStop): string[] {
 	return stop.findings.map(({ from, to }) =>
-		review.text.slice(from, to).replace(/\*+|~~|`/g, ""),
+		review.text
+			.slice(from, to)
+			.replace(/\*+|~~|`|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, ""),
 	);
 }
 

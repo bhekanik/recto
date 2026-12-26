@@ -94,15 +94,20 @@ describe("the metaphor walkthrough", () => {
 		expect(currentStop(followed)?.group).toBe(2);
 	});
 
-	it("quotes the words without their formatting", () => {
-		const bold = "Two **overarching** pillars.";
+	it.each([
+		["**overarching** pillars", "overarching pillars"],
+		["the city _actually_ kept", "the city actually kept"],
+		["the snake_case trap", "the snake_case trap"],
+	])("quotes %j without its formatting", (text, plain) => {
 		const shown: LabReview = {
 			...review,
-			text: bold,
-			findings: [{ from: 4, to: 27, reason: "", group: 0, worn: false }],
+			text,
+			findings: [
+				{ from: 0, to: text.length, reason: "", group: 0, worn: false },
+			],
 		};
 		const stop = metaphorStops(shown)[0];
-		expect(stop && phrases(shown, stop)).toEqual(["overarching pillars"]);
+		expect(stop && phrases(shown, stop)).toEqual([plain]);
 	});
 
 	it("names the words to rework in the flag", () => {

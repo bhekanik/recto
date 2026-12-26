@@ -824,6 +824,60 @@ function verdict({ findings, votes }: Group): Partial<LabFinding> {
 	};
 }
 
+type SettledGroup = {
+	findings: LabFinding[];
+	answers: Partial<LabFinding>;
+	votes: number;
+};
+
+function settle(group: Group, readings: number): SettledGroup[] {
+	const answers = verdict(group);
+	const votes = group.votes.length;
+	if (readings < METAPHOR_READINGS || votes > 1 || answers.doubt)
+		return [{ findings: group.findings, answers, votes }];
+	return group.findings.map((finding) => ({
+		findings: [finding],
+		answers: { ...answers, worn: true },
+		votes,
+	}));
+}
+
+const isQuiet = ({ findings, answers }: SettledGroup) =>
+	findings.length === 1 && (answers.worn ?? findings[0]?.worn) === true;
+
+const startOf = ({ findings }: SettledGroup) =>
+	Math.min(...findings.map((finding) => finding.from));
+
+const endOf = ({ findings }: SettledGroup) =>
+	Math.max(...findings.map((finding) => finding.to));
+
+const SENTENCE_END = /[.!?…]["'”’)\]*_]*\s|\n/;
+
+function joinSentences(
+	groups: readonly SettledGroup[],
+	source: string,
+): SettledGroup[] {
+	const joined = groups.filter(isQuiet);
+	let last: SettledGroup | undefined;
+	for (const group of groups
+		.filter((group) => !isQuiet(group))
+		.sort((a, b) => startOf(a) - startOf(b))) {
+		if (last && !SENTENCE_END.test(source.slice(endOf(last), startOf(group)))) {
+			last.findings.push(...group.findings);
+			const doubts =
+				Number(!!group.answers.doubt) - Number(!!last.answers.doubt);
+			if (doubts > 0 || (doubts === 0 && group.votes > last.votes)) {
+				last.answers = group.answers;
+				last.votes = group.votes;
+			}
+		} else {
+			last = group;
+			joined.push(group);
+		}
+	}
+	return joined.sort((a, b) => startOf(a) - startOf(b));
+}
+
 export function parseMetaphors(
 	replies: readonly string[],
 	source: string,
@@ -838,20 +892,20 @@ export function parseMetaphors(
 		}
 	}
 	if (readings.length === 0) throw failure;
-	const start = (group: Group) =>
-		Math.min(...group.findings.map((finding) => finding.from));
-	const groups = mergeReadings(readings).sort((a, b) => start(a) - start(b));
-	const findings = groups.flatMap((group, index) => {
-		const answers = verdict(group);
-		return group.findings.map(({ from, to, reason, worn }) => ({
-			from,
-			to,
-			reason,
-			worn,
-			...answers,
-			group: index,
-		}));
-	});
+	const settled = mergeReadings(readings).flatMap((group) =>
+		settle(group, readings.length),
+	);
+	const findings = joinSentences(settled, source).flatMap(
+		({ findings, answers }, group) =>
+			findings.map(({ from, to, reason, worn }) => ({
+				from,
+				to,
+				reason,
+				worn,
+				...answers,
+				group,
+			})),
+	);
 	return {
 		assessment: "",
 		findings: findings.sort((a, b) => a.from - b.from),

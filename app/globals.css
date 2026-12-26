@@ -731,7 +731,11 @@
 		.recto-writing-lab-metaphor-current,
 		.recto-writing-lab-metaphor-quiet
 	)
-	.recto-check {
+	.recto-check:not(
+		.recto-writing-lab-metaphor,
+		.recto-writing-lab-metaphor-current,
+		.recto-writing-lab-metaphor-quiet
+	) {
 	background: none;
 	text-decoration: none;
 	cursor: text;
@@ -1074,18 +1078,23 @@
 	text-underline-offset: 3px;
 }
 
-.recto-writing-lab-metaphor {
+:is(.ProseMirror, .cm-content) .recto-writing-lab-metaphor {
 	background: color-mix(in oklab, var(--color-accent-2) 16%, transparent);
 	border-radius: 2px;
+	text-decoration: none;
+	cursor: text;
 }
-.recto-writing-lab-metaphor-quiet {
+:is(.ProseMirror, .cm-content) .recto-writing-lab-metaphor-quiet {
+	background: none;
+	cursor: text;
 	text-decoration: underline dotted var(--color-ink-tertiary);
 	text-decoration-thickness: 1px;
 	text-underline-offset: 3px;
 }
-.recto-writing-lab-metaphor-current {
+:is(.ProseMirror, .cm-content) .recto-writing-lab-metaphor-current {
 	background: color-mix(in oklab, var(--color-accent-2) 28%, transparent);
 	border-radius: 2px;
+	cursor: text;
 	text-decoration: underline var(--color-accent-2);
 	text-decoration-thickness: 1.5px;
 	text-underline-offset: 3px;
