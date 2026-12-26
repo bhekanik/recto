@@ -4,7 +4,8 @@ Status: open. Found by the independent checks of pull request #118. None of them
 
 ## Settings
 
-- **Two offline tabs of one account.** Each tab writes all of its settings to `recto:account-settings:<user id>`. If one tab adds a dictionary word offline and the other changes the theme offline, the stored copy loses the word. It is lost for good only if the first tab closes before it is online again. The fix is to merge the unsent keys of the stored copy before each write.
+- **The same setting in two offline tabs.** Each tab keeps the unsent changes of the other one, but only for different settings. If both tabs add a word to the dictionary offline, only the words of the last tab to save are kept.
+- **A change from a closed offline tab.** The tab that stays open keeps the change and does not show or send it. It is sent when Recto opens again.
 - **Full browser storage.** `storeAccount` in `lib/studio/use-settings-sync.ts` records that it wrote the settings even when the browser refused. When there is space again, it writes at the next synced change, not before.
 
 ## Metaphors
@@ -39,6 +40,5 @@ A finding follows the edits that the writer makes after a run. When the place is
 - **Edits that no rule makes today.** `safeReplacements` accepts a letters-only change inside code or front matter, and a change of `ww.` to `www.`. Harper and the style rules do not offer these.
 - **A correction that is safe but not offered.** This happens for a link definition on two lines in a blockquote, two definitions that differ only by a no-break space, and an escaped line break in a link name.
 - **One very large blockquote or table is slow.** 160 corrections in a blockquote of 80 paragraphs take about 2.3 seconds, because the whole blockquote is read again for each one.
-- **Rich mode offers a correction that deletes a linked word**, then refuses it with a message.
 - **Two insertions at the same place** are both made by `Fix all` in Raw and Vim.
 - **Old checks wait in the worker queue** and run before the newest one.

@@ -38,6 +38,18 @@ type Args = {
 
 type Checked = { source: CheckSource; result: CheckResult };
 
+function withoutRefusedFixes(
+	{ canApply }: CheckSource,
+	result: CheckResult,
+): CheckResult {
+	if (!canApply) return result;
+	const issues = result.issues.map((issue) => {
+		const fixes = issue.fixes.filter((fix) => canApply(issue, fix));
+		return fixes.length === issue.fixes.length ? issue : { ...issue, fixes };
+	});
+	return { ...result, issues };
+}
+
 export function useWritingCheck({
 	userId,
 	documentId,
@@ -105,7 +117,7 @@ export function useWritingCheck({
 		inFlight.current = true;
 		requestCheck(source.markdown, live.current.options, (result, final) => {
 			if (generation.current !== started) return;
-			setChecked({ source, result });
+			setChecked({ source, result: withoutRefusedFixes(source, result) });
 			if (!final) return;
 			inFlight.current = false;
 			if (!queued.current) return;

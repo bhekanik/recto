@@ -44,6 +44,12 @@ const ADVERB = issue("really", {
 });
 
 let root: Root;
+const editor = document.createElement("div");
+const pick = (
+	{ id }: Issue,
+	by: "click" | "hover" = "click",
+	from: HTMLElement = editor,
+) => pickCheck({ id, by, editor: from });
 let surface: CheckSurface;
 const addToDictionary = vi.fn();
 const setCheckOff = vi.fn();
@@ -71,6 +77,7 @@ const panel = (
 	</StudioSettingsProvider>
 );
 
+const CARD = "[data-slot=popover-content]";
 const button = (name: string) =>
 	[...document.querySelectorAll("button")].find(
 		(candidate) => candidate.textContent?.trim() === name,
@@ -124,7 +131,7 @@ beforeEach(async () => {
 		reveal: vi.fn(() => true),
 		placeCaret: () => true,
 		rect: () => new DOMRect(10, 10, 20, 10),
-		element: () => null,
+		element: () => editor,
 		next: (among) => [FIRST.id, SECOND.id].find((id) => among.has(id)) ?? null,
 	};
 	const container = document.createElement("div");
@@ -147,8 +154,18 @@ afterEach(async () => {
 const card = () => document.querySelector("[data-slot=popover-content]");
 
 describe("the correction card", () => {
+	it.each([
+		"hover",
+		"click",
+	] as const)("ignores a %s on the same word in a pane that is not in use", async (by) => {
+		await act(async () => pick(FIRST, by, document.createElement("div")));
+		expect(document.querySelector(CARD)).toBeNull();
+		await act(async () => pick(FIRST, by));
+		expect(button("the")).toBeDefined();
+	});
+
 	it("opens on the word that was clicked and applies its fix", async () => {
-		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => pick(FIRST));
 		expect(card()?.textContent).toContain("“teh” is not in the dictionary.");
 		await act(async () => {
 			card()?.querySelector<HTMLButtonElement>(".bg-primary")?.click();
@@ -185,7 +202,7 @@ describe("the correction card", () => {
 		const listen = (event: Event) =>
 			said.push((event as CustomEvent<{ message: string }>).detail.message);
 		window.addEventListener("recto:toast", listen);
-		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => pick(FIRST));
 		await act(async () => {
 			card()?.querySelector<HTMLButtonElement>(".bg-primary")?.click();
 		});
@@ -196,15 +213,15 @@ describe("the correction card", () => {
 	});
 
 	it("adds an unknown word to the dictionary", async () => {
-		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => pick(FIRST));
 		await press("Add to dictionary");
 		expect(addToDictionary).toHaveBeenCalledWith("teh");
 	});
 
 	it("turns off a grammar check, and never offers that for spelling", async () => {
-		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => pick(FIRST));
 		expect(button("Turn off this check")).toBeUndefined();
-		await act(async () => pickCheck(SECOND.id, "click"));
+		await act(async () => pick(SECOND));
 		await press("Turn off this check");
 		expect(setCheckOff).toHaveBeenCalledWith("ModalOf", true);
 	});

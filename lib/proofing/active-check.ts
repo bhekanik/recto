@@ -2,7 +2,11 @@
 
 import { useSyncExternalStore } from "react";
 
-import type { CheckSurface, Correction } from "@/lib/editor/checks";
+import type {
+	CheckPickDetail,
+	CheckSurface,
+	Correction,
+} from "@/lib/editor/checks";
 import type { DraftStats, EngineState, Issue } from "./types";
 
 export type ActiveCheck = {
@@ -54,6 +58,11 @@ export function publishCheck(check: ActiveCheck | null): void {
 export function openIssue(id: string, by: OpenIssue["by"]): void {
 	if (by === "hover" && snapshot.open && snapshot.open.by !== "hover") return;
 	update({ ...snapshot, open: { id, by } });
+}
+
+export function pickIssue({ id, by, editor }: CheckPickDetail): void {
+	const active = snapshot.check?.surface?.element();
+	if (active && active === editor) openIssue(id, by);
 }
 
 export function closeIssue(): void {

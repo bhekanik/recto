@@ -71,9 +71,9 @@ function Group({
 }) {
 	return (
 		<section className="flex flex-col gap-[var(--space-1)] border-t border-[var(--color-line)] pt-[var(--space-3)] first:border-t-0 first:pt-0">
-			<h3 className="mb-[var(--space-1)] text-[length:var(--text-ui-sm)] font-medium text-[var(--color-ink-tertiary)]">
+			<h2 className="mb-[var(--space-1)] text-[length:var(--text-ui-sm)] font-medium text-[var(--color-ink-tertiary)]">
 				{title}
-			</h3>
+			</h2>
 			{children}
 		</section>
 	);

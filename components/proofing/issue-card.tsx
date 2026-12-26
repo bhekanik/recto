@@ -22,8 +22,8 @@ import {
 import {
 	askForRewrite,
 	closeIssue,
-	openIssue,
 	openNextIssue,
+	pickIssue,
 	setAside,
 	stepIssue,
 	stopRewrite,
@@ -78,8 +78,7 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 
 	useEffect(() => {
 		const onPick = (event: Event) => {
-			const { id, by } = (event as CustomEvent<CheckPickDetail>).detail;
-			openIssue(id, by);
+			pickIssue((event as CustomEvent<CheckPickDetail>).detail);
 		};
 		window.addEventListener(CHECK_PICK_EVENT, onPick);
 		return () => window.removeEventListener(CHECK_PICK_EVENT, onPick);

@@ -14,6 +14,7 @@ import { useDebouncedCallback } from "use-debounce";
 
 import { api } from "@/convex/_generated/api";
 import {
+	accountSettingsKey,
 	readAccountSettings,
 	takeUnsentWithoutAccount,
 	writeAccountSettings,
@@ -149,13 +150,27 @@ export function useSettingsSync(
 	const userIdRef = useRef(userId);
 	userIdRef.current = userId;
 	const storedRef = useRef("");
+	const elsewhereRef = useRef<{ json: string; unsent: SyncedKey[] }>({
+		json: "{}",
+		unsent: [],
+	});
 
 	const storeAccount = useCallback(() => {
 		const account = accountRef.current;
 		if (!account || userIdRef.current !== account) return;
+		const { json, unsent } = elsewhereRef.current;
+		const theirs = mergeSyncedJson(settingsRef.current, json);
+		const server = serverJsonRef.current;
+		const waiting: readonly SyncedKey[] = server
+			? changedSyncedKeys(mergeSyncedJson(settingsRef.current, server), theirs)
+			: SYNCED_KEYS;
+		const others = unsent.filter(
+			(key) => !dirtyRef.current.has(key) && waiting.includes(key),
+		);
+		const own = new Set(SYNCED_KEYS.filter((key) => !others.includes(key)));
 		const stored = {
-			json: serializeSynced(settingsRef.current),
-			unsent: [...dirtyRef.current.keys()],
+			json: serializeSynced(mergeSyncedJson(settingsRef.current, json, own)),
+			unsent: [...dirtyRef.current.keys(), ...others],
 		};
 		const signature = JSON.stringify(stored);
 		if (signature === storedRef.current) return;
@@ -167,10 +182,32 @@ export function useSettingsSync(
 		(keys: Iterable<SyncedKey>) => {
 			revisionRef.current += 1;
 			for (const key of keys) dirtyRef.current.set(key, revisionRef.current);
+			const { json, unsent } = elsewhereRef.current;
+			elsewhereRef.current = {
+				json,
+				unsent: unsent.filter((key) => !dirtyRef.current.has(key)),
+			};
 			storeAccount();
 		},
 		[storeAccount],
 	);
+
+	useEffect(() => {
+		const onStorage = ({ key }: StorageEvent) => {
+			const account = accountRef.current;
+			if (!account || key !== accountSettingsKey(account)) return;
+			const stored = readAccountSettings(account);
+			if (!stored) return;
+			elsewhereRef.current = {
+				json: stored.json,
+				unsent: syncedKeysIn(stored.unsent).filter(
+					(unsent) => !dirtyRef.current.has(unsent),
+				),
+			};
+		};
+		window.addEventListener("storage", onStorage);
+		return () => window.removeEventListener("storage", onStorage);
+	}, []);
 
 	useEffect(() => {
 		if (!isAccountDeleted(accountRef.current)) writeLocalStorage(settings);
