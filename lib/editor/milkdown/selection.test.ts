@@ -12,7 +12,9 @@ import { adding, choosing } from "@/lib/writing/edits";
 import { emptyWritingState } from "@/lib/writing/state";
 import { MilkdownEditor, type MilkdownEditorHandle } from ".";
 
-vi.mock("@/lib/review/use-access-query", () => ({ useAccessQuery: () => [] }));
+vi.mock("@/lib/review/use-access-query", () => ({
+	useAccessQuery: () => ({ data: [], error: null }),
+}));
 
 let root: Root | null = null;
 

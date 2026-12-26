@@ -7,6 +7,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 const mocks = vi.hoisted(() => ({ addComment: vi.fn(), toast: vi.fn() }));
 
 vi.mock("convex/react", () => ({
+	useConvex: () => null,
 	useMutation: () => mocks.addComment,
 	useQuery_experimental: () => ({ status: "success", data: [] }),
 }));

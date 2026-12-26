@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { useConvexAuth, useMutation, useQuery } from "convex/react";
+import { useConvexAuth, useMutation } from "convex/react";
 import {
 	type Dispatch,
 	type SetStateAction,
@@ -13,6 +13,7 @@ import {
 import { useDebouncedCallback } from "use-debounce";
 
 import { api } from "@/convex/_generated/api";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import {
 	readAccountSettings,
 	takeUnsentWithoutAccount,
@@ -96,7 +97,10 @@ export function useSettingsSync(
 ): void {
 	const { isAuthenticated } = useConvexAuth();
 	const { userId } = useAuth();
-	const remote = useQuery(api.settings.get, isAuthenticated ? {} : "skip");
+	const { data: remote } = useLiveQuery(
+		api.settings.get,
+		isAuthenticated ? {} : "skip",
+	);
 	const save = useMutation(api.settings.save);
 
 	/**
@@ -107,6 +111,8 @@ export function useSettingsSync(
 	 * exactly the state hydration had just decided to discard.
 	 */
 	const [hydrated, setHydrated] = useState(false);
+	/** Nothing is sent before the stored settings are read. */
+	const isReadRef = useRef(false);
 	/**
 	 * The synced JSON this device believes the server holds, and the stamp it
 	 * came with. The stamp is what every write compare-and-sets against; the
@@ -178,7 +184,7 @@ export function useSettingsSync(
 	}, [settings, storeAccount]);
 
 	const flush = useCallback(async (): Promise<void> => {
-		if (savingRef.current) return;
+		if (savingRef.current || !isReadRef.current) return;
 		if (userIdRef.current !== accountRef.current) return;
 		if (isAccountDeleted(accountRef.current)) return;
 		const json = serializeSynced(settingsRef.current, unknownRef.current);
@@ -271,6 +277,7 @@ export function useSettingsSync(
 
 		if (!hydrated) {
 			setHydrated(true);
+			isReadRef.current = true;
 			if (remote === null) {
 				// First run on this account: this device's settings become the
 				// starting point rather than being reset to defaults. The whole

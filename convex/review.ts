@@ -380,7 +380,7 @@ export const listSharedWithMe = query({
 	args: {},
 	handler: async (ctx) => {
 		const identity = await ctx.auth.getUserIdentity();
-		if (!identity) throw new Error("Unauthenticated");
+		if (!identity) refuse("unauthenticated", "Unauthenticated");
 		const userId = identity.subject;
 		const email = invitedEmail(identity);
 
