@@ -24,11 +24,11 @@ import {
 	replyTokensFor,
 } from "./provider";
 import {
+	readSource,
 	requestHash,
 	requireActionUserId,
 	utf8Length,
 	validateRequestIdentity,
-	verifySource,
 } from "./request";
 
 type ActionCtx = GenericActionCtx<DataModel>;
@@ -260,8 +260,8 @@ async function runPass<T extends object>(
 	pass: LabPass<T>,
 ): Promise<{ runId: Id<"aiRuns"> } & T> {
 	const userId = await requireActionUserId(ctx);
-	const sourceMarkdown = await verifySource(ctx, { ...input, userId });
-	pass.check?.(sourceMarkdown);
+	const { saved, shown } = await readSource(ctx, { ...input, userId });
+	pass.check?.(shown);
 	const hash = await requestHash({
 		kind: "lab",
 		pass: pass.name,
@@ -277,7 +277,7 @@ async function runPass<T extends object>(
 		documentId: input.documentId,
 		sourceNodeId: input.sourceNodeId,
 		sourceHash: input.sourceHash,
-		expectedSourceMarkdown: sourceMarkdown,
+		expectedSourceMarkdown: saved,
 		requestHash: hash,
 		model: AI_CHAT_MODEL,
 		calls: pass.readings ?? 1,
@@ -308,7 +308,7 @@ async function runPass<T extends object>(
 				runId,
 				userId,
 				keySource: credential.source,
-				expectedSourceMarkdown: sourceMarkdown,
+				expectedSourceMarkdown: saved,
 			},
 		);
 		if (!started.started)
@@ -331,7 +331,7 @@ async function runPass<T extends object>(
 			const next = await ctx.runMutation(internal.ai.runs.authorizeNextCall, {
 				runId,
 				userId,
-				expectedSourceMarkdown: sourceMarkdown,
+				expectedSourceMarkdown: saved,
 				othersInFlight: true,
 			});
 			if (!next.authorized)
@@ -342,7 +342,7 @@ async function runPass<T extends object>(
 					model: AI_CHAT_MODEL,
 					max_tokens: pass.maxTokens,
 					...pass.extra,
-					messages: pass.messages(sourceMarkdown),
+					messages: pass.messages(shown),
 				},
 				{ langsmithExtra: { metadata: { traceContent: input.traceContent } } },
 			);
@@ -387,13 +387,13 @@ async function runPass<T extends object>(
 		const metrics = reads[0].metrics;
 		const result = pass.parse(
 			reads.map(({ reply }) => reply),
-			sourceMarkdown,
+			shown,
 		);
 		const recorded = await ctx.runMutation(internal.ai.runs.succeed, {
 			runId,
 			userId,
 			output: JSON.stringify(result),
-			expectedSourceMarkdown: sourceMarkdown,
+			expectedSourceMarkdown: saved,
 			usage: metrics,
 		});
 		if (!recorded.applicable) {

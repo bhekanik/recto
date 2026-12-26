@@ -19,6 +19,7 @@ import { useAiTransform } from "@/lib/ai/use-ai-transform";
 import { useRag } from "@/lib/ai/use-rag";
 import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
+import { isShownFormOf } from "@/lib/markdown/normalize";
 import { passageIn } from "@/lib/markdown/splice";
 import type { Mode } from "@/lib/modes/types";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
@@ -105,6 +106,13 @@ export function useAiFeatures({
 		assistFlag.set(effectiveAiEnabled);
 	}, [effectiveAiEnabled]);
 
+	const getSavedMarkdown = useCallback(() => {
+		const shown = getActiveMarkdown();
+		const history = getController();
+		const saved = history?.getHeldText() ?? history?.getRecordedText() ?? shown;
+		return isShownFormOf(shown, saved) ? saved : shown;
+	}, [getActiveMarkdown, getController]);
+
 	const aiTransform = useAiTransform({
 		documentId: activeDocId,
 		getController,
@@ -120,7 +128,7 @@ export function useAiFeatures({
 	// their own doc; the no-AI-on-shared gate keeps it off shared docs).
 	const aiReview = useAiReview({
 		documentId: activeDocId,
-		getDocMarkdown: getActiveMarkdown,
+		getDocMarkdown: getSavedMarkdown,
 		getSourceNodeId: () => getController()?.currentNodeId ?? null,
 	});
 	const activeDocIdRef = useRef(activeDocId);
@@ -260,7 +268,7 @@ export function useAiFeatures({
 		const history = getController();
 		const currentNodeId = history?.currentNodeId;
 		if (!currentNodeId) return;
-		const markdown = getActiveMarkdown();
+		const markdown = getSavedMarkdown();
 		try {
 			await reindexDocument({
 				documentId: activeDocId,
@@ -274,7 +282,7 @@ export function useAiFeatures({
 	}, [
 		effectiveAiEnabled,
 		activeDocId,
-		getActiveMarkdown,
+		getSavedMarkdown,
 		getController,
 		reindexDocument,
 	]);

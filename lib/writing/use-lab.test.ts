@@ -894,7 +894,7 @@ describe("a click on a marked word", () => {
 	});
 
 	it.each([
-		["is in another form", "A _first_ one.\n\n", "A *first* one.\n\n"],
+		["has other words", "A _first_ one.\n\n", "A *second* one.\n\n"],
 		["is older than the words on screen", "Held words.\n\n", ""],
 	])("sends and stores nothing when the saved draft %s", async (_how, shown, saved) => {
 		const { ask, draft } = await mount(shown + COPY, saved + COPY);
@@ -904,6 +904,23 @@ describe("a click on a marked word", () => {
 		expect(toast).toHaveBeenCalledExactlyOnceWith(NEEDS_EDIT, "info");
 		expect(draft.saved).toBe(saved + COPY);
 		expect(runReview).not.toHaveBeenCalled();
+	});
+
+	it("asks about the text on screen when the saved draft is the same in another form", async () => {
+		const shown = `A _first_ one.\n\n${COPY}\n`;
+		const saved = `A *first* one.\n\n${COPY}\n`;
+		const { ask, draft, flush, surface } = await mount(shown, saved);
+		Object.assign(surface.handle, { getCanonicalMarkdown: () => shown });
+		expect(await ask()).toMatchObject({
+			draft: shown,
+			passage: COPY,
+			texts: ["It has forms."],
+		});
+		expect(runReview).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ sourceHash: await sha256Text(shown) }),
+		);
+		expect(flush).not.toHaveBeenCalled();
+		expect(draft.saved).toBe(saved);
 	});
 
 	it("stores typed words for the button, and waits for them after a click", async () => {
