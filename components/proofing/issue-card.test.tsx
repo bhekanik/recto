@@ -180,7 +180,7 @@ describe("the correction card", () => {
 			after: "It was freezing.",
 		};
 		publish([{ ...ADVERB, example }]);
-		await act(async () => pickCheck(ADVERB.id, "click"));
+		await act(async () => pick(ADVERB));
 		expect(document.body.textContent).toContain(
 			"For example, “It was really cold.” becomes “It was freezing.”",
 		);
@@ -250,7 +250,7 @@ describe("suggested rewrites", () => {
 			publish([VAGUE, FIRST]);
 			root.render(panel({}, { availability, turnOn, ask, apply }));
 		});
-		await act(async () => pickCheck(VAGUE.id, "click"));
+		await act(async () => pick(VAGUE));
 	};
 	const inCard = (name: string) =>
 		act(async () => {
@@ -304,13 +304,13 @@ describe("suggested rewrites", () => {
 		await open("not-owned");
 		expect(card()?.textContent).not.toContain("Suggest a rewrite");
 		await open("ready");
-		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => pick(FIRST));
 		expect(card()?.textContent).not.toContain("Suggest a rewrite");
 	});
 
 	it("starts from the panel too", async () => {
 		await open("ready");
-		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => pick(FIRST));
 		await act(async () => {
 			[...document.querySelectorAll<HTMLElement>("[data-check-panel] button")]
 				.find(({ textContent }) => textContent === "Suggest a rewrite")
