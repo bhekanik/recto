@@ -683,7 +683,7 @@
 .recto-check--passive {
 	--check-color: var(--color-lint-passive);
 }
-.recto-check--readability {
+.recto-check-dot.recto-check--readability {
 	--check-color: var(--color-lint-readability);
 }
 .recto-check--adverb {
@@ -692,7 +692,14 @@
 .recto-check--weasel {
 	--check-color: var(--color-lint-weasel);
 }
-.recto-check:not(.recto-check--readability) {
+.recto-check:is(
+	.recto-check--spelling,
+	.recto-check--grammar,
+	.recto-check--punctuation,
+	.recto-check--passive,
+	.recto-check--adverb,
+	.recto-check--weasel
+) {
 	text-decoration: underline 1.5px var(--check-color);
 	text-underline-offset: 3px;
 	text-decoration-skip-ink: none;
@@ -705,7 +712,11 @@
 	text-decoration-thickness: 1px;
 }
 .recto-check.recto-check--readability {
-	background: color-mix(in oklab, var(--check-color) 12%, transparent);
+	background: color-mix(
+		in oklab,
+		var(--color-lint-readability) 12%,
+		transparent
+	);
 	border-radius: 2px;
 }
 .recto-check.recto-check--severe {

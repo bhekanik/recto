@@ -1606,6 +1606,8 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 - **Model thinking is off for this pass.** With it on, a 640-word note used the whole output limit and returned nothing. With it off, a reading takes seconds and the clashes are still found.
 - **Lab rewrites must not bring in a new metaphor.** The prompts for reviews and alternatives say so.
 - **The writing check is a tab of the side panel** (ADR-50). The metaphors pass closes the side panel, and closing the panel does not end the walkthrough, because the writer reads the draft itself.
+- **Every mark leads to an action.** Pointing at a mark opens a card with the reason and a fix, or `Edit it` where no safe fix exists. A click in a hard sentence only places the caret, because a card there would interrupt editing. Turning on a check opens the panel.
+- **Adverbs that carry meaning are not marked**, such as "only" and "probably".
 - **A failed check says so** in the status bar and the panel. It never shows zero suggestions.
 
 ### Two build faults it depends on

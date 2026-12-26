@@ -14,7 +14,7 @@ export type ActiveCheck = {
 	beforeFix: () => void;
 };
 
-export type OpenIssue = { id: string; keyboard: boolean };
+export type OpenIssue = { id: string; by: "click" | "hover" | "keyboard" };
 
 export function hasFailed(check: ActiveCheck | null): boolean {
 	return check !== null && check.stats === null && check.engine !== "loading";
@@ -47,8 +47,9 @@ export function publishCheck(check: ActiveCheck | null): void {
 	update({ check, open: stillThere ? open : null });
 }
 
-export function openIssue(id: string, keyboard: boolean): void {
-	update({ ...snapshot, open: { id, keyboard } });
+export function openIssue(id: string, by: OpenIssue["by"]): void {
+	if (by === "hover" && snapshot.open && snapshot.open.by !== "hover") return;
+	update({ ...snapshot, open: { id, by } });
 }
 
 export function closeIssue(): void {
@@ -59,7 +60,7 @@ export function openNextIssue(): boolean {
 	const { check, open } = snapshot;
 	const id = check?.surface?.next(open !== null);
 	if (!id || !check?.surface?.reveal(id)) return false;
-	openIssue(id, true);
+	openIssue(id, "keyboard");
 	return true;
 }
 

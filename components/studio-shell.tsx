@@ -684,6 +684,11 @@ function StudioWorkspace() {
 		},
 		[sideTool, closeSidePanel, setSideTool],
 	);
+	const showWritingCheck = useCallback(() => {
+		if (isMobile || zen || !activeDocId) return;
+		if (sideTool === "assist") leaveAssist();
+		setSideTool("check");
+	}, [isMobile, zen, activeDocId, sideTool, leaveAssist, setSideTool]);
 	const goToNextIssue = useCallback(() => {
 		if (!checksOn) setSideTool("check");
 		else if (!openNextIssue()) toast("Nothing to fix here.", "info");
@@ -775,6 +780,7 @@ function StudioWorkspace() {
 				summonAddComment,
 				addFlag: flagState.addFlag,
 				goToNextIssue,
+				showWritingCheck,
 				stashInOverflow,
 				toggleGhost: writingActions.toggleGhost,
 				openAlternatives: alternatives.open,
@@ -822,6 +828,7 @@ function StudioWorkspace() {
 			summonAddComment,
 			flagState.addFlag,
 			goToNextIssue,
+			showWritingCheck,
 			stashInOverflow,
 			writingActions.toggleGhost,
 			alternatives.open,

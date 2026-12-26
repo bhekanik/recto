@@ -66,6 +66,11 @@ describe("style checks", () => {
 		expect(issues).toEqual([]);
 	});
 
+	it("does not ask the writer to cut a word that carries the meaning", async () => {
+		const { issues } = await style("Love is there if only we care to look.");
+		expect(issues).toEqual([]);
+	});
+
 	it("leaves out a category the writer turned off", async () => {
 		const { issues } = await style("She quickly ran home.", {
 			style: { passive: true, readability: true, adverb: false, weasel: true },

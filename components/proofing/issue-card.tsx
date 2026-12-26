@@ -9,7 +9,11 @@ import {
 	PopoverDescription,
 	PopoverTitle,
 } from "@/components/ui/popover";
-import { CHECK_PICK_EVENT, type CheckPickDetail } from "@/lib/editor/checks";
+import {
+	CHECK_PICK_EVENT,
+	type CheckPickDetail,
+	type CheckSurface,
+} from "@/lib/editor/checks";
 import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import {
 	applyFix,
@@ -24,10 +28,18 @@ import type { Issue, IssueFix } from "@/lib/proofing/types";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { toast } from "@/lib/ui/toast";
 
+const LEAVE_MS = 300;
+
 export function applyFixOrExplain(issue: Issue, fix: IssueFix): boolean {
 	if (applyFix(issue, fix)) return true;
 	toast("Those words changed, so nothing was replaced.", "info");
 	return false;
+}
+
+export function editIssue(issue: Issue, surface: CheckSurface | null): void {
+	if (!surface?.reveal(issue.id, true)) return;
+	closeIssue();
+	dispatchFocusEditor();
 }
 
 export function dictionaryWord(issue: Issue): string | null {
@@ -48,8 +60,10 @@ export function IssueCard({
 	const surface = check?.surface ?? null;
 
 	useEffect(() => {
-		const onPick = (event: Event) =>
-			openIssue((event as CustomEvent<CheckPickDetail>).detail.id, false);
+		const onPick = (event: Event) => {
+			const { id, by } = (event as CustomEvent<CheckPickDetail>).detail;
+			openIssue(id, by);
+		};
 		window.addEventListener(CHECK_PICK_EVENT, onPick);
 		return () => window.removeEventListener(CHECK_PICK_EVENT, onPick);
 	}, []);
@@ -65,6 +79,24 @@ export function IssueCard({
 		return () => document.removeEventListener("beforeinput", onInput, true);
 	}, [isOpen]);
 
+	const isHovering = isOpen && open?.by === "hover";
+	useEffect(() => {
+		if (!isHovering) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const onMove = (event: MouseEvent) => {
+			clearTimeout(timer);
+			const isNear =
+				event.target instanceof Element &&
+				event.target.closest(".recto-check, [data-slot=popover-content]");
+			if (!isNear) timer = setTimeout(closeIssue, LEAVE_MS);
+		};
+		document.addEventListener("mousemove", onMove);
+		return () => {
+			clearTimeout(timer);
+			document.removeEventListener("mousemove", onMove);
+		};
+	}, [isHovering]);
+
 	const issueId = issue?.id;
 	const anchor = useMemo(
 		() => ({
@@ -78,8 +110,9 @@ export function IssueCard({
 	if (!issue || !check || !open) return null;
 
 	const word = dictionaryWord(issue);
+	const isKeyboard = open.by === "keyboard";
 	const goOn = () => {
-		if (!open.keyboard || !openNextIssue()) {
+		if (!isKeyboard || !openNextIssue()) {
 			closeIssue();
 			dispatchFocusEditor();
 		}
@@ -99,7 +132,7 @@ export function IssueCard({
 				anchor={anchor}
 				align="start"
 				sideOffset={6}
-				initialFocus={open.keyboard ? firstRef : false}
+				initialFocus={isKeyboard ? firstRef : false}
 				finalFocus={false}
 				className="w-80 max-w-[calc(100vw-1rem)] gap-2 border border-[var(--color-line)] bg-[var(--color-bg-raised)] p-3"
 			>
@@ -132,13 +165,22 @@ export function IssueCard({
 						))}
 					</div>
 				)}
+				{issue.fixes.length === 0 && (
+					<Button
+						ref={firstRef}
+						size="sm"
+						className="self-start"
+						onClick={() => editIssue(issue, surface)}
+					>
+						Edit it
+					</Button>
+				)}
 				<div className="flex flex-wrap gap-1 border-t border-[var(--color-line)] pt-2">
 					<Button
-						ref={issue.fixes.length === 0 ? firstRef : undefined}
 						size="xs"
 						variant="ghost"
 						onClick={() => {
-							const next = open.keyboard && openNextIssue();
+							const next = isKeyboard && openNextIssue();
 							dismissIssue(check.documentId, issue.key);
 							if (next) return;
 							closeIssue();
