@@ -185,17 +185,16 @@ export function applied(markdown: string, edits: readonly Edit[]): string {
 	);
 }
 
-export function follow({ from, to }: Range, edits: readonly Edit[]): Range {
-	return edits.reduce(
-		(range, edit) => {
-			const delta = edit.insert.length - (edit.to - edit.from);
-			return {
-				from: edit.to <= range.from ? range.from + delta : range.from,
-				to: edit.to < range.to ? range.to + delta : range.to,
-			};
-		},
-		{ from, to },
-	);
+export function follow(range: Range, edits: readonly Edit[]): Range {
+	return edits.reduce((place, edit) => {
+		const end = edit.from + edit.insert.length;
+		const delta = end - edit.to;
+		let { from, to } = place;
+		if (edit.to <= place.from) from += delta;
+		else if (edit.from < place.from) from = end;
+		if (edit.from < place.to) to = edit.to <= to ? to + delta : edit.from;
+		return { from, to: Math.max(from, to) };
+	}, range);
 }
 
 export function lengthAdded(edits: readonly Edit[]): number {
