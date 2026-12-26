@@ -66,6 +66,7 @@ public actor SyncEngine: SyncControlling {
   private var directCalls = 0
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var exclusiveQueues: Set<String> = []
+  private var settleRequests: Set<String> = []
   /// Documents with a request open right now.
   private var sending: Set<String> = []
 
@@ -907,11 +908,12 @@ public actor SyncEngine: SyncControlling {
   /// otherwise keep the loop inside one document and starve every document behind
   /// it. FIFO is preserved within a document because only its head is ever sent.
   private func drainPass() async {
-    // Documents touched this pass. Their sync state is settled at the end: the
-    // loop stops as soon as the queue is empty, so a document whose LAST job
-    // just succeeded would otherwise never be re-examined and would sit on
-    // `syncing` forever.
-    var touched: Set<String> = []
+    // Documents touched this pass, and those that asked to settle. Their sync
+    // state is settled at the end: the loop stops as soon as the queue is empty,
+    // so a document whose LAST job just succeeded would otherwise never be
+    // re-examined and would sit on `syncing` forever.
+    var touched = settleRequests
+    settleRequests = []
     while true {
       if Task.isCancelled { return }
       let documents: [String]
@@ -1301,6 +1303,7 @@ public actor SyncEngine: SyncControlling {
 
   public func endExclusiveQueue(localId: String) async {
     exclusiveQueues.remove(localId)
+    settleRequests.insert(localId)
     do {
       _ = try await store.restoreAbandonedResolutions(except: exclusiveQueues)
     } catch {
@@ -1327,6 +1330,7 @@ public actor SyncEngine: SyncControlling {
     } catch {
       storeFailed(error, while: "settling the sync state for \(localId)")
       guard isCurrent(generation) else { return }
+      settleRequests.insert(localId)
       sweepBarriers(failures: 1)
     }
   }

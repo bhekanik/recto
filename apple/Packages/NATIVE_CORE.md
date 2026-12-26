@@ -165,6 +165,10 @@ advanced — would be told `diverged` instead of getting its original answer.
   `DocumentRecord.holdsUnsentText` is true. That last one means a local draft
   that differs from the head and that the server did not acknowledge as a draft.
   `start()` also settles a document that an earlier build left `failed`.
+  A conflict choice can leave the queue empty without a last job, so
+  `endExclusiveQueue` asks the next drain to settle the document. A settle that
+  cannot read the server keeps its request. The choice itself does not write
+  `synced`, because the other branch can hold a server draft not taken in yet.
 - **A removal takes the whole queue with it.** After `documents.remove`,
   `RectoStore.deleteDocumentRow` deletes the row and all its jobs, parked ones
   included, in one transaction. A queue whose document row is already gone is
