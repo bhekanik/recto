@@ -190,6 +190,49 @@ describe("POST /upload-image-legacy", () => {
 	});
 });
 
+describe("a legacy upload URL", () => {
+	it("stores one file, and a second upload is refused before it is read", async () => {
+		const t = convexTest(schema, modules);
+		const { pathname, search } = new URL(
+			await t.withIdentity(OWNER).mutation(api.files.generateUploadUrl, {}),
+		);
+		const send = (body: BodyInit) =>
+			t.fetch(`${pathname}${search}`, {
+				method: "POST",
+				headers: { "Content-Type": "image/png" },
+				body,
+				duplex: "half",
+			} as RequestInit);
+		expect((await send(new Blob(["bytes"]))).status).toBe(200);
+
+		const read = vi.fn((controller: ReadableStreamDefaultController) => {
+			controller.enqueue(new Uint8Array(1));
+			controller.close();
+		});
+		const second = await send(
+			new ReadableStream({ pull: read }, { highWaterMark: 0 }),
+		);
+		expect(second.status).toBe(401);
+		expect(read).not.toHaveBeenCalled();
+		expect(
+			await t.run((ctx) => ctx.db.system.query("_storage").collect()),
+		).toHaveLength(1);
+	});
+
+	it("lets one of two simultaneous uploads through", async () => {
+		const t = convexTest(schema, modules);
+		const url = new URL(
+			await t.withIdentity(OWNER).mutation(api.files.generateUploadUrl, {}),
+		);
+		const token = url.searchParams.get("token") ?? "";
+		const spend = () => t.mutation(internal.files.spendLegacyUpload, { token });
+		expect(await Promise.all([spend(), spend()])).toEqual([
+			OWNER.subject,
+			null,
+		]);
+	});
+});
+
 describe("POST /ai/transform before a run is reserved", () => {
 	const post = (body: string) => ({
 		method: "POST",

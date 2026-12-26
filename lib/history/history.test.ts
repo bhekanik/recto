@@ -4,6 +4,7 @@ import { MAX_MARKDOWN_LENGTH } from "@/convex/documents";
 import { GroupingController } from "./grouping";
 import {
 	type DocNode,
+	flattenTree,
 	indexNodes,
 	materialize,
 	unionMerge,
@@ -66,6 +67,33 @@ describe("materialize (G2 — nearest-snapshot replay)", () => {
 
 	it("returns a snapshot node's snapshot directly", () => {
 		expect(materialize("n2", byId)).toBe("ABC");
+	});
+});
+
+describe("flattenTree", () => {
+	it("keeps the oldest child in its parent's column and finishes each branch before the next", () => {
+		const node = (nodeId: string, parentNodeId: string | null, at: number) => ({
+			nodeId,
+			parentNodeId,
+			patch: "",
+			createdAt: at,
+		});
+		const rows = flattenTree([
+			node("third", "root", 6),
+			node("second-child", "second", 5),
+			node("second", "root", 3),
+			node("first-child", "first", 4),
+			node("first", "root", 2),
+			node("root", null, 1),
+		]);
+		expect(rows.map(({ node, depth }) => [node.nodeId, depth])).toEqual([
+			["root", 0],
+			["first", 0],
+			["first-child", 0],
+			["second", 1],
+			["second-child", 1],
+			["third", 1],
+		]);
 	});
 });
 
@@ -150,6 +178,19 @@ describe("grouping (G4 — boundary heuristics)", () => {
 		const { commits, at } = makeController("text");
 		at(1000).record("text pasted block", null, { structural: true });
 		expect(commits.map((c) => c.markdown)).toEqual(["text pasted block"]);
+	});
+
+	it("never records a held draft's node again with its old text", () => {
+		const { controller, commits } = makeController("text");
+		controller.hold("root", "text", "text from another device");
+		expect(controller.commitUnchanged()).toBe(false);
+		expect(commits).toEqual([]);
+		controller.flush();
+		expect(controller.commitUnchanged()).toBe(true);
+		expect(commits.map((c) => c.markdown)).toEqual([
+			"text from another device",
+			"text from another device",
+		]);
 	});
 
 	it("never commits a node for a selection-only move", () => {

@@ -1,13 +1,16 @@
 import type { GenericMutationCtx } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import type { DataModel, Id, TableNames } from "./_generated/dataModel";
+import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
 import { removeBlobReferences } from "./blobReferences";
+import { PurgePass } from "./purgePass";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
 
 const CLEANUP_BATCH = 64;
+const STALLED_AFTER_MS = 60 * 60 * 1000;
+const RESUME_BATCH = 32;
 
 export async function startDocumentCleanup(
 	ctx: MutationCtx,
@@ -31,11 +34,41 @@ export async function startDocumentCleanup(
 	});
 }
 
-async function deleteRows(
+export async function drainDocumentRows(
 	ctx: MutationCtx,
-	rows: { _id: Id<TableNames> }[],
-): Promise<void> {
-	for (const row of rows) await ctx.db.delete(row._id);
+	pass: PurgePass,
+	documentId: Id<"documents">,
+): Promise<boolean> {
+	const shares = ctx.db
+		.query("documentShares")
+		.withIndex("by_document", (q) => q.eq("documentId", documentId));
+	if (!(await pass.drain(shares))) return false;
+
+	const nodes = ctx.db
+		.query("docNodes")
+		.withIndex("by_document", (q) => q.eq("documentId", documentId));
+	const removeNode = async (node: Doc<"docNodes">) => {
+		await removeBlobReferences(ctx, "node", node._id);
+		await ctx.db.delete(node._id);
+	};
+	if (!(await pass.drain(nodes, removeNode))) return false;
+
+	for (const table of [
+		"versions",
+		"reviewBranches",
+		"commentReports",
+		"comments",
+		"docChunks",
+		"aiUsage",
+		"aiActiveRuns",
+		"aiRuns",
+	] as const) {
+		const rows = ctx.db
+			.query(table)
+			.withIndex("by_document", (q) => q.eq("documentId", documentId));
+		if (!(await pass.drain(rows))) return false;
+	}
+	return true;
 }
 
 export async function cleanupDocumentBatch(
@@ -48,100 +81,41 @@ export async function cleanupDocumentBatch(
 		.unique();
 	if (!job) return { done: true, deleted: 0 };
 
-	// A node can reference 512 blobs, and each aggregate decrement is a query.
-	// Drain one node per pass so the cleanup stays below Convex transaction limits.
-	const node = await ctx.db
-		.query("docNodes")
-		.withIndex("by_document", (q) => q.eq("documentId", documentId))
-		.first();
-	if (node) {
-		await removeBlobReferences(ctx, "node", node._id);
-		await ctx.db.delete(node._id);
-		await ctx.db.patch(job._id, { updatedAt: Date.now() });
-		await ctx.scheduler.runAfter(0, internal.documentCleanup.run, {
-			documentId,
-		});
-		return { done: false, deleted: 1 };
-	}
-
-	let remaining = CLEANUP_BATCH;
-	let deleted = 0;
-	const drain = async <Name extends TableNames>(
-		load: (limit: number) => Promise<DataModel[Name]["document"][]>,
-	): Promise<void> => {
-		if (remaining === 0) return;
-		const rows = await load(remaining);
-		await deleteRows(ctx, rows);
-		deleted += rows.length;
-		remaining -= rows.length;
-	};
-
-	await drain((n) =>
-		ctx.db
-			.query("versions")
-			.withIndex("by_document", (q) => q.eq("documentId", documentId))
-			.take(n),
-	);
-	await drain((n) =>
-		ctx.db
-			.query("documentShares")
-			.withIndex("by_document", (q) => q.eq("documentId", documentId))
-			.take(n),
-	);
-	await drain((n) =>
-		ctx.db
-			.query("reviewBranches")
-			.withIndex("by_document", (q) => q.eq("documentId", documentId))
-			.take(n),
-	);
-	await drain((n) =>
-		ctx.db
-			.query("commentReports")
-			.withIndex("by_document", (q) => q.eq("documentId", documentId))
-			.take(n),
-	);
-	await drain((n) =>
-		ctx.db
-			.query("comments")
-			.withIndex("by_document", (q) => q.eq("documentId", documentId))
-			.take(n),
-	);
-	await drain((n) =>
-		ctx.db
-			.query("docChunks")
-			.withIndex("by_document", (q) => q.eq("documentId", documentId))
-			.take(n),
-	);
-	await drain((n) =>
-		ctx.db
-			.query("aiUsage")
-			.withIndex("by_document", (q) => q.eq("documentId", documentId))
-			.take(n),
-	);
-	await drain((n) =>
-		ctx.db
-			.query("aiActiveRuns")
-			.withIndex("by_document", (q) => q.eq("documentId", documentId))
-			.take(n),
-	);
-	await drain((n) =>
-		ctx.db
-			.query("aiRuns")
-			.withIndex("by_document", (q) => q.eq("documentId", documentId))
-			.take(n),
-	);
-
-	if (deleted === 0) {
+	const pass = new PurgePass(ctx, CLEANUP_BATCH);
+	await drainDocumentRows(ctx, pass, documentId);
+	if (pass.deleted === 0) {
 		await ctx.db.delete(job._id);
 		return { done: true, deleted: 0 };
 	}
 	await ctx.db.patch(job._id, { updatedAt: Date.now() });
-	await ctx.scheduler.runAfter(0, internal.documentCleanup.run, { documentId });
-	return { done: false, deleted };
+	return { done: false, deleted: pass.deleted };
 }
 
 export const run = internalMutation({
 	args: { documentId: v.id("documents") },
-	handler: async (ctx, args) =>
-		await cleanupDocumentBatch(ctx, args.documentId),
+	handler: async (ctx, args) => {
+		const result = await cleanupDocumentBatch(ctx, args.documentId);
+		if (!result.done) {
+			await ctx.scheduler.runAfter(0, internal.documentCleanup.run, args);
+		}
+		return result;
+	},
+});
+
+export const resumeStalled = internalMutation({
+	args: {},
+	handler: async (ctx) => {
+		const now = Date.now();
+		const stalled = await ctx.db
+			.query("aiDocumentDeletions")
+			.withIndex("by_updated", (q) => q.lt("updatedAt", now - STALLED_AFTER_MS))
+			.take(RESUME_BATCH);
+		for (const job of stalled) {
+			await ctx.db.patch(job._id, { updatedAt: now });
+			await ctx.scheduler.runAfter(0, internal.documentCleanup.run, {
+				documentId: job.documentId,
+			});
+		}
+		return { resumed: stalled.length };
+	},
 });

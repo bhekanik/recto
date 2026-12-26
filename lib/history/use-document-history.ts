@@ -24,6 +24,7 @@ import {
 	GroupingController,
 	type NodeSelection,
 } from "./grouping";
+import { joinTyped } from "./join-typed";
 import {
 	childrenByParent,
 	type DocNode,
@@ -31,7 +32,7 @@ import {
 	materialize,
 	unionMerge,
 } from "./materialize";
-import { isSuggestionOrigin } from "./origin";
+import { isKeptDraft, isSuggestionOrigin, ownerOrigin } from "./origin";
 import { computePatch, encodePatch } from "./patch";
 import { useHistoryNodes } from "./use-history-nodes";
 
@@ -71,7 +72,8 @@ export type HistoryController = {
 	 * that keeps the text. Returns the node id, or null if nothing committed.
 	 */
 	commitWriting: (writing: string, markdown?: string) => string | null;
-	flush: () => void;
+	/** Commit what is on screen; `typedOnly` leaves another device's text held. */
+	flush: (opts?: { typedOnly?: boolean }) => void;
 	tagVersion: (label: string, kind?: "auto" | "manual") => Promise<boolean>;
 	materializeAt: (nodeId: string) => string | null;
 	/**
@@ -83,6 +85,8 @@ export type HistoryController = {
 	getHeadNodeId: () => string | null;
 	/** The text of the last node. After `flush()` that is every reported edit. */
 	getRecordedText: () => string | null;
+	/** Another device's text on screen past the last node, which it may still type. */
+	getHeldText: () => string | null;
 	/**
 	 * Writes this device has produced that the server has not confirmed — queued,
 	 * or sent and still outstanding. A manual version tag creates no pending
@@ -277,16 +281,36 @@ export function trustedServerDraft(args: {
 }
 
 function redoTarget(nodeId: string, nodes: HistoryNode[]): string | null {
-	const suggestions = new Set(
+	const skipped = new Set(
 		nodes
-			.filter((node) => isSuggestionOrigin(node.origin))
+			.filter((node) => isSuggestionOrigin(node.origin) || isKeptDraft(node))
 			.map((node) => node.nodeId),
 	);
-	return (
-		childrenByParent(nodes)
-			.get(nodeId)
-			?.findLast((child) => !suggestions.has(child)) ?? null
-	);
+	const children = childrenByParent(nodes);
+	const next = new Set(children.get(nodeId));
+	for (const child of next) {
+		if (!skipped.has(child)) continue;
+		next.delete(child);
+		for (const later of children.get(child) ?? []) next.add(later);
+	}
+	const byAge = nodes
+		.filter((node) => next.has(node.nodeId))
+		.toSorted((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+	return byAge.at(-1)?.nodeId ?? null;
+}
+
+function undoTarget(
+	nodeId: string,
+	nodesById: Map<string, DocNode>,
+): string | null {
+	let id = nodesById.get(nodeId)?.parentNodeId;
+	while (id) {
+		const node = nodesById.get(id);
+		if (!node) return null;
+		if (!isSuggestionOrigin(node.origin)) return id;
+		id = node.parentNodeId;
+	}
+	return null;
 }
 
 /** What to do with a `documents.currentNodeId` value the client just observed. */
@@ -382,6 +406,8 @@ export function useDocumentHistory(args: {
 		 * document stayed unsynced and storage kept the refused target.
 		 */
 		resolvedProjectionId?: string;
+		/** For a local draft joined with another device's text: that text. */
+		serverMarkdown?: string;
 	}) => void;
 	/**
 	 * A local projection has been accepted or refused by the server. Until this
@@ -492,11 +518,18 @@ export function useDocumentHistory(args: {
 	const confirmedPointerRevisionRef = useRef(0);
 	const confirmedHeadNodeIdRef = useRef<string | null>(null);
 	const unansweredNodeIdsRef = useRef(new Set<string>());
+	/** Nodes holding text written here that never became the server's head. */
+	const unsavedTextNodeIdsRef = useRef(new Set<string>());
+	/** Another device's draft shown at the confirmed head, ahead of its node. */
+	const heldDraftRef = useRef<{ revision: number; markdown: string } | null>(
+		null,
+	);
 	const earlierHostNodeIdsRef = useRef(new Set<string>());
 	const earlierHostCommitIdsRef = useRef(new Set<string>());
 	const confirmHead = useCallback((revision: number, nodeId: string) => {
 		earlierHostNodeIdsRef.current.delete(nodeId);
 		earlierHostCommitIdsRef.current.delete(nodeId);
+		unsavedTextNodeIdsRef.current.delete(nodeId);
 		if (revision < confirmedPointerRevisionRef.current) return;
 		if (revision > confirmedPointerRevisionRef.current) {
 			earlierHostNodeIdsRef.current = new Set(earlierHostCommitIdsRef.current);
@@ -576,6 +609,8 @@ export function useDocumentHistory(args: {
 		confirmedPointerRevisionRef.current = 0;
 		confirmedHeadNodeIdRef.current = null;
 		unansweredNodeIdsRef.current.clear();
+		unsavedTextNodeIdsRef.current.clear();
+		heldDraftRef.current = null;
 		earlierHostNodeIdsRef.current.clear();
 		earlierHostCommitIdsRef.current.clear();
 		setRestoringCount(0);
@@ -606,6 +641,7 @@ export function useDocumentHistory(args: {
 				kind?: ProjectionKind;
 				pointerNodeId?: string;
 				resolvedProjectionId?: string;
+				serverMarkdown?: string;
 			},
 		) => {
 			onProjectionRef.current?.({
@@ -616,6 +652,7 @@ export function useDocumentHistory(args: {
 				kind: extra?.kind,
 				pointerNodeId: extra?.pointerNodeId,
 				resolvedProjectionId: extra?.resolvedProjectionId,
+				serverMarkdown: extra?.serverMarkdown,
 			});
 		},
 		[],
@@ -1035,7 +1072,7 @@ export function useDocumentHistory(args: {
 	const onCommit = useCallback(
 		(commit: GroupCommit) => {
 			if (!documentId) return;
-			const commitOrigin = originOverrideRef.current ?? origin;
+			const commitOrigin = ownerOrigin(originOverrideRef.current ?? origin);
 			originOverrideRef.current = null;
 			const writing = writingOverrideRef.current ?? undefined;
 			writingOverrideRef.current = null;
@@ -1056,6 +1093,7 @@ export function useDocumentHistory(args: {
 			);
 			setPointer(commit.nodeId);
 			unansweredNodeIdsRef.current.add(commit.nodeId);
+			unsavedTextNodeIdsRef.current.add(commit.nodeId);
 			const projectionId = newProjectionId();
 			const moveToken = startLocalMove(
 				commit.nodeId,
@@ -1333,7 +1371,15 @@ export function useDocumentHistory(args: {
 			// An OPEN draft on the node, not silent editor text: undo, a version
 			// tag or an AI replacement all flush first, so this text becomes a real
 			// child node instead of being dropped by the navigation.
-			controller.record(pending?.text ?? shown, pending?.selection ?? null);
+			if (localInput === null) {
+				controller.hold(headNodeId, rootMarkdown, shown);
+				heldDraftRef.current = {
+					revision: confirmedPointerRevisionRef.current,
+					markdown: shown,
+				};
+			} else {
+				controller.record(pending?.text ?? shown, pending?.selection ?? null);
+			}
 		}
 		// Publish it either way — the pane renders from this, which is the only
 		// way the text reaches a preview-only surface. `serverDerived` decides
@@ -1392,9 +1438,11 @@ export function useDocumentHistory(args: {
 		[markEditorIdle],
 	);
 
-	const flush = useCallback(() => {
+	const flush = useCallback((opts?: { typedOnly?: boolean }) => {
 		getHandleRef.current()?.reportLastEdit?.();
-		controllerRef.current?.flush();
+		const controller = controllerRef.current;
+		if (opts?.typedOnly && !controller?.hasPendingDraft) return;
+		controller?.flush();
 	}, []);
 
 	const navigateTo = useCallback(
@@ -1402,7 +1450,8 @@ export function useDocumentHistory(args: {
 			if (!documentId) return;
 			const controller = controllerRef.current;
 			const map = nodesByIdRef.current;
-			if (!map.has(nodeId)) return;
+			const target = map.get(nodeId);
+			if (!target || isSuggestionOrigin(target.origin)) return;
 			// Commit any pending draft so we branch from a real node, not mid-edit.
 			flush();
 
@@ -1453,10 +1502,8 @@ export function useDocumentHistory(args: {
 		// device) becomes a node here, and that node is what we undo from. Reading
 		// the pointer before the flush would step back one level too far.
 		flush();
-		const map = nodesByIdRef.current;
-		const node = map.get(currentNodeIdRef.current ?? "");
-		const parent = node?.parentNodeId;
-		if (parent && map.has(parent)) navigateTo(parent);
+		const target = undoTarget(currentNodeIdRef.current, nodesByIdRef.current);
+		if (target) navigateTo(target);
 	}, [flush, navigateTo]);
 
 	const redo = useCallback(() => {
@@ -1504,10 +1551,13 @@ export function useDocumentHistory(args: {
 				return;
 			}
 			flush();
+			const before = controller.currentNodeId;
 			const handle = getHandleRef.current();
 			handle?.seed(markdown, { programmatic: true });
 			controller.record(markdown, null, { structural: true });
 			controller.flush();
+			const after = controller.currentNodeId;
+			if (after !== before) unsavedTextNodeIdsRef.current.delete(after);
 		},
 		[flush, nodesById],
 	);
@@ -1549,13 +1599,17 @@ export function useDocumentHistory(args: {
 			const before = controller.currentNodeId;
 			writingOverrideRef.current = writing;
 			const handle = getHandleRef.current();
-			const current = handle?.getCanonicalMarkdown();
-			if (markdown !== undefined && markdown !== current) {
-				handle?.seed(markdown, { programmatic: true });
+			const isShown =
+				markdown === undefined || markdown === handle?.getCanonicalMarkdown();
+			if (!isShown) handle?.seed(markdown, { programmatic: true });
+			if (markdown !== undefined && markdown !== controller.currentMarkdown) {
 				controller.record(markdown, null, { structural: true });
 				controller.flush();
 			} else {
 				controller.commitUnchanged(null);
+				if (!unsavedTextNodeIdsRef.current.has(before)) {
+					unsavedTextNodeIdsRef.current.delete(controller.currentNodeId);
+				}
 			}
 			const after = controller.currentNodeId;
 			if (after === before) writingOverrideRef.current = null;
@@ -1580,6 +1634,10 @@ export function useDocumentHistory(args: {
 	);
 	const getRecordedText = useCallback(
 		() => controllerRef.current?.currentMarkdown ?? null,
+		[],
+	);
+	const getHeldText = useCallback(
+		() => controllerRef.current?.heldMarkdown ?? null,
 		[],
 	);
 	const getDraftLineage = useCallback((): DraftLineage | null => {
@@ -1671,6 +1729,7 @@ export function useDocumentHistory(args: {
 		localMoveRef.current = null;
 		inFlightRef.current.clear();
 		unansweredNodeIdsRef.current.clear();
+		unsavedTextNodeIdsRef.current.clear();
 		resyncProjectionIdRef.current = null;
 
 		// The discarded commits created nodes the server never received. Left in
@@ -1759,8 +1818,8 @@ export function useDocumentHistory(args: {
 	}, []);
 
 	const canUndo = useMemo(() => {
-		const node = currentNodeId ? nodesById.get(currentNodeId) : null;
-		return Boolean(node?.parentNodeId && nodesById.has(node.parentNodeId));
+		if (!currentNodeId) return false;
+		return undoTarget(currentNodeId, nodesById) !== null;
 	}, [currentNodeId, nodesById]);
 
 	const canRedo = useMemo(() => {
@@ -1825,12 +1884,17 @@ export function useDocumentHistory(args: {
 				(serverUpdatedAt ?? 0) > (getBaselineUpdatedAt?.() ?? 0),
 		});
 		const trustedDraft = draft !== null;
-		const editorText = draft ?? materialized;
+		const theirs = draft ?? materialized;
 
 		const alreadyThere = target.nodeId === currentNodeIdRef.current;
+		// The other device took its words back, so its text is the node's again.
+		const isHeldTextGone =
+			controllerRef.current?.heldMarkdown != null &&
+			serverMarkdownHeadNodeId === target.nodeId &&
+			serverMarkdown === materialized;
 		// The pointer has not moved and there is no newer trusted draft to show:
 		// the observation is already reflected here.
-		if (alreadyThere && !trustedDraft) {
+		if (alreadyThere && !trustedDraft && !isHeldTextGone) {
 			pendingRemotePointerRef.current = null;
 			// Only a remote move we actually reconciled with advances the chain.
 			// The fallback target above carries `documents.pointerRevision` off the
@@ -1844,17 +1908,53 @@ export function useDocumentHistory(args: {
 		// Never re-project over text the tree has not captured: those keystrokes
 		// exist nowhere else yet.
 		getHandleRef.current()?.reportLastEdit?.();
-		if (controllerRef.current?.hasPendingDraft) return false;
+		const controller = controllerRef.current;
+		if (controller?.hasPendingDraft) return false;
+		// The server answered every write and kept another head, so the text on
+		// screen was written here and stands beside that head, not under it.
+		const typed =
+			controller &&
+			unsavedTextNodeIdsRef.current.has(controller.currentNodeId) &&
+			outboxRef.current.every((entry) => entry.kind === "version")
+				? controller.currentMarkdown
+				: null;
 		// Nor over work the server has not answered. Once a draft closes into a
 		// node, hasPendingDraft goes quiet while that node may still be stuck
 		// behind a failed pointer move — projecting then discarded it.
 		const pendingId = getPendingProjectionId?.() ?? null;
-		if (pendingId !== null && pendingId !== resyncProjectionIdRef.current) {
+		if (
+			typed === null &&
+			pendingId !== null &&
+			pendingId !== resyncProjectionIdRef.current
+		) {
 			return false;
 		}
 		// Idle, not unfocused. In vim and full-screen the editor keeps DOM focus
 		// forever, so a focus gate would defer this indefinitely.
 		if (!editorIdleRef.current) return false;
+
+		let editorText = theirs;
+		let isTheirTextReplaced = false;
+		if (typed !== null) {
+			const held = heldDraftRef.current;
+			// The held draft became the first node typed text stands on. A move to
+			// another node starts a new line of nodes, without that draft.
+			let first = controller?.currentNodeId ?? "";
+			let parent: string | null | undefined = first;
+			while (parent && unsavedTextNodeIdsRef.current.has(parent)) {
+				first = parent;
+				parent = map.get(parent)?.parentNodeId;
+			}
+			const base =
+				held?.revision === confirmedPointerRevisionRef.current &&
+				held.markdown === materializeAt(first)
+					? held.markdown
+					: materializeAt(confirmedHeadNodeIdRef.current ?? "");
+			const join = joinTyped(base, theirs, typed);
+			editorText = join.markdown;
+			isTheirTextReplaced = join.isTheirTextReplaced;
+		}
+		const isJoined = editorText !== theirs;
 
 		// A preview-only pane registers no writable handle, but the projection is
 		// PUBLISHED to the pane and rendered from there, so it does reach the
@@ -1862,20 +1962,25 @@ export function useDocumentHistory(args: {
 		// projection conditional on it, or a preview pane would sit on stale text
 		// forever waiting for an editor it does not have.
 		const handle = getHandleRef.current();
-		if (handle && !handle.readOnly) {
-			const caretBefore = handle.exportCaret().head;
-			handle.seed(editorText, { programmatic: true });
-			// The remote text is a different document; the old offset may not exist
-			// in it, so clamp rather than dropping the caret to the top.
-			handle.importCaret(caretAtOffset(caretBefore, editorText.length));
+		if (handle && !handle.readOnly && editorText !== typed) {
+			if (handle.takeChanges) {
+				handle.takeChanges(editorText);
+			} else {
+				const caretBefore = handle.exportCaret().head;
+				handle.seed(editorText, { programmatic: true });
+				// The remote text is a different document; the old offset may not exist
+				// in it, so clamp rather than dropping the caret to the top.
+				handle.importCaret(caretAtOffset(caretBefore, editorText.length));
+			}
 		}
-		controllerRef.current?.setCurrent(target.nodeId, materialized);
 		if (trustedDraft) {
 			// Hold the rescued draft as an OPEN draft on the node, not as silent
 			// editor text. Every path that leaves this state — undo, branch switch,
 			// version tag, mode switch — flushes first, so the draft becomes a real
 			// child node instead of being discarded by the navigation.
-			controllerRef.current?.record(editorText, null);
+			controller?.hold(target.nodeId, materialized, theirs);
+		} else {
+			controller?.setCurrent(target.nodeId, materialized);
 		}
 		setPointer(target.nodeId);
 		headNodeIdRef.current = target.nodeId;
@@ -1884,6 +1989,37 @@ export function useDocumentHistory(args: {
 		// next move it makes genuinely follows this revision. Same rule as above —
 		// only a queued remote move is a pointer fact.
 		if (queued) confirmHead(queued.revision, queued.nodeId);
+		heldDraftRef.current = trustedDraft
+			? { revision: confirmedPointerRevisionRef.current, markdown: theirs }
+			: null;
+		unsavedTextNodeIdsRef.current.clear();
+
+		if (isJoined) {
+			resyncProjectionIdRef.current = null;
+			const caret = handle?.exportCaret();
+			controller?.record(
+				editorText,
+				caret ? { anchor: caret.anchor, head: caret.head } : null,
+			);
+			// Published last: recording commits a held draft, which publishes that
+			// draft's text. What must stay on screen and in storage is this text.
+			publishProjection(
+				editorText,
+				"local",
+				Math.max(serverUpdatedAt ?? 0, getBaselineUpdatedAt?.() ?? 0),
+				newProjectionId(),
+				{ kind: "draft", serverMarkdown: theirs },
+			);
+			if (isTheirTextReplaced) {
+				toast(
+					"Kept your text where another device changed the same place. The other text is in History.",
+					"info",
+				);
+			} else if (editorText !== typed) {
+				toast("Joined your text with changes from another device.", "info");
+			}
+			return true;
+		}
 
 		// The sync hook must accept what is ON SCREEN as the new baseline, or it
 		// will flush the projected text back as though the writer had typed it —
@@ -1892,7 +2028,9 @@ export function useDocumentHistory(args: {
 		// If this projection is the resolution of a refused transition, say so:
 		// the server kept this state INSTEAD of that move, which settles it.
 		publishProjection(editorText, "server", serverUpdatedAt ?? 0, undefined, {
-			resolvedProjectionId: resyncProjectionIdRef.current ?? undefined,
+			resolvedProjectionId:
+				(typed === null ? resyncProjectionIdRef.current : pendingId) ??
+				undefined,
 		});
 		resyncProjectionIdRef.current = null;
 		toast("Updated from another device", "info");
@@ -1901,6 +2039,7 @@ export function useDocumentHistory(args: {
 		confirmHead,
 		getBaselineUpdatedAt,
 		getPendingProjectionId,
+		materializeAt,
 		publishProjection,
 		serverMarkdown,
 		serverMarkdownHeadNodeId,
@@ -1949,6 +2088,12 @@ export function useDocumentHistory(args: {
 			currentId !== serverCurrentNodeId &&
 			earlierHostCommitIdsRef.current.has(serverCurrentNodeId)
 		) {
+			// Moving the head writes the node's text over held text, so that text
+			// becomes a node first. Its commit moves the head past the earlier host.
+			if (controllerRef.current?.heldMarkdown != null) {
+				controllerRef.current.flush();
+				return;
+			}
 			confirmHead(serverPointerRevision, serverCurrentNodeId);
 			pendingRemotePointerRef.current = null;
 			const markdown = materialize(currentId, nodesByIdRef.current);
@@ -2074,6 +2219,7 @@ export function useDocumentHistory(args: {
 		materializeAt,
 		getHeadNodeId,
 		getRecordedText,
+		getHeldText,
 		getDraftLineage,
 		isCommitted,
 		retryOpen: rootFailed ? retryOpen : null,

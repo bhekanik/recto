@@ -8,6 +8,9 @@ export type EditorChange = {
 	structural?: boolean;
 };
 
+export const SELECTION_NOT_FOUND =
+	"Recto can't tell exactly which text is selected. Select whole words or paragraphs and try again.";
+
 /** Shared editor surface API for sync and mode switching. */
 export type EditorHandle = {
 	/**
@@ -20,6 +23,12 @@ export type EditorHandle = {
 	hasUnreportedEdit?: () => boolean;
 	isEdited?: () => boolean;
 	seed: (markdown: string, opts?: { programmatic?: boolean }) => void;
+	/**
+	 * Show another device's changes to the text here. The caret stays beside the
+	 * same words, with the spaces and the new line typed there, which canonical
+	 * Markdown drops.
+	 */
+	takeChanges?: (markdown: string) => void;
 	getCanonicalMarkdown: () => string;
 	getTextSnapshot?: () => TextSnapshot;
 	exportCaret: () => CaretPosition;
@@ -28,22 +37,17 @@ export type EditorHandle = {
 	 * the writer's place to another app. Null when it can't be told.
 	 */
 	getMarkdownCaret?: () => number | null;
+	getMarkdownSelection?: () => { from: number; to: number } | null;
 	importCaret: (caret: CaretPosition) => void;
 	/** Put the caret where `offset` falls in `markdown`, another form of the text shown here. */
 	importMarkdownCaret?: (markdown: string, offset: number) => void;
+	/** Select this range of `getCanonicalMarkdown()` and bring its end to the middle of the page. */
+	showRange?: (from: number, to: number) => void;
 	focus: () => void;
 	isFocused: () => boolean;
 	getRootElement: () => HTMLElement | null;
 	/** Apply a formatting command (from the top toolbar / floating bar). */
 	runFormat: (command: FormatCommand, opts?: { href?: string }) => void;
-	/**
-	 * Serialize the current selection to canonical Markdown, or `null` when the
-	 * selection is empty. Rich (Milkdown) editors implement this so the AI
-	 * transform can read the selected text without a ProseMirror-position →
-	 * markdown-offset map; CodeMirror surfaces use plain-text offsets instead and
-	 * may omit it.
-	 */
-	getSelectedMarkdown?: () => string | null;
 	/**
 	 * Markdown of the heading-bounded section holding the caret. Related-passage
 	 * search queries with it: what the writer is working on now, not the head of
@@ -62,7 +66,7 @@ export type EditorHandle = {
 	};
 	/** Writing-check marks and fixes; absent where the text can't be edited. */
 	checks?: CheckSurface;
-	/** Capture selected Markdown and its replacement transaction from one editor state. */
+	/** Capture selected Markdown and its removal from one editor state, for Overflow. */
 	captureAiSelection?: () => {
 		markdown: string;
 		replace: (replacement: string) => string | null;

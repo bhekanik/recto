@@ -23,6 +23,8 @@ const stateSchema = z.object({
 	cutoff: z.number(),
 	complete: z.boolean(),
 	attempts: z.number(),
+	skipped: z.number().default(0),
+	keepUntil: z.number().default(0),
 });
 
 type SweepState = z.infer<typeof stateSchema>;
@@ -67,6 +69,8 @@ export async function claimSweep(
 			cutoff,
 			complete: true,
 			attempts: 0,
+			skipped: 0,
+			keepUntil: 0,
 		}),
 		run,
 	});

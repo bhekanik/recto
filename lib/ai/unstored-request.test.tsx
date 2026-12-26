@@ -12,7 +12,10 @@ const DRAFT = "A draft.\n";
 const HALF_AN_HOUR = 30 * 60_000;
 const server = vi.hoisted(() => {
 	vi.stubEnv("NEXT_PUBLIC_CONVEX_SITE_URL", "https://recto.test");
-	return { review: async (): Promise<void> => {} };
+	return {
+		review: async (): Promise<void> => {},
+		run: null as { status: string; errorCode?: string } | null,
+	};
 });
 
 vi.mock("@clerk/nextjs", () => {
@@ -20,11 +23,17 @@ vi.mock("@clerk/nextjs", () => {
 	return { useAuth: () => auth };
 });
 vi.mock("convex/react", () => {
-	const convex = { query: async () => null };
+	const convex = {
+		query: async (query: Parameters<typeof getFunctionName>[0]) =>
+			getFunctionName(query) === "ai/runs:get" ? server.run : null,
+	};
 	const mutate = async (name: string) =>
 		name === "ai/runs:cancel"
 			? { cancelled: false, reason: "not_found" }
-			: { acknowledged: false };
+			: {
+					acknowledged: server.run !== null && server.run.status !== "failed",
+					...server.run,
+				};
 	return {
 		useConvex: () => convex,
 		useAction: () => async () => await server.review(),
@@ -44,6 +53,7 @@ const controller = {
 
 type Request = {
 	status: string;
+	error?: string | null;
 	send: () => Promise<void>;
 	checkStatus: () => Promise<void>;
 };
@@ -57,7 +67,7 @@ function useReviewRequest(): Request {
 	return { status: state, send: run, checkStatus: reconcile };
 }
 
-function useTransformRequest(): Request {
+function useTransformRequest(to = 7): Request {
 	const { state, transform, reconcile } = useAiTransform({
 		documentId: DOC_ID,
 		getController: () => controller,
@@ -66,6 +76,7 @@ function useTransformRequest(): Request {
 	});
 	return {
 		status: state.status,
+		error: state.error,
 		send: async () =>
 			await transform({
 				instruction: "Tighten",
@@ -73,8 +84,8 @@ function useTransformRequest(): Request {
 				snapshot: {
 					sourceNodeId: "head",
 					sourceMarkdown: DRAFT,
-					range: { from: 0, to: 7 },
-					selection: DRAFT.slice(0, 7),
+					range: { from: 0, to },
+					selection: DRAFT.slice(0, to),
 				},
 			}),
 		checkStatus: reconcile,
@@ -95,6 +106,7 @@ async function open(useRequest: () => Request) {
 	};
 	return {
 		status: () => request().status,
+		error: () => request().error,
 		send: async () => await act(async () => await request().send()),
 		checkStatus: async () =>
 			await act(async () => await request().checkStatus()),
@@ -104,7 +116,7 @@ async function open(useRequest: () => Request) {
 
 describe.each([
 	{ name: "review", useRequest: useReviewRequest },
-	{ name: "transform", useRequest: useTransformRequest },
+	{ name: "transform", useRequest: () => useTransformRequest() },
 ])("a $name the server holds no record of", ({ useRequest }) => {
 	beforeEach(() => {
 		vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
@@ -157,6 +169,56 @@ describe.each([
 		expect(request.status()).toBe("outcome-unknown");
 		vi.setSystemTime(1_000_000 + HALF_AN_HOUR + 60_000);
 		await request.checkStatus();
+		expect(request.status()).toBe("error");
+		await request.close();
+	});
+});
+
+describe("a rewrite that cannot go into the draft", () => {
+	beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
+	afterEach(() => {
+		server.run = null;
+		vi.unstubAllGlobals();
+	});
+
+	it.each([
+		["ai_text_too_long", "breaks off", "Select a shorter passage"],
+		["ai_text_too_long", "ends", "Select a shorter passage"],
+		["ai_credential_refused", "breaks off", "Replace it"],
+		["provider_interrupted", "breaks off", "stopped before it finished"],
+		["provider_interrupted", "ends", "stopped before it finished"],
+	])("says why and can be sent again after the server refused it with %s and the stream %s", async (errorCode, how, message) => {
+		server.run = { status: "failed", errorCode };
+		vi.stubGlobal("fetch", async () => {
+			const chunks = [new TextEncoder().encode("Half a sent")];
+			return new Response(
+				new ReadableStream({
+					pull(controller) {
+						const chunk = chunks.shift();
+						if (chunk) controller.enqueue(chunk);
+						else if (how === "ends") controller.close();
+						else controller.error(new TypeError("Connection closed"));
+					},
+				}),
+			);
+		});
+		const request = await open(() => useTransformRequest());
+		await request.send();
+		expect(request.status()).toBe("error");
+		expect(request.error()).toContain(message);
+
+		vi.stubGlobal("fetch", async () => Response.json({}, { status: 500 }));
+		const sentAgain = vi.spyOn(globalThis, "fetch");
+		await request.send();
+		expect(sentAgain).toHaveBeenCalledOnce();
+		await request.close();
+	});
+
+	it("does not stay on Rewriting when putting it in the draft throws", async () => {
+		server.run = { status: "succeeded" };
+		vi.stubGlobal("fetch", async () => new Response("A better draft."));
+		const request = await open(() => useTransformRequest(DRAFT.length + 1));
+		await request.send().catch(() => {});
 		expect(request.status()).toBe("error");
 		await request.close();
 	});

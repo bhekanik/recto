@@ -34,6 +34,8 @@ function completeBlockRange(
 	doc: ProseMirrorNode,
 	selection: Selection,
 ): { from: number; to: number } | null {
+	const all = { from: 0, to: doc.content.size };
+	if (selection.from === all.from && selection.to === all.to) return all;
 	const $from = doc.resolve(selection.from);
 	const $to = doc.resolve(selection.to);
 	let sharedDepth = 0;
@@ -143,7 +145,11 @@ export function replaceMarkdownSelection(args: {
 				}
 			}
 			content = block.node.type.spec.code
-				? Fragment.from(block.node.type.schema.text(parsedBlock.textContent))
+				? Fragment.from(
+						parsedBlock.textContent
+							? block.node.type.schema.text(parsedBlock.textContent)
+							: null,
+					)
 				: parsedBlock.content;
 		} else {
 			const $from = doc.resolve(selection.from);
