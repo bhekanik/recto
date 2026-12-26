@@ -338,6 +338,7 @@ export function useReviewerHistory(args: {
 	return {
 		markdown,
 		replacements,
+		retryOpen: null,
 		nodes,
 		currentNodeId,
 		canUndo,

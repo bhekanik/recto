@@ -250,7 +250,12 @@ export async function reviewWithTools(args: {
 		} catch {
 			throw new ProviderUsageSettlementError();
 		}
-		const message = completion.choices[0]?.message;
+		const choice = completion.choices[0];
+		const finishReason: string | null | undefined = choice?.finish_reason;
+		if (finishReason === "error") {
+			throw new Error("The provider stopped before the review was complete.");
+		}
+		const message = choice?.message;
 		const calls = message?.tool_calls ?? [];
 		if (!message || calls.length === 0) break;
 		messages.push(message);
