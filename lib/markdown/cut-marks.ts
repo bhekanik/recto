@@ -17,6 +17,7 @@ export type Mark = Range & {
 };
 
 const ENDS_IN_SPACE = /[ \t]*(?:\\?\r?\n[ \t>]*)*$/;
+const LATER_LINE_START = /\n[ \t>]*$/;
 const QUOTED_LINE = /\n[ \t]*>/;
 const STARTS_WITH_SPACE = /^(?:[ \t]|\\?\r?\n[ \t>]*)*/;
 
@@ -167,7 +168,10 @@ export function insideBlock(markdown: string, range: Range): Range | null {
 	}
 	const [first, last] = [block.children[0], block.children.at(-1)];
 	if (!first || !last) return null;
-	const from = Math.max(range.from, rangeOf(first).from);
+	const start = Math.max(range.from, rangeOf(first).from);
+	const isLaterLine = LATER_LINE_START.test(markdown.slice(0, start));
+	const line = markdown.slice(start).replace(isLaterLine ? /^[ \t>]+/ : "", "");
+	const from = markdown.length - line.length;
 	const to = Math.min(range.to, rangeOf(last).to);
 	const isQuoted = QUOTED_LINE.test(markdown.slice(from, to));
 	return from < to && !isQuoted ? { from, to } : null;

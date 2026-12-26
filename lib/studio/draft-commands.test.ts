@@ -569,6 +569,27 @@ describe("wordings of marked text in Rich", () => {
 			"First line.",
 			undefined,
 		],
+		[
+			"the second line of a quote",
+			"> First line.\n> Second line.\n> Third line.\n",
+			"Second",
+			"Second line.",
+			undefined,
+		],
+		[
+			"the second line of a quote in a quote",
+			"> > First line.\n> > Second line.\n",
+			"Second",
+			"Second line.",
+			undefined,
+		],
+		[
+			"the second line of a quote in a list",
+			"- > First line.\n  > Second line.\n",
+			"Second",
+			"Second line.",
+			undefined,
+		],
 		["a list in a quote", "> - Old line.\n", "Old", "Old line.", "Old line."],
 		["a bold heading", "# **Old title**\n", "Old", "Old title", "Old title"],
 		["plain text", "Old line. Last.\n", "Old", "Old line.", "Old line. Last."],
@@ -1013,6 +1034,80 @@ describe("wordings of marked text in Markdown", () => {
 		expect(shownAs("**bold**", { id: "passage", location: 4, length: 8 })).toBe(
 			"**bold**",
 		);
+	});
+});
+
+describe("wordings where a scope has no passage", () => {
+	async function openIn(mode: string, markdown: string) {
+		if (mode === "Rich") return openRich(markdown);
+		const draft = await openDraft(markdown);
+		const select = (words: string | { at: number }) =>
+			act(async () => {
+				if (typeof words === "string") draft.select(words);
+				else draft.view().dispatch({ selection: { anchor: words.at } });
+			});
+		return { ...draft, select };
+	}
+
+	const SAID = 'She said "hello world" softly.\n';
+	const QUOTE = "> First line.\n> Second line.\n";
+	it.each([
+		["Rich", "after a full stop", 'She said "hello world".\n', { at: 23 }],
+		["Markdown", "after a full stop", "She left.\n", { at: 9 }],
+		["Markdown", "on a space", "One.  Two.\n", { at: 5 }],
+		["Rich", "on words after a quote mark", SAID, '"hello world"'],
+		["Markdown", "on words after a quote mark", SAID, '"hello world"'],
+		["Markdown", "on a bold word", "It was **big** house.\n", "**big**"],
+		["Rich", "in a quote of two lines", QUOTE, { at: 4 }],
+	])("in %s, adds a wording and one more while it shows, %s", async (mode, _, markdown, selected) => {
+		const draft = await openIn(mode, markdown);
+		await draft.select(selected);
+		await draft.run(({ alternatives }) => alternatives.open());
+		const add = (text: string) =>
+			draft.run(({ alternatives }) => {
+				const { targets } = alternatives;
+				const range = targets?.ranges[targets.initial];
+				if (!targets || !range) throw new Error("There is nothing to compare");
+				return alternatives.add(text, targets.initial, range);
+			});
+		const wordings = () => draft.use().alternatives.writing().alternatives;
+		const { targets } = draft.use().alternatives;
+		expect(Object.values(targets?.ranges ?? {})).not.toContain(undefined);
+		await add("Better");
+		const [group] = wordings();
+		await draft.run(({ alternatives }) =>
+			alternatives.show(group?.candidates[1]?.id ?? "", group?.id ?? ""),
+		);
+		await add("Best");
+		const [first, ...others] = wordings();
+		expect(others).toEqual([]);
+		expect(first?.candidates.slice(1).map(({ text }) => text)).toEqual([
+			"Better",
+			"Best",
+		]);
+	});
+
+	it("adds a wording to a passage from the Lab while another shows", async () => {
+		const draft = await openDraft("Hello world.\n");
+		await draft.run(({ alternatives }) =>
+			alternatives.openAt({ from: 0, to: 5 }, "word"),
+		);
+		await draft.run(({ alternatives }) =>
+			alternatives.add("Hi", "word", { from: 0, to: 5 }),
+		);
+		const [group] = draft.use().alternatives.writing().alternatives;
+		await draft.run(({ alternatives }) =>
+			alternatives.show(group?.candidates[1]?.id ?? "", group?.id ?? ""),
+		);
+		await draft.run(({ alternatives }) =>
+			alternatives.add("Hey", "word", { from: 0, to: 2 }),
+		);
+		const [now] = draft.use().alternatives.writing().alternatives;
+		expect(now?.candidates.map(({ text }) => text)).toEqual([
+			"Hello",
+			"Hi",
+			"Hey",
+		]);
 	});
 });
 

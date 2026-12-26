@@ -26,6 +26,7 @@ import {
 	alternativeTargets,
 	articleFix,
 	type Range,
+	rangesOf,
 	type Scope,
 	sentenceAt,
 } from "./targets";
@@ -285,13 +286,13 @@ export function useAlternatives({
 		const found = selected && alternativeTargets(markdown, selected);
 		const { word, sentence, paragraph } = found?.ranges ?? {};
 		const afterMark = selected && sentenceAt(markdown, selected.from + 1);
-		const ranges = {
+		const ranges = rangesOf({
 			word: word && wordsIn(word, "word"),
 			sentence:
 				(sentence && wordsIn(sentence, "sentence")) ??
 				(afterMark ? wordsIn(afterMark, "sentence") : undefined),
 			paragraph: paragraph && wordsIn(paragraph, "paragraph"),
-		};
+		});
 		const scopes = ["word", "sentence", "paragraph"] as const;
 		const initial = scopes.find((scope) => ranges[scope]);
 		const next = found &&
@@ -403,15 +404,15 @@ export function useAlternatives({
 			const opened = targetsRef.current;
 			if (!opened?.made.ranges[scope]) return;
 			const { words } = followThroughBlocks(opened.markdown, markdown);
-			const moved = (old?: Range) => (old && words(old)) ?? undefined;
+			const moved = (old?: Range) => old && words(old);
 			const { word, sentence, paragraph } = opened.made.ranges;
 			const made: AlternativeTargets = {
-				ranges: {
+				ranges: rangesOf({
 					word: moved(word),
 					sentence: moved(sentence),
 					paragraph: moved(paragraph),
 					[scope]: place,
-				},
+				}),
 				initial: opened.made.initial,
 			};
 			targetsRef.current = { made, markdown };
