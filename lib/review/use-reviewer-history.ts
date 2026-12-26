@@ -86,7 +86,6 @@ export function useReviewerHistory(args: {
 	const getHandleRef = useRef(getEditorHandle);
 	getHandleRef.current = getEditorHandle;
 	const currentNodeIdRef = useRef<string | null>(null);
-	currentNodeIdRef.current = currentNodeId;
 	const saverRef = useRef<SuggestionSaver | null>(null);
 
 	useEffect(
@@ -98,6 +97,13 @@ export function useReviewerHistory(args: {
 
 	const nodes = localNodes;
 	const nodesById = useMemo(() => indexNodes(nodes), [nodes]);
+	const nodesByIdRef = useRef(nodesById);
+	nodesByIdRef.current = nodesById;
+
+	const setPointer = useCallback((nodeId: string) => {
+		currentNodeIdRef.current = nodeId;
+		setCurrentNodeId(nodeId);
+	}, []);
 
 	const onCommit = useCallback(
 		(commit: GroupCommit) => {
@@ -110,12 +116,16 @@ export function useReviewerHistory(args: {
 				origin: `review:${reviewerUserId}`,
 				createdAt: Date.now(),
 			};
+			nodesByIdRef.current = new Map(nodesByIdRef.current).set(
+				commit.nodeId,
+				historyNode,
+			);
 			setLocalNodes((prev) => [...prev, historyNode]);
-			setCurrentNodeId(commit.nodeId);
+			setPointer(commit.nodeId);
 			setMarkdown(commit.markdown);
 			saverRef.current?.save(commit.markdown, commit.selection);
 		},
-		[reviewerUserId],
+		[reviewerUserId, setPointer],
 	);
 
 	// Hydrate the grouping controller once the seed markdown + base node are known.
@@ -141,7 +151,7 @@ export function useReviewerHistory(args: {
 			createdAt: Date.now(),
 		};
 		setLocalNodes([baseNode]);
-		setCurrentNodeId(baseNodeId);
+		setPointer(baseNodeId);
 		setMarkdown(seedMarkdown);
 		saverRef.current = new SuggestionSaver({
 			savedNodeId: baseNodeId,
@@ -164,6 +174,7 @@ export function useReviewerHistory(args: {
 		baseMarkdown,
 		onCommit,
 		reviewerAppend,
+		setPointer,
 	]);
 
 	const navigatingRef = useRef(false);
@@ -208,7 +219,7 @@ export function useReviewerHistory(args: {
 	const navigateTo = useCallback(
 		(nodeId: string) => {
 			const controller = controllerRef.current;
-			const map = nodesById;
+			const map = nodesByIdRef.current;
 			if (!map.has(nodeId)) return;
 			controller?.flush();
 			let markdown: string;
@@ -229,24 +240,22 @@ export function useReviewerHistory(args: {
 				});
 			}
 			controller?.setCurrent(nodeId, markdown);
-			setCurrentNodeId(nodeId);
+			setPointer(nodeId);
 			setMarkdown(markdown);
 			saverRef.current?.save(markdown, node?.selection ?? null);
 			window.setTimeout(() => {
 				navigatingRef.current = false;
 			}, 200);
 		},
-		[nodesById],
+		[setPointer],
 	);
 
 	const undo = useCallback(() => {
-		const id = currentNodeIdRef.current;
-		if (!id) return;
 		controllerRef.current?.flush();
-		const node = nodesById.get(currentNodeIdRef.current ?? "");
-		const parent = node?.parentNodeId;
-		if (parent && nodesById.has(parent)) navigateTo(parent);
-	}, [navigateTo, nodesById]);
+		const map = nodesByIdRef.current;
+		const parent = map.get(currentNodeIdRef.current ?? "")?.parentNodeId;
+		if (parent && map.has(parent)) navigateTo(parent);
+	}, [navigateTo]);
 
 	const redo = useCallback(() => {
 		const id = currentNodeIdRef.current;
