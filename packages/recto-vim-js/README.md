@@ -60,13 +60,16 @@ fails CI rather than shipping.
 4. `bun run vim:test`, then `swift test --package-path apple/Packages/RectoVim`.
    Both run `fixtures/keystroke-suite.json`; the Swift side also replays it
    through a headless `NSTextView`.
-5. Re-check the five upstream behaviours this package leans on, because none of
+5. Re-check the seven upstream behaviours this package leans on, because none of
    them is covered by upstream's own tests: `initVim(CM)` still takes the adapter
    class as its only argument; `Vim.defineMotion("moveByCharacters", …)` still
    overrides the motion the operators use; `Vim.defineAction("replace", …)` still
    overrides `r`; an action still runs with upstream's action table as `this`,
    which is how `insertAtTextStart` overrides `I`, and `paste` still ends in
-   `this.continuePaste`; and `vim-command-done` still
+   `this.continuePaste`; an operator and a motion still run with their own table
+   as `this`, with `textObjectManipulation` and `moveToOtherHighlightedEnd` in
+   the motions; a visual operator still gets the selection in `args.lastSel`,
+   which `.` uses again; and `vim-command-done` still
    fires when a command completes (the pending-key display is cleared on it). The
    keystroke and session suites fail loudly if any of them changes.
 
@@ -138,7 +141,9 @@ package's adapter; the web file has its own version for CodeMirror's adapter:
    do their own arithmetic — `r`, `p`, replace mode.
 3. **`RectoCM._snapCaret`**, on `setCursor` and `setSelections`: a caret is a
    boundary, never a position inside a character. A selection that is not empty
-   takes the whole of the characters at both ends.
+   takes the whole of the characters at both ends. In visual mode the selection
+   stays as upstream made it, because upstream reads it again. Only the copy that
+   goes to Swift is whole (`wholeSelection`).
 4. **`RectoCM.keys.Backspace`/`Delete`** and `overWriteSelection`, which step one
    cluster in insert and replace mode.
 
@@ -149,6 +154,14 @@ after the fact — "one character before the end" is character arithmetic, not a
 offset mapping. The replacement counts clusters and otherwise behaves as upstream
 does, clamping a too-large count to the end of the line and leaving visual mode
 with the cursor at the start of the block.
+
+The visual operators run upstream's own through `operateOnCharacters`, which first
+widens the selection to whole characters. Visual `r` and `p` widen in the same
+way. In a block of several rows, a row takes only the characters that start in
+the block. `iw` and the other text objects, and `o`, put the end of a visual
+selection on the start of a character, because upstream would step out of an
+emoji onto the next character. `V` does not need that. What is still wrong is in
+`docs/issues/rare-vim-and-header-faults.md`.
 
 `p`, `P`, `]p` and `[p` run upstream's `paste` through `pasteAroundCharacters`.
 A block paste first moves the cursor to a column and then selects that column in
@@ -336,7 +349,7 @@ src/generated/            output of the above (gitignored)
 src/document.js           line-array mirror, UTF-16 offsets
 src/adapter.js            RectoCM — the ~60-member adapter
 src/grapheme.js           cluster boundaries (@marijn/find-cluster-break)
-src/characters.js         h, l, r and I by whole characters, shared with the web
+src/characters.js         commands by whole characters, shared with the web
 src/prompt.js             the `:` / `/` line
 src/dom-shim.js           the four host things the core needs
 src/host.js               Swift-side contract, JSON wire

@@ -399,20 +399,27 @@ export class RectoCM {
 		this.selections = ranges.map((x) => {
 			const anchor = this.doc.indexFromPos(x.anchor);
 			const head = this.doc.indexFromPos(x.head);
-			if (anchor === head) {
-				const caret = this._snapCaret(head);
-				return { anchor: caret, head: caret };
-			}
-			const { from, to } = this._clampEditRange(
-				Math.min(anchor, head),
-				Math.max(anchor, head),
-			);
-			return anchor < head
-				? { anchor: from, head: to }
-				: { anchor: to, head: from };
+			return this.state.vim?.visualMode
+				? { anchor, head }
+				: this.wholeSelection({ anchor, head });
 		});
 		this.mainIndex = primIndex || 0;
 		this._onSelectionChange();
+	}
+
+	/** The selection with the whole of the characters at both ends. */
+	wholeSelection({ anchor, head }) {
+		if (anchor === head) {
+			const caret = this._snapCaret(head);
+			return { anchor: caret, head: caret };
+		}
+		const { from, to } = this._clampEditRange(
+			Math.min(anchor, head),
+			Math.max(anchor, head),
+		);
+		return anchor < head
+			? { anchor: from, head: to }
+			: { anchor: to, head: from };
 	}
 
 	setSelection(anchor, head, options) {

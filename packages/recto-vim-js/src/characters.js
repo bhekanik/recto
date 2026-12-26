@@ -70,6 +70,7 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 	 * visual block expands tabs first.
 	 */
 	Vim.defineAction("replace", (cm, actionArgs, vim) => {
+		if (vim.visualMode) selectWholeCharacters(cm);
 		const replaceWith = actionArgs.selectedCharacter || "";
 		const selections = cm.listSelections();
 		let curStart;
@@ -143,9 +144,10 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 				this.continuePaste(cm, args, vim, text, register);
 			} finally {
 				pasting.delete(cm);
+				if (text) cm.setCursor(cm.getCursor());
 			}
-			if (text) cm.setCursor(cm.getCursor());
 		};
+		if (vim.visualMode) selectWholeCharacters(cm);
 		this.paste.call({ ...this, continuePaste }, cm, actionArgs, vim);
 	});
 	for (const [keys, place] of [
@@ -181,6 +183,95 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 		forward: false,
 	});
 
+	/**
+	 * Visual mode keeps upstream's own selection, which can end inside a
+	 * character. Its operators take the whole of the characters at both ends.
+	 *
+	 * On an emoji of one surrogate pair, upstream moves the end of a selection in
+	 * one row onto the next character. `lastSel` still has the right distance. A
+	 * repeat uses it too, so one character has the distance 0.
+	 */
+	Vim.defineOperator(
+		"operateOnCharacters",
+		function (cm, args, ranges, oldAnchor, newHead) {
+			const [{ anchor, head }] = ranges;
+			const { lastSel } = args;
+			const isInRow =
+				ranges.length === 1 && anchor.line === head.line && !args.linewise;
+			const end = isInRow
+				? Math.min(anchor.ch, head.ch) +
+					Math.abs(lastSel.head.ch - lastSel.anchor.ch) +
+					1
+				: Number.POSITIVE_INFINITY;
+			selectWholeCharacters(cm, end);
+			if (isInRow && isOneCharacter(cm))
+				args.lastSel = { ...lastSel, head: lastSel.anchor };
+			const whole = ranges.map((range) => wholeRange(cm, range, end));
+			return this[args.operator](cm, args, whole, oldAnchor, newHead);
+		},
+	);
+	for (const [keys, operator, args] of [
+		["d", "delete"],
+		["x", "delete"],
+		["D", "delete", { linewise: true }],
+		["c", "change"],
+		["C", "change", { linewise: true }],
+		["y", "yank"],
+		["Y", "yank", { linewise: true }],
+		["~", "changeCase"],
+		["g~", "changeCase"],
+		["u", "changeCase", { toLower: true }],
+		["gu", "changeCase", { toLower: true }],
+		["U", "changeCase", { toLower: false }],
+		["gU", "changeCase", { toLower: false }],
+		["g?", "rot13"],
+		[">", "indent", { indentRight: true }],
+		["<", "indent", { indentRight: false }],
+	]) {
+		const operatorArgs = { ...args, operator };
+		Vim.mapCommand(keys, "operator", "operateOnCharacters", operatorArgs, {
+			context: "visual",
+		});
+	}
+	const visualLine = { visualLine: true };
+	Vim.mapCommand("X", "operatorMotion", "", visualLine, {
+		operator: "operateOnCharacters",
+		operatorArgs: { operator: "delete" },
+		context: "visual",
+	});
+
+	/**
+	 * In visual mode upstream ends a text object one code unit before its end, and
+	 * then steps out of an emoji onto the next character. `o` does the same. Both
+	 * go to the start of the character. A second object starts after all of it.
+	 * Upstream starts an object on an accent when the letter ends a word, so the
+	 * start goes forward and leaves that letter out.
+	 */
+	Vim.defineMotion("selectTextObject", function (cm, head, motionArgs, vim) {
+		const isLinewise = vim.visualLine;
+		if (!isLinewise && !isOneCharacter(cm)) selectWholeCharacters(cm);
+		const ends = this.textObjectManipulation(cm, head, motionArgs, vim);
+		if (isLinewise || !ends) return ends;
+		const [anchor, last] = ends;
+		const from = isBefore(last, anchor) ? startOf : endOf;
+		return [from(cm, anchor), startOf(cm, last)];
+	});
+	for (const [keys, args] of [
+		["a<register>", undefined],
+		["i<register>", { textObjectInner: true }],
+	]) {
+		Vim.mapCommand(keys, "motion", "selectTextObject", args, {
+			context: "visual",
+		});
+	}
+	Vim.defineMotion("moveToOtherEnd", function (cm, head, motionArgs, vim) {
+		const ends = this.moveToOtherHighlightedEnd(cm, head, motionArgs, vim);
+		return isInRows(cm) ? ends : ends.map((end) => startOf(cm, end));
+	});
+	Vim.mapCommand("o", "motion", "moveToOtherEnd", undefined, {
+		context: "visual",
+	});
+
 	Vim.defineAction("insertAtTextStart", function (cm, actionArgs, vim) {
 		const { line } = cm.getCursor("head");
 		const head = new Pos(line, cm.getLine(line).search(/\S|$/));
@@ -197,6 +288,53 @@ const isPart = (text = "") =>
 	/^(?:\u200d|[\p{M}\p{Emoji_Modifier}\u1160-\u11ff\udc00-\udfff]|\p{RI}$)|[\ud800-\udbff]$/u.test(
 		text,
 	);
+
+const startOf = (cm, { line, ch }) =>
+	new Pos(line, clusterStart(cm.getLine(line), ch));
+const endOf = (cm, { line, ch }) =>
+	new Pos(line, clusterEnd(cm.getLine(line), ch));
+const isBefore = (one, other) =>
+	one.line < other.line || (one.line === other.line && one.ch < other.ch);
+
+function isInRows(cm) {
+	const { visualBlock, sel } = cm.state.vim;
+	return visualBlock && sel.anchor.line !== sel.head.line;
+}
+
+/**
+ * `range` with the whole of the characters at both ends, and none after `end`.
+ * The columns of a block count code units, so in a block of several rows an edge
+ * can fall inside a character. A row takes only those that start in the block.
+ */
+function wholeRange(cm, { anchor, head }, end) {
+	const first = (place) => (isInRows(cm) ? endOf : startOf)(cm, place);
+	const last = ({ line, ch }) => endOf(cm, { line, ch: Math.min(ch, end) });
+	return isBefore(head, anchor)
+		? { anchor: last(anchor), head: first(head) }
+		: { anchor: first(anchor), head: last(head) };
+}
+
+function selectWholeCharacters(cm, end = Number.POSITIVE_INFINITY) {
+	const ranges = cm.listSelections();
+	const { line, ch } = cm.getCursor("head");
+	const main = ranges.findIndex(
+		({ head }) => head.line === line && head.ch === ch,
+	);
+	cm.setSelections(
+		ranges.map((range) => wholeRange(cm, range, end)),
+		main,
+	);
+}
+
+function isOneCharacter(cm) {
+	const { line, ch } = cm.getCursor("start");
+	const end = cm.getCursor("end");
+	return (
+		cm.listSelections().length === 1 &&
+		line === end.line &&
+		nextCluster(cm.getLine(line), ch) >= end.ch
+	);
+}
 
 const pasting = new WeakSet();
 

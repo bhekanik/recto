@@ -394,7 +394,9 @@ class VimSession {
 		const result = {
 			handled,
 			edits: cm.takeEdits(),
-			selections: cm.selections,
+			selections: vim?.visualMode
+				? cm.selections.map((selection) => cm.wholeSelection(selection))
+				: cm.selections,
 			mainIndex: cm.mainIndex,
 			mode: this.mode,
 			subMode: this.subMode,

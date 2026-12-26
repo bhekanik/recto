@@ -13,6 +13,7 @@ import {
 	plain,
 	plainCase,
 	randomCases,
+	visualCases,
 } from "./random-characters";
 
 const api: RectoVimApi = await loadBundle(
@@ -73,15 +74,11 @@ describe("keystroke suite", () => {
 	}
 });
 
-/** Upstream's `v` on an emoji of one surrogate pair selects one unit too many. */
-const isOldFault = (text: string, [line, ch]: [number, number], keys: string) =>
-	keys.startsWith("v") && text.split("\n")[line]?.startsWith("🎩", ch);
-
 test.each([
 	1, 2, 3,
 ])("random commands cut and lose no character (seed %i)", (seed) => {
-	for (const { text, cursor, keys, rule } of randomCases(seed, 1500)) {
-		if (isOldFault(text, cursor, keys)) continue;
+	const cases = [...randomCases(seed, 1500), ...visualCases(seed, 1500)];
+	for (const { text, cursor, keys, rule } of cases) {
 		const expected = { name: "", expectText: "" };
 		const ours = run({ ...expected, text, cursor, keys }).text;
 		const theirs = run({ ...expected, ...plainCase(text, cursor), keys }).text;

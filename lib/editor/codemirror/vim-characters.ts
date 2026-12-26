@@ -46,6 +46,10 @@ export function keepCharactersWholeInVim(): void {
 		setCursor.call(this, isPasting(this) ? place : caretAt(this, place));
 	};
 	adapter.setSelections = function (selections, main) {
+		if (this.state.vim?.visualMode) {
+			setSelections.call(this, selections, main);
+			return;
+		}
 		const whole = selections.map(({ anchor, head }) => {
 			if (isBefore(anchor, head))
 				return { anchor: startOf(this, anchor), head: endOf(this, head) };

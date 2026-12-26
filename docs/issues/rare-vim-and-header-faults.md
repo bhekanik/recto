@@ -6,7 +6,7 @@ In the steps, 👨‍👩‍👧‍👦 is one character made of 11 UTF-16 code 
 
 ## Vim: a repeat after an emoji counts code units
 
-These steps delete or keep the wrong number of characters. In the first row, put the family in with the emoji picker or paste, so that it arrives as one input. The causes are in `@replit/codemirror-vim`: `repeatInsertModeChanges` counts `change[0].length`, and the visual repeat stores a distance in code units.
+These steps delete or keep the wrong number of characters. In the first row, put the family in with the emoji picker or paste, so that it arrives as one input. The causes are in `@replit/codemirror-vim`: `repeatInsertModeChanges` counts `change[0].length`, and the visual repeat stores a distance in code units. A repeat after one selected character is right.
 
 | Text | Keys | Result | Expected |
 |---|---|---|---|
@@ -54,8 +54,44 @@ Upstream counts the character under the cursor as one code unit. Do not repair t
 
 The cause is `updateSelectionForSurrogateCharacters` upstream. It adds one code unit to a selection that starts on such an emoji, also when it should not.
 
-- **`v` on 🎩 selects one character too many.** Open `🎩bd` and press `v`, `d`. The result is `d`, not `bd`.
+- **A motion after `v` can take one character too many.** Open `🎩ab` and press `v`, `F`, `a`, `d`. The result is `b`. It must be `ab`, because `Fa` finds nothing. `v`, `w`, `d` on `🎩a b` removes the space too. `v` and then the operator is right.
 - **An operator whose motion does not move deletes the emoji.** Open `🎩c`, and press `dFb` or `d0` on 🎩. The emoji goes, but nothing should happen. Before pull request #176, the web deleted only half of it, which left a broken character. The Mac always deleted all of it.
+
+## Vim: a selection ends in the wrong place next to a wide character
+
+Upstream moves and compares the ends of a selection in code units. The operators in `packages/recto-vim-js/src/characters.js` then take whole characters, so none is cut. The selection can still have one character too many or too few.
+
+| Text | Cursor on | Keys | Result | Expected | Before #176 |
+|---|---|---|---|---|---|
+| `a`👨‍👩‍👧‍👦` b` | `a` | `ved` | `b` | ` b` | the same |
+| 👨‍👩‍👧‍👦🇿🇦`ab` | 👨‍👩‍👧‍👦 | `2vd` | 🇿🇦`ab` | `ab` | the same on the Mac, cut on the web |
+| `ab`, then 👨‍👩‍👧‍👦`cd` | `b` | `vjd` | `acd` | `ad` | the same on the Mac, cut on the web |
+| `a`👨‍👩‍👧‍👦`b` | 👨‍👩‍👧‍👦 | `vi'd` | `ab` | `a`👨‍👩‍👧‍👦`b` | the same on the Mac, cut on the web |
+| 👨‍👩‍👧‍👦, then `b c` | 👨‍👩‍👧‍👦 | `viwiWd` | an empty row, then `b c` | ` c` | ` c` |
+
+- **`ve`.** `clipCursorToContent` moves the end off the second half of the emoji onto the next character. `vge` has the same cause.
+- **A count before `v`.** `toggleVisualMode` adds the count to the column.
+- **`j` and `k`.** They keep the column in code units.
+- **A quote object that finds no quotes.** Upstream still changes the selection. On plain text it removes characters too: `vi'd` on the `?` of `a?b` leaves `b`.
+- **`iW` or `aW` after another object.** Upstream goes to the next word only when the word is one code unit long. This last row was right before #176. Then, the selection held the emoji and one unit of the next row.
+
+## Vim: a block of several rows has its columns in code units
+
+A row takes the characters that start inside the block. A character that starts before it stays. This is right when the block starts at the same place in each row, but not always after a wide character in a row above. Some commands then change one character more or less than on plain text. Before #176, the web cut characters in two here.
+
+The fix for this section and the one before it is to give Vim columns in whole characters. That is a change to upstream's position arithmetic.
+
+## Vim: `*` and `#` find an accented letter by its first part
+
+Open `b. é`, with `é` written as `e U+0301`, and put the cursor on the full stop. Press `v`, `*`, `d`. The result is `b`. With `é` as one code point it is `b é`. The cause is the accent that ends a word, as above: upstream sees the word `e`. An operator after `v`, `*` now takes the whole `é`. Before #176, the web took the `e` and left the accent, and some commands on the Mac did nothing.
+
+## Vim on the web: `p` over a selection at the end of the text gives an error
+
+Open `ab` with the cursor on `b`. Press `y`, `l`, `v`, `h`, `p`. The text is right, but the command stops with `RangeError: Invalid position`, and plain text does the same. Upstream keeps the length of the pasted text and looks for a place after the end (`updateLastSelection`).
+
+## Vim: a group in `:s` can end inside an emoji
+
+A dot is one code unit on the Mac and one code point on the web. `:s/(a..)(..b)/$1/` on the Mac, and `:s/(a.)(.b)/$1/` on the web, turn `a🇿🇦b` into `a` and one half of the flag. Pull request #176 did not change this.
 
 ## Vim: a block that is pasted over a visual selection loses text
 

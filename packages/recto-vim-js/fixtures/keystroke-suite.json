@@ -1369,6 +1369,118 @@
 			"cursor": [0, 0],
 			"keys": "vld",
 			"expectText": "b"
+		},
+		{
+			"name": "viw d on a family at a line end",
+			"text": "hello 👨‍👩‍👧‍👦\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwd",
+			"expectText": "hello \nnext line"
+		},
+		{
+			"name": "vaw d on a family at a line end",
+			"text": "hello 👨‍👩‍👧‍👦\nnext line",
+			"cursor": [0, 6],
+			"keys": "vawd",
+			"expectText": "hello\nnext line"
+		},
+		{
+			"name": "viw c on a family at a line end",
+			"text": "hello 👨‍👩‍👧‍👦\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwcX<Esc>",
+			"expectText": "hello X\nnext line"
+		},
+		{
+			"name": "viw y and p of a family at a line end",
+			"text": "hello 👨‍👩‍👧‍👦\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwyp",
+			"expectText": "hello 👨‍👩‍👧‍👦👨‍👩‍👧‍👦\nnext line"
+		},
+		{
+			"name": "viw d on a flag at a line end",
+			"text": "hello 🇿🇦\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwd",
+			"expectText": "hello \nnext line"
+		},
+		{
+			"name": "viw d on a skin tone at a line end",
+			"text": "hello 👍🏽\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwd",
+			"expectText": "hello \nnext line"
+		},
+		{
+			"name": "viw d on Hangul in parts at a line end",
+			"text": "hello 가\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwd",
+			"expectText": "hello \nnext line"
+		},
+		{
+			"name": "viw d on a word that ends with an accent",
+			"text": "hello café\nnext line",
+			"cursor": [0, 9],
+			"keys": "viwd",
+			"expectText": "hello \nnext line"
+		},
+		{
+			"name": "viw d on a word before a full stop",
+			"text": "hello café. end",
+			"cursor": [0, 9],
+			"keys": "viwd",
+			"expectText": "hello . end"
+		},
+		{
+			"name": "viw d on Hangul in parts before a full stop",
+			"text": "c가. end",
+			"cursor": [0, 1],
+			"keys": "viwd",
+			"expectText": ". end"
+		},
+		{
+			"name": "viw d on a flag at a line start",
+			"text": "🇿🇦b",
+			"cursor": [0, 0],
+			"keys": "viwd",
+			"expectText": "b"
+		},
+		{
+			"name": "v * d takes both flags",
+			"text": "a 🇿🇦\n🇿🇦 b",
+			"cursor": [0, 2],
+			"keys": "v*d",
+			"expectText": "a  b"
+		},
+		{
+			"name": "v on a family then d and a dot",
+			"text": "👨‍👩‍👧‍👦bcd",
+			"cursor": [0, 0],
+			"keys": "vd.",
+			"expectText": "cd"
+		},
+		{
+			"name": "v o p over a family",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": "ylvlop",
+			"expectText": "ab"
+		},
+		{
+			"name": "visual block d keeps a family that starts before the block",
+			"text": "abcd\n👨‍👩‍👧‍👦efg",
+			"cursor": [0, 1],
+			"keys": "<C-v>jd",
+			"expectText": "ad\n👨‍👩‍👧‍👦efg"
+		},
+		{
+			"name": "visual block j o d keeps a family that starts before the block",
+			"text": "'abcd\n👨‍👩‍👧‍👦) ",
+			"cursor": [0, 2],
+			"keys": "<C-v>jod",
+			"expectText": "'acd\n👨‍👩‍👧‍👦) "
 		}
 	]
 }

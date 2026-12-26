@@ -14,6 +14,7 @@ import {
 	plain,
 	plainCase,
 	randomCases,
+	visualCases,
 } from "@/packages/recto-vim-js/test/random-characters";
 import type { CodeMirrorEditorHandle } from "./editor";
 
@@ -67,7 +68,12 @@ function runInCodeMirror(
 	if (!cm) throw new Error("Vim is off");
 	Vim.getRegisterController().unnamedRegister.setText("");
 	cm.setCursor(line, ch);
-	press({ view, cm }, keys);
+	try {
+		press({ view, cm }, keys);
+	} catch (error) {
+		const isPasteAtTheEnd = keys.endsWith("p") && error instanceof RangeError;
+		if (!isPasteAtTheEnd) throw error;
+	}
 	const { visualMode, visualBlock, insertMode } = cm.state.vim ?? {};
 	const places = cm
 		.listSelections()
@@ -94,9 +100,10 @@ const plainResults = () =>
 		),
 	);
 
+Vim.suppressErrorLogging = true;
 const RANDOM = [true, false].flatMap((hasRows) =>
 	[1, 2, 3].flatMap((seed) =>
-		randomCases(seed, 400).map((one) => {
+		[...randomCases(seed, 400), ...visualCases(seed, 400)].map((one) => {
 			const { text, cursor, keys } = one;
 			const letters = plainCase(text, cursor);
 			return {
@@ -192,6 +199,8 @@ const FAMILY = "👨‍👩‍👧‍👦";
 const NEEDS_THE_APP = [
 	"I repeats with a dot before a leading emoji",
 	"emoji survives an undo round trip",
+	"visual block d keeps a family that starts before the block",
+	"visual block j o d keeps a family that starts before the block",
 ];
 
 it.each([
@@ -243,6 +252,18 @@ it.each([
 		const at = editor.cm.getCursor();
 		expect([at.line, at.ch]).toEqual(expectCursor);
 	}
+});
+
+it("leaves the caret on a whole character when a paste fails", async () => {
+	const editor = await open(`a\n${FAMILY}`);
+	editor.cm.setCursor(0, 0);
+	press(editor, "<C-v>y");
+	editor.cm.setCursor(1, 0);
+	vi.spyOn(editor.cm, "setSelections").mockImplementationOnce(() => {
+		throw new Error("no paste");
+	});
+	expect(() => press(editor, "p")).toThrow("no paste");
+	expect(editor.cm.getCursor()).toMatchObject({ line: 1, ch: 0 });
 });
 
 it("replaces a whole character that the caret is inside, in Replace mode", async () => {

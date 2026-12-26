@@ -74,13 +74,18 @@ export type RandomCase = {
 	rule: Rule;
 };
 
-export function randomCases(seed: number, count: number): RandomCase[] {
+function chance(seed: number) {
 	let state = seed;
 	const below = (limit: number) => {
 		state = (Math.imul(state, 1103515245) + 12345) >>> 0;
 		return (state >>> 8) % limit;
 	};
-	const pick = (from: string[]) => from[below(from.length)] ?? "";
+	const pick = (from: readonly string[]) => from[below(from.length)] ?? "";
+	return { below, pick };
+}
+
+export function randomCases(seed: number, count: number): RandomCase[] {
+	const { below, pick } = chance(seed);
 	const row = () =>
 		Array.from({ length: 1 + below(7) }, () => pick(CHARACTERS));
 	return Array.from({ length: count }, () => {
@@ -92,6 +97,81 @@ export function randomCases(seed: number, count: number): RandomCase[] {
 			text: rows.map((cells) => cells.join("")).join("\n"),
 			cursor: [line, before.join("").length],
 			keys: pick(COMMANDS[rule]),
+			rule,
+		};
+	});
+}
+
+/**
+ * Rows with a wide character in each place that upstream treats in its own way.
+ * An emoji of one surrogate pair and an accent are not here: they have faults of
+ * their own (docs/issues/rare-vim-and-header-faults.md).
+ */
+const VISUAL_WIDE = ["👨‍👩‍👧‍👦", "🇿🇦", "👍🏽", "\u1100\u1161"];
+const VISUAL_ROWS = [
+	"#",
+	"ab #",
+	"# ab",
+	"a #. b",
+	"(a#) b",
+	"#a#",
+	"b (#",
+	"a",
+];
+
+const MOTIONS = "h l 2l w 0 $ fa Fa Ta o lo ho".split(" ");
+const OBJECTS = "i( a( ib ip ap".split(" ");
+const WORDS = "* # iw aw is as 2iw 2aw iwaw awiw".split(" ");
+const OPERATORS = "d x cq<Esc> y$p yP r- p ~ u U >".split(" ");
+/** The commands that give the same result as on plain text. */
+const VISUAL = [
+	{
+		mode: "v",
+		rows: 3,
+		selections: [...MOTIONS, ...OBJECTS, ...WORDS],
+		operators: [...OPERATORS, "D", "Cq<Esc>", "<Esc>x"],
+	},
+	{
+		mode: "V",
+		rows: 3,
+		selections: [...MOTIONS, ...OBJECTS],
+		operators: [...OPERATORS, "D", "Cq<Esc>"],
+	},
+	{
+		mode: "<C-v>",
+		rows: 1,
+		selections: [...MOTIONS, ...OBJECTS, ...WORDS],
+		operators: OPERATORS,
+	},
+] as const;
+/** Upstream counts code units in these, or in a block of several rows. */
+const CODE_UNITS = {
+	rows: 3,
+	selections: [
+		...MOTIONS,
+		...OBJECTS,
+		...WORDS,
+		..."iW aW 2iW iWiw i\" a' iwiW 3iw ta e ge E W B b j k jo ko G gg".split(
+			" ",
+		),
+	],
+	operators: [...OPERATORS, "D", "Cq<Esc>", "<Esc>x", "d.", "Iq<Esc>", "J"],
+};
+
+export function visualCases(seed: number, count: number): RandomCase[] {
+	const { below, pick } = chance(seed);
+	const row = () => pick(VISUAL_ROWS).replaceAll("#", () => pick(VISUAL_WIDE));
+	return Array.from({ length: count }, () => {
+		const { mode, ...right } = VISUAL[below(VISUAL.length)] ?? VISUAL[0];
+		const rule = below(3) === 0 ? "whole" : "same";
+		const commands = rule === "same" ? right : CODE_UNITS;
+		const rows = Array.from({ length: 1 + below(commands.rows) }, row);
+		const line = below(rows.length);
+		const before = charactersOf(rows[line] ?? "");
+		return {
+			text: rows.join("\n"),
+			cursor: [line, before.slice(0, below(before.length)).join("").length],
+			keys: `yl${mode}${pick(commands.selections)}${pick(commands.operators)}`,
 			rule,
 		};
 	});
