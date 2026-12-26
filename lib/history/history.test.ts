@@ -4,6 +4,7 @@ import { MAX_MARKDOWN_LENGTH } from "@/convex/documents";
 import { GroupingController } from "./grouping";
 import {
 	type DocNode,
+	flattenTree,
 	indexNodes,
 	materialize,
 	unionMerge,
@@ -66,6 +67,33 @@ describe("materialize (G2 — nearest-snapshot replay)", () => {
 
 	it("returns a snapshot node's snapshot directly", () => {
 		expect(materialize("n2", byId)).toBe("ABC");
+	});
+});
+
+describe("flattenTree", () => {
+	it("keeps the oldest child in its parent's column and finishes each branch before the next", () => {
+		const node = (nodeId: string, parentNodeId: string | null, at: number) => ({
+			nodeId,
+			parentNodeId,
+			patch: "",
+			createdAt: at,
+		});
+		const rows = flattenTree([
+			node("third", "root", 6),
+			node("second-child", "second", 5),
+			node("second", "root", 3),
+			node("first-child", "first", 4),
+			node("first", "root", 2),
+			node("root", null, 1),
+		]);
+		expect(rows.map(({ node, depth }) => [node.nodeId, depth])).toEqual([
+			["root", 0],
+			["first", 0],
+			["first-child", 0],
+			["second", 1],
+			["second-child", 1],
+			["third", 1],
+		]);
 	});
 });
 

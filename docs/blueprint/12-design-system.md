@@ -340,6 +340,7 @@ Each component lists its **intent** and its **states**. Components consume the t
 - **Intent:** The one place for tools beside a draft: Outline, Notes, Overflow, Comments, History, Assist ([ADR-50](./14-tech-decisions.md#adr-50--one-side-panel-and-three-menus)). Opening one replaces the other.
 - **States:** closed · open on one tab. `Esc` inside the panel closes it.
 - **Treatment:** one frame, one width and one close button for every tool. The draft stays editable and is not covered; on a phone the panel takes the draft's place until it is closed.
+- **Failure:** a tool that fails shows "History couldn’t open. Your draft is still here.", with its own name and **Try again**, inside the panel. The draft and the other tools keep working.
 
 ### 6.8.1 Undo-tree visualizer (History tab)
 

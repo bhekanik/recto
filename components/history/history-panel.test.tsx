@@ -40,7 +40,7 @@ const node = (nodeId: string, parentNodeId: string | null, origin: string) => ({
 	selection: null,
 	createdAt: 1,
 });
-const history = {
+const reviewed = {
 	nodes: [
 		node("root", null, "server"),
 		node("mine", "root", "device"),
@@ -51,6 +51,7 @@ const history = {
 	navigateTo,
 	materializeAt: (nodeId: string) => `Text of ${nodeId}`,
 };
+let history = reviewed;
 vi.mock("@/lib/workspace/workspace-context", () => ({
 	useDocumentHistoryFor: () => history,
 }));
@@ -64,6 +65,8 @@ afterEach(async () => {
 	await act(async () => root.unmount());
 	document.body.replaceChildren();
 	navigateTo.mockReset();
+	history = reviewed;
+	vi.restoreAllMocks();
 });
 
 function button(name: string) {
@@ -78,6 +81,10 @@ const press = (name: string) => act(async () => button(name).click());
 async function show(branches: { headNodeId: string }[]) {
 	convex.branches = branches;
 	root = createRoot(document.body.appendChild(document.createElement("div")));
+	await render();
+}
+
+async function render() {
 	await act(async () =>
 		root.render(
 			<HistoryPanel
@@ -113,4 +120,64 @@ it("says so when a suggestion no longer waits for a review", async () => {
 		"This suggestion was already accepted or rejected.",
 	);
 	expect(() => button("Review suggestions")).toThrow();
+});
+
+const line = (length: number) =>
+	Array.from({ length }, (_, i) =>
+		node(`edit ${i}.`, i === 0 ? null : `edit ${i - 1}.`, "device"),
+	);
+const pressKey = (key: string) =>
+	act(async () =>
+		document.activeElement?.dispatchEvent(
+			new KeyboardEvent("keydown", { key, bubbles: true }),
+		),
+	);
+
+it("draws only the rows near the view of a long history, with their place in it", async () => {
+	history = { ...reviewed, nodes: line(20_000), currentNodeId: "edit 9000." };
+	await show([]);
+	const rows = document.querySelectorAll("li");
+	expect(rows.length).toBeGreaterThan(20);
+	expect(rows.length).toBeLessThan(200);
+	const current = document.querySelector("[aria-current]")?.closest("li");
+	expect(current?.textContent).toContain("edit 9000.");
+	expect(current?.getAttribute("aria-posinset")).toBe("9001");
+	expect(current?.getAttribute("aria-setsize")).toBe("20000");
+
+	vi.spyOn(
+		HTMLUListElement.prototype,
+		"getBoundingClientRect",
+	).mockImplementation(function (this: HTMLUListElement) {
+		const scrolled = this.parentElement?.scrollTop ?? 0;
+		return new DOMRect(0, -scrolled, 300, 20_000 * 30);
+	});
+	await act(async () => {
+		const box = document.querySelector("ul")?.parentElement;
+		if (!box) throw new Error("no scroll box");
+		box.scrollTop = 15_000 * 30;
+		box.dispatchEvent(new Event("scroll"));
+	});
+	expect(button("edit 15000.")).toBeDefined();
+	expect(document.querySelectorAll("li").length).toBeLessThan(200);
+});
+
+it("moves by key to rows that were not drawn, and keeps the focus when edits arrive", async () => {
+	history = { ...reviewed, nodes: line(5_000), currentNodeId: "edit 2500." };
+	await show([]);
+	await act(async () => button("edit 2500.").focus());
+
+	await pressKey("End");
+	expect(document.activeElement).toBe(button("edit 4999."));
+	await pressKey("ArrowUp");
+	const focused = button("edit 4998.");
+	expect(document.activeElement).toBe(focused);
+
+	history = { ...history, nodes: line(5_003), currentNodeId: "edit 5002." };
+	await render();
+	expect(focused.isConnected).toBe(true);
+	expect(document.activeElement).toBe(focused);
+	expect(button("edit 4999.")).toBeDefined();
+
+	await pressKey("Home");
+	expect(document.activeElement).toBe(button("Document created"));
 });
