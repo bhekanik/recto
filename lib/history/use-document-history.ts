@@ -289,7 +289,10 @@ function redoTarget(nodeId: string, nodes: HistoryNode[]): string | null {
 		next.delete(child);
 		for (const later of children.get(child) ?? []) next.add(later);
 	}
-	return nodes.findLast((node) => next.has(node.nodeId))?.nodeId ?? null;
+	const byAge = nodes
+		.filter((node) => next.has(node.nodeId))
+		.toSorted((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+	return byAge.at(-1)?.nodeId ?? null;
 }
 
 function undoTarget(
