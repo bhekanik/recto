@@ -139,17 +139,18 @@ function keepsBlocks(
 ): boolean {
 	const isInLine = (from: number, to: number) =>
 		!old.markdown.slice(from, to).includes("\n");
-	const isLineStart = range.from === 0 || old.markdown[range.from - 1] === "\n";
+	const isLineStart = (at: number) => at === 0 || old.markdown[at - 1] === "\n";
+	const isWholeLines = isLineStart(range.from) && isLineStart(range.to);
 	const idOf = ({ kind, code, start, to }: Block, shift = 0) =>
-		[typeOf(kind), code ?? start + shift, to + shift].join(" ");
+		[kind, code ?? start + shift, to + shift].join(" ");
 	const written = new Set(now.blocks.map((block) => idOf(block)));
 	const growth = now.markdown.length - old.markdown.length;
 	return old.blocks.every((block) => {
 		const isBefore = block.to <= range.from;
 		if (!isBefore && block.from < range.to) return true;
 		const mayJoin = isBefore
-			? text || isInLine(block.to, range.from)
-			: text || (!isLineStart && isInLine(range.to, block.from));
+			? text.trim() || isInLine(block.to, range.from)
+			: text.trim() || (!isWholeLines && isInLine(range.to, block.from));
 		return (
 			(block.code === null && mayJoin) ||
 			written.has(idOf(block, isBefore ? 0 : growth))
@@ -452,6 +453,13 @@ function splice(
 	return { markdown: written, edits, split };
 }
 
+function areInOrder(markdown: string, ranges: readonly Range[]): boolean {
+	return ranges.every(({ from, to }, index) => {
+		const start = ranges[index - 1]?.from ?? 0;
+		return start <= from && from <= to && to <= markdown.length;
+	});
+}
+
 function checked(markdown: string, spliced: Splice | null): Splice | null {
 	return spliced && applied(markdown, spliced.edits) === spliced.markdown
 		? spliced
@@ -464,6 +472,7 @@ export function spliceMarkdown(
 	text: string,
 	{ isVerbatim = false } = {},
 ): Splice | null {
+	if (!areInOrder(markdown, [range])) return null;
 	return checked(markdown, splice(markdown, [range], text, isVerbatim));
 }
 
@@ -471,11 +480,9 @@ export function spliceOut(
 	markdown: string,
 	ranges: readonly Range[],
 ): Splice | null {
+	if (!areInOrder(markdown, ranges)) return null;
 	const apart: Range[] = [];
-	let start = 0;
 	for (const { from, to } of ranges) {
-		if (from < start || to < from || to > markdown.length) return null;
-		start = from;
 		const last = apart.at(-1);
 		if (last && from <= last.to) last.to = Math.max(last.to, to);
 		else apart.push({ from, to });

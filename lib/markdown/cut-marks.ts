@@ -1,7 +1,7 @@
 import type { Nodes, Root } from "mdast";
 
 import { bodyOf } from "./frontmatter";
-import { parseMarkdown } from "./parse";
+import { parseMarkdown, readTree } from "./parse";
 import { codeFence } from "./visible-text";
 
 export type Range = { from: number; to: number };
@@ -100,6 +100,23 @@ function markOf(node: Nodes, markdown: string): Mark | null {
 
 function marksOf(nodes: readonly Nodes[], markdown: string): Mark[] {
 	return nodes.flatMap((node) => markOf(node, markdown) ?? []);
+}
+
+export function halfMarksFinder(markdown: string): (range: Range) => Range[] {
+	const marks: Mark[] = [];
+	const walk = (node: Nodes) => {
+		marks.push(...marksOf([node], markdown));
+		if ("children" in node) node.children.forEach(walk);
+	};
+	walk(bodyOf(readTree(markdown), markdown));
+	return ({ from, to }) =>
+		marks
+			.filter((mark) => mark.from < from || to < mark.to)
+			.flatMap((mark) => [
+				{ from: mark.from, to: mark.content.from },
+				{ from: mark.content.to, to: mark.to },
+			])
+			.filter((half) => half.from < to && from < half.to);
 }
 
 export function withStars(mark: Mark, markdown: string): Mark {

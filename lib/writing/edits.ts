@@ -1,4 +1,4 @@
-import { wholeMarksFinder } from "../markdown/same-range";
+import { halfMarksFinder } from "../markdown/cut-marks";
 import { spliceMarkdown, spliceOut, wordingIn } from "../markdown/splice";
 import type {
 	AlternativeCandidate,
@@ -195,33 +195,33 @@ function withWholeMarks(
 	written: string,
 	chosenId: string | undefined,
 ): WritingState {
-	const finders = new Map<string, ReturnType<typeof wholeMarksFinder>>();
-	const wholeIn = (draft: string, { location, length }: Place) => {
-		const find = finders.get(draft) ?? wholeMarksFinder(draft);
+	const finders = new Map<string, ReturnType<typeof halfMarksFinder>>();
+	const halvesIn = (draft: string, { location, length }: Place) => {
+		const find = finders.get(draft) ?? halfMarksFinder(draft);
 		finders.set(draft, find);
-		const [from, to] = [location, location + length];
-		const whole = find({ from, to });
-		const isWhole =
-			!whole ||
-			!(draft.slice(from, whole.from) + draft.slice(whole.to, to)).trim();
-		return { whole, isWhole };
+		return find({ from: location, to: location + length });
 	};
 	const textAt = (draft: string, { location, length }: Place) =>
 		draft.slice(location, location + length);
 	const wholeOf = (old: Place | undefined, place: Place) => {
 		if (!old || textAt(markdown, old) === textAt(written, place)) return null;
-		const { whole, isWhole } = wholeIn(written, place);
-		return !isWhole && whole && wholeIn(markdown, old).isWhole
-			? { location: whole.from, length: whole.to - whole.from }
-			: null;
+		const halves = halvesIn(written, place);
+		if (!halves.length || halvesIn(markdown, old).length) return null;
+		let [from, to] = [place.location, place.location + place.length];
+		for (const half of halves)
+			if (half.from - from < to - half.to) from = Math.max(from, half.to);
+			else to = Math.min(to, half.from);
+		return { location: from, length: to - from };
 	};
-	const ghosts = next.ghosts.map((ghost) => ({
-		...ghost,
-		...wholeOf(
-			state.ghosts.find(({ id }) => id === ghost.id),
-			ghost,
-		),
-	}));
+	const ghosts = next.ghosts
+		.map((ghost) => ({
+			...ghost,
+			...wholeOf(
+				state.ghosts.find(({ id }) => id === ghost.id),
+				ghost,
+			),
+		}))
+		.filter(({ length }) => length > 0);
 	const alternatives = next.alternatives.map((group) => {
 		const old = state.alternatives.find(({ id }) => id === group.id);
 		const isExempt = group.detached || group.id === chosenId;

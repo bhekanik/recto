@@ -175,6 +175,7 @@ describe("the Lab's trim proposal", () => {
 		["10. zero\n\n- one\n\n      **code**\n", "- one\n\n"],
 		["Zero.\n\n- one\n\n      code\n\n- two\n", "- one\n\n"],
 		["One.\n\n## Two\nThree.\n", "\n## Two\n"],
+		["- [x] done\n\n- two\n\n  body\n", "- two\n\n"],
 	])("refuses a cut in %j that changes a block it does not touch", (base, cut) => {
 		const from = base.indexOf(cut);
 		const range = { from, to: from + cut.length };

@@ -14,7 +14,7 @@ import {
 } from "@/lib/writing/state";
 import { applied } from "./cut-marks";
 import { parseMarkdown } from "./parse";
-import { spliceOut } from "./splice";
+import { spliceMarkdown, spliceOut } from "./splice";
 
 const ROUNDS = 150;
 
@@ -337,6 +337,13 @@ it.each(["11-17 0-6", "10-5", "6-50"])("refuses the ranges %s", (written) => {
 		return { from, to };
 	});
 	expect(spliceOut("Alpha beta gamma delta.\n", ranges)).toBeNull();
+});
+
+it.each([
+	["a reversed range", { from: 10, to: 5 }, "x"],
+	["spaces that join two paragraphs", { from: 5, to: 13 }, " "],
+])("refuses to put in text at %s", (_, range, text) => {
+	expect(spliceMarkdown("One.\n\n## Two\nThree.\n", range, text)).toBeNull();
 });
 
 it("gives the draft that its edits make after a cut to the end", () => {
