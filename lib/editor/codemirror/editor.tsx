@@ -27,7 +27,7 @@ import { blocksInRamp, focusBlurStyle } from "@/lib/editor/focus-blur";
 import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
 import type { EditorHandle } from "@/lib/editor/handle";
-import { CARET_SENTINEL, caretOffsetIn } from "@/lib/editor/markdown-caret";
+import { caretOffsetIn, sentinelsFor } from "@/lib/editor/markdown-caret";
 import { scrollerOf } from "@/lib/editor/scroller";
 import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
@@ -207,6 +207,17 @@ function focusBlurLines(view: EditorView): DecorationSet {
 
 type Range = { from: number; to: number };
 
+function offsetInCanonical(
+	text: string,
+	offset: number,
+	canonical = normalizeMarkdown(text),
+): number | null {
+	const [sentinel] = sentinelsFor(text) ?? [];
+	if (!sentinel) return null;
+	const marked = text.slice(0, offset) + sentinel + text.slice(offset);
+	return caretOffsetIn(normalizeMarkdown(marked), sentinel, canonical);
+}
+
 function rangeInSource(
 	view: EditorView,
 	markdown: string,
@@ -215,12 +226,7 @@ function rangeInSource(
 	const text = view.state.doc.toString();
 	const placeOf = (offset: number) =>
 		clampOffset(
-			caretOffsetIn(
-				normalizeMarkdown(
-					markdown.slice(0, offset) + CARET_SENTINEL + markdown.slice(offset),
-				),
-				text,
-			) ?? offset,
+			offsetInCanonical(markdown, offset, text) ?? offset,
 			text.length,
 		);
 	const found = rangeFinder(markdown, text)(range, true);
@@ -726,21 +732,16 @@ export const CodeMirrorEditor = forwardRef<
 			if (!view) return null;
 			const text = view.state.doc.toString();
 			const head = view.state.selection.main.head;
-			return (
-				caretOffsetIn(
-					normalizeMarkdown(
-						text.slice(0, head) + CARET_SENTINEL + text.slice(head),
-					),
-					normalizeMarkdown(text),
-				) ?? head
-			);
+			return offsetInCanonical(text, head) ?? head;
 		},
 		getMarkdownSelection() {
 			const view = viewRef.current;
 			if (!view) return null;
 			const { from, to } = view.state.selection.main;
 			const snapshot = takeSnapshot();
-			return rangeFinder(snapshot.typed, snapshot.toCanonical())({ from, to });
+			const { typed } = snapshot;
+			if (from < to && !typed.slice(from, to).trim()) return null;
+			return rangeFinder(typed, snapshot.toCanonical())({ from, to });
 		},
 		getCaretSectionMarkdown() {
 			const view = viewRef.current;

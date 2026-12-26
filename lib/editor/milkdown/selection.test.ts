@@ -1,3 +1,4 @@
+import { AllSelection, TextSelection } from "@milkdown/prose/state";
 import { act, createElement, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -95,6 +96,10 @@ const MARKED = [
 	["text after a backslash in code", "Use `a\\\\b\\_⟦c⟧` and c.\n"],
 	["a backtick in code", "Press `` a ⟦`⟧ b `` now.\n"],
 	["a backtick at the start of code", "Press `` ⟦`a⟧ b `` now.\n"],
+	[
+		"an image beside a character written as an entity",
+		"`&#xE000;` A ⟦![cat](https://x.example/cat.png) b⟧ and b.\n",
+	],
 	["an image", "A ⟦![cat](https://x.example/cat.png)⟧ b.\n"],
 	["repeated words", "the cat and ⟦the cat⟧ and the cat\n"],
 	["repeated paragraphs", "Same.\n\n⟦Same.⟧\n\nSame.\n"],
@@ -140,6 +145,44 @@ it.each([
 	);
 	const range = handle.getMarkdownSelection?.();
 	expect(range ? markdown.slice(range.from, range.to) : null).toBe(selected);
+});
+
+it("gives no range when only the space between two words is selected", async () => {
+	const { handle, show, placeOf } = await open();
+	show("Alpha beta gamma.\n");
+	const at = placeOf(" beta");
+	act(() => handle.importCaret({ offset: at, anchor: at, head: at + 1 }));
+	expect(handle.getMarkdownSelection?.()).toBeNull();
+});
+
+it("finds the caret after a private-use character that the draft holds", async () => {
+	const markdown = "First \uE000\uE002 word and target.\n";
+	const { handle, show, placeOf } = await open();
+	show(markdown);
+	const offset = placeOf("target");
+	act(() => handle.importCaret({ offset, anchor: offset, head: offset }));
+	expect(handle.getMarkdownCaret?.()).toBe(markdown.indexOf("target"));
+	act(() => handle.importMarkdownCaret?.(markdown, markdown.indexOf("word")));
+	expect(handle.exportCaret().head).toBe(placeOf("word"));
+});
+
+it.each([
+	["a whole code block", "```js\nconst a = 1;\n```\n\nEnd.\n", "const a = 1;"],
+	["the whole draft", "# Heading\n\nBody text.\n", null],
+])("takes out %s", async (_, markdown, words) => {
+	const { handle, show, placeOf } = await open();
+	show(markdown);
+	const view = handle.getPmView();
+	if (!view) throw new Error("The editor is not open");
+	const { doc, tr } = view.state;
+	const from = words ? placeOf(words) : 0;
+	const selection = words
+		? TextSelection.create(doc, from, from + words.length)
+		: new AllSelection(doc);
+	act(() => view.dispatch(tr.setSelection(selection)));
+	const taken = handle.captureAiSelection?.();
+	expect(taken?.markdown).toContain(words ?? "# Heading\n\nBody text.");
+	expect(taken?.replace("")?.trim()).toBe(words ? "```js\n```\n\nEnd." : "");
 });
 
 it("comments on part of a bold word, not on the same letters elsewhere", async () => {
