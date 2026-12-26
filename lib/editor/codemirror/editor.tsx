@@ -1,5 +1,6 @@
 "use client";
 
+import { standardKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import {
@@ -592,6 +593,7 @@ export const CodeMirrorEditor = forwardRef<
 			// AFTER vimExt so vim's keymap wins in normal mode (its `/` search keeps
 			// working); the search keymap only binds panel chords (Mod-F, Enter, etc.).
 			keymap.of(searchKeymap),
+			keymap.of(standardKeymap),
 			updateListener,
 			EditorView.lineWrapping,
 			EditorState.tabSize.of(2),
@@ -726,8 +728,10 @@ export const CodeMirrorEditor = forwardRef<
 		importMarkdownCaret(markdown: string, offset: number) {
 			const view = viewRef.current;
 			if (!view) return;
+			const anchor = placeInSource(view, markdown, offset);
 			view.dispatch({
-				selection: { anchor: placeInSource(view, markdown, offset) },
+				selection: { anchor },
+				effects: EditorView.scrollIntoView(anchor, { y: "center" }),
 			});
 		},
 		showRange(from: number, to: number) {
