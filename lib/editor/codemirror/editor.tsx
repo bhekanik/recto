@@ -34,7 +34,11 @@ import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
 import type { LintIssue } from "@/lib/lint";
 import { normalizeMarkdown } from "@/lib/markdown";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
-import { exportCaretFromCm, importCaretToCm } from "@/lib/modes/caret";
+import {
+	clampOffset,
+	exportCaretFromCm,
+	importCaretToCm,
+} from "@/lib/modes/caret";
 import type { CaretPosition, VimSubMode } from "@/lib/modes/types";
 import { sectionAtOffset } from "@/lib/outline/section";
 import {
@@ -688,6 +692,7 @@ export const CodeMirrorEditor = forwardRef<
 					normalizeMarkdown(
 						text.slice(0, head) + CARET_SENTINEL + text.slice(head),
 					),
+					normalizeMarkdown(text),
 				) ?? head
 			);
 		},
@@ -700,6 +705,19 @@ export const CodeMirrorEditor = forwardRef<
 					view.state.selection.main.head,
 				) || null
 			);
+		},
+		importMarkdownCaret(markdown: string, offset: number) {
+			const view = viewRef.current;
+			if (!view) return;
+			const text = view.state.doc.toString();
+			const at =
+				caretOffsetIn(
+					normalizeMarkdown(
+						markdown.slice(0, offset) + CARET_SENTINEL + markdown.slice(offset),
+					),
+					text,
+				) ?? offset;
+			view.dispatch({ selection: { anchor: clampOffset(at, text.length) } });
 		},
 		importCaret(caret: CaretPosition) {
 			const view = viewRef.current;

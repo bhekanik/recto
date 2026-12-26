@@ -71,7 +71,11 @@ import {
 	splitFrontmatter,
 } from "@/lib/markdown";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
-import { exportCaretFromCm, importCaretToCm } from "@/lib/modes/caret";
+import {
+	clampOffset,
+	exportCaretFromCm,
+	importCaretToCm,
+} from "@/lib/modes/caret";
 import type { CaretPosition } from "@/lib/modes/types";
 import {
 	type CommentMark,
@@ -776,6 +780,36 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					// best-effort caret restore
 				}
 			},
+			importMarkdownCaret(markdown: string, offset: number) {
+				const editor = editorRef.current;
+				const parse = parserRef.current;
+				if (!editor || !parse) return;
+				const { frontmatter, body } = splitFrontmatter(markdown);
+				const at = clampOffset(offset - frontmatter.length, body.length);
+				const placeOf = (place: number): number | null => {
+					let found: number | null = null;
+					parse(
+						body.slice(0, place) + CARET_SENTINEL + body.slice(place),
+					)?.descendants((node, pos) => {
+						const index = node.text?.indexOf(CARET_SENTINEL) ?? -1;
+						if (index >= 0) found = pos + index;
+						return found === null;
+					});
+					return found;
+				};
+				const lineStart = body.lastIndexOf("\n", at - 1) + 1;
+				const found = placeOf(at) ?? placeOf(lineStart);
+				if (found === null) return;
+				const view = editor.ctx.get(editorViewCtx);
+				const { doc } = view.state;
+				const $at = doc.resolve(clampOffset(found, doc.content.size));
+				view.dispatch(
+					view.state.tr
+						.setSelection(TextSelection.near($at, -1))
+						.setMeta(BRIDGE_META, true)
+						.setMeta("addToHistory", false),
+				);
+			},
 			isFocused() {
 				const editor = editorRef.current;
 				if (!editor) return false;
@@ -909,6 +943,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 							metaRef.current,
 							serialize(marked, markdownSourceKey.getState(state)),
 						),
+						readDocumentRef.current(),
 					);
 				} catch {
 					return null;

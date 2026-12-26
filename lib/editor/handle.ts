@@ -27,6 +27,8 @@ export type EditorHandle = {
 	 */
 	getMarkdownCaret?: () => number | null;
 	importCaret: (caret: CaretPosition) => void;
+	/** Put the caret where `offset` falls in `markdown`, another form of the text shown here. */
+	importMarkdownCaret?: (markdown: string, offset: number) => void;
 	focus: () => void;
 	isFocused: () => boolean;
 	getRootElement: () => HTMLElement | null;
