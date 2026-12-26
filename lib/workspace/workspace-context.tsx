@@ -456,16 +456,16 @@ function OwnerSyncHost({
 		onSyncUpdate,
 	]);
 
-	// Push the history controller whenever the tree shape, the pointer or the
+	// Push the history controller whenever the nodes, the pointer or the
 	// pending writes change, so the visualizer/version panel, the undo/redo chords
 	// and Assist see live state.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: pointer, node count and pending writes are the relevant triggers
+	// biome-ignore lint/correctness/useExhaustiveDependencies: pointer, nodes and pending writes are the relevant triggers
 	useEffect(() => {
 		onHistoryUpdate(documentId, historyRef.current);
 	}, [
 		documentId,
 		history.currentNodeId,
-		history.nodes.length,
+		history.nodes,
 		history.hasPendingWrites,
 		onHistoryUpdate,
 	]);
@@ -795,7 +795,7 @@ export function WorkspaceProvider({
 			if (
 				!prev ||
 				prev.currentNodeId !== controller.currentNodeId ||
-				prev.nodes.length !== controller.nodes.length ||
+				prev.nodes !== controller.nodes ||
 				prev.hasPendingWrites !== controller.hasPendingWrites
 			) {
 				setHistoryVersion((v) => v + 1);

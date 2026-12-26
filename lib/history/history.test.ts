@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { MAX_MARKDOWN_LENGTH } from "@/convex/documents";
+import { materialize as materializeOnServer } from "@/convex/history";
 import { GroupingController } from "./grouping";
 import {
+	ancestorChain,
 	type DocNode,
+	depthOf,
 	flattenTree,
 	indexNodes,
 	materialize,
@@ -106,6 +109,33 @@ describe("readText", () => {
 		"unknown",
 	])("reads no text for %s instead of a wrong one", (nodeId) => {
 		expect(readText(nodeId, byId)).toBeNull();
+		expect(() => materialize(nodeId, byId)).toThrow();
+	});
+
+	it("stops at a node that it already passed", () => {
+		const loops = [
+			node("self", "self", "S"),
+			node("self-whole", "self-whole", "S", "Whole"),
+			node("a", "b", "A"),
+			node("b", "a", "B"),
+			node("on-b", "b", "C"),
+		];
+		const looped = new Map(indexNodes(loops));
+		let reads = 0;
+		const get = looped.get.bind(looped);
+		looped.get = (nodeId) => {
+			if (++reads > 100) throw new Error("endless walk");
+			return get(nodeId);
+		};
+		for (const nodeId of ["self", "a", "on-b"]) {
+			expect(readText(nodeId, looped)).toBeNull();
+			expect(() => materializeOnServer(nodeId, loops)).toThrow(/ancestor/);
+		}
+		expect(readText("self-whole", looped)).toBe("Whole");
+		expect([...ancestorChain("self-whole", looped)]).toEqual(["self-whole"]);
+		expect([...ancestorChain("on-b", looped)]).toEqual(["on-b", "b", "a"]);
+		expect(depthOf("self-whole", looped)).toBe(0);
+		expect(depthOf("on-b", looped)).toBe(2);
 	});
 });
 
@@ -192,6 +222,17 @@ describe("unionMerge (G1 — conflict-free node-set union)", () => {
 		const stored: DocNode = { ...sent, snapshot: "Old. Mine.\n" };
 		expect(unionMerge([stored], [sent])).toEqual([stored]);
 		expect(unionMerge([sent], [stored])).toEqual([stored]);
+	});
+
+	it("keeps the server's copy when the local one adds no text", () => {
+		const server: DocNode = {
+			nodeId: "autosave-2000",
+			parentNodeId: "head-a",
+			patch: encodePatch(computePatch("", "Theirs.")),
+			origin: "device",
+		};
+		const local = { ...server, parentNodeId: "head-b", origin: "server" };
+		expect(unionMerge([server], [local])).toEqual([server]);
 	});
 });
 

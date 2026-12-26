@@ -73,7 +73,8 @@ export class GroupingController {
 
 	constructor(opts: {
 		rootNodeId: string;
-		rootMarkdown: string;
+		/** Null when the node's text cannot be read: the next node holds its own. */
+		rootMarkdown: string | null;
 		onCommit: (commit: GroupCommit) => void;
 		/** A closed draft whose text turned out to equal the last node's. */
 		onUnchanged?: () => void;
@@ -85,12 +86,16 @@ export class GroupingController {
 		schedule?: boolean;
 	}) {
 		this.parentNodeId = opts.rootNodeId;
-		this.parentMarkdown = opts.rootMarkdown;
-		this.closedText = opts.rootMarkdown;
-		this.draft = new TextSnapshot(opts.rootMarkdown);
+		const rootMarkdown = opts.rootMarkdown ?? "";
+		this.parentMarkdown = rootMarkdown;
+		this.closedText = rootMarkdown;
+		this.draft = new TextSnapshot(rootMarkdown);
 		this.onCommit = opts.onCommit;
 		this.onUnchanged = opts.onUnchanged;
-		this.depthSinceSnapshot = opts.depthSinceSnapshot ?? 0;
+		this.depthSinceSnapshot =
+			opts.rootMarkdown === null
+				? SNAPSHOT_EVERY_N
+				: (opts.depthSinceSnapshot ?? 0);
 		this.now = opts.now ?? (() => performance.now());
 		this.schedule = opts.schedule ?? true;
 	}
@@ -140,9 +145,14 @@ export class GroupingController {
 	 * Show text another device saved past the current node. It is not local input,
 	 * so no timer turns it into a node here: that would move the head under the
 	 * device still typing it. The next local edit or flush commits it first.
+	 * `nodeMarkdown` is null when the node's text cannot be read.
 	 */
-	hold(nodeId: string, nodeMarkdown: string, markdown: string): void {
-		this.setCurrent(nodeId, nodeMarkdown);
+	hold(nodeId: string, nodeMarkdown: string | null, markdown: string): void {
+		this.setCurrent(
+			nodeId,
+			nodeMarkdown ?? "",
+			nodeMarkdown === null ? SNAPSHOT_EVERY_N : 0,
+		);
 		this.draft = new TextSnapshot(markdown);
 		this.isDraftHeld = true;
 	}

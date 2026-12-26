@@ -431,6 +431,7 @@ public actor InMemoryTransport: RectoTransport {
     let node: RemoteNode = try received(node.appendArgs)
     try applyPreFault()
     guard documents[documentId] != nil else { throw TransportFault.documentNotFound }
+    guard node.parentNodeId != node.nodeId else { throw TransportFault.misparentedNode }
     guard !(nodes[documentId] ?? []).contains(where: { $0.nodeId == node.nodeId }) else { return }
     guard node.patch.utf8.count + (node.snapshot?.utf8.count ?? 0) < 1_048_576 else {
       throw TransportFault.rowOverOneMebibyte

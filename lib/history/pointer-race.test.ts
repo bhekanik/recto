@@ -5020,6 +5020,124 @@ describe("two windows were both typed in", () => {
 			s.unmount();
 		});
 
+		describe("after this window moved to other text", () => {
+			const N1 = "01HISTORYNODE000000000001";
+			const N2 = "01HISTORYNODE000000000002";
+
+			function openAt(nodeId: string, texts: Record<string, string>) {
+				dagRows = Object.entries(texts).map(([id, text]) =>
+					id === ROOT ? rootNode(text) : node(id, ROOT, text),
+				);
+				const handle = fakeHandle();
+				const s = mountStudio(handle);
+				s.render(serverAt(nodeId, texts[nodeId] ?? "", 1));
+				return { s, handle };
+			}
+
+			async function acceptMove(
+				s: ReturnType<typeof open>["s"],
+				nodeId: string,
+				markdown: string,
+				revision: number,
+			) {
+				await settleSavesAhead();
+				await respond(
+					NAMES.updatePointer,
+					{
+						applied: true,
+						currentNodeId: nodeId,
+						updatedAt: 1_000 * revision,
+						pointerRevision: revision,
+					},
+					{ server: serverAt(nodeId, markdown, revision) },
+				);
+				await settle();
+				expect(s.history.currentNodeId).toBe(nodeId);
+			}
+
+			it("an undo does not make the older text its own", async () => {
+				const { s, handle } = openAt(N1, {
+					[ROOT]: "First version.\n",
+					[N1]: "Second version.\n",
+				});
+				await settle();
+				s.run(() => s.history.undo());
+				await settleSavesAhead();
+				const after = node(N2, N1, "Second version. More.\n");
+				await respond(
+					NAMES.updatePointer,
+					{
+						applied: false,
+						currentNodeId: N2,
+						updatedAt: null,
+						pointerRevision: 2,
+					},
+					{
+						server: serverAt(N2, "Second version. More.\n", 2),
+						dag: [...(dagRows ?? []), after],
+					},
+				);
+				await untilJoined();
+				expect(handle.text).toBe("Second version. More.\n");
+				expect(toasts).toEqual([ADOPTED]);
+				s.unmount();
+			});
+
+			it("counts words that are typed again after a restore", async () => {
+				const { s } = openAt(N1, {
+					[ROOT]: "Start.\n",
+					[N1]: "Start. Alpha.\n",
+				});
+				await settle();
+				s.run(() => s.history.restoreVersion(ROOT));
+				const restored = sentNode(0);
+				await ackHeadCommit(restored.nodeId, "Start.\n", 2_000, 2, [
+					...(dagRows ?? []),
+					restored,
+				]);
+				await settle();
+				await save(s, "Start. Alpha.\n", 3);
+				await follow(s, "Start. Beta.\n", 4);
+				expect(toasts).toEqual([ADOPTED + REPLACED]);
+				s.unmount();
+			});
+
+			it("a choice in History does not make that text its own", async () => {
+				const { s } = openAt(ROOT, {
+					[ROOT]: "Chapter A.\n",
+					[N1]: "Chapter B.\n",
+				});
+				await settle();
+				s.run(() => s.history.navigateTo(N1));
+				await acceptMove(s, N1, "Chapter B.\n", 2);
+				await save(s, "Chapter B. Mine.\n", 3);
+				await follow(s, "Chapter C. Mine.\n", 4);
+				expect(toasts).toEqual([ADOPTED]);
+				await follow(s, "Chapter C.\n", 5);
+				expect(toasts.slice(1)).toEqual([ADOPTED + REPLACED]);
+				s.unmount();
+			});
+
+			it("a refused write that the writer gave up does not make its text own", async () => {
+				const { s, handle } = openAt(ROOT, {
+					[ROOT]: "First.\n",
+					[N2]: "Server two.\n",
+				});
+				await settle();
+				s.run(() => s.history.navigateTo(N2));
+				await settleSavesAhead();
+				await refuseNext(NAMES.updatePointer);
+				s.render(serverAt(N2, "Server two.\n", 2));
+				s.run(() => s.history.resolveBlockedWrite());
+				await untilJoined();
+				toasts = [];
+				await follow(s, "Server three.\n", 3);
+				expect(handle.text).toBe("Server three.\n");
+				expect(toasts).toEqual([ADOPTED]);
+				s.unmount();
+			});
+		});
+
 		it("says so beside a join that keeps the newest words", async () => {
 			const { s, handle } = open();
 			await save(s, `Mine first.\n\n${LAST}\n`);
@@ -5029,6 +5147,233 @@ describe("two windows were both typed in", () => {
 			await untilJoined();
 			expect(handle.text).toBe(`${CHANGED}\n\n${LAST} Mine last.\n`);
 			expect(toasts).toEqual([JOINED + REPLACED]);
+			s.unmount();
+		});
+	});
+
+	describe("when a part of the history is gone", () => {
+		const CUT_OFF = "01CUTOFFNODE0000000000000";
+		const cutOff = {
+			...node(CUT_OFF, "deleted", ""),
+			patch: JSON.stringify({ from: 0, to: 0, insert: "Wrong. " }),
+			snapshot: undefined,
+		};
+		const GONE = "This edit can't be opened. A part of its history is gone.";
+
+		/** Accepts every commit that waits, and returns the stored nodes. */
+		async function acceptAll(): Promise<HistoryNode[]> {
+			for (let revision = 5; outstanding().length > 0; revision++) {
+				await settleSavesAhead();
+				const call = outstanding()[0];
+				if (!call) break;
+				const sent = call.args.node as HistoryNode;
+				const markdown = String(call.args.markdown);
+				await ackHeadCommit(sent.nodeId, markdown, 1_000 * revision, revision, [
+					...(dagRows ?? []),
+					sent,
+				]);
+			}
+			return dagRows ?? [];
+		}
+
+		function openOn(server: Partial<ServerDoc>, handle = fakeHandle()) {
+			dagRows = [rootNode("Draft.\n"), cutOff];
+			const s = mountStudio(handle);
+			s.render({ ...serverAt(CUT_OFF, "Real text.\n", 2), ...server });
+			return { s, handle };
+		}
+
+		it.each([
+			["its own", CUT_OFF],
+			["unknown", undefined],
+		])("opens with the server's text when its head is %s", async (_name, markdownHeadNodeId) => {
+			const { s, handle } = openOn({ markdownHeadNodeId });
+			await untilJoined();
+			expect(s.projectedMarkdown).toBe("Real text.\n");
+			expect(handle.text).toBe("Real text.\n");
+			expect(commits()).toEqual([]);
+
+			s.type("Mine.\n");
+			await settle(600);
+			const stored = await acceptAll();
+			const texts = stored.map(({ nodeId }) => s.history.materializeAt(nodeId));
+			expect(texts).toEqual(["Draft.\n", null, "Real text.\n", "Mine.\n"]);
+			expect(commits().at(-1)?.markdown).toBe("Mine.\n");
+			expect(handle.text).toBe("Mine.\n");
+
+			s.run(() => s.history.undo());
+			expect(handle.text).toBe("Real text.\n");
+			s.unmount();
+		});
+
+		it("shows what another window saves later on such a head, once", async () => {
+			const { s, handle } = openOn({});
+			await untilJoined();
+			s.render(serverAt(CUT_OFF, "Real text, more.\n", 3));
+			await untilJoined();
+			await untilJoined();
+			expect(handle.text).toBe("Real text, more.\n");
+			expect(toasts).toEqual([ADOPTED]);
+			s.unmount();
+		});
+
+		it("follows a head it cannot read only when the server's text belongs to it", async () => {
+			const { s, handle } = open("Draft.\n");
+			await settle();
+			const child = {
+				...cutOff,
+				nodeId: "01ONCUTOFFNODE00000000000",
+				parentNodeId: CUT_OFF,
+			};
+			dagRows = [rootNode("Draft.\n"), cutOff, child];
+			const moved = serverAt(child.nodeId, "Real text.\n", 2);
+			s.render({ ...moved, markdownHeadNodeId: undefined });
+			await untilJoined();
+			expect(handle.text).toBe("Draft.\n");
+			expect(s.projectedMarkdown).toBe("Draft.\n");
+			expect(s.history.currentNodeId).toBe(ROOT);
+			expect(toasts).toEqual([]);
+			expect(vi.getTimerCount()).toBe(0);
+
+			s.render({ ...moved, updatedAt: 3_000 });
+			await untilJoined();
+			expect(handle.text).toBe("Real text.\n");
+			expect(s.history.currentNodeId).toBe(child.nodeId);
+			expect(toasts).toEqual([ADOPTED]);
+
+			s.type("Real text. Mine.\n");
+			await settle(600);
+			const stored = await acceptAll();
+			expect(
+				stored.slice(3).map(({ nodeId }) => s.history.materializeAt(nodeId)),
+			).toEqual(["Real text.\n", "Real text. Mine.\n"]);
+			s.unmount();
+		});
+
+		it("keeps words typed here when the head that won cannot be read", async () => {
+			const { s, handle } = open("Draft.\n");
+			s.type("Draft. Mine.\n");
+			await settle(600);
+			await refuseCommit(cutOff, 2, {
+				...serverAt(CUT_OFF, "Real text.\n", 2),
+				markdownHeadNodeId: undefined,
+			});
+			await untilJoined();
+			expect(handle.text).toBe("Draft. Mine.\n");
+			expect(s.history.materializeAt(sentNode(0).nodeId)).toBe(
+				"Draft. Mine.\n",
+			);
+			s.unmount();
+		});
+
+		it("brings back unsent text that was written on an edit it cannot read", async () => {
+			saveDraft(DOC_ID, "My unsent paragraph.\n", "draft-1", {
+				kind: "draft",
+				baseNodeIds: [CUT_OFF],
+				serverHeadNodeIds: [CUT_OFF],
+			});
+			dagRows = [rootNode("Draft.\n"), cutOff, node(THEIRS, ROOT, "Theirs.\n")];
+			const handle = fakeHandle();
+			const s = mountStudio(handle);
+			s.render(serverAt(THEIRS, "Theirs.\n", 3));
+			await settle();
+			expect(handle.text).toBe("My unsent paragraph.\n");
+			expect(loadDraft(DOC_ID)?.markdown).toBe("My unsent paragraph.\n");
+			const stored = await acceptAll();
+			expect(s.history.materializeAt(stored.at(-1)?.nodeId ?? "")).toBe(
+				"My unsent paragraph.\n",
+			);
+			s.unmount();
+		});
+
+		it("keeps both texts when unsent text covers the text of a head it cannot read", async () => {
+			saveDraft(DOC_ID, "My unsent paragraph.\n", "draft-1", {
+				kind: "draft",
+				baseNodeIds: [CUT_OFF],
+				serverHeadNodeIds: [CUT_OFF],
+			});
+			const { s, handle } = openOn({});
+			await settle();
+			expect(handle.text).toBe("My unsent paragraph.\n");
+			const stored = await acceptAll();
+			expect(
+				stored.slice(2).map(({ nodeId }) => s.history.materializeAt(nodeId)),
+			).toEqual(["Real text.\n", "My unsent paragraph.\n"]);
+			s.unmount();
+		});
+
+		it.each([
+			["a new one", false],
+			["one that an older version stored without its text", true],
+		])("stores a second unsent text so that it can be read: %s", async (_name, isStoredWithoutText) => {
+			const lineage = {
+				baseNodeIds: [CUT_OFF],
+				serverHeadNodeIds: [CUT_OFF],
+			};
+			localStorage.setItem(
+				`recto:draft:${DOC_ID}:kept-kept-1`,
+				JSON.stringify({
+					markdown: "Kept text.\n",
+					updatedAt: 1,
+					projectionId: "kept-1",
+					projectionKind: "draft",
+					...lineage,
+				}),
+			);
+			saveDraft(DOC_ID, "Newest text.\n", "draft-1", {
+				kind: "draft",
+				...lineage,
+			});
+			const handle = fakeHandle();
+			const earlier = { ...cutOff, nodeId: "kept-1", parentNodeId: CUT_OFF };
+			dagRows = [
+				rootNode("Draft.\n"),
+				cutOff,
+				...(isStoredWithoutText ? [earlier] : []),
+			];
+			const s = mountStudio(handle);
+			s.render(serverAt(CUT_OFF, "Real text.\n", 2));
+			await settle();
+			const appended = lastCallTo(NAMES.appendNode)?.args ?? {};
+			expect(appended.snapshot).toBe("Kept text.\n");
+			expect(s.history.materializeAt(String(appended.nodeId))).toBe(
+				"Kept text.\n",
+			);
+			expect(appended.nodeId === "kept-1").toBe(!isStoredWithoutText);
+			s.unmount();
+		});
+
+		it("keeps the text on screen when the writer gives up a write and the head cannot be read", async () => {
+			const { s, handle } = open("Draft.\n");
+			s.type("Draft. Mine.\n");
+			await settle(600);
+			await settleSavesAhead();
+			await refuseNext(NAMES.commitEdit);
+			dagRows = [rootNode("Draft.\n"), cutOff];
+			s.render(serverAt(CUT_OFF, "Real text.\n", 2));
+			await settle();
+			s.run(() => s.history.resolveBlockedWrite());
+			await untilJoined();
+			expect(handle.text).toBe("Draft. Mine.\n");
+			expect(s.projectedMarkdown).toBe("Draft. Mine.\n");
+			const stored = await acceptAll();
+			expect(
+				stored.slice(2).map(({ nodeId }) => s.history.materializeAt(nodeId)),
+			).toEqual(["Real text.\n", "Draft. Mine.\n"]);
+			s.unmount();
+		});
+
+		it("does not store typed words as an edit when a click opens nothing", async () => {
+			const { s, handle } = open("Draft.\n");
+			dagRows = [rootNode("Draft.\n"), cutOff];
+			s.render(serverAt(ROOT, "Draft.\n", 1));
+			await settle();
+			s.type("Draft. Still typing.\n");
+			s.run(() => s.history.navigateTo(CUT_OFF));
+			expect(toasts).toEqual([GONE]);
+			expect(s.history.currentNodeId).toBe(ROOT);
+			expect(commits()).toEqual([]);
+			expect(handle.text).toBe("Draft. Still typing.\n");
 			s.unmount();
 		});
 	});
