@@ -1873,7 +1873,7 @@ Each feature had added its own button and its own panel. With one document open 
 
 ### Decision
 
-- Outline, Notes, Overflow, Comments, History and Assist are tabs of one **side panel** (`components/side-panel.tsx`). One is open at a time, the draft stays editable, and nothing is covered on a desktop.
+- Outline, Notes, Overflow, Comments, History and Assist are tabs of one **side panel** (`components/side-panel.tsx`). One is open at a time, the draft stays editable, and nothing is covered on a desktop. On a phone the panel fills the screen, and it closes when a tool acts on the draft or shows a passage. Wordings take the lower half of the screen, so the passage stays in view.
 - The top bar holds the document name, the command palette, three menus (**share and export**, **view options**, **account**) and the side panel button. Settings live in view options.
 - The formatting toolbar is **off by default** and can be switched on in view options. Selecting text still shows the contextual toolbar.
 - With more than one pane, every pane has the same slim header with a close button. A single pane has none.

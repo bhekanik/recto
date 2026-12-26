@@ -520,6 +520,19 @@ describe("the caret when the mode changes", () => {
 		expect(pmView.state.selection.head).toBe(inRich);
 	});
 
+	it("selects the right words when a panel shows a passage in Rich", async () => {
+		addDocument("a", TEXT);
+		await open(pane("1"));
+		const from = TEXT.indexOf("juliet");
+		studio.registry
+			?.getPrimaryHandle("a" as Id<"documents">, "1")
+			?.showRange?.(from, TEXT.indexOf("mike") + 4);
+		const { doc, selection } = editorsOf("1").pmView.state;
+		expect(doc.textBetween(selection.from, selection.to, " ")).toMatch(
+			/^juliet\s+Kilo lima mike$/,
+		);
+	});
+
 	it("survives a look at the preview", async () => {
 		addDocument("a", TEXT);
 		await open(pane("1", "raw"));

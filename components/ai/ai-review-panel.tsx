@@ -12,6 +12,16 @@ type AiReviewPanelProps = {
 	onOpenReview: () => void;
 };
 
+function placedSummary(comments: number, edits: number): string {
+	const placed = [
+		comments > 0 && `${comments} comment${comments === 1 ? "" : "s"}`,
+		edits > 0 && `${edits} suggested edit${edits === 1 ? "" : "s"}`,
+	].filter(Boolean);
+	return placed.length > 0
+		? `Added ${placed.join(" and ")}.`
+		: "Nothing was added.";
+}
+
 export function AiReviewPanel({
 	review,
 	onRetry,
@@ -65,25 +75,16 @@ export function AiReviewPanel({
 					) : (
 						<>
 							<p className="text-[length:var(--text-ui-sm)] leading-[var(--leading-ui)] text-[var(--color-ink-secondary)]">
-								Placed {summary.commentsPlaced} of {summary.commentsTotal}{" "}
-								comment{summary.commentsTotal === 1 ? "" : "s"}
-								{summary.editsTotal > 0 && (
-									<>
-										{" "}
-										and {summary.editsPlaced} of {summary.editsTotal} edit
-										{summary.editsTotal === 1 ? "" : "s"} to review
-									</>
-								)}
-								.
+								{placedSummary(summary.commentsPlaced, summary.editsPlaced)}
 							</p>
 							{(summary.commentsDropped > 0 || summary.editsDropped > 0) && (
 								<p className="text-[length:var(--text-ui-sm)] leading-[var(--leading-ui)] text-[var(--color-ink-tertiary)]">
-									{summary.commentsDropped + summary.editsDropped} could not be
-									anchored and {""}
+									{summary.commentsDropped + summary.editsDropped} did not match
+									exact words in the draft and{" "}
 									{summary.commentsDropped + summary.editsDropped === 1
 										? "was"
 										: "were"}{" "}
-									skipped.
+									left out.
 								</p>
 							)}
 							{(summary.commentsPlaced > 0 || summary.editsPlaced > 0) && (
@@ -100,10 +101,9 @@ export function AiReviewPanel({
 					)}
 				</div>
 			)}
-			{state === "done" && (
+			{state === "done" && summary && summary.editsPlaced > 0 && (
 				<p className="text-[var(--color-ink-tertiary)]">
-					Comments are in Comments. Suggested edits wait for you to accept or
-					reject them.
+					Your draft changes only when you accept a suggested edit.
 				</p>
 			)}
 		</div>

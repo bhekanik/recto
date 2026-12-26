@@ -59,7 +59,7 @@ describe("the findings panel", () => {
 
 	it("shows the assessment and quotes each finding with its reason", async () => {
 		const { host } = await render(review, lab());
-		expect(host.querySelector("h3")?.textContent).toBe("Review the opening");
+		expect(host.querySelector("h2")?.textContent).toBe("Review the opening");
 		expect(host.textContent).toContain(
 			"The opening says what the piece is about.",
 		);
@@ -68,7 +68,7 @@ describe("the findings panel", () => {
 			"The end.",
 		]);
 		expect(host.textContent).toContain(
-			"1 point could not be matched to exact words in the draft and were left out.",
+			"1 point could not be matched to exact words in the draft and was left out.",
 		);
 	});
 

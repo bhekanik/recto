@@ -87,7 +87,7 @@ describe("the Lab bar", () => {
 			"Shorten by a fifth · 10 → 7 words · −30%",
 		);
 		expect(host.textContent).toContain(
-			"Faded words would go. Click one to keep it. 2 suggestions could not be placed exactly and were left out.",
+			"Crossed-out words would go. Select one to keep it. 2 suggestions could not be placed exactly and were left out.",
 		);
 		await act(async () => button("Make the cuts")?.click());
 		await act(async () => button("Walk through")?.click());

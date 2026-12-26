@@ -60,7 +60,7 @@ describe("the Lab's trim proposal", () => {
 		expect(trimLabel(50)).toBe("Shorten by half");
 	});
 
-	it("counts words before and after the cuts still faded", () => {
+	it("counts words before and after the cuts still crossed out", () => {
 		const p = proposal();
 		expect(proposalWords(p)).toEqual({ before: 10, after: 7, percent: 30 });
 		const kept = toggleCut(p, 0);
