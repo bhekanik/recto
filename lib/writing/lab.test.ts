@@ -243,6 +243,52 @@ describe("the Lab's review", () => {
 		).toEqual([]);
 	});
 
+	it.each([
+		[
+			"keeps",
+			"is",
+			"A big pillar<!--flag: x--> or wall<!--flag: x--> is.",
+			true,
+		],
+		["drops", "is not", "A big pillar or wall<!--flag: x--> is.", false],
+	])("%s a flag when the words change and the number of equal flags %s the same", (_what, _is, after, isKept) => {
+		const token = "<!--flag: x-->";
+		const before = `A pillar${token} or wall${token} was.`;
+		const from = before.lastIndexOf(token);
+		const walk = {
+			at: 0,
+			decided: {},
+			flags: { 0: { from, to: from + token.length } },
+		};
+		const followed = followReview(
+			{ ...review, text: before, findings: [], walk },
+			after,
+		);
+		const at = after.lastIndexOf(token);
+		expect(followed.walk?.flags).toEqual(
+			isKept ? { 0: { from: at, to: at + token.length } } : {},
+		);
+	});
+
+	it("keeps a paragraph between two changed ones with Windows line ends", () => {
+		const textOf = (word: string, last: string) =>
+			`${`${word} `.repeat(250)}ends.\r\n\r\nA calm sea.\r\n \r\nAn ${last} anchor waits.`;
+		const before = textOf("old", "old");
+		const after = textOf("newer", "odd");
+		const from = before.indexOf("calm sea");
+		const { findings } = followReview(
+			{
+				...review,
+				text: before,
+				findings: [{ from, to: from + 8, reason: "" }],
+			},
+			after,
+		);
+		expect(findings.map((f) => after.slice(f.from, f.to))).toEqual([
+			"calm sea",
+		]);
+	});
+
 	it("follows findings between corrections in many paragraphs", () => {
 		const before = Array.from(
 			{ length: 40 },

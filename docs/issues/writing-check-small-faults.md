@@ -29,6 +29,10 @@ A finding follows the edits that the writer makes after a run. When the place is
 - **A longer word that starts with the same word.** If "a pillar" becomes "a pillar-free column" and something else changes in the same step, the finding stays on "pillar".
 - **A replaced word.** If only "pillar" becomes "column", the finding stays, now on "column".
 - **A pasted paragraph that starts with the same words as the next one** can stretch the finding at the start of that next one over both.
+- **A removed table row.** If the first row "pillar of ice" is removed and the next row starts with "pillar", the finding can move to that row, and the finding of that row is lost.
+- **A moved space or apostrophe.** If one edit keeps every letter in order but moves a word break across the finding, the finding covers parts of two words. "tall" in "a tall stranger" becomes "t all" in "at all stranger".
+- **One finding across two paragraphs** can be lost when the second one is written again. `Back` then does not reach it. Two findings in one stop, one in each paragraph, work.
+- **Rare Markdown before or in the phrase.** The finding can lose a letter, be lost, or move to the same word earlier in the paragraph. The cases are `&gt;`, `&#32;` or `\>` at the start of a continued line, codes for two characters such as `&fjlig;`, codes such as `&amp;amp;`, a double backslash, an escaped first character, inline code that contains a backtick or starts with two spaces, and code blocks. In the draft itself nothing is wrong.
 
 ## Corrections
 

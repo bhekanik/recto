@@ -9,7 +9,7 @@ import {
 import type { Range } from "./targets";
 
 const MAX_CHANGES = 400;
-const BLOCK = /\S(?:(?!\n[ \t]*\n)[\s\S])*/g;
+const BLOCK = /\S(?:(?!\n[ \t]*\r?\n)[\s\S])*/g;
 const LETTER = /[\p{L}\p{M}\p{N}]/gu;
 const WORD_BEFORE = /[\p{L}\p{N}][^\p{L}\p{N}]+$/u;
 const WORD_AFTER = /^[^\p{L}\p{N}]+[\p{L}\p{N}]/u;
@@ -123,6 +123,21 @@ function pairsOf(before: string, after: string): Pair[] {
 	return pairs;
 }
 
+function placesOf(token: string, source: string): number[] {
+	const places: number[] = [];
+	let at = source.indexOf(token);
+	while (at !== -1) {
+		places.push(at);
+		at = source.indexOf(token, at + token.length);
+	}
+	return places;
+}
+
+function lettersBefore({ text, places }: VisibleText, at: number): number {
+	const end = places.findIndex((place) => place.to > at);
+	return lettersOf(end === -1 ? text : text.slice(0, end)).length;
+}
+
 export function followThroughBlocks(before: string, after: string) {
 	const pairs = pairsOf(before, after);
 	const read = new Map<Passage, VisibleText>();
@@ -165,16 +180,23 @@ export function followThroughBlocks(before: string, after: string) {
 		const pair = pairOf(range);
 		if (!pair) return null;
 		const { old, now, isWhole } = pair;
-		if (
-			!isWhole &&
-			lettersOf(seen(old, before).text) !== lettersOf(seen(now, after).text)
-		)
-			return null;
+		const delta = now.start - old.start;
+		if (old.source === now.source)
+			return { from: range.from + delta, to: range.to + delta };
+		const was = seen(old, before);
+		const is = seen(now, after);
 		const token = before.slice(range.from, range.to).replace(FLAG_GUARD, "");
-		const nth = old.source.slice(0, range.to - old.start).split(token).length;
-		const parts = now.source.split(token);
-		if (nth < 2 || parts.length < nth) return null;
-		const at = now.start + parts.slice(0, nth - 1).join(token).length;
+		const own = range.to - token.length - old.start;
+		let oldPlaces = placesOf(token, old.source);
+		let nowPlaces = placesOf(token, now.source);
+		if (lettersOf(was.text) === lettersOf(is.text)) {
+			const count = lettersBefore(was, own);
+			oldPlaces = oldPlaces.filter((at) => lettersBefore(was, at) === count);
+			nowPlaces = nowPlaces.filter((at) => lettersBefore(is, at) === count);
+		} else if (!isWhole || oldPlaces.length !== nowPlaces.length) return null;
+		const found = nowPlaces[oldPlaces.indexOf(own)];
+		if (found === undefined) return null;
+		const at = now.start + found;
 		return {
 			from: after[at - 1] === FLAG_GUARD ? at - 1 : at,
 			to: at + token.length,

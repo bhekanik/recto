@@ -635,6 +635,74 @@ describe.each(
 	});
 });
 
+const ROWS =
+	"| Image      | Note   |\n| ---------- | ------ |\n| the pillar | first  |\n| pillar     | second |\n| pillar     | third  |\n\nA beacon stands.";
+const FLAGGED_ROWS = normalizeMarkdown(
+	ROWS.replace(/pillar/g, `pillar${TOKEN}`),
+).trimEnd();
+const FLAGGED_ITEMS = `* the pillar${TOKEN}\n* pillar${TOKEN}\n* pillar${TOKEN}\n\nA beacon stands.`;
+const PILLARS = ["pillar", "pillar", "pillar", "beacon"];
+
+const flagsByLine = (surface: Surface) =>
+	surface
+		.read()
+		.split("\n")
+		.filter((line) => line.includes("pillar"))
+		.map((line) => line.split(TOKEN).length - 1);
+
+describe.each<[mode: Mode, where: string, text: string]>([
+	...MODES.map((mode): [Mode, string, string] => [mode, "rows", FLAGGED_ROWS]),
+	["rich", "items of an untidy list", FLAGGED_ITEMS],
+])("in %s, equal flags of an earlier run in %s", (mode, _where, text) => {
+	it("go one by one, each from its own line", async () => {
+		const surface = await open(mode, text);
+		const lab = mountLab(surface);
+		await findMetaphors(lab, surface, PILLARS, [0, 2, 4, 0]);
+		act(() => lab().decideMetaphor("keep"));
+		expect(flagsByLine(surface)).toEqual([0, 1, 1]);
+		act(() => lab().decideMetaphor("keep"));
+		expect(flagsByLine(surface)).toEqual([0, 0, 1]);
+		act(() => lab().decideMetaphor("keep"));
+		expect(flagsByLine(surface)).toEqual([0, 0, 0]);
+	});
+});
+
+describe.each(MODES)("in %s, equal flags in the rows of a table", (mode) => {
+	it("stay with their rows when an earlier row gets a flag later", async () => {
+		const surface = await open(mode, ROWS);
+		const lab = mountLab(surface);
+		await findMetaphors(lab, surface, PILLARS, [0, 1, 2, 0]);
+		act(() => lab().decideMetaphor("keep"));
+		act(() => lab().decideMetaphor("rework"));
+		act(() => lab().decideMetaphor("rework"));
+		for (let i = 0; i < 3; i++) act(() => lab().previousMetaphor());
+		act(() => lab().decideMetaphor("rework"));
+		expect(flagsByLine(surface)).toEqual([1, 1, 1]);
+		act(() => lab().decideMetaphor("keep"));
+		expect(flagsByLine(surface)).toEqual([1, 0, 1]);
+		act(() => lab().decideMetaphor("keep"));
+		expect(flagsByLine(surface)).toEqual([1, 0, 0]);
+	});
+
+	it("are taken in order when two are in one cell", async () => {
+		const surface = await open(
+			mode,
+			normalizeMarkdown(ROWS.replace("the pillar", "a pillar or pillar")),
+		);
+		const lab = mountLab(surface);
+		await findMetaphors(lab, surface, PILLARS, [0, 1, 2, 0]);
+		for (let i = 0; i < 3; i++) act(() => lab().decideMetaphor("rework"));
+		expect(flagsByLine(surface)).toEqual([2, 1, 0]);
+		for (let i = 0; i < 3; i++) act(() => lab().previousMetaphor());
+		act(() => lab().decideMetaphor("keep"));
+		expect(flagsByLine(surface)).toEqual([1, 1, 0]);
+		act(() => lab().decideMetaphor("keep"));
+		expect(flagsByLine(surface)).toEqual([0, 1, 0]);
+		act(() => lab().decideMetaphor("keep"));
+		expect(flagsByLine(surface)).toEqual([0, 0, 0]);
+	});
+});
+
 it("never gives the choice to the next metaphor when the decided one is lost", async () => {
 	const surface = await open("raw", "A pillar.\n\nAn anchor.\n\nA beacon.");
 	const lab = mountLab(surface);
