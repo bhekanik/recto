@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDebouncedCallback } from "use-debounce";
 
 import type { CheckSource, CheckSurface } from "@/lib/editor/checks";
+import { EDITOR_CHANGE_EVENT } from "@/lib/events";
 import type { StudioSettings } from "@/lib/studio/settings-schema";
 import { publishCheck } from "./active-check";
 import { holdChecker, requestCheck } from "./client";
@@ -27,6 +28,7 @@ type Args = {
 	>;
 	isActive: boolean;
 	isEditing: boolean;
+	editor: "rich" | "code";
 	getSurface: () => CheckSurface | null;
 	getAllSurfaces: () => (CheckSurface | null | undefined)[];
 	beforeFix: () => void;
@@ -40,6 +42,7 @@ export function useWritingCheck({
 	settings,
 	isActive,
 	isEditing,
+	editor,
 	getSurface,
 	getAllSurfaces,
 	beforeFix,
@@ -112,7 +115,7 @@ export function useWritingCheck({
 		if (on) return holdChecker();
 	}, [on]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: another document or a stopped check makes every earlier result stale
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another document, another editor or a stopped check makes every earlier result stale
 	useEffect(() => {
 		return () => {
 			generation.current += 1;
@@ -122,12 +125,22 @@ export function useWritingCheck({
 			setChecked(null);
 			for (const surface of live.current.getAllSurfaces()) surface?.clear();
 		};
-	}, [documentId, running, check]);
+	}, [documentId, running, editor, check]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: options and signal ask for a fresh check; the callback reads the live values
+	// biome-ignore lint/correctness/useExhaustiveDependencies: options, signal and focus ask for a fresh check; the callback reads the live values
 	useEffect(() => {
 		if (running) check();
-	}, [running, documentId, options, signal, check]);
+	}, [running, isActive, documentId, options, signal, check]);
+
+	useEffect(() => {
+		if (!running) return;
+		const onChange = (event: Event) => {
+			const { detail } = event as CustomEvent<{ documentId: string }>;
+			if (detail.documentId === documentId) check();
+		};
+		window.addEventListener(EDITOR_CHANGE_EVENT, onChange);
+		return () => window.removeEventListener(EDITOR_CHANGE_EVENT, onChange);
+	}, [running, documentId, check]);
 
 	const issues = useMemo(() => {
 		const hidden = new Set(dismissed);
@@ -143,6 +156,7 @@ export function useWritingCheck({
 	}, [checked, issues, check]);
 
 	const commit = useCallback(() => live.current.beforeFix(), []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another editor means another surface to correct
 	useEffect(() => {
 		if (!isActive || !running || !documentId) return;
 		publishCheck({
@@ -154,7 +168,16 @@ export function useWritingCheck({
 			surface: live.current.getSurface(),
 			beforeFix: commit,
 		});
-	}, [isActive, running, documentId, issues, hiddenCount, checked, commit]);
+	}, [
+		isActive,
+		running,
+		documentId,
+		editor,
+		issues,
+		hiddenCount,
+		checked,
+		commit,
+	]);
 
 	useEffect(() => {
 		if (!isActive || !running) return;

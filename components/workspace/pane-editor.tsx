@@ -302,6 +302,7 @@ export function PaneEditor({
 		settings,
 		isActive,
 		isEditing: editorReady && leaf.mode !== "preview",
+		editor: leaf.mode === "rich" ? "rich" : "code",
 		getSurface: () => getEditorHandle()?.checks ?? null,
 		getAllSurfaces: () => [richRef.current?.checks, cmRef.current?.checks],
 		beforeFix: () => sync?.flushHistory(),
