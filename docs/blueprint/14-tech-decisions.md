@@ -1243,7 +1243,7 @@ The server stores one OpenRouter key for each writer, and the Mac app has a scre
 ### Alternatives rejected
 
 - **A settings page.** Rejected: the web has no settings page, and the writer would have to leave the failed request to find it.
-- **OpenRouter sign-in instead of a pasted key.** Deferred: the server supports it for the Mac app. A pasted key needs no redirect away from an open draft.
+- **OpenRouter sign-in instead of a pasted key.** Deferred: the server has the two calls (`beginOAuth`, `exchangeOAuthCode`), but neither app uses them. A pasted key needs no redirect away from an open draft, and it is what the Mac app does.
 
 ### Consequences
 
