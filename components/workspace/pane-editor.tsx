@@ -5,6 +5,7 @@ import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { DraftConflictNotice } from "@/components/sync/draft-conflict-notice";
+import { ShareEndedNotice } from "@/components/sync/share-ended-notice";
 import { DocumentHeader } from "@/components/workspace/document-header";
 import {
 	EditorLoading,
@@ -238,7 +239,9 @@ export function PaneEditor({
 	const title =
 		[...(documents ?? []), ...(sharedWithMe ?? [])].find(
 			(d) => d._id === documentId,
-		)?.title ?? "Untitled";
+		)?.title ??
+		sync?.share?.title ??
+		"Untitled";
 
 	const paneMarkdown = activePaneSnapshot(
 		paneSnapshot,
@@ -877,19 +880,22 @@ export function PaneEditor({
 			canClose={canClose}
 			onClose={onClose}
 			notice={
-				<DraftConflictNotice
-					conflict={sync?.draftConflict ?? null}
-					onCompare={(nodeId) => {
-						if (!documentId) return;
-						onFocus();
-						onCompareDraft(documentId, nodeId);
-					}}
-					onDismiss={() => {
-						sync?.dismissDraftConflict();
-						onFocus();
-						dispatchFocusEditor();
-					}}
-				/>
+				<>
+					<ShareEndedNotice hasEnded={sync?.share?.hasEnded ?? false} />
+					<DraftConflictNotice
+						conflict={sync?.draftConflict ?? null}
+						onCompare={(nodeId) => {
+							if (!documentId) return;
+							onFocus();
+							onCompareDraft(documentId, nodeId);
+						}}
+						onDismiss={() => {
+							sync?.dismissDraftConflict();
+							onFocus();
+							dispatchFocusEditor();
+						}}
+					/>
+				</>
 			}
 		>
 			{loading && sync?.retryOpen ? (

@@ -578,7 +578,9 @@ export const deleteEverything = action({
 
 		const userId = identity.subject;
 		const granteeEmail =
-			typeof identity.email === "string" ? identity.email : undefined;
+			typeof identity.email === "string" && identity.emailVerified !== false
+				? identity.email
+				: undefined;
 
 		const existing = await ctx.runQuery(internal.account.getDeletion, {
 			userId,
