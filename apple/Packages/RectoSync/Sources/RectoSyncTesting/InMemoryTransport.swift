@@ -321,6 +321,9 @@ public actor InMemoryTransport: RectoTransport {
         pointerRevision: last.pointerRevision)
     }
 
+    if document.currentNodeId == request.expectedHeadNodeId {
+      keepUnseenDraft(of: document, replacedBy: request.markdown, textSeenAt: request.textSeenAt)
+    }
     // The node row is inserted regardless of the head check: the DAG is
     // append-only, so a node is never wrong — only the pointer is contended.
     if !(nodes[request.documentId] ?? []).contains(where: { $0.nodeId == request.nodeId }) {
@@ -404,7 +407,7 @@ public actor InMemoryTransport: RectoTransport {
   public func updateCurrentNodeId(
     documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
     updatedAt: Double, expectedPointerRevision: Double?, title: String? = nil,
-    clientMutationId: String? = nil
+    clientMutationId: String? = nil, textSeenAt: Double? = nil
   ) async throws -> UpdateCurrentNodeResponse {
     try applyPreFault()
     guard var document = documents[documentId] else { throw TransportFault.documentNotFound }
@@ -431,6 +434,7 @@ public actor InMemoryTransport: RectoTransport {
         applied: false, currentNodeId: document.currentNodeId, updatedAt: nil,
         pointerRevision: document.pointerRevision)
     }
+    keepUnseenDraft(of: document, replacedBy: markdown, textSeenAt: textSeenAt)
     let now = tick()
     let pointerRevision = document.pointerRevision + 1
     document.currentNodeId = currentNodeId
@@ -457,7 +461,7 @@ public actor InMemoryTransport: RectoTransport {
 
   public func updateMarkdown(
     documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
-    expectedHeadNodeId: String?, title: String?
+    expectedHeadNodeId: String?, title: String?, textSeenAt: Double? = nil
   ) async throws -> UpdateMarkdownResponse {
     try applyPreFault()
     guard var document = documents[documentId] else { throw TransportFault.documentNotFound }
@@ -471,6 +475,7 @@ public actor InMemoryTransport: RectoTransport {
       return UpdateMarkdownResponse(
         updatedAt: document.updatedAt, stale: true, headMoved: false)
     }
+    keepUnseenDraft(of: document, replacedBy: markdown, textSeenAt: textSeenAt)
     let now = tick()
     document.markdown = markdown
     document.wordCount = Double(wordCount)
@@ -487,6 +492,25 @@ public actor InMemoryTransport: RectoTransport {
     }
     notifyDocumentSubscribers()
     return UpdateMarkdownResponse(updatedAt: now, stale: false, headMoved: false)
+  }
+
+  private func keepUnseenDraft(
+    of document: Document, replacedBy markdown: String, textSeenAt: Double?
+  ) {
+    guard let textSeenAt, document.updatedAt > textSeenAt,
+      document.markdownHeadNodeId == document.currentNodeId,
+      !(document.markdown as NSString).isEqual(to: markdown)
+    else { return }
+    let head = try? materializeRemote(documentId: document.id, nodeId: document.currentNodeId)
+    if let head, (document.markdown as NSString).isEqual(to: head) { return }
+    let noChange = TextPatch(from: 0, to: 0, insert: "")
+    nodes[document.id, default: []].append(
+      RemoteNode(
+        nodeId: UUID().uuidString, parentNodeId: document.currentNodeId,
+        patch: (head.map { computePatch($0, document.markdown) } ?? noChange).encoded,
+        snapshot: head == nil ? document.markdown : nil, selection: nil, origin: "server",
+        createdAt: document.updatedAt))
+    notifyNodeSubscribers(documentId: document.id)
   }
 
   /// Titles in the order `rename` received them, for drain-ordering tests.

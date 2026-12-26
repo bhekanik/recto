@@ -476,10 +476,7 @@ public actor DocumentSession {
     let timestamp = now()
 
     let generation: Int
-    let serverDraft: String?
     if let persistedGeneration {
-      serverDraft = store.takeServerDraftTypedOver(
-        documentLocalId: documentLocalId, by: persistedGeneration)
       guard let stored = try await store.document(localId: documentLocalId) else {
         throw SessionError.notOpen
       }
@@ -518,7 +515,11 @@ public actor DocumentSession {
       // Write-ahead: the text is on disk BEFORE any in-memory state moves. A
       // crash between here and the commit loses nothing.
       editorTitleLaneOwnsDraft = false
-      serverDraft = document.flatMap { $0.holdsServerDraft ? $0.displayMarkdown : nil }
+      if let document, document.holdsServerDraft,
+        !Self.sameText(document.displayMarkdown, markdown)
+      {
+        try await performFlush(claimingServerDraft: true)
+      }
       generation = try await store.saveDraft(
         documentLocalId: documentLocalId, markdown: markdown, selection: selection,
         wordCount: countWords(markdown), title: derivedTitle(for: markdown), job: nil,
@@ -531,15 +532,9 @@ public actor DocumentSession {
     var staged = controller!
     if document.holdsServerDraft, Self.sameText(document.displayMarkdown, markdown) { return }
     syncLiveWriting()
-    var commits: [GroupCommit] = []
-    if let serverDraft {
-      staged.restorePendingDraft(markdown: serverDraft, selection: nil, now: timestamp)
-      if let commit = staged.flush() { commits.append(commit) }
-      advanceLiveWriting(to: serverDraft)
-    }
     let previousWriting = liveWriting
     let previousWritingMarkdown = liveWritingMarkdown
-    commits += staged.record(
+    let commits = staged.record(
       markdown: markdown, selection: selection, structural: structural, now: timestamp)
     advanceLiveWriting(to: markdown)
 
@@ -1021,8 +1016,8 @@ public actor DocumentSession {
     }
   }
 
-  /// Move to the most recently created child that is not a suggestion — vim's
-  /// behaviour, and the web's.
+  /// Move to the most recently created child that is neither a suggestion nor a
+  /// draft that the server kept — vim's behaviour, and the web's.
   @discardableResult
   public func redo() async throws -> Bool {
     try await moving {
@@ -1168,9 +1163,10 @@ public actor DocumentSession {
     let commits = staged.record(
       markdown: markdown, selection: nodesById[nodeId]?.selection, structural: true, now: now())
     for commit in commits {
-      _ = try await persist(
+      let persisted = try await persist(
         commit, base: base, expectedDraftRevision: document.draftRevision,
         replacesDraft: !document.hasLocalDraft, live: state, at: now())
+      lastOrderedIngressGeneration = max(lastOrderedIngressGeneration, persisted.draftRevision)
     }
     controller = staged
     try await reload()
@@ -1434,10 +1430,16 @@ public actor DocumentSession {
 
   private func redoTarget(from nodeId: String) -> String? {
     guard !ancestorChain(nodeId, nodesById).contains(where: isSuggestion) else { return nil }
-    return nodesById.values
-      .filter { $0.parentNodeId == nodeId && !isSuggestion($0.nodeId) }
-      .max { ($0.createdAt, $0.nodeId) < ($1.createdAt, $1.nodeId) }?
-      .nodeId
+    var parents: Set = [nodeId]
+    var steps: [DocNode] = []
+    while !parents.isEmpty {
+      let children = nodesById.values.filter {
+        $0.parentNodeId.map(parents.contains) == true && !isSuggestion($0.nodeId)
+      }
+      steps += children.filter { !isKeptDraft($0) }
+      parents = Set(children.filter(isKeptDraft).map(\.nodeId))
+    }
+    return steps.max { ($0.createdAt, $0.nodeId) < ($1.createdAt, $1.nodeId) }?.nodeId
   }
 
   private func isSuggestion(_ nodeId: String) -> Bool {

@@ -24,6 +24,7 @@ struct WebTextFuzzTests {
   enum Step: CaseIterable {
     case key, twoKeys, paste, rewrite, look, pause, flush, undo, redo, jump, sync, sync2, offline, lostReply
     case webDraft, webDraft2, webCommit, webUndo, keepMine, keepTheirs, relaunch, wording, assist
+    case crash, otherWindow
   }
 
   @Test("no word typed on either side goes without a copy in the history", arguments: 1...250)
@@ -53,11 +54,9 @@ struct WebTextFuzzTests {
           try await mac.process(first + ".", structural: false, two)
           screen = try await mac.settledState()
         case .rewrite:
-          let document = try await mac.document()
-          let replacesSeenWebText =
-            document.holdsServerDraft && screen.textRevision == document.draftRevision
           words.append(word)
-          screen = try await mac.type(word, structural: !replacesSeenWebText, shown: screen)
+          screen = try await mac.type(
+            word, structural: try await !showsWebDraft(mac, screen), shown: screen)
         case .wording:
           let end = NSRange(location: (screen.markdown as NSString).length, length: 0)
           if try await mac.session.applyWriting(
@@ -107,8 +106,23 @@ struct WebTextFuzzTests {
             try await mac.server.materializeRemote(documentId: mac.documentId, nodeId: parent))
         case .keepMine, .keepTheirs: try await settleConflict(mac, keepingMine: step == .keepMine)
         case .relaunch: try await mac.relaunch()
+        case .crash:
+          words.append(word)
+          let kept = try await showsWebDraft(mac, screen) ? "" : screen.markdown + " "
+          _ = try mac.save(kept + word, typedOn: try #require(screen.textRevision))
+          try await mac.relaunch()
+        case .otherWindow:
+          words.append(word)
+          let kept = try await showsWebDraft(mac, screen) ? "" : screen.markdown + " "
+          let text = kept + word
+          let key = try mac.save(text, typedOn: try #require(screen.textRevision))
+          let node = try #require(await mac.session.historyNodes().randomElement(using: &numbers))
+          _ = try await mac.session.navigate(to: node.nodeId)
+          try await mac.process(text, structural: numbers.next().isMultiple(of: 2), key)
         }
-        if [.undo, .redo, .jump, .keepMine, .keepTheirs, .relaunch].contains(step) {
+        if [.undo, .redo, .jump, .keepMine, .keepTheirs, .relaunch, .crash, .otherWindow]
+          .contains(step)
+        {
           screen = try await mac.settledState()
         }
       } catch {
@@ -149,6 +163,11 @@ struct WebTextFuzzTests {
   private func sync(_ mac: EditorMac) async throws {
     try await mac.settle()
     try await mac.harness.sync.mirrorLibrary(await mac.server.summaries())
+  }
+
+  private func showsWebDraft(_ mac: EditorMac, _ screen: DocumentState) async throws -> Bool {
+    let document = try await mac.document()
+    return document.holdsServerDraft && screen.textRevision == document.draftRevision
   }
 
   private func webText(_ mac: EditorMac) async throws -> String {

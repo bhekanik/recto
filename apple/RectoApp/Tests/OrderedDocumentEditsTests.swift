@@ -706,11 +706,11 @@ struct OrderedDocumentEditsTests {
         #expect(stored.displayMarkdown == "k")
         #expect(model.storage.markdown == "k")
         #expect(try await store.node(documentLocalId: document.localId, nodeId: stored.localHeadNodeId)?.parentNodeId == root)
-        var texts: [String] = []
-        for node in try await store.nodes(documentLocalId: document.localId) {
-            texts.append(try await store.materializedMarkdown(documentLocalId: document.localId, nodeId: node.nodeId))
+        if isDraft {
+            #expect(try #require(stored.serverBodySeenAt) < .greatestFiniteMagnitude)
+        } else {
+            #expect(try await store.materializedMarkdown(documentLocalId: document.localId, nodeId: "web") == "web")
         }
-        #expect(texts.contains("web"))
         await model.close()
     }
 
