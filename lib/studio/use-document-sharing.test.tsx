@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
-import { fakeServer } from "@/lib/live-query/fake-server";
+import { fakeServer, ROUND_TRIP_MS } from "@/lib/live-query/fake-server";
 import { useDocumentSharing } from "./use-document-sharing";
 
 const NAME = "review:documentShareState";
@@ -16,6 +16,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let server: ReturnType<typeof fakeServer>;
 let sharing: ReturnType<typeof useDocumentSharing>;
+const seen: ReturnType<typeof useDocumentSharing>[] = [];
 
 function Studio({ id, isListed }: { id: string; isListed: boolean }) {
 	sharing = useDocumentSharing({
@@ -23,16 +24,23 @@ function Studio({ id, isListed }: { id: string; isListed: boolean }) {
 		isListedAsOwned: isListed,
 		hasShareEnded: false,
 	});
+	seen.push(sharing);
 	return null;
 }
-const show = (id: string, isListed = true) =>
-	act(async () =>
+const wait = (ms: number) =>
+	act(async () => {
+		await vi.advanceTimersByTimeAsync(ms);
+	});
+async function show(id: string, isListed = true) {
+	await act(async () =>
 		root.render(
 			<ConvexProvider client={server.client}>
 				<Studio id={id} isListed={isListed} />
 			</ConvexProvider>,
 		),
 	);
+	await wait(ROUND_TRIP_MS);
+}
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -55,6 +63,7 @@ it.each([
 		isShared: answer.shared,
 		isUnknown: false,
 		canComment: true,
+		canAssist: !answer.shared,
 		retry: null,
 	});
 });
@@ -77,8 +86,26 @@ it("allows no comments on someone else's document until the check works", async 
 		canComment: false,
 	});
 	server.answers[NAME] = { role: "commenter", shareCount: 1, shared: true };
-	await act(async () => {
-		await vi.advanceTimersByTimeAsync(1_100);
-	});
+	await wait(1_000);
+	await wait(1);
+	await wait(ROUND_TRIP_MS);
 	expect(sharing).toMatchObject({ isUnknown: false, canComment: true });
+});
+
+it("allows no comments and no Assist while the answer is on its way, or when there is no access", async () => {
+	server.answers[NAME] = undefined;
+	await show("a", false);
+	const nothing = { canComment: false, canAssist: false };
+	expect(sharing).toMatchObject({ isUnknown: true, ...nothing });
+	await act(async () => server.push(NAME, null));
+	expect(sharing).toMatchObject({ isUnknown: false, ...nothing });
+});
+
+it("never takes comments away from the owner while a document opens", async () => {
+	seen.length = 0;
+	server.answers[NAME] = PRIVATE;
+	await show("a");
+	await show("b");
+	expect(seen.every(({ canComment }) => canComment)).toBe(true);
+	expect(sharing.canAssist).toBe(true);
 });

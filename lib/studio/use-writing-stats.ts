@@ -55,8 +55,8 @@ export function useWritingStats({
 
 	const { data: dailyStats, error } = useLiveQuery(api.writingStats.list, {});
 	const isUnread = dailyStats === undefined && error !== null;
-	const isUnreadRef = useRef(isUnread);
-	isUnreadRef.current = isUnread;
+	const canSendRef = useRef(false);
+	canSendRef.current = dailyStats !== undefined;
 	const today = localDateKey();
 	const recordStats = useMutation(api.writingStats.record);
 
@@ -67,6 +67,7 @@ export function useWritingStats({
 	);
 
 	const flush = useCallback(() => {
+		if (!canSendRef.current) return;
 		for (const date of written.days()) {
 			const words = totalFor(date);
 			if (written.day(date) <= 0) continue;
@@ -77,9 +78,7 @@ export function useWritingStats({
 			});
 		}
 	}, [recordStats, totalFor, written]);
-	const flushSoon = useDebouncedCallback(() => {
-		if (!isUnreadRef.current) flush();
-	}, FLUSH_DELAY_MS);
+	const flushSoon = useDebouncedCallback(flush, FLUSH_DELAY_MS);
 
 	useEffect(() => {
 		for (const row of dailyStats ?? []) {

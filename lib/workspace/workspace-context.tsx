@@ -27,11 +27,8 @@ import {
 	useDocumentHistory,
 } from "@/lib/history/use-document-history";
 import { useHistoryFailure } from "@/lib/history/use-history-nodes";
-import {
-	isRefusal,
-	type LiveQuery,
-	useLiveQuery,
-} from "@/lib/live-query/use-live-query";
+import { isRefusal } from "@/lib/live-query/reask";
+import { type LiveQuery, useLiveQuery } from "@/lib/live-query/use-live-query";
 import { useLazyModule } from "@/lib/loading/lazy-module";
 import {
 	type OpenedSuggestions,
@@ -203,6 +200,8 @@ function OwnerSyncHost({
 	const row = useLiveQuery(api.documents.get, { documentId });
 	const { data: document } = row;
 	const historyRead = useHistoryFailure(documentId);
+	const [isAlone, setIsAlone] = useState(isOnlyDocument);
+	if (isAlone && !isOnlyDocument) setIsAlone(false);
 	const [editorReady, setEditorReady] = useState(false);
 
 	const getEditorHandle = useCallback(
@@ -397,7 +396,7 @@ function OwnerSyncHost({
 					? unreadAccess
 					: historyRead;
 	const openFailure = failedRead?.isStuck ? failedRead : null;
-	if (openFailure?.error && (isOnlyDocument || isRefusal(openFailure.error))) {
+	if (openFailure?.error && (isAlone || isRefusal(openFailure.error))) {
 		throw openFailure.error;
 	}
 	const retryOpen = openFailure?.retry ?? history.retryOpen;
@@ -719,7 +718,7 @@ export function WorkspaceProvider({
 		}
 		if (!workspace || !storedWorkspace || workspace === storedWorkspace) return;
 		setWorkspace(workspace);
-		scheduleSave(workspace);
+		scheduleSave(workspace, "fallback");
 		const open = new Set(openDocumentIdsFromTree(workspace.paneTree));
 		for (const id of openDocumentIdsFromTree(storedWorkspace.paneTree)) {
 			const title = sharedTitlesRef.current.get(id);

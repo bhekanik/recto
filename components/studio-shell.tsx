@@ -264,7 +264,7 @@ function StudioWorkspace() {
 		canOpenUnlisted: documentsError !== null,
 		activePaneId: workspace?.activePaneId,
 		setPaneDocument: (paneId, documentId) => {
-			actions.setPaneDocument(paneId, documentId);
+			actions.setPaneDocument(paneId, documentId, "link");
 		},
 	});
 	const [isAtList, setIsAtList] = useState(isDocumentListLink);
@@ -295,7 +295,7 @@ function StudioWorkspace() {
 		if (!linkSettled || isAtList || creating || activeDocId || !activePaneId)
 			return;
 		if (!fallbackDocumentId) return;
-		setPaneDocument(activePaneId, fallbackDocumentId);
+		setPaneDocument(activePaneId, fallbackDocumentId, "fallback");
 		dispatchFocusEditor();
 	}, [
 		linkSettled,
@@ -320,6 +320,7 @@ function StudioWorkspace() {
 		isShared: activeDocShared,
 		isOwned: activeDocIsOwned,
 		canComment,
+		canAssist,
 		retry: retrySharing,
 	} = useDocumentSharing({
 		documentId: activeDocId,
@@ -339,11 +340,7 @@ function StudioWorkspace() {
 	const hasCurrentAiConsent =
 		aiConsent?.acceptedAt !== null && aiConsent !== undefined;
 	const effectiveAiEnabled =
-		settings.aiEnabled &&
-		hasCurrentAiConsent &&
-		!isSharingUnknown &&
-		!activeDocShared &&
-		!hasShareEnded;
+		settings.aiEnabled && hasCurrentAiConsent && canAssist;
 	const toggleAiEnabled = useCallback(() => {
 		if (settings.aiEnabled) {
 			settings.setAiEnabled(false);

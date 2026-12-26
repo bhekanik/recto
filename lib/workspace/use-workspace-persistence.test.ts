@@ -46,6 +46,7 @@ vi.mock("convex/react", async () => {
 	// getFunctionName is the supported way to identify one.
 	const { getFunctionName } = await import("convex/server");
 	return {
+		useConvex: () => null,
 		useQuery_experimental: ({
 			query,
 			args,

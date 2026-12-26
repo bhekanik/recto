@@ -1,4 +1,5 @@
 import { ConvexProvider } from "convex/react";
+import { ConvexError } from "convex/values";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +12,7 @@ import { CommentsPanel } from "@/components/review/comments-panel";
 import { ReviewSurface } from "@/components/review/review-surface";
 import { ShareDialog } from "@/components/share-dialog";
 import type { Id } from "@/convex/_generated/dataModel";
-import { fakeServer } from "@/lib/live-query/fake-server";
+import { fakeServer, ROUND_TRIP_MS } from "@/lib/live-query/fake-server";
 import { useOverflowNotes } from "@/lib/overflow/use-overflow-notes";
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ userId: "writer" }) }));
@@ -29,11 +30,12 @@ vi.mock("@/lib/workspace/workspace-context", () => ({
 const DOC = "doc" as Id<"documents">;
 const TIMED_OUT = new Error("Function execution timed out");
 const nothing = () => {};
+let overflowDoc = DOC;
 
+let overflow: ReturnType<typeof useOverflowNotes>;
 function Overflow() {
-	return (
-		<OverflowPanel notes={useOverflowNotes(DOC)} onMoveIntoDraft={nothing} />
-	);
+	overflow = useOverflowNotes(overflowDoc);
+	return <OverflowPanel notes={overflow} onMoveIntoDraft={nothing} />;
 }
 
 const comments = (
@@ -67,24 +69,32 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let server: ReturnType<typeof fakeServer>;
 const page = () => document.body.textContent ?? "";
-const show = (panel: ReactNode) =>
-	act(async () =>
+async function roundTrip() {
+	for (let step = 0; step < 3; step += 1) {
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(ROUND_TRIP_MS);
+		});
+	}
+}
+async function show(panel: ReactNode) {
+	await act(async () =>
 		root.render(
 			<ConvexProvider client={server.client}>{panel}</ConvexProvider>,
 		),
 	);
+	await roundTrip();
+}
 async function tryAgain() {
 	const button = [...document.querySelectorAll("button")].find(
 		({ textContent }) => textContent === "Try again",
 	);
 	await act(async () => button?.click());
-	await act(async () => {
-		await vi.advanceTimersByTimeAsync(1);
-	});
+	await roundTrip();
 }
 
 beforeEach(() => {
 	vi.useFakeTimers();
+	overflowDoc = crypto.randomUUID() as Id<"documents">;
 	server = fakeServer({
 		"documents:list": [],
 		"review:listSharedWithMe": [],
@@ -188,6 +198,47 @@ it("offers to load the Overflow notes again", async () => {
 	await tryAgain();
 	expect(document.querySelector("textarea")?.value).toBe("Spare words");
 	expect(page()).not.toContain("did not load");
+});
+
+it.each([
+	"not_found",
+	"unauthenticated",
+])("takes the Overflow notes off the screen after the refusal %s, and keeps words not sent yet", async (code) => {
+	const notes = { markdown: "Private note", revision: 3 };
+	server.answers["overflow:get"] = notes;
+	await show(<Overflow />);
+	const area = () => document.querySelector("textarea");
+	expect(area()?.value).toBe("Private note");
+	await act(async () => {
+		overflow.setText("Private note and more");
+	});
+	await act(async () => server.push("overflow:get", new ConvexError({ code })));
+	expect(area()?.value).toBe("");
+	expect(area()?.disabled).toBe(true);
+	expect(overflow.currentText()).toBe("");
+	expect(await overflow.replaceAndSave("Other")).toBe(false);
+	expect(page()).toContain("These notes did not load.");
+
+	server.answers["overflow:get"] = notes;
+	await tryAgain();
+	expect(area()?.value).toBe("Private note and more");
+	expect(page()).not.toContain("did not load");
+});
+
+it("stops showing shared documents after a refusal, and does not ask again", async () => {
+	server.answers["review:listSharedWithMe"] = [
+		{ _id: "shared", title: "Shared Secret", role: "suggester", updatedAt: 2 },
+	];
+	await show(switcher);
+	expect(page()).toContain("Shared Secret");
+	const refused = new ConvexError({ code: "unauthenticated" });
+	await act(async () => server.push("review:listSharedWithMe", refused));
+	expect(page()).not.toContain("Shared Secret");
+	const before = server.asked.length;
+	await act(async () => {
+		await vi.advanceTimersByTimeAsync(5_000);
+	});
+	expect(server.asked.length).toBe(before);
 });
 
 it("keeps Assist off and offers another check when sharing is not known", async () => {

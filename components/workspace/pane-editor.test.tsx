@@ -84,6 +84,7 @@ const studio = vi.hoisted(() => ({
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ getToken: vi.fn() }) }));
 vi.mock("convex/react", () => ({
+	useConvex: () => null,
 	useQuery_experimental: () => ({ status: "success", data: [] }),
 }));
 vi.mock("@/lib/proofing/use-writing-check", () => ({

@@ -22,6 +22,7 @@ const server = vi.hoisted(() => ({
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ userId: "owner" }) }));
 vi.mock("convex/react", () => ({
+	useConvex: () => null,
 	useQueries: (
 		requests: Record<
 			string,

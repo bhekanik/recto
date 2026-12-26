@@ -4,6 +4,7 @@ import { useMutation } from "convex/react";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { isRefusal } from "@/lib/live-query/reask";
 import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import {
 	editNotes,
@@ -43,7 +44,9 @@ export function useOverflowNotes(documentId: Id<"documents"> | null) {
 			documentId ? subscribeNotes(documentId, listener) : () => {},
 		[documentId],
 	);
-	const read = () => (documentId ? notesView(documentId) : LOADING_NOTES);
+	const isRefused = error !== null && isRefusal(error);
+	const shownId = isRefused ? null : documentId;
+	const read = () => (shownId ? notesView(shownId) : LOADING_NOTES);
 	const view = useSyncExternalStore(subscribe, read, () => LOADING_NOTES);
 
 	useEffect(() => {
@@ -63,20 +66,20 @@ export function useOverflowNotes(documentId: Id<"documents"> | null) {
 	);
 	const setText = useCallback(
 		(next: string) => {
-			if (documentId) editNotes(documentId, next, save);
+			if (shownId) editNotes(shownId, next, save);
 		},
-		[documentId, save],
+		[shownId, save],
 	);
 	const replaceAndSave = useCallback(
 		async (next: string) =>
-			documentId ? await replaceNotes(documentId, next, save) : false,
-		[documentId, save],
+			shownId ? await replaceNotes(shownId, next, save) : false,
+		[shownId, save],
 	);
 	const resolve = useCallback(
 		async (keepMine: boolean) => {
-			if (documentId) await resolveNotes(documentId, keepMine, save);
+			if (shownId) await resolveNotes(shownId, keepMine, save);
 		},
-		[documentId, save],
+		[shownId, save],
 	);
 
 	return {
@@ -88,7 +91,7 @@ export function useOverflowNotes(documentId: Id<"documents"> | null) {
 		/** Set when the notes did not load and there is no copy to show. */
 		retryLoad: error && view.status === "loading" ? retry : null,
 		/** The text as the latest edit left it, for actions outside React's render. */
-		currentText: () => (documentId ? notesView(documentId).text : ""),
+		currentText: () => (shownId ? notesView(shownId).text : ""),
 	};
 }
 

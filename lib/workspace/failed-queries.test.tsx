@@ -148,6 +148,7 @@ async function start() {
 			</ConvexProvider>,
 		),
 	);
+	await wait(50);
 	await mountEditors();
 }
 
@@ -294,21 +295,17 @@ describe("a query that fails before it ever answered", () => {
 		expect(openIds()).toEqual([ESSAY]);
 	});
 
-	it("starts with an empty pane when the layout stays unread, and does not save over it", async () => {
-		const save = vi.fn(async () => ({ updatedAt: 1 }));
-		server.mutations["workspaces:saveForDevice"] = save;
-		server.answers["workspaces:getForDevice"] = TIMED_OUT;
+	it.each([
+		2_000, 7_000,
+	])("opens the text after an outage of %i ms, without an error page", async (outage) => {
+		const answer = server.answers["documents:get"];
+		server.answers["documents:get"] = TIMED_OUT;
 		await start();
-		expect(context.loading).toBe(true);
-		await wait(3_100);
-		expect(context.loading).toBe(false);
-
-		const paneId = context.workspace?.activePaneId ?? "";
-		act(() => context.actions.setPaneDocument(paneId, ESSAY));
-		await wait(600);
-		expect(openIds()).toEqual([ESSAY]);
-		expect(save).not.toHaveBeenCalled();
-		expect(localStorage.getItem("recto:unsaved-layout:writer")).toBeNull();
+		await wait(outage);
+		server.answers["documents:get"] = answer;
+		await wait(4_200);
+		expect(pageError).toBeNull();
+		expect(syncOf(ESSAY)?.markdown).toBe("Text of essay.\n");
 	});
 
 	it.each([
@@ -317,8 +314,9 @@ describe("a query that fails before it ever answered", () => {
 	])("%s shows the error page when the only text cannot load", async (name) => {
 		server.answers[name] = TIMED_OUT;
 		await start();
+		await wait(10_000);
 		expect(pageError).toBeNull();
-		await wait(3_100);
+		await wait(1_200);
 		expect(pageError?.message).toBe(TIMED_OUT.message);
 	});
 
@@ -332,7 +330,7 @@ describe("a query that fails before it ever answered", () => {
 			args.documentId === NOTES ? TIMED_OUT : answer(args);
 		await start();
 		type(ESSAY, "Text of essay, and more.\n");
-		await wait(3_100);
+		await wait(11_200);
 		expect(pageError).toBeNull();
 		expect(texts[ESSAY]).toBe("Text of essay, and more.\n");
 		expect(syncOf(NOTES)?.markdown).toBeNull();
@@ -344,6 +342,164 @@ describe("a query that fails before it ever answered", () => {
 			markdown: "Text of notes.\n",
 			retryOpen: null,
 		});
+	});
+});
+
+it("gives each part of a long history its own retries", async () => {
+	const pages: Record<string, unknown> = {
+		"0:open": TIMED_OUT,
+		"100:200": TIMED_OUT,
+		"200:open": { nodes: [], next: null },
+	};
+	server.answers["docNodes:newestPosition"] = 200;
+	server.answers["docNodes:listRange"] = (args: {
+		after: number;
+		through: number | null;
+	}) => pages[`${args.after}:${args.through ?? "open"}`];
+	await start();
+	await wait(6_000);
+	pages["0:open"] = { ...historyOf(ESSAY), next: 100 };
+	await wait(9_900);
+	expect(syncOf(ESSAY)?.markdown).toBeNull();
+	expect(pageError).toBeNull();
+
+	pages["100:200"] = { nodes: [], next: null };
+	await wait(4_200);
+	expect(pageError).toBeNull();
+	expect(syncOf(ESSAY)?.markdown).toBe("Text of essay.\n");
+});
+
+it("keeps the page when the pane that works is cleared or closed beside one that failed", async () => {
+	const answer = server.answers["documents:get"] as (args: ById) => unknown;
+	server.answers["workspaces:getForDevice"] = layoutOf(ESSAY, NOTES);
+	server.answers["documents:get"] = (args: ById) =>
+		args.documentId === NOTES ? TIMED_OUT : answer(args);
+	await start();
+	await wait(11_200);
+	expect(syncOf(NOTES)?.retryOpen).not.toBeNull();
+	act(() => context.actions.setPaneDocument("pane-essay", null));
+	await wait(100);
+	expect(pageError).toBeNull();
+	act(() => context.actions.closePane("pane-essay"));
+	await wait(100);
+	expect(pageError).toBeNull();
+	expect(openIds()).toEqual([NOTES]);
+	expect(syncOf(NOTES)?.retryOpen).not.toBeNull();
+});
+
+it("keeps the page when a second pane was opened and closed beside a text that did not load", async () => {
+	const answer = server.answers["documents:get"] as (args: ById) => unknown;
+	server.answers["workspaces:getForDevice"] = layoutOf(NOTES);
+	server.answers["documents:get"] = (args: ById) =>
+		args.documentId === NOTES ? TIMED_OUT : answer(args);
+	await start();
+	act(() => {
+		const pane = context.actions.splitActivePane("vertical");
+		context.actions.setPaneDocument(pane?.newPaneId ?? "", ESSAY);
+	});
+	await wait(11_200);
+	expect(openIds()).toEqual([NOTES, ESSAY]);
+	act(() => context.actions.closeActivePane());
+	await wait(100);
+	expect(openIds()).toEqual([NOTES]);
+	expect(pageError).toBeNull();
+	expect(syncOf(NOTES)?.retryOpen).not.toBeNull();
+});
+
+describe("a stored layout that could not be read", () => {
+	const saved: string[][] = [];
+	const paneId = () => context.workspace?.activePaneId ?? "";
+	const readable = () => {
+		server.answers["workspaces:getForDevice"] = layoutOf(ESSAY, NOTES);
+	};
+	const unsaved = () => localStorage.getItem("recto:unsaved-layout:writer");
+	const leave = () => {
+		vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+		window.dispatchEvent(new Event("visibilitychange"));
+		window.dispatchEvent(new Event("beforeunload"));
+	};
+	beforeEach(() => {
+		saved.length = 0;
+		server.mutations["workspaces:saveForDevice"] = async ({ json }) => {
+			saved.push(JSON.parse(String(json)).openDocumentIds);
+			return { updatedAt: 2 };
+		};
+		server.answers["workspaces:getForDevice"] = TIMED_OUT;
+	});
+
+	it.each([2_000, 7_000])("opens after %i ms as it was", async (outage) => {
+		await start();
+		await wait(outage);
+		expect(context.loading).toBe(true);
+		readable();
+		await wait(4_200);
+		expect(openIds()).toEqual([ESSAY, NOTES]);
+		expect(saved).toEqual([]);
+	});
+
+	it("takes the place of the pane that Recto opened, and is never saved over", async () => {
+		await start();
+		await wait(11_200);
+		expect(context.loading).toBe(false);
+		act(() => context.actions.setPaneDocument(paneId(), ESSAY, "fallback"));
+		act(() =>
+			context.actions.setPaneViewState(paneId(), {
+				selection: null,
+				scrollTop: 40,
+			}),
+		);
+		act(leave);
+		await wait(3_000);
+		expect(openIds()).toEqual([ESSAY]);
+		expect(saved).toEqual([]);
+		expect(unsaved()).toBeNull();
+
+		readable();
+		await wait(8_100);
+		expect(openIds()).toEqual([ESSAY, NOTES]);
+		act(leave);
+		await wait(3_000);
+		expect(saved).not.toContainEqual([ESSAY]);
+	});
+
+	it("does not take the place of panes that the writer changed, which are saved", async () => {
+		await start();
+		await wait(11_200);
+		act(() => context.actions.setPaneDocument(paneId(), NOTES));
+		readable();
+		await wait(9_000);
+		expect(openIds()).toEqual([NOTES]);
+		expect(saved.at(-1)).toEqual([NOTES]);
+	});
+
+	it.each([
+		["a link opened", "link" as const],
+		["the writer typed in", "fallback" as const],
+	])("keeps a document that %s", async (_, change) => {
+		const linked = "linked" as Id<"documents">;
+		server.answers["documents:list"] = [ESSAY, NOTES, linked].map(documentOf);
+		await start();
+		await wait(11_200);
+		act(() => context.actions.setPaneDocument(paneId(), linked, change));
+		if (change === "fallback") {
+			const pane = document.body.appendChild(document.createElement("p"));
+			pane.dataset.paneId = paneId();
+			pane.dispatchEvent(new Event("beforeinput", { bubbles: true }));
+			pane.remove();
+		}
+		readable();
+		await wait(9_000);
+		expect(openIds()).toEqual([linked, NOTES]);
+	});
+
+	it("leaves the pane on screen when there is no stored layout after all", async () => {
+		await start();
+		await wait(11_200);
+		act(() => context.actions.setPaneDocument(paneId(), NOTES, "fallback"));
+		server.answers["workspaces:getForDevice"] = null;
+		await wait(9_000);
+		expect(openIds()).toEqual([NOTES]);
+		expect(saved.at(-1)).toEqual([NOTES]);
 	});
 });
 

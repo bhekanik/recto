@@ -7,6 +7,7 @@ type DocumentSharing = {
 	isShared: boolean;
 	isOwned: boolean;
 	canComment: boolean;
+	canAssist: boolean;
 	retry: (() => void) | null;
 };
 
@@ -32,7 +33,8 @@ export function useDocumentSharing({
 		canComment:
 			documentId !== null &&
 			!hasShareEnded &&
-			(hasFailed ? isOwned : !data || Boolean(data.role)),
+			(isListedAsOwned || Boolean(data?.role)),
+		canAssist: data?.role === "owner" && !data.shared && !hasShareEnded,
 		retry: hasFailed ? retry : null,
 	};
 }

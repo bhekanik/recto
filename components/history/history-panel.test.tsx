@@ -13,6 +13,7 @@ const convex = vi.hoisted(() => ({
 vi.mock("convex/react", async () => {
 	const { getFunctionName } = await import("convex/server");
 	return {
+		useConvex: () => null,
 		useQuery_experimental: ({
 			query,
 			args,

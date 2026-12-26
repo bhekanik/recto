@@ -2,6 +2,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
+import { answeringClient } from "@/lib/live-query/fake-server";
+
 const DOC = "k57abcdefghijklmnop";
 const page = vi.hoisted(() => ({
 	answer: {} as object,
@@ -9,6 +11,7 @@ const page = vi.hoisted(() => ({
 	toasts: [] as string[],
 }));
 vi.mock("convex/react", () => ({
+	useConvex: () => answeringClient,
 	useQuery_experimental: ({ args }: { args: unknown }) =>
 		args === "skip" ? { status: "pending" } : page.answer,
 }));
@@ -19,6 +22,14 @@ vi.mock("@/lib/ui/toast", () => ({
 const { useDocumentDeepLink } = await import("./use-document-deep-link");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+async function wait(ms: number) {
+	for (let waited = 0; waited < ms; waited += 50) {
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(50);
+		});
+	}
+}
 
 async function follow(link: string, change?: () => Promise<void>) {
 	window.history.replaceState(null, "", `/?doc=${link}`);
@@ -40,7 +51,7 @@ async function follow(link: string, change?: () => Promise<void>) {
 	const root = createRoot(document.createElement("div"));
 	await act(async () => root.render(<Page />));
 	if (change) {
-		await act(change);
+		await change();
 		await act(async () => root.render(<Page />));
 	}
 	act(() => root.unmount());
@@ -84,7 +95,7 @@ it.each([
 	["opens when the check works again", 0, [DOC], []],
 	[
 		"stays in the address when the check keeps failing, and is not called wrong",
-		3_100,
+		11_100,
 		[],
 		["Recto could not check that link. Reload the page to try it again."],
 	],
@@ -93,7 +104,7 @@ it.each([
 	onTestFinished(() => void vi.useRealTimers());
 	page.answer = { status: "error", error: new Error("Server Error") };
 	const result = await follow(DOC, async () => {
-		if (ms > 0) await vi.advanceTimersByTimeAsync(ms);
+		if (ms > 0) await wait(ms);
 		else page.answer = { status: "success", data: { role: "commenter" } };
 	});
 	expect(result).toMatchObject({ opened, isSettled: true });

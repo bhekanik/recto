@@ -111,6 +111,8 @@ export function useSettingsSync(
 	 * exactly the state hydration had just decided to discard.
 	 */
 	const [hydrated, setHydrated] = useState(false);
+	/** Nothing is sent before the stored settings are read. */
+	const isReadRef = useRef(false);
 	/**
 	 * The synced JSON this device believes the server holds, and the stamp it
 	 * came with. The stamp is what every write compare-and-sets against; the
@@ -182,7 +184,7 @@ export function useSettingsSync(
 	}, [settings, storeAccount]);
 
 	const flush = useCallback(async (): Promise<void> => {
-		if (savingRef.current) return;
+		if (savingRef.current || !isReadRef.current) return;
 		if (userIdRef.current !== accountRef.current) return;
 		if (isAccountDeleted(accountRef.current)) return;
 		const json = serializeSynced(settingsRef.current, unknownRef.current);
@@ -275,6 +277,7 @@ export function useSettingsSync(
 
 		if (!hydrated) {
 			setHydrated(true);
+			isReadRef.current = true;
 			if (remote === null) {
 				// First run on this account: this device's settings become the
 				// starting point rather than being reset to defaults. The whole

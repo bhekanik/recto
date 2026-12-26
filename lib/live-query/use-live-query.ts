@@ -1,4 +1,4 @@
-import { useQuery_experimental } from "convex/react";
+import { useConvex, useQuery_experimental } from "convex/react";
 import {
 	type FunctionArgs,
 	type FunctionReference,
@@ -7,10 +7,9 @@ import {
 } from "convex/server";
 import { useCallback, useEffect, useRef } from "react";
 
-import { classifyRefusal } from "@/lib/sync/refusal";
 import {
 	askAgain,
-	isStuck,
+	isRefusal,
 	reportAnswer,
 	reportFailure,
 	useAsking,
@@ -23,21 +22,20 @@ export type LiveQuery<Data> = {
 	retry: () => void;
 };
 
-export const isRefusal = (error: unknown) =>
-	classifyRefusal(error).code !== undefined;
-
 export function useLiveQuery<Query extends FunctionReference<"query">>(
 	query: Query,
 	args: FunctionArgs<Query> | "skip",
 ): LiveQuery<FunctionReturnType<Query>> {
+	const client = useConvex();
 	const key =
 		args === "skip"
 			? null
 			: `${getFunctionName(query)}:${JSON.stringify(args)}`;
 	const asking = useAsking(key);
+	const isAsking = asking?.status === "asking";
 	const result = useQuery_experimental({
 		query,
-		args: asking.isResting ? "skip" : args,
+		args: isAsking ? "skip" : args,
 	});
 
 	type Kept = {
@@ -56,20 +54,23 @@ export function useLiveQuery<Query extends FunctionReference<"query">>(
 	} else if (failure) {
 		const data = isRefused ? undefined : keptRef.current.data;
 		keptRef.current = { key, data, error: failure };
-	} else if (!keptRef.current.error) {
+	} else if (!isAsking || isRefusal(keptRef.current.error)) {
 		keptRef.current = { key, data: undefined, error: null };
 	}
 	const { data, error } = keptRef.current;
 
-	const failureRef = useRef(failure);
-	failureRef.current = failure;
+	const failedRef = useRef({ client, query, args, failure });
+	failedRef.current = { client, query, args, failure };
+	const askingStatus = asking?.status;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new answer can fail the same way as the last one
 	useEffect(() => {
 		if (key === null) return;
-		if (result.status === "success") reportAnswer(key);
-		else if (failureRef.current) {
-			reportFailure(key, failureRef.current, isRefused);
-		}
-	}, [key, result.status, isRefused]);
+		const { client, query, args, failure: error } = failedRef.current;
+		if (error && args !== "skip") {
+			const requests = { [key]: { query, args } };
+			reportFailure(key, { client, requests, error });
+		} else if (result.status === "success") reportAnswer(key);
+	}, [key, result.status, isRefused, askingStatus]);
 
 	const retry = useCallback(() => {
 		if (key !== null) askAgain(key);
@@ -77,8 +78,7 @@ export function useLiveQuery<Query extends FunctionReference<"query">>(
 	return {
 		data,
 		error,
-		isStuck:
-			error !== null && (isRefusal(error) || isStuck({ ...asking, error })),
+		isStuck: error !== null && (isRefusal(error) || Boolean(asking?.isStuck)),
 		retry,
 	};
 }

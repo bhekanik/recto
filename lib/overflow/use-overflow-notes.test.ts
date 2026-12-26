@@ -56,6 +56,7 @@ const save = (args: Save) => {
 };
 
 vi.mock("convex/react", () => ({
+	useConvex: () => null,
 	useQuery_experimental: ({
 		args,
 	}: {

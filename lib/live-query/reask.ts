@@ -1,28 +1,40 @@
+import type { ConvexReactClient } from "convex/react";
+import type { FunctionReference } from "convex/server";
+import type { Value } from "convex/values";
 import { useCallback, useSyncExternalStore } from "react";
 
-type Asking = {
-	count: number;
-	isResting: boolean;
-	error: Error | null;
+import { classifyRefusal } from "@/lib/sync/refusal";
+
+type Request = {
+	query: FunctionReference<"query">;
+	args: Record<string, Value>;
+};
+type Failure = {
+	client: ConvexReactClient;
+	requests: Record<string, Request>;
+	error: Error;
+};
+type Asking = Failure & {
+	status: "waiting" | "asking" | "answered";
+	tries: number;
+	failedAt: number;
+	isStuck: boolean;
+	stop: () => void;
 };
 
-const IDLE: Asking = { count: 0, isResting: false, error: null };
-const FIRST_DELAY_MS = 1_000;
-const LONGEST_DELAY_MS = 60_000;
+const DELAYS_MS = [1_000, 2_000, 4_000, 4_000, 8_000, 15_000, 30_000, 60_000];
+const SHORT_OUTAGE_MS = 10_000;
 
 const askings = new Map<string, Asking>();
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
 const listeners = new Map<string, Set<() => void>>();
+
+export const isRefusal = (error: unknown) =>
+	classifyRefusal(error).code !== undefined;
 
 function set(key: string, asking: Asking | null): void {
 	if (asking) askings.set(key, asking);
 	else askings.delete(key);
 	for (const listener of listeners.get(key) ?? []) listener();
-}
-
-function stopTimer(key: string): void {
-	clearTimeout(timers.get(key));
-	timers.delete(key);
 }
 
 function subscribe(key: string, listener: () => void): () => void {
@@ -31,54 +43,75 @@ function subscribe(key: string, listener: () => void): () => void {
 	return () => {
 		readers.delete(listener);
 		if (readers.size > 0) return;
-		stopTimer(key);
-		listeners.delete(key);
+		askings.get(key)?.stop();
 		askings.delete(key);
+		listeners.delete(key);
 	};
 }
 
 export function askAgain(key: string): void {
-	const { count, isResting, error } = askings.get(key) ?? IDLE;
-	if (isResting) return;
-	stopTimer(key);
-	set(key, { count: count + 1, isResting: true, error });
-	setTimeout(() => {
-		if (!askings.has(key)) return;
-		set(key, { count: count + 1, isResting: false, error });
+	const asking = askings.get(key);
+	if (!asking || asking.status === "asking") return;
+	asking.stop();
+	const unanswered = new Set(Object.keys(asking.requests));
+	const stops: (() => void)[] = [];
+	const timer = setTimeout(() => {
+		for (const [id, { query, args }] of Object.entries(asking.requests)) {
+			const watch = asking.client.watchQuery(query, args);
+			const stop = watch.onUpdate(() => {
+				if (!unanswered.delete(id) || unanswered.size > 0) return;
+				set(key, { ...next, status: "answered" });
+			});
+			stops.push(stop);
+		}
 	}, 0);
+	const next: Asking = {
+		...asking,
+		status: "asking",
+		stop: () => {
+			clearTimeout(timer);
+			for (const stop of stops) stop();
+		},
+	};
+	set(key, next);
 }
 
-export function reportFailure(
-	key: string,
-	error: Error,
-	isRefused: boolean,
-): void {
-	const asking = askings.get(key) ?? IDLE;
-	if (asking.isResting || timers.has(key)) return;
-	if (!asking.error) set(key, { ...asking, error });
-	if (isRefused) return;
-	const delay = Math.min(FIRST_DELAY_MS * 2 ** asking.count, LONGEST_DELAY_MS);
-	timers.set(
-		key,
-		setTimeout(() => askAgain(key), delay),
-	);
+export function reportFailure(key: string, failure: Failure): void {
+	const last = askings.get(key);
+	const isRefused = isRefusal(failure.error);
+	if (last?.status === "asking") return;
+	if (last?.status === "waiting" && isRefusal(last.error) === isRefused) return;
+	last?.stop();
+	const isSame =
+		last && Object.keys(failure.requests).some((id) => id in last.requests);
+	const { tries, failedAt } = isSame
+		? last
+		: { tries: 0, failedAt: Date.now() };
+	const delay = DELAYS_MS[Math.min(tries, DELAYS_MS.length - 1)];
+	const timer = isRefused ? undefined : setTimeout(() => askAgain(key), delay);
+	set(key, {
+		...failure,
+		status: "waiting",
+		tries: tries + 1,
+		failedAt,
+		isStuck: isRefused || Date.now() - failedAt >= SHORT_OUTAGE_MS,
+		stop: () => clearTimeout(timer),
+	});
 }
 
 export function reportAnswer(key: string): void {
-	if (!askings.has(key)) return;
-	stopTimer(key);
+	const asking = askings.get(key);
+	if (!asking || asking.status === "asking") return;
+	asking.stop();
 	set(key, null);
 }
 
-export function useAsking(key: string | null): Asking {
+export function useAsking(key: string | null): Asking | undefined {
 	const listen = useCallback(
 		(listener: () => void) =>
 			key === null ? () => {} : subscribe(key, listener),
 		[key],
 	);
-	const read = () => (key === null ? IDLE : (askings.get(key) ?? IDLE));
-	return useSyncExternalStore(listen, read, () => IDLE);
+	const read = () => (key === null ? undefined : askings.get(key));
+	return useSyncExternalStore(listen, read, () => undefined);
 }
-
-export const isStuck = ({ count, error }: Asking) =>
-	error !== null && count >= 2;
