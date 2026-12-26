@@ -72,7 +72,7 @@ export type DocumentSyncState = {
 	handleEditorChange: (change?: PaneChange) => void;
 	flushMarkdown: () => Promise<void>;
 	recordHistory: (opts?: { structural?: boolean }) => void;
-	flushHistory: () => void;
+	flushHistory: HistoryController["flush"];
 	hasUnstoredWork: () => boolean;
 	/** Set when the document could not be opened, until the writer tries again. */
 	retryOpen: (() => void) | null;

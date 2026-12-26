@@ -111,6 +111,11 @@ export class GroupingController {
 		return this.closed.length > 0 || (this.isDraftOpen && !this.isDraftHeld);
 	}
 
+	/** Text another device saved past the current node, while nothing changed it. */
+	get heldMarkdown(): string | null {
+		return this.isDraftHeld ? this.draft.toCanonical() : null;
+	}
+
 	private get isDraftOpen(): boolean {
 		return this.draft.typed !== this.closedText;
 	}
@@ -205,7 +210,7 @@ export class GroupingController {
 	 * than the text (writing state). False while a draft is pending: flush first.
 	 */
 	commitUnchanged(selection: NodeSelection = null): boolean {
-		if (this.hasPendingDraft) return false;
+		if (this.hasPendingDraft || this.isDraftHeld) return false;
 		this.cancelIdle();
 		this.commitNode(this.parentMarkdown, selection);
 		return true;

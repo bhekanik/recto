@@ -1134,6 +1134,111 @@ describe("studio sync + history contract", () => {
 		s.unmount();
 	});
 
+	it.each([
+		2, 4,
+	])("X2: follows the other device back to the node's own text (revision %i)", async (pointerRevision) => {
+		const handle = fakeHandle();
+		dagRows = [rootNode(), localNode()];
+		const s = mountStudio(handle);
+		const ahead = {
+			currentNodeId: LOCAL_NODE,
+			markdown: AHEAD_TEXT,
+			updatedAt: 2_000,
+			pointerRevision: 2,
+			markdownHeadNodeId: LOCAL_NODE,
+		};
+		s.render(ahead);
+		await settle(1_000);
+		expect(handle.text).toBe(AHEAD_TEXT);
+		expect(s.history.getHeldText()).toBe(AHEAD_TEXT);
+
+		s.render({
+			...ahead,
+			markdown: LOCAL_TEXT,
+			updatedAt: 3_000,
+			pointerRevision,
+		});
+		await settle(3_000);
+
+		expect(handle.text).toBe(LOCAL_TEXT);
+		expect(s.projectedMarkdown).toBe(LOCAL_TEXT);
+		s.run(() => s.history.flush());
+		expect(callsTo(NAMES.commitEdit)).toEqual([]);
+		s.unmount();
+	});
+
+	it("X2: another device's text becomes a node before the head moves past an earlier host", async () => {
+		const EARLIER = "01EARLIERHOSTCOMMIT000000";
+		saveDraft(DOC_ID, LOCAL_TEXT, "earlier-move", {
+			kind: "pointer",
+			pointerNodeId: LOCAL_NODE,
+			baseNodeIds: [LOCAL_NODE],
+			serverHeadNodeIds: [LOCAL_NODE, EARLIER],
+		});
+		const handle = fakeHandle();
+		dagRows = [rootNode(), localNode()];
+		const s = mountStudio(handle);
+		s.render({
+			currentNodeId: LOCAL_NODE,
+			markdown: AHEAD_TEXT,
+			updatedAt: 2_000,
+			pointerRevision: 2,
+			markdownHeadNodeId: LOCAL_NODE,
+		});
+		await settle(1_000);
+		expect(s.history.getHeldText()).toBe(AHEAD_TEXT);
+
+		dagRows = [
+			rootNode(),
+			localNode(),
+			{ ...localNode(), nodeId: EARLIER, parentNodeId: LOCAL_NODE },
+		];
+		s.render({
+			currentNodeId: EARLIER,
+			markdown: LOCAL_TEXT,
+			updatedAt: 3_000,
+			pointerRevision: 3,
+			markdownHeadNodeId: EARLIER,
+		});
+		await settle(500);
+		expect(callsTo(NAMES.updatePointer)).toEqual([]);
+		const [saved] = callsTo(NAMES.commitEdit);
+		expect(saved?.args.markdown).toBe(AHEAD_TEXT);
+
+		await respond(NAMES.commitEdit, {
+			committed: false,
+			diverged: true,
+			remoteHeadNodeId: EARLIER,
+			remotePointerRevision: 3,
+		});
+		expect(lastCallTo(NAMES.updatePointer)?.args.markdown).toBe(AHEAD_TEXT);
+		expect(handle.text).toBe(AHEAD_TEXT);
+		s.unmount();
+	});
+
+	it("X2: a flush of typed text only leaves the other device's text held", async () => {
+		const handle = fakeHandle();
+		dagRows = [rootNode(), localNode()];
+		const s = mountStudio(handle);
+		s.render({
+			currentNodeId: LOCAL_NODE,
+			markdown: AHEAD_TEXT,
+			updatedAt: 2_000,
+			pointerRevision: 2,
+			markdownHeadNodeId: LOCAL_NODE,
+		});
+		await settle(1_000);
+
+		s.run(() => s.history.flush({ typedOnly: true }));
+		expect(callsTo(NAMES.commitEdit)).toEqual([]);
+
+		s.type(`${AHEAD_TEXT} Mine.`);
+		s.run(() => s.history.flush({ typedOnly: true }));
+		expect(s.history.getHeldText()).toBeNull();
+		expect(s.history.getRecordedText()).toBe(`${AHEAD_TEXT} Mine.`);
+		s.unmount();
+	});
+
 	it("Y1: never promotes markdown of unknown provenance into the tree", async () => {
 		const handle = fakeHandle();
 		dagRows = [rootNode()];
