@@ -74,7 +74,7 @@ function Summary({
 					{trimLabel(proposal.target)} · {before} → {after} words · −{percent}%
 				</p>
 				<p className="text-[var(--color-ink-tertiary)]">
-					Faded words would go. Click one to keep it.
+					Crossed-out words would go. Select one to keep it.
 					{proposal.dropped > 0 &&
 						` ${proposal.dropped} ${proposal.dropped === 1 ? "suggestion" : "suggestions"} could not be placed exactly and ${proposal.dropped === 1 ? "was" : "were"} left out.`}
 				</p>

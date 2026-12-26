@@ -70,7 +70,7 @@ const sleep = (ms: number) =>
 
 /**
  * The Lab on the web (plan 026, rung 11 onward), as `AIController` on the Mac:
- * trim proposals faded over the text they were made for, review findings
+ * trim proposals crossed out over the text they were made for, review findings
  * that follow the text, and AI wordings added as alternatives. Nothing here
  * changes the draft except `makeCuts` and the wordings, each one history node.
  */
@@ -388,7 +388,7 @@ export function useLab({
 	);
 
 	/**
-	 * Delete what is still faded as one history node, only while the draft is
+	 * Delete what is still crossed out as one history node, only while the draft is
 	 * exactly the text the Lab read; writing state follows each deletion.
 	 */
 	const makeCuts = useCallback(async () => {
@@ -541,7 +541,7 @@ export function useLab({
 		followText();
 	}, [headNodeId]);
 
-	// A click in a faded cut keeps its words; a click in a kept one cuts them
+	// A click in a crossed-out cut keeps its words; a click in a kept one cuts them
 	// again. Only the active pane draws cuts, so listening on the document
 	// survives the editor remounting on a mode switch.
 	const hasProposal = proposal !== null;

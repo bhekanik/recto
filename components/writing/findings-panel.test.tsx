@@ -68,7 +68,7 @@ describe("the findings panel", () => {
 			"The end.",
 		]);
 		expect(host.textContent).toContain(
-			"1 point could not be matched to exact words in the draft and were left out.",
+			"1 point could not be matched to exact words in the draft and was left out.",
 		);
 	});
 
