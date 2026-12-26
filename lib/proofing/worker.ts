@@ -22,6 +22,7 @@ const scope = self as unknown as DedicatedWorkerGlobalScope;
 let proofreader: Proofreader | null = null;
 let loading: Promise<void> | null = null;
 let failedAt = Number.NEGATIVE_INFINITY;
+let lastTurn: Promise<unknown> = Promise.resolve();
 
 function load(): Promise<void> {
 	loading ??= createProofreader(
@@ -55,6 +56,15 @@ async function proofread(
 	}
 }
 
+function proofreadInTurn(
+	markdown: string,
+	options: CheckOptions,
+): Promise<CorrectnessEngine> {
+	const turn = lastTurn.then(() => proofread(markdown, options));
+	lastTurn = turn;
+	return turn;
+}
+
 scope.onmessage = async (event: MessageEvent<CheckRequest>) => {
 	const { id, markdown, options } = event.data;
 	const send = (result: CheckResult, final: boolean) =>
@@ -77,7 +87,12 @@ scope.onmessage = async (event: MessageEvent<CheckRequest>) => {
 		await load();
 	}
 	send(
-		toResult(markdown, options, style, await proofread(markdown, options)),
+		toResult(
+			markdown,
+			options,
+			style,
+			await proofreadInTurn(markdown, options),
+		),
 		true,
 	);
 };
