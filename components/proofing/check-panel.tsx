@@ -1,11 +1,12 @@
 "use client";
 
 import { X } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import {
 	applyFixOrExplain,
 	dictionaryWord,
+	editIssue,
 } from "@/components/proofing/issue-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +20,7 @@ import { ALL_CATEGORIES } from "@/lib/lint/types";
 import {
 	hasFailed,
 	openIssue,
+	openNextIssue,
 	useActiveCheck,
 } from "@/lib/proofing/active-check";
 import {
@@ -110,16 +112,27 @@ function IssueRow({
 	onGoTo: (go: () => void) => void;
 	onRewrite?: (issue: Issue) => void;
 }) {
-	const { check } = useActiveCheck();
+	const { check, open } = useActiveCheck();
+	const isOpen = open?.id === issue.id;
+	const rowRef = useRef<HTMLLIElement>(null);
+	const shouldScroll = isOpen && open.by !== "hover";
+	useEffect(() => {
+		if (shouldScroll) rowRef.current?.scrollIntoView({ block: "nearest" });
+	}, [shouldScroll]);
 	const { addToDictionary } = useStudioSettingsContext();
 	const word = dictionaryWord(issue);
 	return (
-		<li className="flex flex-col gap-[var(--space-1)]">
+		<li
+			ref={rowRef}
+			aria-current={isOpen || undefined}
+			className="-mx-2 flex flex-col gap-[var(--space-1)] rounded-[var(--radius-sm)] p-2 aria-[current]:bg-[var(--color-accent-wash)]"
+		>
 			<button
 				type="button"
 				onClick={() =>
 					onGoTo(() => {
-						if (check?.surface?.reveal(issue.id)) openIssue(issue.id, true);
+						if (check?.surface?.reveal(issue.id))
+							openIssue(issue.id, "keyboard");
 					})
 				}
 				className="flex flex-col gap-0.5 rounded-[var(--radius-sm)] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -149,6 +162,17 @@ function IssueRow({
 						{fixLabel(fix)}
 					</Button>
 				))}
+				{issue.fixes.length === 0 && (
+					<Button
+						size="xs"
+						variant="outline"
+						onClick={() =>
+							onGoTo(() => editIssue(issue, check?.surface ?? null))
+						}
+					>
+						Edit it
+					</Button>
+				)}
 				{word && (
 					<Button
 						size="xs"
@@ -398,12 +422,25 @@ export function CheckPanel({
 				/>
 			</div>
 			{note && <p className={quiet}>{note}</p>}
-			{on && check?.stats && <Stats stats={check.stats} />}
-
 			<section className={section} aria-label="Suggestions">
 				<p role="status" className="text-[var(--color-ink-secondary)]">
 					{summary}
 				</p>
+				{issues.length > 0 && (
+					<>
+						<p className={quiet}>
+							Point at a marked word in the draft to see what to change, or work
+							through the list.
+						</p>
+						<Button
+							size="sm"
+							className="self-start"
+							onClick={() => onGoTo(() => openNextIssue())}
+						>
+							Fix them one by one
+						</Button>
+					</>
+				)}
 				{counts.size > 1 && (
 					<div className="flex flex-wrap gap-1">
 						{CATEGORIES.filter((category) => counts.has(category)).map(
@@ -430,7 +467,7 @@ export function CheckPanel({
 					</div>
 				)}
 				{check && shown.length > 0 && (
-					<ul className="flex flex-col gap-[var(--space-4)]">
+					<ul className="flex flex-col gap-[var(--space-1)]">
 						{shown.slice(0, limit).map((issue) => (
 							<IssueRow
 								key={issue.id}
@@ -462,6 +499,7 @@ export function CheckPanel({
 					</Button>
 				)}
 			</section>
+			{on && check?.stats && <Stats stats={check.stats} />}
 			<Options documentId={documentId} />
 		</div>
 	);

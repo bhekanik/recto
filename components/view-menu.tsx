@@ -259,7 +259,7 @@ export function ViewMenu({
 						label="Spelling and grammar"
 						action="toggle-spellcheck"
 						checked={settings.spellcheck}
-						onChange={settings.toggleSpellcheck}
+						onChange={() => onRun("toggle-spellcheck")}
 					/>
 					<Row
 						label="Style"
@@ -271,7 +271,7 @@ export function ViewMenu({
 									: `${styleCheck.count} marked`
 								: undefined
 						}
-						onChange={settings.toggleLint}
+						onChange={() => onRun("toggle-lint")}
 					/>
 					{settings.lint &&
 						CHECKS.map((check) => (

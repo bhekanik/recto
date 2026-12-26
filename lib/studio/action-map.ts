@@ -43,6 +43,7 @@ export type ActionMapDeps = {
 	summonAddComment: () => void;
 	addFlag: () => void;
 	goToNextIssue: () => void;
+	showWritingCheck: () => void;
 	stashInOverflow: () => void;
 	toggleGhost: () => void;
 	openAlternatives: () => void;
@@ -239,8 +240,14 @@ export function createActionMap(
 		"zoom-in": () => settings.zoomIn(),
 		"zoom-out": () => settings.zoomOut(),
 		"zoom-reset": () => settings.zoomReset(),
-		"toggle-spellcheck": () => settings.toggleSpellcheck(),
-		"toggle-lint": () => settings.toggleLint(),
+		"toggle-spellcheck": () => {
+			if (!settings.spellcheck) deps.showWritingCheck();
+			settings.toggleSpellcheck();
+		},
+		"toggle-lint": () => {
+			if (!settings.lint) deps.showWritingCheck();
+			settings.toggleLint();
+		},
 		"writing-check": () => deps.toggleTool("check"),
 		"next-issue": () => deps.goToNextIssue(),
 		"toggle-lint-passive": () => settings.toggleLintCategory("passive"),

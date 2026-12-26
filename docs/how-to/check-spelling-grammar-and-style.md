@@ -5,11 +5,15 @@ The writing check works on the web when you write in rich text, Markdown or Vim.
 - Press `⌘;` (`Ctrl+;` on Windows and Linux) to turn spelling and grammar on or off.
 - Press `⇧⌘;` (`Ctrl+Shift+;`) to open the Writing check tab in the side panel. Turn on `Style` there, or in the view options.
 
+When you turn on a check, the Writing check tab opens in the side panel with every suggestion.
+
 The first check downloads about 8 MB. After that, the browser keeps it. Your text stays in the browser: the writing check does not send it to a server.
 
 ## Fix an issue
 
-Click an underlined word. A card explains the problem and shows the possible corrections. Choose one to replace the word. Undo brings the old word back.
+Point at a marked word or sentence. A card explains the problem and shows the possible corrections. Choose one to replace the word. Undo brings the old word back. If there is no automatic correction, `Edit it` selects the words for you. On a touch screen, tap an underlined word, or use the list in the panel.
+
+To work through the draft, choose `Fix them one by one` in the panel.
 
 To work from the keyboard, press `⌥⌘;` (`Ctrl+Alt+;`). Recto goes to the next issue and opens its card. Press Return to accept the first correction and move to the next issue. Press Escape to return to the draft.
 

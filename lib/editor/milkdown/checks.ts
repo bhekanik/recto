@@ -9,10 +9,11 @@ import {
 import {
 	type CheckMark,
 	type CheckSurface,
+	cardAnchor,
 	checkClass,
+	checkPicker,
 	nextMark,
 	pickableAt,
-	pickCheck,
 } from "@/lib/editor/checks";
 import type { Issue } from "@/lib/proofing/types";
 
@@ -167,6 +168,13 @@ function marksIn(view: EditorView): FoundMark[] {
 }
 
 export function checksPlugin(): Plugin<DecorationSet> {
+	const picker = checkPicker<EditorView>(
+		(view, { x, y }) => {
+			const at = view.posAtCoords({ left: x, top: y });
+			return at && pickableAt(marksIn(view), at.pos);
+		},
+		(view) => !view.state.selection.empty,
+	);
 	return new Plugin<DecorationSet>({
 		key: checksKey,
 		state: {
@@ -182,15 +190,12 @@ export function checksPlugin(): Plugin<DecorationSet> {
 			decorations: (state) => checksKey.getState(state),
 			handleDOMEvents: {
 				click(view, event) {
-					if (event.button !== 0 || !view.state.selection.empty) return false;
-					const at = view.posAtCoords({
-						left: event.clientX,
-						top: event.clientY,
-					});
-					const id = at && pickableAt(marksIn(view), at.pos);
-					if (id) pickCheck(id);
-					return false;
+					picker.click(view, event);
 				},
+				mousemove: (view, event) => picker.mousemove(view, event),
+				mousedown: picker.cancel,
+				mouseleave: picker.cancel,
+				keydown: picker.cancel,
 			},
 		},
 	});
@@ -268,13 +273,7 @@ export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
 			if (!view || !mark) return null;
 			const start = view.coordsAtPos(mark.from, 1);
 			const end = view.coordsAtPos(mark.to, -1);
-			const sameLine = Math.abs(end.top - start.top) < 2;
-			return new DOMRect(
-				start.left,
-				start.top,
-				sameLine ? Math.max(1, end.right - start.left) : 1,
-				start.bottom - start.top,
-			);
+			return cardAnchor(start, end);
 		},
 		element: () => getView()?.dom ?? null,
 		next(after) {

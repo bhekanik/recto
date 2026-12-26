@@ -34,7 +34,7 @@ const MEANING_BEARING_ADVERBS = new Set([
 function isRemovable(word: string): boolean {
 	const lower = word.toLowerCase();
 	if (EMPTY_INTENSIFIERS.has(lower)) return true;
-	return /^\p{L}+ly$/u.test(lower) && !MEANING_BEARING_ADVERBS.has(lower);
+	return /^\p{L}+ly$/u.test(lower);
 }
 
 function removal(source: string, issue: LintIssue): IssueFix[] {
@@ -95,7 +95,8 @@ export async function checkStyle(
 		)) ?? [];
 	const issues = lint.flatMap((issue): FoundIssue[] => {
 		const described = styleRule(issue);
-		if (!described) return [];
+		const isNeeded = MEANING_BEARING_ADVERBS.has(issue.text.toLowerCase());
+		if (!described || isNeeded) return [];
 		return [
 			{
 				from: issue.from,

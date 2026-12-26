@@ -4,10 +4,11 @@ import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
 import {
 	type CheckMark,
 	type CheckSurface,
+	cardAnchor,
 	checkClass,
+	checkPicker,
 	nextMark,
 	pickableAt,
-	pickCheck,
 } from "@/lib/editor/checks";
 import type { Issue } from "@/lib/proofing/types";
 
@@ -57,17 +58,21 @@ function marksIn(view: EditorView): CheckMark[] {
 }
 
 export function checksExtension(): Extension {
+	const picker = checkPicker<EditorView>(
+		(view, point) => {
+			const pos = view.posAtCoords(point);
+			return pos === null ? null : pickableAt(marksIn(view), pos);
+		},
+		(view) => !view.state.selection.main.empty,
+	);
 	return [
 		checksField,
 		EditorView.domEventHandlers({
-			click(event, view) {
-				if (event.button !== 0 || !view.state.selection.main.empty)
-					return false;
-				const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-				const id = pos === null ? null : pickableAt(marksIn(view), pos);
-				if (id) pickCheck(id);
-				return false;
-			},
+			click: (event, view) => picker.click(view, event),
+			mousemove: (event, view) => picker.mousemove(view, event),
+			mousedown: picker.cancel,
+			mouseleave: picker.cancel,
+			keydown: picker.cancel,
 		}),
 	];
 }
@@ -130,14 +135,7 @@ export function codeMirrorChecks(
 			if (!view || !mark) return null;
 			const start = view.coordsAtPos(mark.from, 1);
 			const end = view.coordsAtPos(mark.to, -1);
-			if (!start) return null;
-			const sameLine = end && Math.abs(end.top - start.top) < 2;
-			return new DOMRect(
-				start.left,
-				start.top,
-				sameLine ? Math.max(1, end.right - start.left) : 1,
-				start.bottom - start.top,
-			);
+			return start && cardAnchor(start, end ?? start);
 		},
 		element: () => getView()?.dom ?? null,
 		next(after) {

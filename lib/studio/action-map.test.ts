@@ -59,6 +59,7 @@ function makeDeps(overrides: Partial<ActionMapDeps> = {}): ActionMapDeps {
 		summonAddComment: vi.fn(),
 		addFlag: vi.fn(),
 		goToNextIssue: vi.fn(),
+		showWritingCheck: vi.fn(),
 		stashInOverflow: vi.fn(),
 		toggleGhost: vi.fn(),
 		openAlternatives: vi.fn(),
@@ -181,6 +182,19 @@ describe("createActionMap", () => {
 		expect(deps.labReview).toHaveBeenNthCalledWith(1, "proofread");
 		expect(deps.labReview).toHaveBeenNthCalledWith(2, "tone");
 		expect(deps.labReview).toHaveBeenNthCalledWith(3, "metaphors");
+	});
+
+	it("shows the advice when a check is turned on, and not when it is turned off", () => {
+		const off = makeDeps();
+		createActionMap(off)["toggle-spellcheck"]();
+		createActionMap(off)["toggle-lint"]();
+		expect(off.showWritingCheck).toHaveBeenCalledTimes(2);
+		const on = makeDeps();
+		on.settings.spellcheck = true;
+		on.settings.lint = true;
+		createActionMap(on)["toggle-spellcheck"]();
+		createActionMap(on)["toggle-lint"]();
+		expect(on.showWritingCheck).not.toHaveBeenCalled();
 	});
 
 	it("focus blur and quiet chrome toggle their settings", () => {
