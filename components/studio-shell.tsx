@@ -30,8 +30,6 @@ import {
 } from "@/components/history/history-panel";
 import { OutlinePanel } from "@/components/outline/outline-panel";
 import { OverflowPanel } from "@/components/overflow/overflow-panel";
-import { CheckPanel } from "@/components/proofing/check-panel";
-import { IssueCard } from "@/components/proofing/issue-card";
 import { CommentsPanel } from "@/components/review/comments-panel";
 import { ReviewSurface } from "@/components/review/review-surface";
 import { ShareDialog } from "@/components/share-dialog";
@@ -44,6 +42,7 @@ import { TopFormatToolbar } from "@/components/top-format-toolbar";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ViewMenu } from "@/components/view-menu";
+import { EditorLoading } from "@/components/workspace/editor-loading";
 import { RenderPaneNode } from "@/components/workspace/render-pane-node";
 import { AlternativesPanel } from "@/components/writing/alternatives-panel";
 import { FindingsPanel } from "@/components/writing/findings-panel";
@@ -75,6 +74,7 @@ import {
 	dispatchModeSwitch,
 	resolveModeAction,
 } from "@/lib/keyboard/app-shortcuts";
+import { useLazyModule } from "@/lib/loading/lazy-module";
 import { readingTimeMinutes } from "@/lib/markdown";
 import { headingsWithFlags } from "@/lib/outline/flagged-headings";
 import { useOverflowMoves } from "@/lib/overflow/use-overflow-moves";
@@ -84,6 +84,7 @@ import {
 	suggestionCount,
 	useActiveCheck,
 } from "@/lib/proofing/active-check";
+import { writingCheckUi } from "@/lib/proofing/load";
 import type { Issue } from "@/lib/proofing/types";
 import { createActionMap } from "@/lib/studio/action-map";
 import { latestDocumentId } from "@/lib/studio/latest-document";
@@ -209,6 +210,13 @@ function StudioWorkspace() {
 	const [statusVisible, setStatusVisible] = useState(true);
 	const { check: activeCheck } = useActiveCheck();
 	const checksOn = settings.spellcheck || settings.lint;
+	const checkUi = useLazyModule(writingCheckUi);
+	useEffect(() => {
+		if (!checksOn) return;
+		writingCheckUi.load().catch((error: unknown) => {
+			console.warn("The writing check did not load", error);
+		});
+	}, [checksOn]);
 
 	// Zen mode: hide all chrome but the canvas; reveal on mouse move, re-hide on
 	// idle (and stay revealed while the pointer is over the chrome). Also takes
@@ -1441,8 +1449,10 @@ function StudioWorkspace() {
 									onViewChange={setHistoryView}
 								/>
 							),
-							check: activeDocId && (
-								<CheckPanel
+							check: !activeDocId ? null : !checkUi ? (
+								<EditorLoading load={writingCheckUi.load} />
+							) : (
+								<checkUi.CheckPanel
 									key={activeDocId}
 									isPreview={activeMode === "preview"}
 									onGoTo={goFromPanel}
@@ -1521,8 +1531,8 @@ function StudioWorkspace() {
 					documentActions={documentActions}
 				/>
 
-				{!showEmpty && activeDocId && (
-					<IssueCard onRewrite={canUseLab ? rewriteIssue : undefined} />
+				{!showEmpty && activeDocId && checkUi && (
+					<checkUi.IssueCard onRewrite={canUseLab ? rewriteIssue : undefined} />
 				)}
 
 				<ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
