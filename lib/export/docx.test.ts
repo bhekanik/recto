@@ -120,6 +120,17 @@ describe("generateDocxBlob", () => {
 		);
 	});
 
+	it("keeps the text of an image that is itself a link", async () => {
+		const blob = await generateDocxBlob(
+			"[![a harbour](/i.png)](https://safe.example)\n\n[![a boat][r]](https://safe.example)\n\n[r]: /i.png\n",
+			"T",
+		);
+		const xml = await unzipEntry(blob, "word/document.xml");
+		expect(xml).toContain("a harbour");
+		expect(xml).toContain("a boat");
+		expect(xml).not.toContain("externalHyperlink");
+	});
+
 	it("writes a reference image as the same link as a normal image", async () => {
 		const xmlOf = async (image: string) => {
 			const blob = await generateDocxBlob(

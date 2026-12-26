@@ -1,6 +1,11 @@
-import type { Root as MdastRoot, PhrasingContent } from "mdast";
+import type {
+	Link,
+	LinkReference,
+	Root as MdastRoot,
+	PhrasingContent,
+} from "mdast";
 import { unified } from "unified";
-import { visit } from "unist-util-visit";
+import { SKIP, visit } from "unist-util-visit";
 
 import { stripFlagsFromMdast } from "../markdown/flags";
 import { parseBody, splitFrontmatter } from "../markdown/frontmatter";
@@ -31,6 +36,16 @@ function absolutize(url: string, origin: string): string {
 	}
 }
 
+/** Word has no link inside a link, so an image in one leaves its text. */
+function imagesToText(link: Link | LinkReference): void {
+	visit(link, (node, index, parent) => {
+		if (parent === undefined || index === undefined) return;
+		if (node.type !== "image" && node.type !== "imageReference") return;
+		const value = node.alt?.trim() || "Image";
+		parent.children[index] = { type: "text", value };
+	});
+}
+
 /**
  * v1 image posture: remark-docx only embeds images via its fetch-based image
  * plugin, which drops any image that fails to load (e.g. CORS on storage
@@ -45,6 +60,10 @@ function imagesToLinks(origin: string) {
 			if (!defined.has(node.identifier)) defined.set(node.identifier, node.url);
 		});
 		visit(tree, (node, index, parent) => {
+			if (node.type === "link" || node.type === "linkReference") {
+				imagesToText(node);
+				return SKIP;
+			}
 			if (parent === undefined || index === undefined) return;
 			if (node.type !== "image" && node.type !== "imageReference") return;
 			const source =

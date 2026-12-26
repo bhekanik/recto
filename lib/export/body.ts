@@ -46,26 +46,25 @@ function headingSlug(heading: Element): string {
 		.replace(/\s/g, "-");
 }
 
-function addHeadingIds() {
-	return (tree: HastRoot) => {
-		const headings: Element[] = [];
-		const taken = new Set<string>();
-		visit(tree, "element", (node: Element) => {
-			if (node.properties.id) taken.add(String(node.properties.id));
-			else if (/^h[1-6]$/.test(node.tagName)) headings.push(node);
-		});
-		const repeats = new Map<string, number>();
-		for (const heading of headings) {
-			const slug = headingSlug(heading);
-			if (!slug) continue;
-			let repeat = repeats.get(slug) ?? 0;
-			let id = repeat ? `${slug}-${repeat}` : slug;
-			while (taken.has(id)) id = `${slug}-${++repeat}`;
-			repeats.set(slug, repeat);
-			taken.add(id);
-			heading.properties.id = id;
-		}
-	};
+/** For a page of its own only: inside the app these ids could match Recto's. */
+export function addHeadingIds(tree: HastRoot): void {
+	const headings: Element[] = [];
+	const taken = new Set<string>();
+	visit(tree, "element", (node: Element) => {
+		if (node.properties.id) taken.add(String(node.properties.id));
+		else if (/^h[1-6]$/.test(node.tagName)) headings.push(node);
+	});
+	const repeats = new Map<string, number>();
+	for (const heading of headings) {
+		const slug = headingSlug(heading);
+		if (!slug) continue;
+		let repeat = repeats.get(slug) ?? 0;
+		let id = repeat ? `${slug}-${repeat}` : slug;
+		while (taken.has(id)) id = `${slug}-${++repeat}`;
+		repeats.set(slug, repeat);
+		taken.add(id);
+		heading.properties.id = id;
+	}
 }
 
 /**
@@ -76,7 +75,6 @@ function addHeadingIds() {
  */
 const bodyProcessor = unified()
 	.use(remarkRehype, { allowDangerousHtml: false })
-	.use(addHeadingIds)
 	.use(() => absolutizeUrls(appOrigin()))
 	.use(rehypeSanitize, EXPORT_SANITIZE_SCHEMA);
 

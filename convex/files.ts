@@ -418,9 +418,10 @@ export const sweepFiles = internalMutation({
 		const result = await ctx.db.system
 			.query("_storage")
 			.withIndex("by_creation_time", (q) =>
-				q
-					.gt("_creationTime", state.keepUntil)
-					.lt("_creationTime", state.cutoff),
+				(state.keepUntil > 0 ? q.gt("_creationTime", state.keepUntil) : q).lt(
+					"_creationTime",
+					state.cutoff,
+				),
 			)
 			.paginate({ numItems: FILE_PAGE, cursor: state.cursor });
 		for (const file of result.page) {

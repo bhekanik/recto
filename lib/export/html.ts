@@ -2,7 +2,7 @@ import rehypeStringify from "rehype-stringify";
 import { unified } from "unified";
 
 import { type DocumentMeta, splitFrontmatter } from "@/lib/markdown";
-import { exportBody } from "./body";
+import { addHeadingIds, exportBody } from "./body";
 
 const stringifier = unified().use(rehypeStringify);
 
@@ -71,7 +71,9 @@ function renderExportHeader(meta: DocumentMeta): string {
 export function generateExportHtml(markdown: string, title: string): string {
 	const { meta } = splitFrontmatter(markdown);
 	const header = renderExportHeader(meta);
-	const body = stringifier.stringify(exportBody(markdown));
+	const tree = exportBody(markdown);
+	addHeadingIds(tree);
+	const body = stringifier.stringify(tree);
 	const docTitle = meta.title.trim() || title;
 	return wrapSelfContainedHtml(
 		`${header}${header ? "\n" : ""}${body}`,

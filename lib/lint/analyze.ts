@@ -6,7 +6,7 @@ import { unified } from "unified";
 import { visit } from "unist-util-visit";
 import { VFile } from "vfile";
 import type { VFileMessage } from "vfile-message";
-import { parseBody, splitFrontmatter } from "@/lib/markdown/frontmatter";
+import { parseBody } from "@/lib/markdown/frontmatter";
 import type { LintCategory, LintIssue, LintOptions } from "./types";
 
 /**
@@ -160,8 +160,9 @@ export function maskNonProse(text: string): string {
 		if (from !== undefined && to !== undefined && from < to)
 			ranges.push([from, to]);
 	};
-	mask(0, splitFrontmatter(text).frontmatter.length);
-	visit(parseBody(text), (node) => {
+	const body = parseBody(text);
+	mask(0, body.children[0]?.position?.start.offset ?? text.length);
+	visit(body, (node) => {
 		const start = node.position?.start.offset;
 		const end = node.position?.end.offset;
 		if (

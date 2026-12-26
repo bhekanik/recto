@@ -56,7 +56,7 @@ describe("generateExportHtml", () => {
 			"One[^1], [first](#café-notes), [second](#café-notes-1), [top](/doc/abc).\n\n## Café *notes*\n\n## Café notes!\n\n[^1]: The note.\n";
 		for (const html of [
 			generateExportHtml(md, "T"),
-			generateEmailHtml(md),
+			generateEmailHtml("One[^1].\n\n[^1]: The note.\n"),
 			renderPreviewHtml("One[^1].\n\n[^1]: The note.\n"),
 		]) {
 			const page = new DOMParser().parseFromString(html, "text/html");
@@ -70,6 +70,12 @@ describe("generateExportHtml", () => {
 		expect(generateExportHtml(md, "T")).toContain(
 			`href="${window.location.origin}/doc/abc"`,
 		);
+	});
+
+	it("gives headings no id in the email preview, which is part of Recto's own page", () => {
+		const { bodyHtml } = emailInboxModel("# Share email\n", "T");
+		expect(bodyHtml).toContain("Share email");
+		expect(bodyHtml).not.toContain("id=");
 	});
 
 	it("renders GFM tables", () => {
