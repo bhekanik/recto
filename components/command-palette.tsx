@@ -70,6 +70,10 @@ const GROUP =
 export function CommandPalette(props: CommandPaletteProps) {
 	const { open, onOpenChange, scope, initialQuery } = props;
 	const inputRef = useRef<HTMLInputElement>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new scope mounts a new input while the dialog stays open
+	useEffect(() => {
+		if (open) inputRef.current?.focus();
+	}, [open, scope, initialQuery]);
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent
@@ -269,8 +273,8 @@ function PaletteBody({
 								key={item.key}
 								value={item.key}
 								onSelect={() => {
-									item.run();
 									onOpenChange(false);
+									item.run();
 								}}
 								className={ITEM}
 							>

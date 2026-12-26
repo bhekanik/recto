@@ -241,7 +241,8 @@ export function HistoryPanel({
 					<ul className="flex flex-col">
 						{rows.map(({ node, depth }) => {
 							const isCurrent = node.nodeId === history.currentNodeId;
-							const tags = taggedByNode.get(node.nodeId) ?? [];
+							const [newestTag, ...olderTags] =
+								taggedByNode.get(node.nodeId) ?? [];
 							const compareSelected = compareSel.includes(node.nodeId);
 							return (
 								<li key={node.nodeId} className="recto-item flex items-center">
@@ -277,14 +278,22 @@ export function HistoryPanel({
 										>
 											{nodeLabel(node.patch, node.parentNodeId, node.origin)}
 										</span>
-										{tags.map((t) => (
-											<span
-												key={t._id}
-												className="shrink-0 rounded-[var(--radius-sm)] bg-[var(--color-accent-wash)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--color-accent-2)]"
-											>
-												{t.label}
+										{newestTag && (
+											<span className="max-w-1/2 shrink-0 truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-wash)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--color-accent-2)]">
+												{newestTag.label}
 											</span>
-										))}
+										)}
+										{olderTags.length > 0 && (
+											<span
+												title={olderTags.map((t) => t.label).join(", ")}
+												className="shrink-0 text-[0.6875rem] text-[var(--color-accent-2)]"
+											>
+												<span aria-hidden>+{olderTags.length}</span>
+												<span className="sr-only">
+													{olderTags.map((t) => t.label).join(", ")}
+												</span>
+											</span>
+										)}
 										<span className="shrink-0 text-[var(--color-ink-tertiary)]">
 											{formatTime(node.createdAt)}
 										</span>

@@ -39,12 +39,12 @@ describe("nodeLabel", () => {
 	});
 
 	it("counts characters when the inserted text is only whitespace", () => {
-		expect(nodeLabel(patch(3, 3, "\n\n"), "root")).toBe("Added 2 chars");
+		expect(nodeLabel(patch(3, 3, "\n\n"), "root")).toBe("Added 2 characters");
 		expect(nodeLabel(patch(3, 5, " "), "root")).toBe("Edited");
 	});
 
 	it("keeps the deletion, root, restore and AI labels", () => {
-		expect(nodeLabel(patch(2, 9, ""), "root")).toBe("Removed 7 chars");
+		expect(nodeLabel(patch(2, 9, ""), "root")).toBe("Removed 7 characters");
 		expect(nodeLabel(patch(0, 0, "x"), null)).toBe("Document created");
 		expect(nodeLabel(patch(0, 0, "x"), "root", "restore")).toBe(
 			"Restored a version",

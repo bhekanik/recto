@@ -219,9 +219,9 @@ export function nodeLabel(
 		if (quote)
 			return removed === 0 ? `Added “${quote}”` : `Changed to “${quote}”`;
 		if (added > 0 && removed === 0)
-			return `Added ${added} char${added === 1 ? "" : "s"}`;
+			return `Added ${added} character${added === 1 ? "" : "s"}`;
 		if (removed > 0 && added === 0)
-			return `Removed ${removed} char${removed === 1 ? "" : "s"}`;
+			return `Removed ${removed} character${removed === 1 ? "" : "s"}`;
 		if (added > 0 || removed > 0) return "Edited";
 		return "Change";
 	} catch {
