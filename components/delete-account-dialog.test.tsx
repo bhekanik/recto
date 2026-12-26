@@ -4,10 +4,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	deleteEverything: vi.fn(),
+	convex: { query: vi.fn() },
+	rememberOwnDocuments: vi.fn(),
 }));
 
 vi.mock("convex/react", () => ({
 	useAction: () => mocks.deleteEverything,
+	useConvex: () => mocks.convex,
+}));
+vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ userId: "writer" }) }));
+vi.mock("@/lib/studio/account-data", () => ({
+	rememberOwnDocuments: mocks.rememberOwnDocuments,
 }));
 
 import { DeleteAccountDialog } from "./delete-account-dialog";
@@ -74,6 +81,8 @@ describe("DeleteAccountDialog", () => {
 		).IS_REACT_ACT_ENVIRONMENT = true;
 		document.body.innerHTML = "";
 		mocks.deleteEverything.mockReset();
+		mocks.rememberOwnDocuments.mockReset();
+		mocks.convex.query.mockResolvedValue([{ _id: "draft-1" }]);
 	});
 
 	it("uses alert-dialog semantics and focuses the confirmation field", async () => {
@@ -98,7 +107,12 @@ describe("DeleteAccountDialog", () => {
 
 	it("requires the phrase and cannot be dismissed while deletion is pending", async () => {
 		const deletion = Promise.withResolvers<void>();
-		mocks.deleteEverything.mockReturnValue(deletion.promise);
+		mocks.deleteEverything.mockImplementation(() => {
+			expect(mocks.rememberOwnDocuments).toHaveBeenCalledWith("writer", [
+				"draft-1",
+			]);
+			return deletion.promise;
+		});
 		const onDeleted = vi.fn();
 		const view = mount(onDeleted);
 		view.click(view.findButton("Open delete account"));
@@ -120,6 +134,7 @@ describe("DeleteAccountDialog", () => {
 		expect((deleteButton as HTMLButtonElement).disabled).toBe(false);
 
 		view.click(deleteButton);
+		await settleFocus();
 		expect(mocks.deleteEverything).toHaveBeenCalledWith({});
 		expect(view.findButton("Deleting…")).toBe(deleteButton);
 		expect((deleteButton as HTMLButtonElement).disabled).toBe(true);
