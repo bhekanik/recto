@@ -1189,11 +1189,18 @@ A reviewer who reopened a shared draft saw only the owner's text. Their next sug
 
 **1. The server returns the reviewer's own open suggestions.** `getReviewerDocument` adds `suggestions` for a `suggester` who has an open branch. It never returns another reviewer's branch. The older fields keep their meaning, so a page from before the release still works.
 
-The server returns `suggestions` only if the version they start from was the owner's text at some time since the share. Without this rule, a reviewer who knew the id of an older version could write a suggestion on it and read that version back. The rule is on the read. A page that was open before the owner's latest edit can still save. `reviewerAppend` also refuses a suggestion written on another reviewer's or the assistant's version.
+The server returns `suggestions` only if the version they start from was the owner's text at some time since the share. Without this rule, a reviewer who knew the id of an older version could write a suggestion on it and read that version back. A version counts as shown in one of three ways:
+
+- It is the current version now.
+- It was the current version when the share was made. The share row stores it as `headNodeId`. A role change does not move it.
+- The owner wrote it, or wrote on it, after the share, and the row is not marked `offHead`.
+
+`offHead` marks text that was stored but never became the current text. Two writes do this: `docNodes.append` (recovered drafts) and a `commitEdit` that diverged. Every other write of an owner version moves the document in the same transaction: `documents.create`, `ensureRoot`, a normal `commitEdit`, and accepting suggestions. Restoring a version and choosing a wording go through `commitEdit`. Both fields are optional. Shares and rows from before this change do not have them, so a stray text that was stored after an old share still counts as shown.
+The rule is on the read. A page that was open before the owner's latest edit can still save. `reviewerAppend` also refuses a suggestion written on another reviewer's or the assistant's version.
 
 **2. Text that merges cleanly is shown merged.** If the owner has written since, and nothing conflicts, the reviewer sees the owner's newer text with their suggestions in it. Their next suggestion is written on the owner's current node, so the merge in ADR-40 still starts from an owner node. If something conflicts, or the two texts differ by more than 250 edits, the reviewer continues on their own version and the owner decides. The limit keeps the read short for heavily rewritten drafts.
 
-**3. The browser saves text, one state at a time.** `SuggestionSaver` sends the newest text as a child of the last node the server accepted. Undo is saved the same way, so the branch ends at what the reviewer sees. A failed save keeps the text, shows "Not synced" and offers another try. The next edit also sends everything that is missing. Typed text counts as unsaved until the server has it, and closing the tab before then asks first.
+**3. The browser saves text, one state at a time.** `SuggestionSaver` sends the newest text as a child of the last node the server accepted. Undo is saved the same way, so the branch ends at what the reviewer sees. Undo within the typing pause sends only the text that is left, so a change that was taken back never reaches the owner. If the server refuses a text and newer text is waiting, the newer text is sent. Otherwise a failed save keeps the text, shows "Not synced" and offers another try. The next edit also sends everything that is missing. Typed text counts as unsaved until the server has it, and closing the tab before then asks first.
 
 **4. The page does not follow the owner's later edits while it is open.** An unfocused pane used to take the owner's new text and drop the reviewer's.
 

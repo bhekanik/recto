@@ -79,6 +79,7 @@ export const append = mutation({
 			origin: args.origin,
 			createdAt: args.createdAt,
 			writing: args.writing,
+			offHead: true,
 		});
 		await indexNode(ctx, doc.userId, nodeRowId, args);
 		return { nodeId: args.nodeId, duplicate: false };

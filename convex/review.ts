@@ -163,6 +163,7 @@ export async function requireDocumentAccess(
 	role: AccessRole;
 	userId: string;
 	accessSince: number;
+	sharedHeadNodeId?: string;
 }> {
 	const identity = await ctx.auth.getUserIdentity();
 	if (!identity) throw new Error("Unauthenticated");
@@ -214,7 +215,13 @@ export async function requireDocumentAccess(
 	if (ROLE_RANK[role] < ROLE_RANK[minRole]) {
 		refuse("not_found", "Document not found");
 	}
-	return { doc, role, userId, accessSince: share._creationTime };
+	return {
+		doc,
+		role,
+		userId,
+		accessSince: share._creationTime,
+		sharedHeadNodeId: share.headNodeId,
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -239,7 +246,7 @@ export const addShare = mutation({
 		role: granteeRoleValidator,
 	},
 	handler: async (ctx, args) => {
-		await requireOwnedDocument(ctx, args.documentId);
+		const doc = await requireOwnedDocument(ctx, args.documentId);
 		const identity = await ctx.auth.getUserIdentity();
 		const ownerUserId = identity?.subject ?? (await requireUserId(ctx));
 		const ownerEmail = (identity?.email ?? "").toLowerCase().trim();
@@ -270,6 +277,7 @@ export const addShare = mutation({
 			granteeEmail: email,
 			role: args.role,
 			createdAt: Date.now(),
+			headNodeId: doc.currentNodeId,
 		});
 		return { shareId, updated: false };
 	},
@@ -1377,6 +1385,7 @@ function wasOwnerTextSince(
 		(row) =>
 			(row.nodeId === nodeId || row.parentNodeId === nodeId) &&
 			row._creationTime >= since &&
+			!row.offHead &&
 			!isReviewNode(row),
 	);
 }
@@ -1388,12 +1397,15 @@ function openSuggestions(args: {
 	nodes: ServerNode[];
 	ownerMarkdown: string;
 	accessSince: number;
+	sharedHeadNodeId: string | undefined;
 }): OpenSuggestions | null {
-	const { doc, branch, rows, nodes, ownerMarkdown, accessSince } = args;
+	const { doc, branch, rows, nodes, ownerMarkdown } = args;
 	const fork = forkNodeId(branch, rows);
-	if (fork === null || !wasOwnerTextSince(accessSince, fork, doc, rows)) {
-		return null;
-	}
+	if (fork === null) return null;
+	const wasShown =
+		fork === args.sharedHeadNodeId ||
+		wasOwnerTextSince(args.accessSince, fork, doc, rows);
+	if (!wasShown) return null;
 	try {
 		const suggested = materialize(branch.headNodeId, nodes);
 		const unchanged = {
@@ -1436,11 +1448,8 @@ function openSuggestions(args: {
 export const getReviewerDocument = query({
 	args: { documentId: v.id("documents") },
 	handler: async (ctx, args) => {
-		const { doc, role, userId, accessSince } = await requireDocumentAccess(
-			ctx,
-			args.documentId,
-			"commenter",
-		);
+		const { doc, role, userId, accessSince, sharedHeadNodeId } =
+			await requireDocumentAccess(ctx, args.documentId, "commenter");
 		const rows = await ctx.db
 			.query("docNodes")
 			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
@@ -1471,6 +1480,7 @@ export const getReviewerDocument = query({
 					nodes,
 					ownerMarkdown: markdown,
 					accessSince,
+					sharedHeadNodeId,
 				}),
 		};
 	},

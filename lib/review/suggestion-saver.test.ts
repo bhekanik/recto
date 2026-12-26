@@ -101,4 +101,23 @@ describe("SuggestionSaver", () => {
 		);
 		expect(states.at(-1)).toEqual({ isPending: false, failure: null });
 	});
+
+	it("goes on with the newer text when the text in flight is refused", async () => {
+		const { saver, calls, states, answer } = setup();
+		const refused = new ConvexError({
+			code: "too_large",
+			message: "Too long.",
+		});
+		saver.save("Owner text. Too long.", null);
+		saver.save("Owner text. Short.", null);
+		await answer(0, refused);
+		expect(applyPatch("Owner text.", calls[1]?.node.patch ?? "")).toBe(
+			"Owner text. Short.",
+		);
+
+		saver.save("Owner text.", null);
+		await answer(1, refused);
+		expect(calls).toHaveLength(2);
+		expect(states.at(-1)).toEqual({ isPending: false, failure: null });
+	});
 });
