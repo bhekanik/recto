@@ -48,6 +48,7 @@
 | [ADR-50](#adr-50--one-side-panel-and-three-menus) | One side panel and three menus | P2, P3 |
 | [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
 | [ADR-53](#adr-53--deletion-is-limited-by-bytes-and-ends-reviewers-access-first) | Deletion is limited by bytes and ends reviewers' access first | — |
+| [ADR-54](#adr-54--a-reviewers-unsent-text-stays-on-the-device-and-the-head-never-moves-to-a-suggestion) | A reviewer's unsent text stays on the device, and the head never moves to a suggestion | P1 |
 
 ---
 
@@ -656,6 +657,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-48 | — | [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md), [`../../plans/026-writing-alternatives-and-lab.md`](../../plans/026-writing-alternatives-and-lab.md) |
 | ADR-49 | — | [`03-data-model.md`](./03-data-model.md) |
 | ADR-53 | — | [`03-data-model.md`](./03-data-model.md) |
+| ADR-54 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 
 ---
 
@@ -1881,6 +1883,47 @@ Comments had no size limit. A reviewer could add enough text to make `listCommen
 - `convex/access.test.ts` lists who can call each public function. It fails when a new public function has no expected answers.
 
 ---
+
+
+## ADR-54 — A reviewer's unsent text stays on the device, and the head never moves to a suggestion
+
+**Status:** Accepted (2026-12-26). Extends [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) to reviewers.
+
+### Context
+
+Three faults broke the promise that suggestions are saved and stay apart from the draft.
+
+- After an undo, the reviewer's client ignored all changes for 200 ms. Words typed in that time stayed on screen, the status said "Saved", and the server never got them.
+- After a failed save, the reviewer's text was only in memory. A document switch lost it.
+- A click on a suggestion in History moved the draft to it. The owner then wrote on text that nobody had accepted, and other reviewers could not save.
+
+### Decision
+
+1. **The editors decide what is typing.** They do not report text that the app puts in them. The reviewer's history has no timer.
+2. **Unsent suggestions use the draft store of ADR-41.** The key is `recto:draft:review:<user id>:<document id>:<tab>`, so each account reads only its own text. A record also holds `suggestedOn`: the stored node under the text, that node's text, and any other text that was sent and not answered. The record goes when the server holds the text on screen.
+3. **The client sends the text again when the reviewer leaves the document and when they return.** On return, `openSuggestions` in `lib/review/suggestion-drafts.ts` merges the unsent change into the server's text.
+   - If both changed the same words, the reviewer's words show on screen, and undo shows the saved version. The reviewer is told. The suggestion stays on its own base, so the owner's review marks the conflict.
+   - If two drafts from closed tabs conflict, the newest opens. The other stays on the device until the next time the document opens.
+4. **If the browser cannot store the text, it stays in memory after a document switch.** The reviewer is told once, and a warning shows before the tab closes. While the document is open, the warning shows until the server holds the text.
+5. **The head never moves to a suggestion.** `updateCurrentNodeId` and `commitEdit` refuse it. `updateMarkdown`, `docNodes.append` and the version functions never move the head. A restore of a version makes a new node.
+6. **The refusal has the code `too_large`.** Recto for Mac 0.1.9 tries again without end after a code it does not know. After a known final code it stops, but only after `too_large` does it send the next edit. With `invalid_argument` or `unknown_node`, later edits stay on the Mac. A test against the 0.1.9 packages showed this. An older web tab stops, shows the message from the server, and keeps the text.
+7. **A draft whose head is already on a suggestion opens as it is.** The owner's next edit is a child of that suggestion. Reviewers can write on it, because it is the text that the document shows.
+8. **Undo goes to the nearest version that is not a suggestion.** Redo does not offer a suggestion. The owner's edits that follow one stay in History. The Mac already did this.
+9. **In History, a click on a suggestion shows its text and offers the review.** The row has the label "Suggestion".
+10. **An owner's own instruction is not a suggestion.** Its name can start with `review:`, which made an origin such as `ai:review:grammar`. New nodes store it as `ai: review:grammar`.
+
+### Alternatives rejected
+
+- **A new refusal code.** Rejected: Mac 0.1.9 would send the move again without end.
+- **Answer `applied: false`.** Rejected: Mac 0.1.9 would show the suggestion while the server stays on another version.
+- **Move old heads off suggestions with a migration.** Rejected: the owner may have written on that text since.
+
+### Consequences
+
+- A reviewer who loses access keeps the unsent text on the device, but Recto does not show it unless access returns.
+- Suggestions from two open tabs still replace each other: [`../issues/reviewer-suggestions-in-two-tabs.md`](../issues/reviewer-suggestions-in-two-tabs.md).
+- On the Mac, a click on a suggestion in History still sends the move that the server refuses: [`../issues/mac-history-click-on-a-suggestion.md`](../issues/mac-history-click-on-a-suggestion.md).
+- Nodes stored before this change with an origin such as `ai:review:grammar` still read as suggestions.
 
 ## ADR-22 — Writing check: Harper in a worker, with our own style rules
 

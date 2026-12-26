@@ -1,5 +1,6 @@
 import type { GenericQueryCtx } from "convex/server";
 import { getDocumentSize, v } from "convex/values";
+import { ownerOrigin } from "../lib/history/origin";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import { mutation, query } from "./_generated/server";
 import { syncBlobReferences } from "./blobReferences";
@@ -76,7 +77,7 @@ export const append = mutation({
 			patch: args.patch,
 			snapshot: args.snapshot,
 			selection: args.selection,
-			origin: args.origin,
+			origin: ownerOrigin(args.origin),
 			createdAt: args.createdAt,
 			writing: args.writing,
 			offHead: true,

@@ -15,6 +15,12 @@ export type RefusalCode =
 	| "comments_full"
 	| "review_history_too_long";
 
+export const HEAD_ON_SUGGESTION = {
+	code: "too_large",
+	message:
+		"That version is a suggestion. Accept it in the review to add it to the draft.",
+} as const;
+
 /**
  * Codes a client may treat as terminal (retrying the identical call can never
  * succeed). `unauthenticated` is deliberately absent: a 60-second Clerk token

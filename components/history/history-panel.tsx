@@ -3,11 +3,14 @@
 import { useMutation, useQuery } from "convex/react";
 import { ArrowLeftRight, Check, GitBranch, History } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import {
 	DiffRunsBody,
 	DiffRunsToggle,
 } from "@/components/review/diff-runs-view";
+import { ReviewSurface } from "@/components/review/review-surface";
+import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import {
@@ -20,6 +23,7 @@ import {
 	type DocNode,
 	indexNodes,
 } from "@/lib/history/materialize";
+import { isSuggestionOrigin } from "@/lib/history/origin";
 import { saveVersion } from "@/lib/history/save-version";
 import type { HistoryNode } from "@/lib/history/use-document-history";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
@@ -68,6 +72,22 @@ function flattenTree(
 	return out;
 }
 
+function isInOpenBranch(
+	nodeId: string,
+	branches: { headNodeId: string }[],
+	nodes: HistoryNode[],
+): boolean {
+	const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+	return branches.some(({ headNodeId }) => {
+		let node = byId.get(headNodeId);
+		while (node && isSuggestionOrigin(node.origin)) {
+			if (node.nodeId === nodeId) return true;
+			node = byId.get(node.parentNodeId ?? "");
+		}
+		return false;
+	});
+}
+
 function formatTime(ms: number): string {
 	const d = new Date(ms);
 	const today = new Date();
@@ -109,6 +129,12 @@ export function HistoryPanel({
 	const renameVersion = useMutation(api.versions.rename);
 
 	const [preview, setPreview] = useState<string | null>(null);
+	const [suggestionId, setSuggestionId] = useState<string | null>(null);
+	const [isReviewing, setIsReviewing] = useState(false);
+	const openBranches = useQuery(
+		api.review.listOpenBranches,
+		suggestionId ? { documentId } : "skip",
+	);
 	const currentNodeId = history?.currentNodeId;
 	const [compareSel, setCompareSel] = useState<string[]>(() =>
 		compareWith && currentNodeId ? [compareWith, currentNodeId] : [],
@@ -130,6 +156,14 @@ export function HistoryPanel({
 	const rows = useMemo(
 		() => (history ? flattenTree(history.nodes) : []),
 		[history],
+	);
+
+	const suggestionText = suggestionId && history?.materializeAt(suggestionId);
+	const isWaiting = useMemo(
+		() =>
+			suggestionId !== null &&
+			isInOpenBranch(suggestionId, openBranches ?? [], history?.nodes ?? []),
+		[suggestionId, openBranches, history],
 	);
 
 	const compareTexts = useMemo(() => {
@@ -178,6 +212,7 @@ export function HistoryPanel({
 	);
 
 	const setCompareSelection = useCallback((nodeId: string) => {
+		setSuggestionId(null);
 		setCompareSel((prev) => {
 			const next = prev.includes(nodeId)
 				? prev.filter((id) => id !== nodeId)
@@ -244,6 +279,8 @@ export function HistoryPanel({
 							const [newestTag, ...olderTags] =
 								taggedByNode.get(node.nodeId) ?? [];
 							const compareSelected = compareSel.includes(node.nodeId);
+							const isSuggestion = isSuggestionOrigin(node.origin);
+							const isShown = suggestionId === node.nodeId;
 							return (
 								<li key={node.nodeId} className="recto-item flex items-center">
 									<button
@@ -255,9 +292,21 @@ export function HistoryPanel({
 										onFocus={() =>
 											setPreview(history.materializeAt(node.nodeId))
 										}
-										onClick={() => history.navigateTo(node.nodeId)}
+										onClick={() => {
+											if (isSuggestion) {
+												setSuggestionId(isShown ? null : node.nodeId);
+												return;
+											}
+											setSuggestionId(null);
+											history.navigateTo(node.nodeId);
+										}}
 										aria-current={isCurrent || undefined}
-										className="flex min-w-0 flex-1 items-center gap-[var(--space-2)] px-[var(--space-2)] py-1.5 text-left text-[length:var(--text-ui-sm)]"
+										aria-pressed={isSuggestion ? isShown : undefined}
+										className={cn(
+											"flex min-w-0 flex-1 items-center gap-[var(--space-2)] px-[var(--space-2)] py-1.5 text-left text-[length:var(--text-ui-sm)]",
+											isShown &&
+												"rounded-[var(--radius-sm)] bg-[var(--color-accent-wash)]",
+										)}
 									>
 										<span
 											aria-hidden
@@ -278,6 +327,11 @@ export function HistoryPanel({
 										>
 											{nodeLabel(node.patch, node.parentNodeId, node.origin)}
 										</span>
+										{isSuggestion && (
+											<span className="shrink-0 text-[0.6875rem] text-[var(--color-ink-tertiary)]">
+												Suggestion
+											</span>
+										)}
 										{newestTag && (
 											<span className="max-w-1/2 shrink-0 truncate rounded-[var(--radius-sm)] bg-[var(--color-accent-wash)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--color-accent-2)]">
 												{newestTag.label}
@@ -431,7 +485,35 @@ export function HistoryPanel({
 				)}
 			</div>
 
-			{compareDiff ? (
+			{suggestionText != null ? (
+				<div className="flex max-h-[40%] shrink-0 flex-col border-t border-[var(--color-line)] bg-[var(--color-bg-app)]">
+					<div className="flex shrink-0 items-center justify-between gap-[var(--space-2)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]">
+						{openBranches && !isWaiting ? (
+							<p>This suggestion was already accepted or rejected.</p>
+						) : (
+							<>
+								<p>Suggestion</p>
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={!isWaiting}
+									onClick={() => setIsReviewing(true)}
+								>
+									Review suggestions
+								</Button>
+							</>
+						)}
+					</div>
+					<section
+						aria-label="Suggested text"
+						// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs keyboard focus
+						tabIndex={0}
+						className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap px-[var(--space-3)] pb-[var(--space-2)] font-[family-name:var(--font-mono)] text-[0.75rem] text-[var(--color-ink-tertiary)]"
+					>
+						{suggestionText || "(empty)"}
+					</section>
+				</div>
+			) : compareDiff ? (
 				<div className="flex max-h-[40%] shrink-0 flex-col border-t border-[var(--color-line)] bg-[var(--color-bg-app)]">
 					<DiffRunsToggle
 						granularity={diffGranularity}
@@ -463,6 +545,15 @@ export function HistoryPanel({
 					</div>
 				</section>
 			) : null}
+			{suggestionId !== null &&
+				createPortal(
+					<ReviewSurface
+						documentId={documentId}
+						open={isReviewing}
+						onClose={() => setIsReviewing(false)}
+					/>,
+					document.body,
+				)}
 		</div>
 	);
 }

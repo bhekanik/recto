@@ -54,6 +54,17 @@ async function setup() {
 		head = nodeId;
 		ownerMarkdown = markdown;
 	};
+	const headWasLeftOn = async (nodeId: string, markdown: string) => {
+		await t.run((ctx) =>
+			ctx.db.patch(documentId, {
+				currentNodeId: nodeId,
+				markdown,
+				markdownHeadNodeId: nodeId,
+			}),
+		);
+		head = nodeId;
+		ownerMarkdown = markdown;
+	};
 	const ownerUndoesTo = async (nodeId: string, markdown: string) => {
 		const moved = await owner.mutation(api.documents.updateCurrentNodeId, {
 			documentId,
@@ -218,6 +229,7 @@ async function setup() {
 	return {
 		ownerWrites,
 		ownerUndoesTo,
+		headWasLeftOn,
 		recoversDraft,
 		savesDiverged,
 		nodeBeforeShare,
@@ -348,7 +360,7 @@ describe("a reviewer who comes back", () => {
 		expect((await s.open(REVIEWER)).markdown).toContain("A found draft.");
 	});
 
-	it("keeps their suggestions after the owner looked at their version and went back", async () => {
+	it("keeps their suggestions after an older version left the draft on them and the owner went back", async () => {
 		const s = await setup();
 		const shared = s.ownerHead();
 		await s.ownerUndoesTo(s.nodeBeforeShare, BEFORE_SHARE);
@@ -356,13 +368,37 @@ describe("a reviewer who comes back", () => {
 		await visit.replace("closed", "shut");
 		const [branch] = await s.branches();
 		if (!branch) throw new Error("No open branch");
-		await s.ownerUndoesTo(
+		await s.headWasLeftOn(
 			branch.headNodeId,
 			BEFORE_SHARE.replace("closed", "shut"),
 		);
 		await visit.replace("shut", "shut tight");
 		await s.ownerUndoesTo(shared, TEXT);
 		expect((await s.open(REVIEWER)).markdown).toContain("shut tight");
+	});
+
+	it("lets everyone go on when an older version left the draft on a suggestion", async () => {
+		const s = await setup();
+		await s.share(OTHER.email, "suggester");
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		await s.headWasLeftOn(branch.headNodeId, TEXT.replace("quiet", "still"));
+
+		await (await s.open(OTHER)).replace("gulls", "crows");
+		await s.ownerWrites(
+			TEXT.replace("quiet", "still").replace("boats", "ships"),
+		);
+		expect((await s.open(OTHER)).markdown).toBe(
+			TEXT.replace("quiet", "still")
+				.replace("gulls", "crows")
+				.replace("boats", "ships"),
+		);
+		const other = (await s.branches()).find(
+			({ reviewerUserId }) => reviewerUserId === OTHER.subject,
+		);
+		if (!other) throw new Error("No open branch");
+		expect((await s.diff(other._id)).hasConflicts).toBe(false);
 	});
 
 	it("returns no unsaved owner text that an accepted suggestion replaced", async () => {

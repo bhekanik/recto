@@ -5,6 +5,7 @@ import type {
 } from "convex/server";
 import { ConvexError, getDocumentSize, type Infer, v } from "convex/values";
 import { z } from "zod";
+import { isSuggestionOrigin } from "../lib/history/origin";
 import { computePatch, encodePatch } from "../lib/history/patch";
 import {
 	type BranchMerge,
@@ -538,8 +539,11 @@ async function forkUnder(
 	ctx: MutationCtx,
 	parent: Doc<"docNodes">,
 	path: HistoryPath,
+	currentNodeId: string,
 ): Promise<string | null> {
-	if (!isReviewNode(parent)) return parent.nodeId;
+	if (!isReviewNode(parent) || parent.nodeId === currentNodeId) {
+		return parent.nodeId;
+	}
 	const branch = parent.branchId && (await ctx.db.get(parent.branchId));
 	if (branch?.headNodeId === parent.nodeId && branch.forkNodeId) {
 		return branch.forkNodeId;
@@ -605,14 +609,19 @@ export const reviewerAppend = mutation({
 		// owner's review surface on materialize (security hardening).
 
 		// (a) parentNodeId must reference an existing node IN THIS document that is
-		// the owner's or the caller's own.
+		// the owner's or the caller's own, or the text the document shows.
 		const parent = await ctx.db
 			.query("docNodes")
 			.withIndex("by_document_node", (q) =>
 				q.eq("documentId", args.documentId).eq("nodeId", args.parentNodeId),
 			)
 			.unique();
-		if (!parent || (isReviewNode(parent) && parent.origin !== ownOrigin)) {
+		if (
+			!parent ||
+			(isReviewNode(parent) &&
+				parent.origin !== ownOrigin &&
+				parent.nodeId !== doc.currentNodeId)
+		) {
 			refuseUnknownParent();
 		}
 
@@ -648,7 +657,8 @@ export const reviewerAppend = mutation({
 				? named
 				: await ownOpenBranch();
 		const held = branch ? await heldBy(branch, path) : { nodes: 0, bytes: 0 };
-		const forkNodeId = (await forkUnder(ctx, parent, path)) ?? undefined;
+		const forkNodeId =
+			(await forkUnder(ctx, parent, path, doc.currentNodeId)) ?? undefined;
 
 		const node: NewDocNode = {
 			documentId: args.documentId,
@@ -678,8 +688,9 @@ export const reviewerAppend = mutation({
 			nodeCount,
 			byteCount,
 			updatedAt: now,
-			...(parent.nodeId === doc.currentNodeId &&
-				!isReviewNode(parent) && { shownNodeId: parent.nodeId }),
+			...(parent.nodeId === doc.currentNodeId && {
+				shownNodeId: parent.nodeId,
+			}),
 		};
 		const branchId = branch
 			? branch._id
@@ -1069,10 +1080,7 @@ function requireOpenBranch(branch: Doc<"reviewBranches">): void {
 }
 
 function isReviewNode(node: Doc<"docNodes">): boolean {
-	return (
-		node.origin.startsWith("review:") ||
-		node.origin.startsWith(AI_REVIEW_ORIGIN_PREFIX)
-	);
+	return isSuggestionOrigin(node.origin);
 }
 
 /** The nearest version above `nodeId` that the owner wrote. */
