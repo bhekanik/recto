@@ -1,7 +1,6 @@
 "use client";
 
 import { Command } from "cmdk";
-import { useQuery } from "convex/react";
 import { Columns2, FilePlus, Pencil, Share, Trash2 } from "lucide-react";
 import {
 	type RefObject,
@@ -13,6 +12,7 @@ import {
 	useState,
 } from "react";
 
+import { QueryFailed } from "@/components/query-failed";
 import { ShareDialog } from "@/components/share-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -20,6 +20,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import { rankMatches, type Searchable } from "@/lib/keyboard/palette-search";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import type { useDocumentActions } from "@/lib/studio/use-document-actions";
 import { useWorkspace } from "@/lib/workspace/workspace-context";
 
@@ -110,8 +111,13 @@ function SwitcherBody({
 	onShare: (row: Row) => void;
 }) {
 	const { workspace, actions } = useWorkspace();
-	const documents = useQuery(api.documents.list, {});
-	const sharedWithMe = useQuery(api.review.listSharedWithMe, {});
+	const ownList = useLiveQuery(api.documents.list, {});
+	const sharedList = useLiveQuery(api.review.listSharedWithMe, {});
+	const { data: documents } = ownList;
+	const { data: sharedWithMe } = sharedList;
+	const unreadLists = [ownList, sharedList].filter(
+		({ data, error }) => !data?.length && error,
+	);
 	const [query, setQuery] = useState("");
 	const [selected, setSelected] = useState("");
 	const frameRef = useRef<HTMLDivElement>(null);
@@ -223,7 +229,20 @@ function SwitcherBody({
 					className="h-12 w-full bg-transparent text-[length:var(--text-ui)] text-[var(--color-ink-primary)] outline-none placeholder:text-[var(--color-ink-tertiary)]"
 				/>
 			</div>
-			{documents !== undefined && all.length === 0 && (
+			{unreadLists.length > 0 && (
+				<div className="p-[var(--space-2)]">
+					<QueryFailed
+						onRetry={() => {
+							for (const list of unreadLists) list.retry();
+						}}
+					>
+						{unreadLists.includes(ownList)
+							? "Your documents did not load."
+							: "The documents shared with you did not load."}
+					</QueryFailed>
+				</div>
+			)}
+			{documents && unreadLists.length === 0 && all.length === 0 && (
 				<p
 					role="status"
 					className="px-[var(--space-4)] py-[var(--space-5)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"

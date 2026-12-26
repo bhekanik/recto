@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Check, GitBranch, X } from "lucide-react";
 import {
@@ -12,6 +12,7 @@ import {
 	useState,
 } from "react";
 
+import { QueryFailed } from "@/components/query-failed";
 import {
 	DiffHunksBody,
 	DiffRunsBody,
@@ -23,6 +24,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { timeFmt } from "@/lib/format";
 import { groupHunks, withoutUnchangedFrontmatter } from "@/lib/history/diff";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import { previewRuns } from "@/lib/review/merge";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { classifyRefusal } from "@/lib/sync/refusal";
@@ -34,17 +36,6 @@ type HunkSelection = {
 	granularity: "word" | "line";
 	acceptedHunks: number[];
 	acceptedConflicts: number[];
-};
-
-type ReviewBranchRow = {
-	_id: Id<"reviewBranches">;
-	reviewerUserId: string;
-	reviewerName: string;
-	baseNodeId: string;
-	headNodeId: string;
-	nodeCount: number;
-	createdAt: number;
-	updatedAt: number;
 };
 
 type ReviewSurfaceProps = {
@@ -87,10 +78,11 @@ export function ReviewSurface({
 	onClose,
 	returnFocusTo,
 }: ReviewSurfaceProps) {
-	const branches = useQuery(
+	const branchList = useLiveQuery(
 		api.review.listOpenBranches,
 		open ? { documentId } : "skip",
-	) as ReviewBranchRow[] | undefined;
+	);
+	const { data: branches } = branchList;
 	const acceptBranch = useMutation(api.review.acceptBranch);
 	const acceptHunks = useMutation(api.review.acceptHunks);
 	const rejectBranch = useMutation(api.review.rejectBranch);
@@ -215,7 +207,11 @@ export function ReviewSurface({
 							<AlertDescription>{error}</AlertDescription>
 						</Alert>
 					)}
-					{branches === undefined ? (
+					{!branches?.length && branchList.error ? (
+						<QueryFailed onRetry={branchList.retry}>
+							The suggestions did not load.
+						</QueryFailed>
+					) : branches === undefined ? (
 						<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 							Loading…
 						</p>
@@ -318,7 +314,11 @@ function BranchDiff({
 	onReject,
 	onAcceptHunks,
 }: BranchDiffProps) {
-	const diff = useQuery(api.review.getBranchDiff, { documentId, branchId });
+	const {
+		data: diff,
+		error,
+		retry,
+	} = useLiveQuery(api.review.getBranchDiff, { documentId, branchId });
 	const wordsUnavailable = diff?.conflictHunks.word === null;
 	const granularity = wordsUnavailable ? "line" : chosenGranularity;
 
@@ -455,7 +455,9 @@ function BranchDiff({
 				tabIndex={0}
 				className="max-h-[40vh] overflow-y-auto px-[var(--space-3)] py-[var(--space-2)] font-[family-name:var(--font-mono)] text-[0.75rem] leading-relaxed"
 			>
-				{runs === null ? (
+				{!diff && error ? (
+					<QueryFailed onRetry={retry}>The changes did not load.</QueryFailed>
+				) : runs === null ? (
 					<p className="text-[var(--color-ink-tertiary)]">Loading diff…</p>
 				) : runs.length === 0 ? (
 					<p className="text-[var(--color-ink-tertiary)]">No changes.</p>

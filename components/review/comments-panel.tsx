@@ -5,6 +5,7 @@ import { useMutation } from "convex/react";
 import { Check, CornerDownRight, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { QueryFailed } from "@/components/query-failed";
 import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
@@ -66,11 +67,11 @@ export function CommentsPanel({
 	onJumpToComment,
 }: CommentsPanelProps) {
 	const { userId } = useAuth();
-	const comments: CommentRow[] | null | undefined | Error = useAccessQuery(
-		api.review.listComments,
-		{ documentId },
-	);
-	if (comments instanceof Error) throw comments;
+	const {
+		data: comments,
+		error,
+		retry,
+	} = useAccessQuery(api.review.listComments, { documentId });
 
 	const addComment = useMutation(api.review.addComment);
 	const setResolved = useMutation(api.review.setCommentResolved);
@@ -277,7 +278,9 @@ export function CommentsPanel({
 				tabIndex={-1}
 				className="px-[var(--space-2)] py-[var(--space-2)] outline-none"
 			>
-				{comments === undefined ? (
+				{comments !== null && !comments?.length && error ? (
+					<QueryFailed onRetry={retry}>The comments did not load.</QueryFailed>
+				) : comments === undefined ? (
 					<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 						Loading…
 					</p>

@@ -23,6 +23,8 @@ import {
 export function useDocumentDeepLink(args: {
 	enabled: boolean;
 	documents: { _id: string }[] | undefined;
+	/** The list failed, so the link is checked by itself. */
+	canOpenUnlisted?: boolean;
 	activePaneId: string | undefined;
 	setPaneDocument: (paneId: string, documentId: Id<"documents">) => void;
 }): boolean {
@@ -33,33 +35,30 @@ export function useDocumentDeepLink(args: {
 			? null
 			: parseDocSearchParam(window.location.search);
 
-	const listed =
-		args.documents !== undefined && param !== null
-			? args.documents.some((doc) => doc._id === param)
-			: false;
+	const { documents } = args;
+	const canCheck = documents !== undefined || Boolean(args.canOpenUnlisted);
+	const listed = documents?.some((doc) => doc._id === param) ?? false;
 	const needsAccessQuery =
+		!settled &&
 		args.enabled &&
-		args.documents !== undefined &&
+		canCheck &&
 		param !== null &&
 		isPlausibleDocumentId(param) &&
 		!listed;
 
-	const answer = useAccessQuery(
+	const { data: access, isStuck } = useAccessQuery(
 		api.review.documentShareState,
 		needsAccessQuery ? { documentId: param as Id<"documents"> } : "skip",
 	);
-	const access = answer instanceof Error ? null : answer;
 
 	useEffect(() => {
 		if (applied.current) return;
-		if (!args.enabled || !args.activePaneId || args.documents === undefined) {
-			return;
-		}
+		if (!args.enabled || !args.activePaneId || !canCheck) return;
 		const current =
 			typeof window === "undefined"
 				? null
 				: parseDocSearchParam(window.location.search);
-		const listedIds = new Set(args.documents.map((doc) => doc._id));
+		const listedIds = new Set(documents?.map((doc) => doc._id));
 		const resolution = resolveDocumentDeepLink({
 			param: current,
 			listedIds,
@@ -71,7 +70,16 @@ export function useDocumentDeepLink(args: {
 						? null
 						: undefined,
 		});
-		if (resolution.kind === "wait") return;
+		if (resolution.kind === "wait") {
+			if (!isStuck) return;
+			toast(
+				"Recto could not check that link. Reload the page to try it again.",
+				"info",
+			);
+			applied.current = true;
+			setSettled(true);
+			return;
+		}
 		if (resolution.kind === "open") {
 			args.setPaneDocument(
 				args.activePaneId,
@@ -94,9 +102,11 @@ export function useDocumentDeepLink(args: {
 	}, [
 		args.enabled,
 		args.activePaneId,
-		args.documents,
+		canCheck,
+		documents,
 		args.setPaneDocument,
 		access,
+		isStuck,
 		needsAccessQuery,
 	]);
 

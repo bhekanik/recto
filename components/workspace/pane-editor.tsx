@@ -1,7 +1,6 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
@@ -47,6 +46,7 @@ import {
 import { exportHtml } from "@/lib/export/load";
 import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import { proseAnalysis } from "@/lib/lint/load";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import { useLazyModule } from "@/lib/loading/lazy-module";
 import { whenIdle } from "@/lib/loading/when-idle";
 import {
@@ -252,8 +252,11 @@ export function PaneEditor({
 	}, []);
 
 	const sync = useDocumentSyncFor(documentId);
-	const documents = useQuery(api.documents.list, documentId ? {} : "skip");
-	const sharedWithMe = useQuery(api.review.listSharedWithMe, {});
+	const { data: documents } = useLiveQuery(
+		api.documents.list,
+		documentId ? {} : "skip",
+	);
+	const { data: sharedWithMe } = useLiveQuery(api.review.listSharedWithMe, {});
 	const title =
 		[...(documents ?? []), ...(sharedWithMe ?? [])].find(
 			(d) => d._id === documentId,
