@@ -5,6 +5,7 @@ import { internalQuery, mutation, query } from "./_generated/server";
 import { assertNotDeleting } from "./accountGuard";
 import { removeBlobReferences, syncBlobReferences } from "./blobReferences";
 import { startDocumentCleanup } from "./documentCleanup";
+import type { RefusalCode } from "./refusalCodes";
 
 type QueryCtx = GenericQueryCtx<import("./_generated/dataModel").DataModel>;
 type MutationCtx = GenericMutationCtx<
@@ -42,33 +43,6 @@ export function nextDocumentUpdatedAt(previous: number): number {
  * an empty node id or point a document at no node at all.
  */
 const MAX_ID_LENGTH = 64;
-
-/**
- * Refusal codes for errors the server decides deterministically. Clients use
- * the code (not the message) to tell "retrying the same call can never
- * succeed" apart from transient rejections such as an exhausted OCC retry,
- * which Convex surfaces as plain errors and which are safe to retry.
- */
-export type RefusalCode =
-	| "invalid_argument"
-	| "unauthenticated"
-	| "not_found"
-	| "unknown_node"
-	| "too_large"
-	| "parent_mismatch";
-
-/**
- * Codes a client may treat as terminal (retrying the identical call can never
- * succeed). `unauthenticated` is deliberately absent: a 60-second Clerk token
- * can expire between queued jobs, so an outbox re-authenticates and retries.
- */
-export const TERMINAL_REFUSAL_CODES: ReadonlySet<RefusalCode> = new Set([
-	"invalid_argument",
-	"not_found",
-	"unknown_node",
-	"too_large",
-	"parent_mismatch",
-]);
 
 export function refuse(code: RefusalCode, message: string): never {
 	throw new ConvexError({ code, message });

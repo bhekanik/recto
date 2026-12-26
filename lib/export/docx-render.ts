@@ -7,6 +7,7 @@ import { visit } from "unist-util-visit";
 
 import { stripFlagsFromMdast } from "../markdown/flags";
 import { splitFrontmatter } from "../markdown/frontmatter";
+import { isSafeLinkUrl } from "./sanitize";
 
 /**
  * The `.docx` renderer, shared by the browser (`lib/export/docx.ts`) and the
@@ -64,9 +65,31 @@ function imagesToLinks(origin: string) {
 /** Resolve root-relative link hrefs to absolute https URLs (pitfall 2.1.4). */
 function absolutizeLinkUrls(origin: string) {
 	return (tree: MdastRoot) => {
-		visit(tree, "link", (node) => {
+		visit(tree, (node) => {
+			if (node.type !== "link" && node.type !== "definition") return;
 			if (node.url.startsWith("#")) return; // in-document anchor
 			node.url = absolutize(node.url, origin);
+		});
+	};
+}
+
+function unwrapUnsafeLinks(origin: string) {
+	return (tree: MdastRoot) => {
+		const defined = new Set<string>();
+		const unsafe = new Set<string>();
+		visit(tree, "definition", (node) => {
+			if (defined.has(node.identifier)) return;
+			defined.add(node.identifier);
+			if (!isSafeLinkUrl(node.url, origin)) unsafe.add(node.identifier);
+		});
+		visit(tree, (node, index, parent) => {
+			if (!parent || index === undefined) return;
+			const drop =
+				(node.type === "link" && !isSafeLinkUrl(node.url, origin)) ||
+				(node.type === "linkReference" && unsafe.has(node.identifier));
+			if (!drop) return;
+			parent.children.splice(index, 1, ...node.children);
+			return index;
 		});
 	};
 }
@@ -96,6 +119,7 @@ export async function renderDocx(
 		.use(() => stripFlagsFromMdast)
 		.use(() => imagesToLinks(origin))
 		.use(() => absolutizeLinkUrls(origin))
+		.use(() => unwrapUnsafeLinks(origin))
 		// The dialect's `---` is a horizontal rule, not a page break.
 		.use(remarkDocx, { title: docTitle, thematicBreak: "line" });
 	const file = await processor.process(markdown);

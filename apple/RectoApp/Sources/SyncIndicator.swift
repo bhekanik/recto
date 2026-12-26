@@ -87,7 +87,7 @@ struct SyncIndicator: View {
         case .synced: "This document matches Recto on the web."
         case .pending, .syncing: "Changes are saved locally and waiting to sync."
         case .diverged: "Choose which branch should become current."
-        case .failed: "Sync failed. Changes remain in the local database."
+        case .failed: "Sync failed. Your changes are safe on this Mac."
         }
     }
 }

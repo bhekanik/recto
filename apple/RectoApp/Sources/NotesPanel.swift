@@ -60,7 +60,7 @@ struct NotesPanel: View {
             iconButton(
                 settings.notesPinned ? "pin.slash" : "pin",
                 help: settings.notesPinned ? "Unpin" : "Keep open while revising",
-                label: settings.notesPinned ? "Unpin notes panel" : "Pin notes panel open",
+                label: settings.notesPinned ? "Stop keeping notes open" : "Keep notes open",
                 action: settings.toggleNotesPinned)
             iconButton("xmark", help: "Close notes", label: "Close notes", action: close)
         }

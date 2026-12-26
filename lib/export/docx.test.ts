@@ -80,4 +80,32 @@ describe("generateDocxBlob", () => {
 		// Root-relative links resolve against the app origin (pitfall 2.1.4).
 		expect(relsXml).toContain(`Target="${new URL("/doc/abc", origin).href}"`);
 	});
+
+	it("keeps the text of a script or file link but not its target (the file is opened elsewhere)", async () => {
+		const blob = await generateDocxBlob(
+			"[inline](javascript:alert(1)) [by reference][r] [local](file:///etc/passwd)\n\n[r]: vbscript:x\n",
+			"T",
+		);
+		const documentXml = await unzipEntry(blob, "word/document.xml");
+		const relsXml = await unzipEntry(blob, "word/_rels/document.xml.rels");
+		for (const text of ["inline", "by reference", "local"])
+			expect(documentXml).toContain(text);
+		expect(relsXml).not.toMatch(/Target="(javascript|vbscript|file):/);
+	});
+
+	it("writes reference links as web addresses and uses the first definition of a label", async () => {
+		const blob = await generateDocxBlob(
+			"[share][a] [relative][b] [control][c] [twice][d]\n\n[a]: \\\\\\\\evil.com\\\\share\\\\x.docm\n[b]: /doc/abc\n[c]: <java\u0001script:alert(1)>\n[d]: https://safe.example/\n[d]: javascript:alert(1)\n",
+			"T",
+		);
+		const relsXml = await unzipEntry(blob, "word/_rels/document.xml.rels");
+		const targets = [
+			...relsXml.matchAll(/Target="([^"]*)" TargetMode="External"/g),
+		].map(([, target]) => target);
+		const origin = window.location.origin;
+		expect(targets).toHaveLength(4);
+		expect(targets).toContain(`${origin}/doc/abc`);
+		expect(targets).toContain("https://safe.example/");
+		for (const target of targets) expect(target).toMatch(/^https?:\/\//);
+	});
 });
