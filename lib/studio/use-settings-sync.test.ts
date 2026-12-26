@@ -6,6 +6,7 @@ import { dismissIssues } from "@/lib/proofing/dismissed";
 import {
 	accountSettingsKey,
 	forgetAccount,
+	rememberOwnDocuments,
 	SETTINGS_DIRTY_STORAGE_KEY,
 } from "./account-data";
 import { isAccountDeleted } from "./account-storage";
@@ -569,10 +570,23 @@ describe("a second account on the same browser", () => {
 		state.userId = "writer-c";
 		keep("writer-b", theirs, []);
 		dismissIssues("writer-b:document", ["issue"]);
+		for (const key of ["draft:theirs:tab", "overflow:theirs:closed"]) {
+			storageBacking.set(`recto:${key}`, "their unsent words");
+		}
 		const others = [...storageBacking.keys()];
 		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
 		render(mine);
 		dismissIssues("writer-c:document", ["issue"]);
+		for (const key of [
+			"draft:mine-1",
+			"draft:mine-1:tab",
+			"legacy-draft:mine-1",
+			"overflow:mine-2:closed",
+		]) {
+			storageBacking.set(`recto:${key}`, "my unsent words");
+		}
+		rememberOwnDocuments("writer-c", ["mine-1", "mine-2"]);
+		rememberOwnDocuments("writer-c", []);
 		forgetAccount("writer-c");
 
 		expect([...storageBacking.keys()]).toEqual(others);

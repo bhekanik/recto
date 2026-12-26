@@ -47,6 +47,8 @@
 | [ADR-49](#adr-49--a-review-reads-only-the-versions-it-needs-and-one-open-review-has-a-limit) | A review reads only the versions it needs, and one open review has a limit | plan 010 |
 | [ADR-50](#adr-50--one-side-panel-and-three-menus) | One side panel and three menus | P2, P3 |
 | [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
+| [ADR-53](#adr-53--deletion-is-limited-by-bytes-and-ends-reviewers-access-first) | Deletion is limited by bytes and ends reviewers' access first | — |
+| [ADR-54](#adr-54--a-reviewers-unsent-text-stays-on-the-device-and-the-head-never-moves-to-a-suggestion) | A reviewer's unsent text stays on the device, and the head never moves to a suggestion | P1 |
 
 ---
 
@@ -600,21 +602,24 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 ### Decision
 
 - Each sweep is a chain of scheduled steps with its state in `migrationProgress`. A second start is refused while a run is active; a stalled run is resumed, for the orphan sweep within about two hours by an hourly job. A state row that cannot be read is logged and replaced by a fresh run.
-- The orphan sweep first re-indexes every draft, Overflow note and history node into `blobRefs`, indexing each node's rebuilt text around its change. Only then does it delete files with no index row. If anything could not be indexed, the run deletes nothing.
+- The orphan sweep first re-indexes every draft, Overflow note and history node into `blobRefs`, indexing each node's rebuilt text around its change. Only then does it delete files with no index row.
+- A document whose history cannot be indexed is skipped, and the rest of the sweep goes on. The run keeps every file stored before that document's last history node, whoever owns the file, because one account can paste another account's file address. Newer files are safe to delete: a file has no address before it is stored, and a stored node's text never changes. The run's row in `migrationProgress` keeps the number of `skipped` documents and the `keepUntil` time.
+- If a document's current text cannot be indexed, or a write during the run marks it incomplete, the run deletes nothing. The row has no server time for its last text change, because an Overflow save does not set one.
 - Every write path updates the index in the same transaction, so a reference added during the run protects its file. A mutation that writes a history node indexes the node's own text around the change (`nodeReferences.indexNode`, which shares `nodeTokens` with the sweep). It uses the text the caller sent when that text holds the patch's insertion at its position. A deletion inserts nothing, so the text cannot be checked that way; the node is then replayed from the nearest snapshot, as is any node whose text does not agree. If it cannot, or if the node is the late parent of nodes already stored, it marks an open orphan sweep incomplete.
 - Token extraction reads the text as written and again with JSON and Markdown backslash escapes, HTML character references and percent codes decoded, up to four times. An extra token keeps a file; a missed one deletes it.
 - The memory the orphan sweep holds for history text does not depend on the shape of the history. It keeps at most 8 MiB of recent node texts and rebuilds any other parent from its nearest snapshot. Tokens are copied out of the text they came from, because V8 keeps a whole string alive for a slice of it.
-- An action that runs out of memory or time cannot record that it failed, so each attempt at a document is counted before it starts. After two attempts that never finished, the document is logged and skipped, the run is marked incomplete, and the rest of the deployment is still indexed.
+- An action that runs out of memory or time cannot record that it failed, so each attempt at a document is counted before it starts. After two attempts that never finished, the document is logged and skipped, and the rest of the deployment is still indexed.
 - Every client write of a history node is refused with `invalid_argument` if its patch cannot be parsed. An empty patch is accepted by `docNodes.append` only with a snapshot. A stored node with a snapshot never needs its patch, so a bad one there does not stop the sweep.
-- A client that was offline can write a node whose parent retention has already deleted. Without its own text such a node could never be rebuilt, and it would stop file deletion for everybody. `documents.commitEdit` receives the full text, so it stores that text as the node's snapshot. `docNodes.append` does not, so it refuses the node with `unknown_node`, and the client keeps its copy.
+- A client that was offline can write a node whose parent retention has already deleted. Without its own text such a node could never be rebuilt, and every sweep would keep all files older than it. `documents.commitEdit` receives the full text, so it stores that text as the node's snapshot. `docNodes.append` does not, so it refuses the node with `unknown_node`, and the client keeps its copy.
+- Retention moves on to the next draft before it reads this one. A draft whose versions or branches cannot be read is logged and skipped, and the sweep continues.
 - Retention deletes deepest-first. Each batch re-reads the head, versions and open branches, and stops at a node that has gained a child (`docNodes.by_document_parent`). A batch ends when the transaction's remaining read bytes are needed for the deletes, because a delete reads its row again.
 
 ### Consequences
 
 - The orphan sweep does not trust that the backfill migrations have run; it rebuilds what it relies on each day, at the cost of reading the corpus daily, as before.
 - Comment bodies are plain text in every view and are not indexed. A stored-file URL that exists only in a comment does not keep the file.
-- A file is kept, not deleted, whenever a source cannot be indexed, so one unreadable row stops file deletion until it is fixed (the log names its document). This includes a node that was stored without a snapshot before missing parents were handled, and one whose chain to the nearest snapshot is longer than 10,000 nodes.
-- Rebuilding is slow for one shape of history. In a draft of about 940 KB with five or more branches written in turn, the 8 MiB cache misses on almost every node, and with up to 20,000 nodes the document may use up both of its attempts. The run then deletes nothing. A depth-first walk would avoid this and was not worth its complexity.
+- A file is kept, not deleted, whenever a source cannot be indexed, so one unreadable history row keeps every file older than its document's last node until it is fixed (the log names the document). If that document is still being written to, few files or none are deleted. This includes a node that was stored without a snapshot before missing parents were handled, and one whose chain to the nearest snapshot is longer than 10,000 nodes.
+- Rebuilding is slow for one shape of history. In a draft of about 940 KB with five or more branches written in turn, the 8 MiB cache misses on almost every node, and with up to 20,000 nodes the document may use up both of its attempts. The run then keeps every file older than its last node. A depth-first walk would avoid this and was not worth its complexity.
 - A `commitEdit` costs two more index queries. A `commitEdit` that only deletes, and a `docNodes.append` without a snapshot, also read back to the nearest snapshot, at most 50 nodes at the normal cadence.
 
 ---
@@ -651,6 +656,8 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-47 | D3, D4, D5, D11 | [`02-architecture.md`](./02-architecture.md), [`04-editor-modes.md`](./04-editor-modes.md) |
 | ADR-48 | — | [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md), [`../../plans/026-writing-alternatives-and-lab.md`](../../plans/026-writing-alternatives-and-lab.md) |
 | ADR-49 | — | [`03-data-model.md`](./03-data-model.md) |
+| ADR-53 | — | [`03-data-model.md`](./03-data-model.md) |
+| ADR-54 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 
 ---
 
@@ -906,6 +913,20 @@ commitEdit({ documentId, node, markdown, wordCount, expectedHeadNodeId, clientMu
    nothing; the client stops retrying and lets pointer adoption re-seed. The
    argument is optional so a client deployed before this ADR keeps working.
 
+9. **A write can say which text its client has seen.** `commitEdit`,
+   `updateCurrentNodeId` and `updateMarkdown` take an optional `textSeenAt`: the
+   server time of the last text the client has seen or written. If the write is
+   accepted and replaces a newer draft on the same head, the same transaction
+   stores that draft as a node under the head. The node has the origin `server`,
+   because the server made it, and it is not a suggestion, so the owner can go
+   to it from History. It never becomes the head by itself, and redo never goes
+   to it (`isKeptDraft`). Its `createdAt` is the time when that text was saved.
+   Retention counts its 30 days from the time when the row was stored, so an old
+   draft is not deleted soon after it was kept. A client cannot store a node
+   with the origin `server`: `ownerOrigin` changes it. A draft that no patch can
+   hold is stored as a snapshot. A client that sends no `textSeenAt` gets the
+   old behaviour, and a write that replaces nothing unseen reads no history.
+
 `documents.updateCurrentNodeId` stays for pointer-only moves — undo, redo,
 branch switch — which create no node.
 
@@ -1134,8 +1155,8 @@ Two smaller gaps came from the same direction: an offline-created document has n
 Deletion cannot be one transaction: it is a loop of bounded mutations with an HTTP call to Clerk in the middle, and the user's JWT stays valid throughout. So the order is:
 
 0. **Wait out signed upload URLs from the previous backend, then verify Clerk can see this user.** The first hourly cutover cron records when the old protocol stopped issuing direct storage URLs; deletion stays unavailable for their one-hour maximum lifetime. A secret belonging to the wrong Clerk instance answers 404 to every call, and a version of this that skipped the probe purged the data and then reported `clerkUserDeleted: true` for a user that key had never known. If either check fails, nothing is deleted and nothing is written.
-1. **Write an `accountDeletions` tombstone.** While it exists, every user-facing mutation for that user refuses (`convex/accountGuard.ts`, enforced in `documents.requireUserId` and `review.requireDocumentAccess` — the two places that resolve an identity). Without it, a tab left open on another machine or a native client draining an offline outbox recreates rows *behind* the purge — `settings.save`, `workspaces.saveForDevice`, `documents.create` — owned by an account nobody can reach or delete. Reads stay allowed: the deleting client's own UI is still rendering, and a read cannot resurrect anything.
-2. **Blobs, then rows**, in batches (64 blobs, 256 rows). Rows are not touched until the blob phase reports `done`, and a phase that hits its pass cap throws rather than letting the deletion proceed — files the purge has not reached are still fetchable by anyone holding their bearer URL.
+1. **Write an `accountDeletions` tombstone.** While it exists, every user-facing mutation for that user refuses (`convex/accountGuard.ts`, enforced in `documents.requireUserId` and `review.requireDocumentAccess` — the two places that resolve an identity). Without it, a tab left open on another machine or a native client draining an offline outbox recreates rows *behind* the purge — `settings.save`, `workspaces.saveForDevice`, `documents.create` — owned by an account nobody can reach or delete. The account's own reads stay allowed: the deleting client's UI is still rendering, and a read cannot resurrect anything. Reviewers' reads do not: see [ADR-53](#adr-53--deletion-is-limited-by-bytes-and-ends-reviewers-access-first).
+2. **Shares, then blobs, then rows**, in batches (64 blobs; up to 256 rows, and fewer when the rows are large: ADR-53). Rows are not touched until the blob phase reports `done`, and a phase that hits its pass cap throws rather than letting the deletion proceed — files the purge has not reached are still fetchable by anyone holding their bearer URL.
 3. **The Clerk user, last.** Every step before it is idempotent, so a failure anywhere leaves an account that can still sign in and press the button again. Deleting the identity first strands the data with nobody able to reach it.
 4. **A final purge**, catching anything that landed between the last pass and the identity going away.
 
@@ -1149,19 +1170,19 @@ Every step that could recreate state is fenced, including the ones that authenti
 
 **4b. Blob ownership is recorded by the server, not inferred, and not split across a round trip.** The `blobs` table maps `storageId → {ownerUserId, kind}`. `_storage` rows carry no owner, and the obvious substitute — "whose markdown mentions this URL" — is wrong three ways: it deletes another user's file the moment a URL is shared between documents, it misses images referenced only from `docNodes` history, and it misses generated `.docx` exports entirely because nothing references those. It also cost a full scan of every document plus the whole `_storage` table on every pass, which is how a purge blows the 16 MiB / 32k-document transaction limits and stops being resumable.
 
-Recording it needs the file and its owner to land together. The first version had the client ask for a signed URL, POST the bytes to storage, then call a mutation to claim the result — and the file exists from the moment that POST returns, so a crash, a closed tab, a refused mutation, or simply a browser tab still running the older code left a file nothing could attribute. **Uploads now go through a `POST /upload-image` HTTP action** (`convex/http.ts`) that stores the bytes and claims them in one server-side step, and deletes what it just stored if the claim is refused. For older tabs, `files.generateUploadUrl` returns a one-hour capability for `/upload-image-legacy`, which does the same atomic claim and checks the deletion tombstone. The cutover fence covers direct signed URLs issued by the previous backend before this code deployed.
+Recording it needs the file and its owner to land together. The first version had the client ask for a signed URL, POST the bytes to storage, then call a mutation to claim the result — and the file exists from the moment that POST returns, so a crash, a closed tab, a refused mutation, or simply a browser tab still running the older code left a file nothing could attribute. **Uploads now go through a `POST /upload-image` HTTP action** (`convex/http.ts`) that stores the bytes and claims them in one server-side step, and deletes what it just stored if the claim is refused. For older tabs, `files.generateUploadUrl` returns a one-hour capability for `/upload-image-legacy`, which uses up the capability and checks the deletion tombstone before it reads the file, then does the same atomic claim. One capability stores one file at most. If that upload fails, the tab must ask for a new URL. The cutover fence covers direct signed URLs issued by the previous backend before this code deployed.
 
 Ownership alone still cannot answer "is anyone else pointing at this file?", and deleting a blob another user's document references would break their document. `blobRefSources` stores the tokens each document/history row depends on, and `blobRefs` keeps one counted aggregate per `(token, owner)`. Every document and node write updates both in the same transaction. `purgeBlobs` therefore queries only the target file's tokens at deletion time: global corpus size cannot disable deletion, and a reference committed after an earlier migration page is still visible. A file another account references keeps its bytes, loses its ownership row, and is reported separately from deleted files. `purgeUnattributedBlobs` uses the same live index to reclaim pre-server-mediated uploads only this account references.
 
 `migrations.backfillBlobOwners` attributes pre-existing files, and deliberately leaves a file referenced by more than one user unattributed rather than guessing. It is fed by `scanDocumentRefs` / `scanNodeRefs`, which build the permanent reference index in cursor pages capped by both rows and bytes, with progress in `migrationProgress`. `cleanupBlobRefs` remains as a no-op for older runbooks.
 
-**4c. Suggestion nodes are attributed and purged one document at a time.** A reviewer's nodes live in the document OWNER's `docNodes` rows, so nothing keyed to the reviewer reaches them; `docNodes.authorUserId` (indexed `by_author_document`) is what makes them findable.
+**4c. Suggestion nodes are attributed, and purged unless the owner built on them.** A reviewer's nodes live in the document OWNER's `docNodes` rows, so nothing keyed to the reviewer reaches them; `docNodes.authorUserId` (indexed `by_author_document`) is what makes them findable.
 
-The decision is structural, not branch-status based. Full and partial acceptance write a new owner-authored merge snapshot, so accepted text survives there. Reviewer nodes not on the owner's current ancestor chain are deleted; this avoids preserving rejected hunks merely because the branch was marked `accepted`. A reviewer node on the ancestor chain stays because the owner may have navigated onto it and typed from there, making it load-bearing.
+The decision is structural, not branch-status based. Full and partial acceptance write a new owner-authored merge snapshot, so accepted text survives there. A reviewer node stays in three cases: the owner's document is on it, a tagged version names it, or another node was written from it. The owner may have navigated onto it and typed there, and may have moved away since. Every other reviewer node is deleted; this avoids preserving rejected hunks merely because the branch was marked `accepted`.
 
 Every node that is kept is de-attributed on the spot (`authorUserId` and `branchId` cleared, origin rewritten to `review:deleted-user`), removing the departed user's id and ensuring later passes do not reconsider it.
 
-Work is bounded by **one document per pass**. The authored-node page is byte-bounded, and the ancestor walk checks live transaction metrics with reserved query/byte headroom. If the walk cannot finish safely, the page is kept and de-attributed; every pass still makes progress. `migrations.backfillNodeAuthors` fills `authorUserId` from the existing `review:<userId>` origin. `backfillNodeBranches` remains for the stored branch metadata but deletion no longer depends on it.
+Nodes go newest first, so a branch that nobody built on is removed from its tip down. Each node needs three small reads and no walk up the history. `PurgePass` ends the pass at its row, byte or query limit, and every pass makes progress. `migrations.backfillNodeAuthors` fills `authorUserId` from the existing `review:<userId>` origin. `backfillNodeBranches` remains for the stored branch metadata but deletion no longer depends on it.
 
 **5. `documents.create` takes an optional `documentUuid`.** A second call with the same uuid returns the first call's document and root node instead of a duplicate holding the same text. Scoped per user (`by_user_uuid`). `documents.rootNodeId` is stored so a replay can hand the root back without walking the history.
 
@@ -1201,7 +1222,7 @@ And deleting the Clerk user does not cover it: Clerk's own Sign in with Apple gu
 - Image uploads now go to `POST {NEXT_PUBLIC_CONVEX_SITE_URL}/upload-image` with a Convex-templated Clerk JWT, not to a signed storage URL. That is a different origin from the app, so the route answers a CORS preflight.
 - Storage tokens are extracted by one function (`convex/storageTokens.ts`) on both sides of every comparison. Deriving one side with `new URL(url).pathname.split("/").pop()` and the other with a regex looks equivalent and is not — a token containing `/` is truncated by the split and kept whole by the regex, and the two then never match.
 - `docNodes.origin` is no longer the only reviewer attribution; `authorUserId` is the indexed one, and `review.listOpenBranches` still reads the origin string for labelling. A kept-but-de-attributed node carries `review:deleted-user`.
-- The upload path calls `files.registerUpload` instead of the `files.getImageUrl` query. Same single round trip; it now records ownership and returns the URL.
+- `files.registerUpload` and `files.getImageUrl` stay for tabs that still run the old two-step upload. Both return a URL only to the account that owns the file; `/upload-image-legacy` has already recorded the owner.
 
 ### References
 
@@ -1422,7 +1443,9 @@ A writer who closed the old tab a minute before the upgrade gets the text back a
 
 ### Who can see a draft
 
-Drafts are keyed by document and tab, not by account. Recovery starts only when `documents.get` returns the document, and it returns null to anyone but the owner. A second account in the same browser never sees the draft in Recto. The text does stay in that browser profile's `localStorage` until its owner opens the document again.
+Drafts are keyed by document and tab, not by account. Recovery starts only when `documents.get` returns the document, and it returns null to anyone but the owner. A second account in the same browser never sees the draft in Recto. The text does stay in that browser profile's `localStorage` until its owner opens the document again, or deletes the account from that browser.
+
+When an account is deleted from a browser, that browser removes the drafts and Overflow copies of the account's own documents. The list of those documents comes from the server just before the deletion starts, and is kept until the copies are removed, because a second try can find the server's list empty. Other open tabs then refuse to write those documents again. Copies of any other document stay, because they can be another account's unsent text. A sign-out removes nothing.
 
 ### Alternatives rejected
 
@@ -1434,7 +1457,8 @@ Drafts are keyed by document and tab, not by account. Recovery starts only when 
 ### Consequences
 
 - `draftConflict` is set when a draft becomes a branch (`in-history`, with the node that holds the text) or opens over other saved text (`restored`). It stays until `dismissDraftConflict`. Every pane that shows the document renders it as a line above the text (`components/sync/draft-conflict-notice.tsx`). For `in-history`, Compare opens All edits with that node and the current one selected. Compare does not dismiss the line; only the writer does.
-- A draft for a document its owner deleted stays in storage. The client cannot tell it from another account's draft.
+- A draft for a document its owner deleted stays in storage, also after the account is deleted. The client cannot tell it from another account's draft.
+- Drafts on the account's other devices and browsers stay there after the account is deleted.
 - The draft holds the document's text, not the state of an open alternative.
 - The client cannot tell whose unconfirmed text is saved on a head. If this device saved it, the writer can see a notice about their own earlier text.
 - A new tab can recover the draft of an old-version tab that is still open. Both tabs then hold the text, and the later one to save becomes a branch.
@@ -1709,6 +1733,8 @@ A review also makes up to eight provider calls. The consent, sharing and deletio
 
 **One request id is never billed twice.** A run can restart under its own id only if the provider did no work: no call started, or the provider refused it with a 500, 502, 503 or a 4xx status other than 408. OpenRouter sends an error status only if no model accepted the request ([errors and debugging](https://openrouter.ai/docs/api_reference/errors-and-debugging)). After a timeout (408, 504), any other 5xx, a lost connection or an error in the stream, the provider may have done the work, so the run becomes `outcome_unknown` and its id is not sent again.
 
+**A reply cut at its token limit is refused.** When `finish_reason` is `length`, the usage is recorded, the run becomes `failed` with `ai_text_too_long`, and the text is free for another request at once. Nothing from the reply is used. The one exception is the metaphors pass: a cut reading is dropped and the other readings still count. The limit for a rewrite or for other wordings grows with the size of the passage, up to `MAX_REPLY_TOKENS`. A passage that needs more is refused before the provider is called.
+
 **Each attempt has its own row.** A restart replaces the row. An attempt that was overtaken holds the id of a row that no longer exists, so it cannot start, fail or settle the attempt that replaced it.
 
 **An embedding request gets a new attempt after 31 minutes.** Its id comes from the text, so without a new id the text could never be embedded again. `begin` leaves the old row as it is and adds a row with the id `<id>#2`, then `<id>#3`. The client keeps sending the same id. Calls at the same time share the newest attempt, and a replay returns the newest attempt.
@@ -1856,6 +1882,92 @@ Each feature had added its own button and its own panel. With one document open 
 
 - The Mac app uses the same names and the same search ranking (`PaletteSearch` in `apple/RectoApp/Sources/PaletteModel.swift`). In both apps, a search that finds only commands that can't run now says why, and offers the command that fixes it.
 - The blueprint keeps the architecture terms (pane, mode, checkpoint).
+## ADR-53 — Deletion is limited by bytes and ends reviewers' access first
+
+**Status:** Accepted (2026-12-26). Extends [ADR-21](#adr-21--settings-and-workspaces-on-convex-account-deletion) §4 and [ADR-42](#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence).
+
+### Context
+
+A Convex transaction can read 16 MiB and write 16 MiB, and one row can hold 1 MiB. Deletion counted rows, not bytes: a pass of 64 or 256 large rows went over the limit, failed, and failed the same way each time it ran again. The document or account was then never deleted.
+
+A reviewer kept full access to an account's drafts until the deletion reached the shares, which came after the files.
+
+Comments had no size limit. A reviewer could add enough text to make `listComments` fail for everybody, the owner included.
+
+### Decision
+
+1. **A deletion pass counts bytes** (`convex/purgePass.ts`). It reads rows one at a time and stops when it has read or written 8 MiB, or reached its limit of rows. A delete reads its row again, and that read counts. A pass always deletes at least one row, whatever its size, so it always makes progress.
+2. **A stopped deletion starts again.** The server drops a scheduled step that fails, so each hour a job looks for document and account deletions that have not moved for an hour and starts them again. Several deletions start in one run, so one that keeps failing does not hold back the others.
+3. **An account deletion ends reviewers' access first.** From the moment the tombstone exists, `findShare` in `convex/review.ts` finds no share of that owner's documents. The first step after the tombstone deletes the shares.
+4. **Comments have limits** (`convex/commentLimits.ts`):
+
+   | What | Limit |
+   |---|---|
+   | One comment | 20,000 characters |
+   | The quoted text | 10,000 characters |
+   | The text kept before and after the quote | 1,000 characters each |
+   | One author on one draft | 2,000 comments, 2 MiB |
+   | All reviewers together on one draft | 4,000 comments, 8 MiB |
+
+   A comment over the first three limits is refused with `too_large`, and over the others with `comments_full`. The text stays in its box and the writer sees the reason. The owner and the AI reviewer are judged only by their own total, so reviewers cannot stop the owner from commenting. The AI review adds the comments that fit and counts the others as dropped.
+5. **`listComments` stops before it runs out of room.** It reads the newest comments first. Its result has the same shape as before, because Recto for Mac 0.1.9 reads it.
+6. **Search vectors are kept once.** An embedding run keeps its result only until the vectors are stored in `docChunks`. The same request after that starts a new attempt.
+
+### Alternatives rejected
+
+- **Fewer rows per pass.** Rejected: only seven 1 MiB rows are safe in one pass, because each is read twice. At that rate, an account with 100,000 small rows needs more than 14,000 passes.
+- **`paginate` with `maximumBytesRead`.** Rejected: a Convex function can call `paginate` once, and a pass goes through many tables.
+- **Block all of the account's reads.** Rejected for the reason in ADR-21: its own app is still on screen.
+
+### Consequences
+
+- A comment row stored before these limits can be up to 1 MiB. If a draft has more than about 14 MiB of them, the oldest are not listed, and nobody can add a comment, until newer ones are deleted.
+- A deletion of large rows takes more passes than before.
+- `convex/access.test.ts` lists who can call each public function. It fails when a new public function has no expected answers.
+
+---
+
+
+## ADR-54 — A reviewer's unsent text stays on the device, and the head never moves to a suggestion
+
+**Status:** Accepted (2026-12-26). Extends [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) to reviewers.
+
+### Context
+
+Three faults broke the promise that suggestions are saved and stay apart from the draft.
+
+- After an undo, the reviewer's client ignored all changes for 200 ms. Words typed in that time stayed on screen, the status said "Saved", and the server never got them.
+- After a failed save, the reviewer's text was only in memory. A document switch lost it.
+- A click on a suggestion in History moved the draft to it. The owner then wrote on text that nobody had accepted, and other reviewers could not save.
+
+### Decision
+
+1. **The editors decide what is typing.** They do not report text that the app puts in them. The reviewer's history has no timer.
+2. **Unsent suggestions use the draft store of ADR-41.** The key is `recto:draft:review:<user id>:<document id>:<tab>`, so each account reads only its own text. A record also holds `suggestedOn`: the stored node under the text, that node's text, the text that the unsent change started from, and the save that has no answer yet. The server returns the id of the reviewer's newest suggestion, so the client can tell if that save arrived. The record goes when the server holds the text on screen. A commenter's page never changes it.
+3. **The client sends the text again when the reviewer leaves the document and when they return.** On return, `openSuggestions` in `lib/review/suggestion-drafts.ts` merges the unsent change into the server's text.
+   - If both changed the same words, the reviewer's words show on screen, and undo shows the saved version. The reviewer is told. The suggestion stays on its own base, without the owner's newer text, so the owner's review marks the conflict and nothing else.
+   - If two drafts from closed tabs conflict, the newest opens. The other stays on the device until the next time the document opens.
+4. **If the browser cannot store the text, it stays in memory after a document switch.** The reviewer is told once, and a warning shows before the tab closes. While the document is open, the warning shows until the server holds the text.
+5. **The head never moves to a suggestion.** `updateCurrentNodeId` and `commitEdit` refuse it. `updateMarkdown`, `docNodes.append` and the version functions never move the head. A restore of a version makes a new node.
+6. **The refusal has the code `too_large`.** Recto for Mac 0.1.9 tries again without end after a code it does not know. After a known final code it stops, but only after `too_large` does it send the next edit. With `invalid_argument` or `unknown_node`, later edits stay on the Mac. A test against the 0.1.9 packages showed this. An older web tab stops, shows the message from the server, and keeps the text.
+7. **A draft whose head is already on a suggestion opens as it is.** The owner's next edit is a child of that suggestion. Reviewers can write on it, because it is text that the document showed them. This stays so after the owner writes on. Their branch then starts from that suggestion.
+8. **Undo goes to the nearest version that is not a suggestion.** Redo goes past a suggestion to the owner's edit that follows it. The owner's edits that follow one stay in History. The Mac has the same undo, but its redo [stops at a suggestion](../issues/mac-redo-stops-at-a-suggestion.md).
+9. **In History, a click on a suggestion shows its text and offers the review.** The row has the label "Suggestion".
+10. **An owner's own instruction is not a suggestion.** Its name can start with `review:`, which made an origin such as `ai:review:grammar`. New nodes store it as `ai: review:grammar`. The rule covers every origin that starts with `review:` or `ai:review:`, because the Mac reads each of these as a suggestion.
+
+### Alternatives rejected
+
+- **A new refusal code.** Rejected: Mac 0.1.9 would send the move again without end.
+- **Answer `applied: false`.** Rejected: Mac 0.1.9 would show the suggestion while the server stays on another version.
+- **Move old heads off suggestions with a migration.** Rejected: the owner may have written on that text since.
+
+### Consequences
+
+- A reviewer who loses access keeps the unsent text on the device, but Recto does not show it unless access returns.
+- Suggestions from two open tabs still replace each other: [`../issues/reviewer-suggestions-in-two-tabs.md`](../issues/reviewer-suggestions-in-two-tabs.md).
+- On the Mac, a click on a suggestion in History still sends the move that the server refuses: [`../issues/mac-history-click-on-a-suggestion.md`](../issues/mac-history-click-on-a-suggestion.md).
+- Nodes stored before this change with an origin such as `ai:review:grammar` still read as suggestions.
+
 ## ADR-22 — Writing check: Harper in a worker, with our own style rules
 
 **Status:** accepted 2026-12-25.

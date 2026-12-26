@@ -4,6 +4,7 @@ export {
 	composeFrontmatter,
 	type DocumentMeta,
 	EMPTY_META,
+	parseBody,
 	splitFrontmatter,
 } from "./frontmatter";
 export { normalizeMarkdown } from "./normalize";

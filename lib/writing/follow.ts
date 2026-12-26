@@ -13,6 +13,8 @@ const BLOCK = /\S(?:(?!\n[ \t]*\r?\n)[\s\S])*/g;
 const LETTER = /[\p{L}\p{M}\p{N}]/gu;
 const WORD_BEFORE = /[\p{L}\p{N}][^\p{L}\p{N}]+$/u;
 const WORD_AFTER = /^[^\p{L}\p{N}]+[\p{L}\p{N}]/u;
+const WORD_START = /^[\p{L}\p{N}]/u;
+const WORD_END = /[\p{L}\p{M}\p{N}]$/u;
 const NO_WORD = /^[^\p{L}\p{N}]*$/u;
 
 type Passage = { start: number; source: string };
@@ -136,6 +138,26 @@ function placesOf(token: string, source: string): number[] {
 function lettersBefore({ text, places }: VisibleText, at: number): number {
 	const end = places.findIndex((place) => place.to > at);
 	return lettersOf(end === -1 ? text : text.slice(0, end)).length;
+}
+
+function isInsideWord(draft: string, at: number): boolean {
+	return (
+		WORD_END.test(draft.slice(Math.max(0, at - 2), at)) &&
+		WORD_START.test(draft.slice(at, at + 2))
+	);
+}
+
+export function isSamePassage(
+	before: string,
+	range: Range,
+	after: string,
+	place: Range,
+): boolean {
+	return (
+		before.slice(range.from, range.to) === after.slice(place.from, place.to) &&
+		isInsideWord(before, range.from) === isInsideWord(after, place.from) &&
+		isInsideWord(before, range.to) === isInsideWord(after, place.to)
+	);
 }
 
 export function followThroughBlocks(before: string, after: string) {

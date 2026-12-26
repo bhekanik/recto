@@ -40,8 +40,10 @@ export const TOMBSTONE_RETENTION_MS = 24 * 60 * 60 * 1000;
  * The check is done here, once, rather than by making every mutation call a
  * different helper from every query: there are 30 user-facing mutations across
  * eight modules, and the guarantee is only as good as the one someone forgets
- * to update. Reads stay allowed — the deleting client's own UI is still
- * rendering while its data disappears, and a read cannot resurrect anything.
+ * to update. The account's own reads stay allowed — the deleting client's own UI
+ * is still rendering while its data disappears, and a read cannot resurrect
+ * anything. Reads through a share of its documents do not: `review.ts` finds no
+ * share while the tombstone exists (ADR-53).
  */
 function canWrite(ctx: AnyCtx): ctx is MutationCtx {
 	return (

@@ -314,7 +314,8 @@ export default defineSchema({
 		updatedAt: v.number(),
 	})
 		.index("by_document", ["documentId"])
-		.index("by_user", ["userId"]),
+		.index("by_user", ["userId"])
+		.index("by_updated", ["updatedAt"]),
 
 	commentReports: defineTable({
 		commentId: v.id("comments"),
@@ -386,7 +387,9 @@ export default defineSchema({
 		label: v.string(),
 		kind: v.union(v.literal("auto"), v.literal("manual")),
 		createdAt: v.number(),
-	}).index("by_document", ["documentId"]),
+	})
+		.index("by_document", ["documentId"])
+		.index("by_document_node", ["documentId", "nodeId"]),
 
 	// Invite-based per-document ACL (plan 010). Owner shares one document with an
 	// invited email; once that email signs in, granteeUserId is resolved & cached.
@@ -454,7 +457,8 @@ export default defineSchema({
 		.index("by_document", ["documentId"])
 		// Same reason as reviewBranches.by_reviewer: a user's comments on other
 		// people's documents are only reachable by author.
-		.index("by_author", ["authorUserId"]),
+		.index("by_author", ["authorUserId"])
+		.index("by_thread", ["threadParentId"]),
 
 	// RAG over the writer's own drafts (plan 009, Phase C): paragraph-windowed
 	// chunks of each document with their embedding. The vectorIndex dimensions
@@ -559,7 +563,7 @@ export default defineSchema({
 		blobSurveyStorageCursor: v.optional(v.number()),
 	})
 		.index("by_user", ["userId"])
-		.index("by_expires", ["expiresAt"]),
+		.index("by_expires_updated", ["expiresAt", "updatedAt"]),
 
 	/**
 	 * Current reference index plus migration progress. `blobRefSources` stores

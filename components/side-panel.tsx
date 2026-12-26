@@ -11,7 +11,7 @@ import {
 	SpellCheck,
 	X,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { Component, isValidElement, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -26,6 +26,38 @@ const TOOL: Record<SideTool, { label: string; icon: LucideIcon }> = {
 	check: { label: "Writing check", icon: SpellCheck },
 	assist: { label: "Assist", icon: Lightbulb },
 };
+
+type PanelFaultBoundaryProps = { label: string; children: ReactNode };
+
+class PanelFaultBoundary extends Component<
+	PanelFaultBoundaryProps,
+	{ hasFault: boolean }
+> {
+	state = { hasFault: false };
+
+	static getDerivedStateFromError() {
+		return { hasFault: true };
+	}
+
+	render() {
+		if (!this.state.hasFault) return this.props.children;
+		return (
+			<div
+				role="alert"
+				className="flex flex-col items-center gap-[var(--space-3)] px-[var(--space-4)] py-[var(--space-6)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
+			>
+				<p>{this.props.label} couldn’t open. Your draft is still here.</p>
+				<Button
+					variant="outline"
+					size="sm"
+					onClick={() => this.setState({ hasFault: false })}
+				>
+					Try again
+				</Button>
+			</div>
+		);
+	}
+}
 
 type SidePanelProps = {
 	tool: SideTool | null;
@@ -46,6 +78,15 @@ export function SidePanel({
 }: SidePanelProps) {
 	if (!tool && !task) return null;
 	const close = task ? task.onClose : onClose;
+	const body = task ? task.body : tool && bodies[tool];
+	const guarded = (label: string) => (
+		<PanelFaultBoundary
+			key={isValidElement(body) ? body.key : null}
+			label={label}
+		>
+			{body}
+		</PanelFaultBoundary>
+	);
 	const closeButton = (
 		<Button
 			variant="ghost"
@@ -77,7 +118,7 @@ export function SidePanel({
 						</h2>
 						{closeButton}
 					</div>
-					<div className="min-h-0 flex-1">{task.body}</div>
+					<div className="min-h-0 flex-1">{guarded(task.title)}</div>
 				</>
 			) : tool ? (
 				<Tabs
@@ -115,7 +156,7 @@ export function SidePanel({
 						value={tool}
 						className="min-h-0 flex-1 overflow-y-auto"
 					>
-						{bodies[tool]}
+						{guarded(TOOL[tool].label)}
 					</TabsContent>
 				</Tabs>
 			) : null}

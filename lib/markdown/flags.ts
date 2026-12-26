@@ -1,6 +1,7 @@
 import type { Root } from "mdast";
 import { visit } from "unist-util-visit";
 
+import { bodyOf } from "./frontmatter";
 import { readTree } from "./parse";
 
 /**
@@ -90,7 +91,7 @@ export function flagInsertion(markdown: string, at: number, note = ""): string {
 
 /** Every flag in document order. Flags inside code are text, not flags. */
 export function findFlags(markdown: string): Flag[] {
-	return findFlagsInMdast(readTree(markdown), markdown);
+	return findFlagsInMdast(bodyOf(readTree(markdown), markdown), markdown);
 }
 
 export function findFlagsInMdast(root: Root, markdown: string): Flag[] {

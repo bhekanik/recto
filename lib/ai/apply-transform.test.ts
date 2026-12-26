@@ -33,13 +33,85 @@ describe("applyTransform (plan 009 — patch-from-AI path)", () => {
 		);
 	});
 
-	it("matches doc.slice(0,from) + aiText + doc.slice(to) exactly", () => {
+	it("matches doc.slice(0,from) + aiText + doc.slice(to) when no mark is cut", () => {
 		const from = 4;
 		const to = 9;
 		const aiText = "REPLACED";
 		expect(applyTransform(doc, { from, to }, aiText)).toBe(
 			doc.slice(0, from) + aiText + doc.slice(to),
 		);
+	});
+
+	it.each([
+		[
+			"starts before bold text and ends inside it",
+			"One ⟦two **three⟧ four** five.",
+			"One new text **four** five.",
+		],
+		[
+			"starts inside bold text and ends after it",
+			"One **two ⟦three** four⟧ five.",
+			"One **two** new text five.",
+		],
+		["takes all of the mark that it cuts", "a ⟦b **c⟧** d", "a new text d"],
+		["is inside one mark", "a **b ⟦c⟧ d** e", "a **b new text d** e"],
+		[
+			"cuts nested marks",
+			"a **b _c ⟦d_ e** ~~f⟧ g~~ h",
+			"a **b _c_** new text ~~g~~ h",
+		],
+		[
+			"cuts a link",
+			"a [b ⟦c](https://x.example/a) d⟧ e",
+			"a [b](https://x.example/a) new text e",
+		],
+		[
+			"cuts a link without a label of its own",
+			"a [b ⟦c] d⟧ e\n\n[b c]: https://x.example/a\n",
+			"a [b][b c] new text e\n\n[b c]: https://x.example/a\n",
+		],
+		[
+			"cuts a bare address",
+			"a ⟦b <https://x.⟧example/a> c",
+			"a new text[example/a](<https://x.example/a>) c",
+		],
+		["cuts code", "a ``b` ⟦c`` d⟧ e", "a `` b` `` new text e"],
+		[
+			"cuts two marks in two blocks",
+			"- a **b ⟦c**\n- _d⟧ e_\n",
+			"- a **b** new text _e_\n",
+		],
+	])("keeps the marks outside a range that %s", (_, marked, expected) => {
+		const range = { from: marked.indexOf("⟦"), to: marked.indexOf("⟧") - 1 };
+		expect(applyTransform(marked.replace(/[⟦⟧]/g, ""), range, "new text")).toBe(
+			expected,
+		);
+	});
+
+	it.each([
+		[
+			"closes a mark",
+			"One **two ⟦three⟧ four**.",
+			"a\n\nb",
+			"One **two** a\n\nb **four**.",
+		],
+		[
+			"writes an open fence as text",
+			"⟦One⟧\n\nTwo.",
+			"```",
+			"&#x60;``\n\nTwo.",
+		],
+	])("%s that would change the text around it", (_, marked, text, expected) => {
+		const range = { from: marked.indexOf("⟦"), to: marked.indexOf("⟧") - 1 };
+		expect(applyTransform(marked.replace(/[⟦⟧]/g, ""), range, text)).toBe(
+			expected,
+		);
+	});
+
+	it("refuses a range that leaves the text after it in a code block", () => {
+		const text = "```\ncode\n```\n\nAfter that.\n";
+		const range = { from: text.indexOf("de"), to: text.indexOf(" that") };
+		expect(() => applyTransform(text, range, "x")).toThrow();
 	});
 
 	it("throws on a reversed range", () => {
@@ -55,6 +127,53 @@ describe("applyTransform (plan 009 — patch-from-AI path)", () => {
 
 	it("throws on non-integer bounds", () => {
 		expect(() => applyTransform(doc, { from: 0.5, to: 3 }, "x")).toThrow();
+	});
+});
+
+describe("applyTransform leaves the rest of the draft as it shows", () => {
+	const at = (doc: string, words: string) => ({
+		from: doc.indexOf(words),
+		to: doc.indexOf(words) + words.length,
+	});
+
+	it.each([
+		["a note's label", "Word[^1] here.\n\n[^1]: Body.\n", "1]:", "2]:"],
+		[
+			"a link's label",
+			"Go [home][id].\n\n[id]: https://x.example\n",
+			"id]:",
+			"no]:",
+		],
+		["part of an entity", "One &amp; two.\n", "amp", "**x**"],
+		["part of an escape", "One \\*two\\* three.\n", "*two\\*", "**x**"],
+	])("refuses to change %s", (_, doc, words, text) => {
+		expect(() => applyTransform(doc, at(doc, words), text)).toThrow();
+	});
+
+	it.each([
+		[
+			"a rule under a line",
+			"First line\nsecond line\n",
+			"second line",
+			"---",
+			"First line\n&#x2D;--\n",
+		],
+		[
+			"a link without words",
+			"One [home](https://x.example) two.\n",
+			"home",
+			"",
+			"One  two.\n",
+		],
+		[
+			"a reference without words",
+			"One [**home**][id] two.\n\n[id]: https://x.example\n",
+			"home",
+			"",
+			"One  two.\n\n[id]: https://x.example\n",
+		],
+	])("does not leave %s", (_, doc, words, text, expected) => {
+		expect(applyTransform(doc, at(doc, words), text)).toBe(expected);
 	});
 });
 

@@ -27,7 +27,7 @@ import {
 	wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
 import { toggleStrikethroughCommand } from "@milkdown/preset-gfm";
-import type { Node as ProseNode } from "@milkdown/prose/model";
+import type { Node as PMNode } from "@milkdown/prose/model";
 import {
 	Plugin,
 	PluginKey,
@@ -60,7 +60,11 @@ import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
 import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
 import { isImageFile } from "@/lib/editor/image-upload";
-import { CARET_SENTINEL, caretOffsetIn } from "@/lib/editor/markdown-caret";
+import {
+	caretOffsetIn,
+	rangeBetween,
+	sentinelsFor,
+} from "@/lib/editor/markdown-caret";
 import { scrollerOf } from "@/lib/editor/scroller";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
 import {
@@ -73,6 +77,11 @@ import {
 } from "@/lib/markdown";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
 import { readTree } from "@/lib/markdown/parse";
+import {
+	isShownAs,
+	rangeOfShown,
+	withoutPadding,
+} from "@/lib/markdown/same-range";
 import {
 	clampOffset,
 	exportCaretFromCm,
@@ -92,6 +101,7 @@ import { canonicalCommonmark } from "./commonmark";
 import { flagPlugin, milkdownFlagEditing } from "./flags";
 import { canonicalGfm } from "./gfm";
 import { keepSourceOfEditedDocuments } from "./kept-source";
+import { withMarkedSelection } from "./marked-selection";
 import {
 	plainTextOf,
 	sliceToInsert,
@@ -139,10 +149,15 @@ function toDocument(
 }
 
 /** Whether `shown` is `markdown`, but for an empty paragraph the writer has the caret in. */
-function isShownAs(shown: string, markdown: string, marked: string): boolean {
+function isCarriedAs(
+	shown: string,
+	markdown: string,
+	marked: string,
+	sentinel: string,
+): boolean {
 	if (shown === markdown) return true;
 	const [without, open] = ["", "<br />\n\n"].map((line) =>
-		marked.replace(`\n\n${CARET_SENTINEL}\n\n`, `\n\n${line}`),
+		marked.replace(`\n\n${sentinel}\n\n`, `\n\n${line}`),
 	);
 	return without === markdown && open === shown;
 }
@@ -151,6 +166,14 @@ const rectoSlash = slashFactory("RECTO_SLASH");
 const rectoSelectionTooltip = tooltipFactory("RECTO_SELECTION");
 
 const REPORT_DELAY_MS = 200;
+
+function holdsObject(doc: PMNode, from: number, to: number): boolean {
+	let isFound = false;
+	doc.nodesBetween(from, to, ({ isLeaf, isText, type }) => {
+		if (isLeaf && !isText && type.name !== "hardbreak") isFound = true;
+	});
+	return isFound;
+}
 
 function isOutsideContent(tr: Transaction): boolean {
 	return ["paste", "drop"].includes(tr.getMeta("uiEvent"));
@@ -368,15 +391,12 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				programmaticRef.current = false;
 			}
 		});
-		const markCaretRef = useRef((): string | null => {
+		const markCaretRef = useRef((sentinel: string): string | null => {
 			const editor = editorRef.current;
 			if (!editor) return null;
 			try {
 				const { state } = editor.ctx.get(editorViewCtx);
-				const marked = state.tr.insertText(
-					CARET_SENTINEL,
-					state.selection.head,
-				).doc;
+				const marked = state.tr.insertText(sentinel, state.selection.head).doc;
 				const sources = markdownSourceKey.getState(state);
 				return toDocument(
 					seededRef.current,
@@ -388,7 +408,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			}
 		});
 		/** Show a body that holds the caret's mark, and put the caret in its place. */
-		const showMarkedRef = useRef((body: string): boolean => {
+		const showMarkedRef = useRef((body: string, sentinel: string): boolean => {
 			const editor = editorRef.current;
 			if (!editor) return false;
 			const quiet = { addToHistory: false, deferWhileComposing: false };
@@ -401,12 +421,12 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			const view = editor.ctx.get(editorViewCtx);
 			let at = -1;
 			view.state.doc.descendants((node, pos) => {
-				const index = node.text?.indexOf(CARET_SENTINEL) ?? -1;
+				const index = node.text?.indexOf(sentinel) ?? -1;
 				if (index >= 0) at = pos + index;
 				return at < 0;
 			});
 			if (at < 0) return false;
-			const tr = view.state.tr.delete(at, at + CARET_SENTINEL.length);
+			const tr = view.state.tr.delete(at, at + sentinel.length);
 			view.dispatch(
 				tr
 					.setSelection(TextSelection.create(tr.doc, at))
@@ -775,6 +795,84 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			};
 		}, [reportLastEdit]);
 
+		const placeInRichText = (
+			markdown: string,
+			offset: number,
+		): number | null => {
+			const editor = editorRef.current;
+			const parse = parserRef.current;
+			if (!editor || !parse) return null;
+			const { frontmatter, body } = splitFrontmatter(markdown);
+			const [sentinel] = sentinelsFor(body) ?? [];
+			if (!sentinel) return null;
+			const at = clampOffset(offset - frontmatter.length, body.length);
+			const placeOf = (place: number): number | null => {
+				let found: number | null = null;
+				parse(body.slice(0, place) + sentinel + body.slice(place))?.descendants(
+					(node, pos) => {
+						const index = node.text?.indexOf(sentinel) ?? -1;
+						if (index >= 0) found = pos + index;
+						return found === null;
+					},
+				);
+				return found;
+			};
+			const found = placeOf(at) ?? placeOf(body.lastIndexOf("\n", at - 1) + 1);
+			if (found === null) return null;
+			const { doc } = editor.ctx.get(editorViewCtx).state;
+			return clampOffset(found, doc.content.size);
+		};
+
+		const getMarkdownCaret = (): number | null => {
+			const markdown = readDocumentRef.current();
+			const [sentinel] = sentinelsFor(markdown) ?? [];
+			const marked = sentinel ? markCaretRef.current(sentinel) : null;
+			return sentinel && marked !== null
+				? caretOffsetIn(marked, sentinel, markdown)
+				: null;
+		};
+
+		const getMarkdownSelection = (): { from: number; to: number } | null => {
+			const editor = editorRef.current;
+			if (!editor) return null;
+			try {
+				const { state } = editor.ctx.get(editorViewCtx);
+				const { empty, from, to } = state.selection;
+				if (empty) {
+					const caret = getMarkdownCaret();
+					return caret === null ? null : { from: caret, to: caret };
+				}
+				const markdown = readDocumentRef.current();
+				const sentinels = sentinelsFor(markdown);
+				const marked = sentinels && withMarkedSelection(state, sentinels);
+				if (!marked) return null;
+				const serialize = editor.ctx.get(documentSerializerCtx);
+				const found = rangeBetween(
+					toDocument(
+						seededRef.current,
+						metaRef.current,
+						serialize(marked, markdownSourceKey.getState(state)),
+					),
+					sentinels,
+					markdown,
+				);
+				const { doc } = state;
+				const screen = {
+					before: doc.textBetween(0, from),
+					selected: doc.textBetween(from, to),
+					after: doc.textBetween(to, doc.content.size),
+				};
+				if (!screen.selected.trim() && !holdsObject(doc, from, to)) return null;
+				const range = found && withoutPadding(markdown, found);
+				if (range && isShownAs(markdown, range, screen.selected)) return range;
+				return holdsObject(doc, from, to)
+					? null
+					: rangeOfShown(markdown, screen);
+			} catch {
+				return null;
+			}
+		};
+
 		useImperativeHandle(ref, () => ({
 			reportLastEdit,
 			hasUnreportedEdit: () => unreportedEditRef.current !== null,
@@ -802,24 +900,27 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			takeChanges(this: EditorHandle, markdown: string) {
 				reportLastEdit();
 				const before = readDocumentRef.current();
-				const marked = markCaretRef.current();
-				const caret = marked === null ? null : caretOffsetIn(marked, before);
+				const [sentinel] = sentinelsFor(before + markdown) ?? [];
+				const marked = sentinel ? markCaretRef.current(sentinel) : null;
 				this.seed(markdown, { programmatic: true });
-				if (marked === null || !splitFrontmatter(before).body.trim()) return;
+				if (!sentinel || marked === null) return;
+				if (!splitFrontmatter(before).body.trim()) return;
 
 				const edits = carryEdits(marked, before, markdown);
 				const { body } = splitFrontmatter(applyEdits(marked, edits));
 				if (
-					showMarkedRef.current(body) &&
-					isShownAs(
+					showMarkedRef.current(body, sentinel) &&
+					isCarriedAs(
 						readDocumentRef.current(),
 						markdown,
-						markCaretRef.current() ?? "",
+						markCaretRef.current(sentinel) ?? "",
+						sentinel,
 					)
 				) {
 					return;
 				}
 				showSeedRef.current(true);
+				const caret = caretOffsetIn(marked, sentinel, before);
 				this.importMarkdownCaret?.(
 					markdown,
 					carryOffset(before, markdown, caret ?? before.length),
@@ -876,33 +977,34 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			},
 			importMarkdownCaret(markdown: string, offset: number) {
 				const editor = editorRef.current;
-				const parse = parserRef.current;
-				if (!editor || !parse) return;
-				const { frontmatter, body } = splitFrontmatter(markdown);
-				const at = clampOffset(offset - frontmatter.length, body.length);
-				const placeOf = (place: number): number | null => {
-					let found: number | null = null;
-					parse(
-						body.slice(0, place) + CARET_SENTINEL + body.slice(place),
-					)?.descendants((node, pos) => {
-						const index = node.text?.indexOf(CARET_SENTINEL) ?? -1;
-						if (index >= 0) found = pos + index;
-						return found === null;
-					});
-					return found;
-				};
-				const lineStart = body.lastIndexOf("\n", at - 1) + 1;
-				const found = placeOf(at) ?? placeOf(lineStart);
-				if (found === null) return;
+				const found = placeInRichText(markdown, offset);
+				if (!editor || found === null) return;
 				const view = editor.ctx.get(editorViewCtx);
-				const { doc } = view.state;
-				const $at = doc.resolve(clampOffset(found, doc.content.size));
 				view.dispatch(
 					view.state.tr
-						.setSelection(TextSelection.near($at, -1))
+						.setSelection(TextSelection.near(view.state.doc.resolve(found), -1))
 						.setMeta(BRIDGE_META, true)
 						.setMeta("addToHistory", false),
 				);
+			},
+			showRange(from: number, to: number) {
+				const editor = editorRef.current;
+				if (!editor) return;
+				const markdown = readDocumentRef.current();
+				const start = placeInRichText(markdown, from);
+				const end = placeInRichText(markdown, to);
+				if (start === null || end === null) return;
+				const view = editor.ctx.get(editorViewCtx);
+				const { doc } = view.state;
+				view.dispatch(
+					view.state.tr
+						.setSelection(
+							TextSelection.between(doc.resolve(start), doc.resolve(end)),
+						)
+						.setMeta(BRIDGE_META, true)
+						.setMeta("addToHistory", false),
+				);
+				centerCaret(view);
 			},
 			isFocused() {
 				const editor = editorRef.current;
@@ -946,7 +1048,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				};
 				const toggleHeading = (level: number) => {
 					const { doc, selection } = editor.ctx.get(editorViewCtx).state;
-					const blocks: ProseNode[] = [];
+					const blocks: PMNode[] = [];
 					doc.nodesBetween(selection.from, selection.to, (node) => {
 						if (node.isTextblock) blocks.push(node);
 					});
@@ -1050,24 +1152,8 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			getParser() {
 				return parserRef.current;
 			},
-			getMarkdownCaret() {
-				const marked = markCaretRef.current();
-				return marked === null
-					? null
-					: caretOffsetIn(marked, readDocumentRef.current());
-			},
-			getSelectedMarkdown() {
-				const editor = editorRef.current;
-				if (!editor) return null;
-				try {
-					const { from, to } = editor.ctx.get(editorViewCtx).state.selection;
-					if (to <= from) return null;
-					const markdown = editor.action(getMarkdown({ from, to })).trim();
-					return markdown || null;
-				} catch {
-					return null;
-				}
-			},
+			getMarkdownCaret,
+			getMarkdownSelection,
 			getCaretSectionMarkdown() {
 				const editor = editorRef.current;
 				if (!editor) return null;
@@ -1097,14 +1183,18 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					return {
 						markdown,
 						replace: (replacement: string) => {
-							const nextDoc = replaceMarkdownSelection({
-								doc,
-								selection,
-								replacement,
-								parse,
-							});
-							if (!nextDoc) return null;
-							return toDocument(seeded, meta, serialize(nextDoc, sources));
+							try {
+								const nextDoc = replaceMarkdownSelection({
+									doc,
+									selection,
+									replacement,
+									parse,
+								});
+								if (!nextDoc) return null;
+								return toDocument(seeded, meta, serialize(nextDoc, sources));
+							} catch {
+								return null;
+							}
 						},
 					};
 				} catch {

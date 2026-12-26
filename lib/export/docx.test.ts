@@ -1,9 +1,10 @@
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
+import { xml2js } from "xml-js";
 
 import { DOCX_MIME_TYPE, generateDocxBlob } from "./docx";
 
-// jszip is guaranteed present as a dependency of docx (remark-docx's compiler);
+// jszip and xml-js are guaranteed present as dependencies of docx (remark-docx's compiler);
 // no zip dependency is added for these tests (plan 020 step 3).
 
 const FIXTURE = `---
@@ -59,6 +60,19 @@ describe("generateDocxBlob", () => {
 		expect(documentXml).toContain("done task");
 	});
 
+	it("turns a <br> into a Word line break, and leaves other text alone", async () => {
+		const xml = await unzipEntry(
+			await generateDocxBlob(
+				"<br>\n\n| a |\n| --- |\n| three<br>four |\n\n> <br/>\n\n`<br>`\n",
+				"T",
+			),
+			"word/document.xml",
+		);
+		expect(xml.match(/<w:br\/>/g)).toHaveLength(3);
+		expect(xml.match(/&lt;br\/?&gt;/g)).toHaveLength(1);
+		expect(xml).toMatch(/three[\s\S]*<w:br\/>[\s\S]*four/);
+	});
+
 	it("never renders frontmatter into the document body", async () => {
 		const blob = await generateDocxBlob(FIXTURE, "Fallback");
 		const documentXml = await unzipEntry(blob, "word/document.xml");
@@ -107,5 +121,77 @@ describe("generateDocxBlob", () => {
 		expect(targets).toContain(`${origin}/doc/abc`);
 		expect(targets).toContain("https://safe.example/");
 		for (const target of targets) expect(target).toMatch(/^https?:\/\//);
+	});
+
+	it("keeps a first passage between two rules", async () => {
+		const blob = await generateDocxBlob(
+			"---\n\nIntro the writer typed.\n\n---\n\nBody.\n",
+			"T",
+		);
+		expect(await unzipEntry(blob, "word/document.xml")).toContain(
+			"Intro the writer typed.",
+		);
+	});
+
+	it("keeps the text of an image that is itself a link", async () => {
+		const blob = await generateDocxBlob(
+			"[![a harbour](/i.png)](https://safe.example)\n\n[![a boat][r]](https://safe.example)\n\n[r]: /i.png\n",
+			"T",
+		);
+		const xml = await unzipEntry(blob, "word/document.xml");
+		expect(xml).toContain("a harbour");
+		expect(xml).toContain("a boat");
+		expect(xml).not.toContain("externalHyperlink");
+	});
+
+	it("writes a reference image as the same link as a normal image", async () => {
+		const xmlOf = async (image: string) => {
+			const blob = await generateDocxBlob(
+				`See ${image} and [text][r].\n\n[r]: /i.png\n`,
+				"T",
+			);
+			const [body, rels] = await Promise.all([
+				unzipEntry(blob, "word/document.xml"),
+				unzipEntry(blob, "word/_rels/document.xml.rels"),
+			]);
+			const targets = [
+				...body.matchAll(/<w:hyperlink [^>]*r:id="([^"]+)"/g),
+			].map(
+				([, id]) =>
+					new RegExp(`Id="${id}"[^>]*Target="([^"]*)"`).exec(rels)?.[1] ??
+					new RegExp(`Target="([^"]*)"[^>]*Id="${id}"`).exec(rels)?.[1],
+			);
+			return { targets, text: body.replace(/<[^>]+>/g, "") };
+		};
+		const url = `${window.location.origin}/i.png`;
+		const reference = await xmlOf("![pic][r]");
+		expect(reference).toEqual({
+			targets: [url, url],
+			text: "See pic and text.",
+		});
+		expect(reference).toEqual(await xmlOf("![pic](/i.png)"));
+	});
+
+	it("writes valid XML in every part whatever characters the text holds", async () => {
+		const bad = "a\u000bb\u0001c\ud83dd\uffffe\ufffef";
+		const blob = await generateDocxBlob(
+			`---\ntitle: "T\\x01\\v\\uFFFE"\n---\n\n# ${bad}\n\n${bad} \`${bad}\` <b title="${bad}"> [${bad}](https://a.example/${bad}) ![${bad}](/i.png) [r][r] n[^n]\n\n\`\`\`\n${bad}\n\`\`\`\n\n| ${bad} |\n| - |\n| 🎉 |\n\n[r]: https://b.example/${bad}\n[^n]: ${bad}\n`,
+			`Fallback ${bad}`,
+		);
+		const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+		const parts = Object.values(zip.files).filter(({ name }) =>
+			/\.(xml|rels)$/.test(name),
+		);
+		expect(parts.length).toBeGreaterThan(5);
+		for (const part of parts) {
+			const xml = await part.async("string");
+			expect(() => xml2js(xml), part.name).not.toThrow();
+			expect(xml, part.name).not.toMatch(
+				/[^\t\n\r\u{20}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]/u,
+			);
+		}
+		const body = await unzipEntry(blob, "word/document.xml");
+		expect(body).toContain("🎉");
+		expect(body).toMatch(/>a<\/w:t><\/w:r><w:r>.*?<w:br\/>.*?>bcdef</);
 	});
 });
