@@ -290,6 +290,27 @@ describe("metaphor readings that run side by side", () => {
 		expect((await stored(t)).costs).toEqual([1, 2, 3]);
 	});
 
+	it("does not use a reading cut at the token limit", async () => {
+		const t = harness();
+		stubProvider((call) =>
+			call === 1 ? { content: '{"groups":[]}' } : { finishReason: "length" },
+		);
+		expect((await findMetaphors(t)).findings).toEqual([]);
+		expect((await stored(t)).costs).toEqual([1, 2, 3]);
+	});
+
+	it("fails safely when every reading is cut at the token limit", async () => {
+		const t = harness();
+		stubProvider(() => ({ finishReason: "length" }));
+		await expect(findMetaphors(t)).rejects.toMatchObject({
+			data: { code: "ai_text_too_long" },
+		});
+		const { run, active, costs } = await stored(t);
+		expect(run?.status).toBe("failed");
+		expect(active).toEqual([]);
+		expect(costs).toEqual([1, 2, 3]);
+	});
+
 	it("fails when the provider breaks off every reading", async () => {
 		const t = harness();
 		stubProvider(() => ({ finishReason: "error" }));

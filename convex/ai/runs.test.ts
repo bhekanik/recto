@@ -273,7 +273,7 @@ describe("AI runs that never settle", () => {
 		).resolves.toEqual({ cancelled: true });
 		await expect(
 			writer.mutation(api.ai.runs.acknowledge, { requestId }),
-		).resolves.toEqual({ acknowledged: true });
+		).resolves.toMatchObject({ acknowledged: true });
 		await expect(
 			t.mutation(internal.review.applyAiReview, {
 				runId,

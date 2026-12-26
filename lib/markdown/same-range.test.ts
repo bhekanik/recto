@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+
+import { CORPUS_CASES } from "./corpus/cases";
+import { normalizeMarkdown } from "./index";
+import { rangeFinder } from "./same-range";
+import { lettersOf } from "./visible-text";
+
+const TYPED = [
+	"Set max_retry_count, see [draft] and 2 * 3. Keep this. Cut me now. Tail.",
+	"Heading line.\n\n\n\n\nKeep this. Cut me now. Tail.",
+	"| a_b | b |\n|:------------|------------:|\n| c | d_e f |\n\nKeep this. Cut me now.",
+	"Title_one here\n=====\n\n* first *item* a_b\n* second __item__\n\n~~~\ncode_a\n~~~\n\nKeep & this.",
+	"Read https://a.example/x_y_z today. Keep this.\n\n1) one a_b\n2) two",
+	"> quoted a_b\nlazy line\n\n    indented code\n\nCaf\u00e9 \ud83d\ude00 a_b 2 * 3 &amp; &copy; tail",
+	"---\ntitle: a_b\n---\n\n\nBody a_b with *stress* here. Same same same a_b same.",
+	"Rule above\n\n***\n\n[link_a](https://x.example/a_b) and ![alt_a](u_v.png) end a_b.\n\n\n",
+];
+const DRAFTS = [...TYPED, ...CORPUS_CASES.map(({ input }) => input)];
+const MARKERS = ["Zq9", " Zq9 "];
+const ADDRESS_ENTITY_OR_NUMBER =
+	/<?(?:https?:\/\/|www\.)[^\s)]+|&\w+;|^ *\d+[.)] |([\p{L}\p{N}]+)/gmu;
+
+type Range = { from: number; to: number };
+
+function randomFrom(seed: number): (limit: number) => number {
+	let state = seed;
+	return (limit) => {
+		state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fffffff;
+		return state % limit;
+	};
+}
+
+function replaced(text: string, { from, to }: Range, marker: string) {
+	return normalizeMarkdown(text.slice(0, from) + marker + text.slice(to));
+}
+
+function lettersAround(text: string, { from, to }: Range) {
+	return [text.slice(0, from), text.slice(from, to), text.slice(to)]
+		.map(lettersOf)
+		.join("|");
+}
+
+function withoutOuterSpace(text: string, { from, to }: Range): Range {
+	const selected = text.slice(from, to);
+	const words = selected.trim();
+	const start = words ? from + selected.indexOf(words) : from;
+	return { from: start, to: words ? start + words.length : to };
+}
+
+function isSameText(shown: string, range: Range, wanted: string, match: Range) {
+	return [range, withoutOuterSpace(shown, range)].some(
+		(selected) =>
+			lettersAround(shown, selected) === lettersAround(wanted, match) ||
+			MARKERS.some(
+				(marker) =>
+					replaced(shown, selected, marker) === replaced(wanted, match, marker),
+			),
+	);
+}
+
+describe("rangeFinder", () => {
+	it("finds exactly the selected text in the other form, or refuses", () => {
+		const pick = randomFrom(7);
+		let found = 0;
+		const wrong: string[] = [];
+		for (const typed of DRAFTS) {
+			const tidied = normalizeMarkdown(typed);
+			for (const [shown, wanted] of [
+				[typed, tidied],
+				[tidied, typed],
+			] as const) {
+				const find = rangeFinder(shown, wanted);
+				for (let round = 0; round < 60; round++) {
+					const one = pick(shown.length + 1);
+					const other = pick(8) === 0 ? one : pick(shown.length + 1);
+					const range = {
+						from: Math.min(one, other),
+						to: Math.max(one, other),
+					};
+					const match = find(range);
+					if (!match) continue;
+					found += 1;
+					if (!isSameText(shown, range, wanted, match))
+						wrong.push(
+							JSON.stringify([
+								shown.slice(range.from, range.to),
+								wanted.slice(match.from, match.to),
+							]),
+						);
+				}
+			}
+		}
+		expect(wrong).toEqual([]);
+		expect(found).toBeGreaterThan(2_000);
+	});
+
+	it.each([
+		["up to a marked word", "Set a_b. ", "Set a\\_b. "],
+		["a marked word", "*stress*", "_stress_"],
+		["whole lines", "* one a_b\n* two\n\n\n", "- one a\\_b\n- two\n\n"],
+	])("finds %s", (_, selected, expected) => {
+		const typed = "Set a_b. *stress* here.\n\n\n* one a_b\n* two\n\n\nEnd.";
+		const tidied = normalizeMarkdown(typed);
+		const from = typed.indexOf(selected);
+		const match = rangeFinder(
+			typed,
+			tidied,
+		)({ from, to: from + selected.length });
+		expect(match && tidied.slice(match.from, match.to)).toBe(expected);
+	});
+
+	it("never refuses a whole word outside an address", () => {
+		const refused: string[] = [];
+		for (const typed of DRAFTS) {
+			const find = rangeFinder(typed, normalizeMarkdown(typed));
+			const tidied = normalizeMarkdown(typed);
+			for (const { index, 1: word } of typed.matchAll(
+				ADDRESS_ENTITY_OR_NUMBER,
+			)) {
+				if (!word) continue;
+				const match = find({ from: index, to: index + word.length });
+				if (!match || tidied.slice(match.from, match.to) !== word)
+					refused.push(`${word} in ${JSON.stringify(typed)}`);
+			}
+		}
+		expect(refused).toEqual([]);
+	});
+});

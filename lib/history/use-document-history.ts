@@ -1562,9 +1562,10 @@ export function useDocumentHistory(args: {
 			const before = controller.currentNodeId;
 			writingOverrideRef.current = writing;
 			const handle = getHandleRef.current();
-			const current = handle?.getCanonicalMarkdown();
-			if (markdown !== undefined && markdown !== current) {
-				handle?.seed(markdown, { programmatic: true });
+			const isShown =
+				markdown === undefined || markdown === handle?.getCanonicalMarkdown();
+			if (!isShown) handle?.seed(markdown, { programmatic: true });
+			if (markdown !== undefined && markdown !== controller.currentMarkdown) {
 				controller.record(markdown, null, { structural: true });
 				controller.flush();
 			} else {

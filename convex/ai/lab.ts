@@ -5,7 +5,13 @@ import { internal } from "../_generated/api";
 import type { DataModel, Id } from "../_generated/dataModel";
 import { action } from "../_generated/server";
 import { resolveCredential } from "./credentials";
-import { aiError, errorCode } from "./errors";
+import {
+	aiError,
+	DRAFT_TOO_LONG,
+	errorCode,
+	isTextTooLong,
+	PASSAGE_TOO_LONG,
+} from "./errors";
 import {
 	AI_CHAT_MODEL,
 	createProvider,
@@ -13,6 +19,7 @@ import {
 	ProviderUsageSettlementError,
 	parseProviderUsage,
 	providerOutcomeIsUnknown,
+	replyTokensFor,
 } from "./provider";
 import {
 	requestHash,
@@ -161,6 +168,7 @@ type LabPass<T extends object> = {
 	check?: (source: string) => void;
 	messages: (source: string) => Message[];
 	maxTokens: number;
+	tooLong?: string;
 	extra?: {
 		reasoning: { enabled: boolean };
 		response_format: { type: "json_object" };
@@ -222,8 +230,9 @@ export async function readAll<T>(
 		outcome.status === "fulfilled" ? [outcome.value] : [],
 	);
 	const stopped =
-		errors.find((error) => error instanceof ConvexError) ??
-		errors.find((error) => error instanceof ProviderUsageSettlementError);
+		errors.find(
+			(error) => error instanceof ConvexError && !isTextTooLong(error),
+		) ?? errors.find((error) => error instanceof ProviderUsageSettlementError);
 	if (first === undefined)
 		throw stopped ?? errors.find(providerOutcomeIsUnknown) ?? errors[0];
 	return { reads: [first, ...rest], ...(stopped ? { stopped } : {}) };
@@ -347,6 +356,8 @@ async function runPass<T extends object>(
 			const finishReason: string | null | undefined = choice?.finish_reason;
 			if (finishReason === "error")
 				throw new Error("The provider stopped before the reply was complete.");
+			if (finishReason === "length")
+				aiError("ai_text_too_long", pass.tooLong ?? DRAFT_TOO_LONG);
 			return { reply: choice?.message.content ?? "", metrics };
 		};
 		const read = async (callIndex: number) => {
@@ -386,7 +397,7 @@ async function runPass<T extends object>(
 	} catch (error) {
 		const failure =
 			error instanceof Error ? error : new Error("AI provider failed");
-		const refused = failure instanceof CallRefused;
+		const refused = failure instanceof CallRefused || isTextTooLong(failure);
 		await ctx.runMutation(internal.ai.runs.finishError, {
 			runId,
 			userId,
@@ -497,11 +508,18 @@ export const alternatives = action({
 		if (
 			!ALTERNATIVE_SCOPES.includes(scope) ||
 			input.passage.trim().length === 0 ||
-			input.passage.length > MAX_ALTERNATIVE_LENGTH[scope] ||
 			!Number.isSafeInteger(input.passageFrom) ||
 			input.passageFrom < 0
 		)
 			aiError("invalid_argument", "Invalid alternatives request.");
+		const maxTokens = replyTokensFor(
+			utf8Length(input.passage) * MAX_ALTERNATIVES,
+		);
+		if (
+			maxTokens === null ||
+			input.passage.length > MAX_ALTERNATIVE_LENGTH[scope]
+		)
+			aiError("ai_text_too_long", PASSAGE_TOO_LONG);
 		return await runPass(ctx, input, {
 			name: "alternatives",
 			identity: {
@@ -509,7 +527,8 @@ export const alternatives = action({
 				passage: input.passage,
 				passageFrom: String(input.passageFrom),
 			},
-			maxTokens: scope === "paragraph" ? 4_096 : 1_024,
+			maxTokens,
+			tooLong: PASSAGE_TOO_LONG,
 			check: (source) => {
 				const end = input.passageFrom + input.passage.length;
 				if (source.slice(input.passageFrom, end) !== input.passage)

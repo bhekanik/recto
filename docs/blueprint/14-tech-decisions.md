@@ -1692,6 +1692,8 @@ A review also makes up to eight provider calls. The consent, sharing and deletio
 
 **One request id is never billed twice.** A run can restart under its own id only if the provider did no work: no call started, or the provider refused it with a 500, 502, 503 or a 4xx status other than 408. OpenRouter sends an error status only if no model accepted the request ([errors and debugging](https://openrouter.ai/docs/api_reference/errors-and-debugging)). After a timeout (408, 504), any other 5xx, a lost connection or an error in the stream, the provider may have done the work, so the run becomes `outcome_unknown` and its id is not sent again.
 
+**A reply cut at its token limit is refused.** When `finish_reason` is `length`, the usage is recorded, the run becomes `failed` with `ai_text_too_long`, and the text is free for another request at once. Nothing from the reply is used. The one exception is the metaphors pass: a cut reading is dropped and the other readings still count. The limit for a rewrite or for other wordings grows with the size of the passage, up to `MAX_REPLY_TOKENS`. A passage that needs more is refused before the provider is called.
+
 **Each attempt has its own row.** A restart replaces the row. An attempt that was overtaken holds the id of a row that no longer exists, so it cannot start, fail or settle the attempt that replaced it.
 
 **An embedding request gets a new attempt after 31 minutes.** Its id comes from the text, so without a new id the text could never be embedded again. `begin` leaves the old row as it is and adds a row with the id `<id>#2`, then `<id>#3`. The client keeps sending the same id. Calls at the same time share the newest attempt, and a replay returns the newest attempt.

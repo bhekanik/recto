@@ -23,6 +23,7 @@ class FakeEditor {
 	seeds: string[] = [];
 	isEdited = false;
 	carets: number[] = [];
+	focused = 0;
 	readonly scroller = document.createElement("div");
 	readonly surface = this.scroller.appendChild(document.createElement("div"));
 	onChange: () => void = () => {};
@@ -49,7 +50,9 @@ class FakeEditor {
 			getCmView: () => null,
 			getRootElement: () => this.surface,
 			isFocused: () => false,
-			focus: () => {},
+			focus: () => {
+				this.focused += 1;
+			},
 			exportCaret: () => ({ offset: 7, anchor: 7, head: 7 }),
 			importCaret: ({ head }: CaretPosition) => {
 				if (studio.isViewLive) this.carets.push(head);
@@ -355,6 +358,20 @@ it("does not render the hidden preview while the writer types", async () => {
 	commit();
 	await render();
 	expect(studio.previewed.slice(shown)).not.toContain("One two three.\n");
+});
+
+it("does not take the focus back once the writer has left the pane", async () => {
+	const frames: FrameRequestCallback[] = [];
+	vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
+		frames.push(frame),
+	);
+	const { rich } = await open("One.\n", "rich", "rich");
+	const focused = rich(0).focused;
+	await activate("2");
+	for (const frame of frames.splice(0)) frame(0);
+	vi.unstubAllGlobals();
+	expect(focused).toBeGreaterThan(0);
+	expect(rich(0).focused).toBe(focused);
 });
 
 it("opens at the top when no place is saved", async () => {
