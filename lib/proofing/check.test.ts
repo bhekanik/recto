@@ -106,6 +106,18 @@ describe("readability", () => {
 		expect(stats).toMatchObject({ sentences: 2, paragraphs: 1, veryHard: 1 });
 	});
 
+	it("knows a dense sentence again after a small correction in it", async () => {
+		const keyOf = async (text: string) =>
+			(await style(text)).issues.find(
+				(issue) => issue.category === "readability",
+			)?.key;
+		const slip = HARD.replace("The ", "Teh ");
+		expect(await keyOf(slip)).toBe(await keyOf(HARD));
+		expect(await keyOf(HARD)).not.toBe(
+			await keyOf(HARD.replace("administrative responsibilities", "customs")),
+		);
+	});
+
 	it("allows harder sentences for an expert audience", async () => {
 		const text =
 			"The committee reviewed every proposal from the regional offices before it published the final budget for next year.";

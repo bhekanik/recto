@@ -151,7 +151,14 @@ function Stop({
 					Flag to rework
 				</Button>
 				{!viewOpen && (
-					<Button size="sm" variant="ghost" onClick={() => setViewOpen(true)}>
+					<Button
+						size="sm"
+						variant="ghost"
+						onClick={() => {
+							setViewOpen(true);
+							question.current?.focus({ preventScroll: true });
+						}}
+					>
 						Show Assist’s view
 					</Button>
 				)}

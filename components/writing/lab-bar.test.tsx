@@ -136,6 +136,7 @@ describe("the Lab bar", () => {
 		expect(host.textContent).not.toContain("Could it happen?");
 		await act(async () => button("Show Assist’s view")?.click());
 		expect(host.textContent).toContain("Feeling: The sentence is neutral.");
+		expect(document.activeElement?.textContent).toContain("1 of 1");
 		expect(host.textContent).toContain(
 			"Could it happen? No: aiming tools does not buy anything.",
 		);

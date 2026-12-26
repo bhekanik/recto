@@ -158,7 +158,9 @@ function GroupRow({
 						{first.text.trim() || CATEGORY_LABELS[first.category]}
 					</span>
 					{(many || first.severe) && (
-						<span className={`shrink-0 tabular-nums ${quiet}`}>
+						<span
+							className={`shrink-0 tabular-nums ${isOpen ? "text-[var(--color-ink-secondary)]" : quiet}`}
+						>
 							{!many
 								? "Very hard"
 								: isOpen
@@ -572,7 +574,7 @@ export function CheckPanel({
 						>
 							Fix them one by one
 						</Button>
-						<p className={quiet}>
+						<p className={`pointer-coarse:hidden ${quiet}`}>
 							Or point at a mark in the draft to see what to change.
 						</p>
 					</>

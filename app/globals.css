@@ -722,7 +722,7 @@
 .recto-check.recto-check--severe {
 	background: color-mix(
 		in oklab,
-		var(--color-lint-readability) 28%,
+		var(--color-lint-readability) 22%,
 		transparent
 	);
 }

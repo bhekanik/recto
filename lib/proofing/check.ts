@@ -46,6 +46,18 @@ function neighbours(markdown: string, from: number, to: number): string {
 	].join(" ");
 }
 
+function identity(markdown: string, issue: FoundIssue): string {
+	const text = markdown.slice(issue.from, issue.to);
+	if (issue.category !== "readability")
+		return `${text}\n${neighbours(markdown, issue.from, issue.to)}`;
+	const words = new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+	return [...words]
+		.toSorted((a, b) => b.length - a.length || (a < b ? -1 : 1))
+		.slice(0, 4)
+		.toSorted()
+		.join(" ");
+}
+
 function rank(issue: FoundIssue): number {
 	if (isCorrectness(issue.category)) return issue.fixes.length ? 0 : 1;
 	return issue.fixes.length ? 2 : 3;
@@ -86,9 +98,7 @@ export function combineIssues(
 		.toSorted((a, b) => a.from - b.from || a.to - b.to)
 		.map((issue) => {
 			const text = markdown.slice(issue.from, issue.to);
-			const key = hash(
-				`${issue.rule}\n${text}\n${neighbours(markdown, issue.from, issue.to)}`,
-			);
+			const key = hash(`${issue.rule}\n${identity(markdown, issue)}`);
 			const nth = counts.get(key) ?? 0;
 			counts.set(key, nth + 1);
 			return {
