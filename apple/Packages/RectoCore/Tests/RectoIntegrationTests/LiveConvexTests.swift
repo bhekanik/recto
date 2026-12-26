@@ -170,8 +170,7 @@ struct LiveConvexTests {
     #expect(afterUndo.markdown == "Live round trip 😀")
 
     // The whole DAG is on the server, including the branch we undid past.
-    let nodes = try await transport.listNodes(
-      documentId: created.documentId, sinceCreatedAt: nil)
+    let nodes = try await transport.history(documentId: created.documentId).nodes
     #expect(nodes.count == 3)
 
     try await transport.remove(documentId: created.documentId)
@@ -223,8 +222,7 @@ struct LiveConvexTests {
 
     // The rejected commit's NODE still landed — that is what makes losing text
     // impossible; only the pointer was contended.
-    let nodes = try await transport.listNodes(
-      documentId: created.documentId, sinceCreatedAt: nil)
+    let nodes = try await transport.history(documentId: created.documentId).nodes
     #expect(nodes.contains { $0.nodeId == stale.nodeId })
 
     // Replaying the first commit's key returns its original answer.
@@ -268,8 +266,7 @@ struct LiveConvexTests {
     // expectedHeadNodeId"); the deployed server refuses the node outright.
     await #expect(throws: (any Error).self) { _ = try await transport.commitEdit(misparented) }
 
-    let nodes = try await transport.listNodes(
-      documentId: created.documentId, sinceCreatedAt: nil)
+    let nodes = try await transport.history(documentId: created.documentId).nodes
     #expect(!nodes.contains { $0.nodeId == misparented.nodeId })
     #expect(nodes.count == 2)
 
@@ -322,8 +319,7 @@ struct LiveConvexTests {
     #expect(replay.committed, "a lost answer replays as the success it already was")
     #expect(replay.headNodeId == commit.nodeId)
 
-    let nodes = try await transport.listNodes(
-      documentId: created.documentId, sinceCreatedAt: nil)
+    let nodes = try await transport.history(documentId: created.documentId).nodes
     #expect(nodes.count == 2, "the replay did not duplicate the node")
 
     // And the body's provenance is stamped with the node that committed it.

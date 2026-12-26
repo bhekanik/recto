@@ -30,14 +30,15 @@ public protocol RectoTransport: Actor {
   func rename(documentId: String, title: String) async throws
   func remove(documentId: String) async throws
   func recordWritingStat(date: String, words: Int) async throws
-  func listNodes(documentId: String, sinceCreatedAt: Double?) async throws -> [RemoteNode]
+  /// `docNodes.newestPosition`: 0 for a document without nodes.
+  func newestNodePosition(documentId: String) async throws -> Double
   func getDocument(documentId: String) async throws -> RemoteDocument?
 
   /// `documents.list`. Terminates permanently on a server error — the caller
   /// re-subscribes on auth transitions rather than assuming it self-heals.
   func documentsStream() -> AsyncThrowingStream<[RemoteDocumentSummary], any Error>
-  func nodesStream(documentId: String, sinceCreatedAt: Double?)
-    -> AsyncThrowingStream<[RemoteNode], any Error>
+  /// `docNodes.listRange`.
+  func nodePages(documentId: String, range: NodeRange) -> AsyncThrowingStream<NodePage, any Error>
   /// Re-authenticate from the keychain session. Idempotent.
   @discardableResult
   func loginFromCache() async -> Bool
@@ -200,14 +201,14 @@ public actor ConvexTransport: RectoTransport {
     stream(client.subscribe(to: ConvexFunction.documentsList, yielding: [RemoteDocumentSummary].self))
   }
 
-  public func nodesStream(documentId: String, sinceCreatedAt: Double?)
-    -> AsyncThrowingStream<[RemoteNode], any Error>
+  public func nodePages(documentId: String, range: NodeRange)
+    -> AsyncThrowingStream<NodePage, any Error>
   {
-    var args: [String: ConvexEncodable?] = ["documentId": documentId]
-    if let sinceCreatedAt { args["sinceCreatedAt"] = sinceCreatedAt }
-    return stream(
+    stream(
       client.subscribe(
-        to: ConvexFunction.docNodesListSince, with: args, yielding: [RemoteNode].self))
+        to: ConvexFunction.docNodesListRange,
+        with: ["documentId": documentId, "after": range.after, "through": range.through],
+        yielding: NodePage.self))
   }
 
   public func writingStatsStream() -> AsyncThrowingStream<[RemoteWritingStat], any Error> {
@@ -262,8 +263,12 @@ public actor ConvexTransport: RectoTransport {
           yielding: RemoteDocument?.self)))
   }
 
-  public func listNodes(documentId: String, sinceCreatedAt: Double?) async throws -> [RemoteNode] {
-    try await Self.firstValue(nodesStream(documentId: documentId, sinceCreatedAt: sinceCreatedAt))
+  public func newestNodePosition(documentId: String) async throws -> Double {
+    try await Self.firstValue(
+      stream(
+        client.subscribe(
+          to: ConvexFunction.docNodesNewestPosition, with: ["documentId": documentId],
+          yielding: Double.self)))
   }
 
   public func createDocument(title: String, documentUuid: String) async throws

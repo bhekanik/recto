@@ -410,7 +410,7 @@ struct AcceptanceTests {
     #expect(try await relaunched.store.pendingJobs(documentLocalId: localId).isEmpty)
     // Every local node reached the server, including the undone branch.
     let localNodes = try await relaunched.store.nodes(documentLocalId: localId)
-    let remoteNodes = try await server.listNodes(documentId: convexId, sinceCreatedAt: nil)
+    let remoteNodes = try await server.history(documentId: convexId).nodes
     #expect(Set(remoteNodes.map(\.nodeId)) == Set(localNodes.map(\.nodeId)))
     let finalDoc = try #require(try await relaunched.store.document(localId: localId))
     #expect(finalDoc.syncState == .synced)
@@ -487,8 +487,7 @@ struct AcceptanceTests {
     #expect(document.divergedRemoteHeadNodeId == theirNode)
     // Both branches survive on the server: commitEdit inserts the node whatever
     // the head check says, so no text was dropped.
-    let remoteNodes = try await server.listNodes(
-      documentId: seeded.documentId, sinceCreatedAt: nil)
+    let remoteNodes = try await server.history(documentId: seeded.documentId).nodes
     #expect(remoteNodes.contains { $0.nodeId == ourHead })
     #expect(remoteNodes.contains { $0.nodeId == theirNode })
 

@@ -164,8 +164,7 @@ struct Round7Tests {
 
     // The node itself landed and is recorded as landed: a divergence costs the
     // pointer, never the text.
-    let remoteNodes = try await server.listNodes(
-      documentId: context.documentId, sinceCreatedAt: nil)
+    let remoteNodes = try await server.history(documentId: context.documentId).nodes
     #expect(remoteNodes.contains { $0.nodeId == context.localHead })
     let local = try await mac.store.nodes(documentLocalId: context.localId)
     #expect(local.first { $0.nodeId == context.localHead }?.synced == true)

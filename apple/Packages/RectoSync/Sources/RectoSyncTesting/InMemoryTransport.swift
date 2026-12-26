@@ -94,7 +94,7 @@ public actor InMemoryTransport: RectoTransport {
 
   /// Queue faults; each applies to one MUTATION, in order.
   ///
-  /// Reads (`listNodes`, `getDocument`, the streams) are deliberately exempt: a
+  /// Reads (the history, `getDocument`, the streams) are deliberately exempt: a
   /// background node subscription would otherwise race the drain for the next
   /// queued fault and the test would pass or fail on timing.
   public func inject(_ faults: [Fault]) { self.faults = faults }
@@ -517,11 +517,46 @@ public actor InMemoryTransport: RectoTransport {
     writingStats[date] = max(writingStats[date] ?? 0, Double(words))
   }
 
-  public func listNodes(documentId: String, sinceCreatedAt: Double?) async throws -> [RemoteNode] {
+  /// How many nodes one page holds, for a settled and for an open range.
+  public var pageLimits = (settled: 1_000, open: 64)
+  /// Nodes sent to a client, counting a node again each time it is re-sent.
+  public private(set) var nodesSent = 0
+  /// The server's insertion time of a node that did not take the next one.
+  private var latePositions: [String: Double] = [:]
+
+  public func setPageLimits(settled: Int, open: Int) { pageLimits = (settled, open) }
+
+  /// Nodes a minute apart, so a client that steps back to read again gets one.
+  private func history(_ documentId: String) -> [(position: Double, node: RemoteNode)] {
+    (nodes[documentId] ?? []).enumerated()
+      .map { (latePositions[$1.nodeId] ?? Double($0 + 1) * 60_000, $1) }
+      .sorted { $0.position < $1.position }
+  }
+
+  /// A commit that took its position before `other` and landed after it.
+  public func commitLate(
+    documentId: String, parentNodeId: String, markdown: String, justBefore other: String
+  ) throws -> String {
+    guard let position = history(documentId).first(where: { $0.node.nodeId == other })?.position
+    else { throw TransportFault.documentNotFound }
+    let nodeId = ulid()
+    latePositions[nodeId] = position - 1
+    return try commitFromOtherClient(
+      documentId: documentId, parentNodeId: parentNodeId, markdown: markdown, nodeId: nodeId)
+  }
+
+  private func page(documentId: String, range: NodeRange) -> NodePage {
+    let limit = range.through == nil ? pageLimits.open : pageLimits.settled
+    let rows = history(documentId).filter {
+      $0.position > range.after && $0.position <= range.through ?? .infinity
+    }
+    let sent = rows.prefix(limit)
+    return NodePage(nodes: sent.map(\.node), next: rows.count > limit ? sent.last?.position : nil)
+  }
+
+  public func newestNodePosition(documentId: String) async throws -> Double {
     noteCall()
-    let all = nodes[documentId] ?? []
-    guard let sinceCreatedAt else { return all }
-    return all.filter { $0.createdAt > sinceCreatedAt }
+    return history(documentId).last?.position ?? 0
   }
 
   public func getDocument(documentId: String) async throws -> RemoteDocument? {
@@ -548,7 +583,13 @@ public actor InMemoryTransport: RectoTransport {
   /// exercise a remote update arriving mid-session, a reconnect, or an auth
   /// transition — the flows this transport exists to test.
   private var documentSubscribers: [UUID: AsyncThrowingStream<[RemoteDocumentSummary], any Error>.Continuation] = [:]
-  private var nodeSubscribers: [UUID: (documentId: String, continuation: AsyncThrowingStream<[RemoteNode], any Error>.Continuation)] = [:]
+  private struct NodeSubscriber {
+    let documentId: String
+    let range: NodeRange
+    let continuation: AsyncThrowingStream<NodePage, any Error>.Continuation
+    var sent: NodePage
+  }
+  private var nodeSubscribers: [UUID: NodeSubscriber] = [:]
 
   public func documentsStream() -> AsyncThrowingStream<[RemoteDocumentSummary], any Error> {
     noteCall()
@@ -564,14 +605,17 @@ public actor InMemoryTransport: RectoTransport {
     return stream
   }
 
-  public func nodesStream(documentId: String, sinceCreatedAt: Double?)
-    -> AsyncThrowingStream<[RemoteNode], any Error>
+  public func nodePages(documentId: String, range: NodeRange)
+    -> AsyncThrowingStream<NodePage, any Error>
   {
     noteCall()
-    let (stream, continuation) = AsyncThrowingStream<[RemoteNode], any Error>.makeStream()
+    let (stream, continuation) = AsyncThrowingStream<NodePage, any Error>.makeStream()
     let id = UUID()
-    nodeSubscribers[id] = (documentId, continuation)
-    continuation.yield(nodes[documentId] ?? [])
+    let page = page(documentId: documentId, range: range)
+    nodeSubscribers[id] = NodeSubscriber(
+      documentId: documentId, range: range, continuation: continuation, sent: page)
+    nodesSent += page.nodes.count
+    continuation.yield(page)
     continuation.onTermination = { [weak self] _ in
       Task { await self?.dropNodeSubscriber(id) }
     }
@@ -587,9 +631,13 @@ public actor InMemoryTransport: RectoTransport {
   }
 
   private func notifyNodeSubscribers(documentId: String) {
-    let current = nodes[documentId] ?? []
-    for subscriber in nodeSubscribers.values where subscriber.documentId == documentId {
-      subscriber.continuation.yield(current)
+    // The server sends only a page that changed. The client library yields the
+    // others again from its cache.
+    for (id, subscriber) in nodeSubscribers where subscriber.documentId == documentId {
+      let page = page(documentId: documentId, range: subscriber.range)
+      if page != subscriber.sent { nodesSent += page.nodes.count }
+      nodeSubscribers[id]?.sent = page
+      subscriber.continuation.yield(page)
     }
   }
 
@@ -602,7 +650,10 @@ public actor InMemoryTransport: RectoTransport {
     nodeSubscribers.removeAll()
   }
 
-  public var liveSubscriptionCount: Int { documentSubscribers.count + nodeSubscribers.count }
+  /// The library, and each document whose history is followed.
+  public var liveSubscriptionCount: Int {
+    documentSubscribers.count + Set(nodeSubscribers.values.map(\.documentId)).count
+  }
 
   /// Write a body the way another device's draft save would, stamped with the
   /// node it belongs to (or deliberately unstamped, for the untrusted case).
