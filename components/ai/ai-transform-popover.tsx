@@ -65,6 +65,7 @@ export function AiTransformPopover({
 }: Props) {
 	const [query, setQuery] = useState("");
 	const [presetId, setPresetId] = useState<TransformPresetId>();
+	const lastRequestRef = useRef<AiTransformRequest | null>(null);
 	const popupRef = useRef<HTMLDivElement | null>(null);
 	const closeRef = useRef<HTMLButtonElement | null>(null);
 	const restoreFocusRef = useRef<HTMLElement | null>(null);
@@ -100,11 +101,13 @@ export function AiTransformPopover({
 	) => {
 		if (!instruction.trim()) return;
 		setPresetId(preset);
-		onRun({
+		const request = {
 			instruction,
 			instructionLabel: label,
 			snapshot: selection,
-		});
+		};
+		lastRequestRef.current = request;
+		onRun(request);
 	};
 
 	const streaming = state.status === "streaming";
@@ -134,9 +137,8 @@ export function AiTransformPopover({
 		>
 			<DialogContent
 				showCloseButton={false}
-				overlayClassName="z-[100]"
 				ref={popupRef}
-				className="recto-panel fixed top-[min(18vh,7rem)] left-1/2 z-[101] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 overflow-hidden outline-none"
+				className="recto-panel top-[min(18vh,7rem)] block translate-y-0 overflow-hidden p-0 ring-0 sm:max-w-lg"
 				initialFocus={() =>
 					popupRef.current?.querySelector<HTMLElement>(
 						"[data-ai-initial-focus]",
@@ -149,7 +151,7 @@ export function AiTransformPopover({
 					ref={closeRef}
 					autoFocus
 					aria-label="Close"
-					className="absolute top-3 right-3 z-20 text-[var(--color-ink-tertiary)] hover:text-[var(--color-ink-primary)]"
+					className="absolute top-3 right-3 z-20 grid size-6 place-items-center text-[var(--color-ink-tertiary)] hover:text-[var(--color-ink-primary)]"
 				>
 					<X aria-hidden className="size-4" />
 				</DialogClose>
@@ -176,7 +178,7 @@ export function AiTransformPopover({
 										}
 									}
 								}}
-								className="h-14 w-full bg-transparent text-[length:var(--text-ui)] leading-[var(--leading-ui)] text-[var(--color-ink-primary)] outline-none placeholder:text-[var(--color-ink-tertiary)]"
+								className="h-14 w-full bg-transparent pr-[var(--space-8)] text-[length:var(--text-ui)] leading-[var(--leading-ui)] text-[var(--color-ink-primary)] outline-none placeholder:text-[var(--color-ink-tertiary)]"
 							/>
 						</div>
 						<Command.List className="max-h-[22rem] overflow-y-auto p-[var(--space-1)]">
@@ -292,6 +294,18 @@ export function AiTransformPopover({
 									className="recto-item rounded-[var(--radius-sm)] px-[var(--space-3)] py-1.5 text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
 								>
 									Close
+								</button>
+							)}
+							{state.status === "error" && state.canRetry && (
+								<button
+									data-ai-initial-focus
+									type="button"
+									onClick={() => {
+										if (lastRequestRef.current) onRun(lastRequestRef.current);
+									}}
+									className="recto-item rounded-[var(--radius-sm)] bg-[var(--color-bg-hover)] px-[var(--space-3)] py-1.5 text-[length:var(--text-ui-sm)] font-medium text-[var(--color-ink-primary)]"
+								>
+									Try again
 								</button>
 							)}
 							{state.status === "outcome-unknown" && (

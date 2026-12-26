@@ -50,10 +50,9 @@ Convex needs the Clerk issuer to verify JWTs (the `convex` JWT template):
 ## Deployment
 
 Hosted on Vercel (team **Planetary Escape**), Convex production, Clerk auth.
-**Pushing/merging to `main` auto-deploys to production** — Vercel's Git integration
-runs the build in [`vercel.json`](./vercel.json), which on production builds runs
-`convex deploy` (via `CONVEX_DEPLOY_KEY`) and then `next build`. Production env vars
-(Convex URL, Clerk keys, deploy key) live in the Vercel project settings.
+**A merge to `main` does not deploy.** The Convex backend and the web app are built
+and released by hand from the maintainer's Mac. Production env vars (Convex URL,
+Clerk keys, deploy key) live in the Vercel project settings.
 Every push to `main` and every PR also runs the CI gate — `typecheck` + `biome` +
 `test` + `build` — via GitHub Actions ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)).
 
@@ -65,9 +64,13 @@ project env. These must be set there via `bunx convex env set <NAME> <value> --p
 - `OPENROUTER_API_KEY` — the daily re-embed sweep (`convex/crons.ts` →
   `embeddings.reindexSweep`) embeds directly from Convex; without it the sweep
   skips silently and "related passages" go stale
+- `AI_CREDENTIAL_KEY` — encrypts the OpenRouter keys that writers save
+  (`convex/ai/crypto.ts`). It is 32 random bytes in base64. Without it, nobody can
+  save a key. If it changes, writers must add their keys again
 - `CLERK_JWT_ISSUER_DOMAIN` — Convex-side JWT verification (`convex/auth.config.ts`)
 
-Check presence with `bunx convex env list --prod` (verified 2026-07-05: both set).
+Check presence with `bunx convex env list --prod` (on 2026-07-05,
+`OPENROUTER_API_KEY` and `CLERK_JWT_ISSUER_DOMAIN` were set).
 The `staleCount` in the `embeddingHealthState` table shows if the sweep ever
 degrades. Read it in the Convex dashboard: no public function returns it.
 

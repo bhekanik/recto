@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth, useClerk } from "@clerk/nextjs";
-import { useConvexAuth, useMutation } from "convex/react";
+import { useAction, useConvexAuth, useMutation } from "convex/react";
 import {
 	ChevronsUpDown,
 	Command as CommandIcon,
@@ -14,7 +14,8 @@ import { AccountMenu } from "@/components/account-menu";
 import { AiConsentDialog } from "@/components/ai/ai-consent-dialog";
 import { AiReviewPanel } from "@/components/ai/ai-review-panel";
 import { AiTransformPopover } from "@/components/ai/ai-transform-popover";
-import { AssistPanel } from "@/components/ai/assist-panel";
+import { AssistKeyDialog } from "@/components/ai/assist-key-dialog";
+import { ASSIST_FOCUS_ID, AssistPanel } from "@/components/ai/assist-panel";
 import { RelatedPassagesPanel } from "@/components/ai/related-passages-panel";
 import { AskHost } from "@/components/ask-host";
 import { CommandPalette, type Unavailable } from "@/components/command-palette";
@@ -47,6 +48,10 @@ import { RenderPaneNode } from "@/components/workspace/render-pane-node";
 import { AlternativesPanel } from "@/components/writing/alternatives-panel";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import {
+	ASSIST_KEY_NEEDED_EVENT,
+	explainAiError,
+} from "@/lib/ai/explain-error";
 import { dispatchOpenSearch } from "@/lib/editor/codemirror";
 import {
 	EMAIL_FIELDS_EVENT,
@@ -334,6 +339,17 @@ function StudioWorkspace() {
 	} = useLiveQuery(api.ai.consent.get, {});
 	const acceptAiConsent = useMutation(api.ai.consent.accept);
 	const [aiConsentOpen, setAiConsentOpen] = useState(false);
+	const [assistKeyOpen, setAssistKeyOpen] = useState(false);
+	const resolveAssistKey = useAction(api.ai.credentials.source);
+	const askForAssistKey = useCallback(() => {
+		resolveAssistKey({}).catch(explainAiError);
+	}, [resolveAssistKey]);
+	useEffect(() => {
+		const openKeyDialog = () => setAssistKeyOpen(true);
+		window.addEventListener(ASSIST_KEY_NEEDED_EVENT, openKeyDialog);
+		return () =>
+			window.removeEventListener(ASSIST_KEY_NEEDED_EVENT, openKeyDialog);
+	}, []);
 	const [aiConsentBusy, setAiConsentBusy] = useState(false);
 	const [aiConsentError, setAiConsentError] = useState<string | null>(null);
 	const isConsentUnknown = settings.aiEnabled && aiConsent === undefined;
@@ -341,6 +357,12 @@ function StudioWorkspace() {
 		aiConsent?.acceptedAt !== null && aiConsent !== undefined;
 	const effectiveAiEnabled =
 		settings.aiEnabled && hasCurrentAiConsent && canAssist;
+	const { data: assistKey } = useLiveQuery(
+		api.ai.credentials.status,
+		effectiveAiEnabled ? {} : "skip",
+	);
+	const savedKeyLast4 =
+		assistKey && (assistKey.configured ? assistKey.last4 : null);
 	const toggleAiEnabled = useCallback(() => {
 		if (settings.aiEnabled) {
 			settings.setAiEnabled(false);
@@ -348,10 +370,11 @@ function StudioWorkspace() {
 		}
 		if (hasCurrentAiConsent) {
 			settings.setAiEnabled(true);
+			askForAssistKey();
 			return;
 		}
 		setAiConsentOpen(true);
-	}, [hasCurrentAiConsent, settings]);
+	}, [askForAssistKey, hasCurrentAiConsent, settings]);
 	const handleAcceptAiConsent = useCallback(async () => {
 		if (!aiConsent) {
 			if (consentError) retryConsent();
@@ -364,12 +387,20 @@ function StudioWorkspace() {
 			await acceptAiConsent({ version: aiConsent.version });
 			settings.setAiEnabled(true);
 			setAiConsentOpen(false);
+			askForAssistKey();
 		} catch {
 			setAiConsentError("Assist was not turned on. Try again.");
 		} finally {
 			setAiConsentBusy(false);
 		}
-	}, [acceptAiConsent, aiConsent, consentError, retryConsent, settings]);
+	}, [
+		acceptAiConsent,
+		aiConsent,
+		askForAssistKey,
+		consentError,
+		retryConsent,
+		settings,
+	]);
 	const [shareDialogOpen, setShareDialogOpen] = useState(false);
 	const [macNudgeOpen, setMacNudgeOpen] = useState(false);
 	const closeMacNudge = useCallback(() => setMacNudgeOpen(false), []);
@@ -1543,9 +1574,11 @@ function StudioWorkspace() {
 									busy={lab.busy !== null}
 									reviewFirst={settings.aiTransformMode === "pending"}
 									result={assistResult}
+									savedKeyLast4={savedKeyLast4}
 									onBack={leaveAssist}
 									onReviewFirstChange={settings.toggleAiTransformMode}
 									onRun={runAction}
+									onManageKey={() => setAssistKeyOpen(true)}
 								/>
 							),
 						}}
@@ -1683,6 +1716,19 @@ function StudioWorkspace() {
 						if (!open) setAiConsentError(null);
 					}}
 					onAccept={() => void handleAcceptAiConsent()}
+				/>
+				<AssistKeyDialog
+					open={assistKeyOpen}
+					savedLast4={savedKeyLast4 ?? null}
+					returnFocus={() =>
+						aiPopover.open ? null : document.getElementById(ASSIST_FOCUS_ID)
+					}
+					onOpenChange={(open) => {
+						setAssistKeyOpen(open);
+						if (!open && !aiPopover.open && sideTool !== "assist") {
+							dispatchFocusEditor();
+						}
+					}}
 				/>
 			</div>
 		</StudioSettingsProvider>
