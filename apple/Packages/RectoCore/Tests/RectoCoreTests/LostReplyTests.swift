@@ -260,6 +260,7 @@ private struct EditorMac {
   let server = InMemoryTransport()
   let harness: Harness
   let session: DocumentSession
+  let clock = TestClock(start: Date().timeIntervalSince1970 * 1000)
   let localId: String
   let documentId: String
   let rootNodeId: String
@@ -275,7 +276,7 @@ private struct EditorMac {
     localId = try #require(try await harness.store.documents().first?.localId)
     session = DocumentSession(
       documentLocalId: localId, store: harness.store, sync: harness.sync, origin: "mac",
-      schedulesTimers: false)
+      now: clock.read, schedulesTimers: false)
     try await session.open()
   }
 
