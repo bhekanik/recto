@@ -58,6 +58,39 @@ function retextCategory(source: string | undefined): LintCategory | null {
 	return null;
 }
 
+const ADJECTIVES_IN_ED = new Set(
+	(
+		"advanced aged ashamed beloved bored complicated concerned confused convinced " +
+		"crooked crowded dedicated delighted detailed determined disappointed embarrassed " +
+		"excited exhausted experienced frightened gifted hundred indeed interested jagged " +
+		"limited married naked pleased ragged red related relieved retired rugged sacred " +
+		"satisfied scared sophisticated supposed surprised talented tired unaffected " +
+		"unchanged unexpected unfinished unimpressed uninterested uninvited unmarried " +
+		"unnamed unprepared unused wicked worried wretched"
+	).split(" "),
+);
+
+const REGULAR_PASSIVE =
+	/\b(?:am|are|be|been|being|is|was|were)(?: |\n)(\p{L}+ed)(?![\p{L}-])/giu;
+
+/** retext-passive knows only irregular verbs, so "was opened" needs this rule. */
+function regularPassives(text: string): LintIssue[] {
+	const issues: LintIssue[] = [];
+	for (const match of text.matchAll(REGULAR_PASSIVE)) {
+		const verb = match[1];
+		if (!verb || ADJECTIVES_IN_ED.has(verb.toLowerCase())) continue;
+		const to = match.index + match[0].length;
+		issues.push({
+			from: to - verb.length,
+			to,
+			category: "passive",
+			message: "Unexpected use of the passive voice",
+			text: verb,
+		});
+	}
+	return issues;
+}
+
 /** Run the retext rule plugins synchronously and collect their issues. */
 function retextIssues(text: string): LintIssue[] {
 	const file = new VFile(text);
@@ -92,7 +125,7 @@ function writeGoodCategory(reason: string): LintCategory {
 	return "weasel";
 }
 
-/** Run write-good (adverbs + weasel/filler/cliché). retext owns passive. */
+/** Run write-good (adverbs + weasel/filler/cliché). Its passive list misses verbs retext has. */
 async function writeGoodIssues(text: string): Promise<LintIssue[]> {
 	const writeGood = await loadWriteGood();
 	const suggestions = writeGood(text, { passive: false });
@@ -176,7 +209,11 @@ export async function analyze(
 	if (text.trim() === "") return [];
 
 	const prose = maskNonProse(text);
-	const all = [...retextIssues(prose), ...(await writeGoodIssues(prose))]
+	const all = [
+		...retextIssues(prose),
+		...regularPassives(prose),
+		...(await writeGoodIssues(prose)),
+	]
 		.filter((issue) => options[issue.category])
 		// A sentence-wide range can span a masked link; `text` must stay the source
 		// substring because Milkdown re-finds the range by searching for it.

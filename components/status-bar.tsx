@@ -251,7 +251,7 @@ export function StatusBar({
 							? "Writing check failed"
 							: suggestions.count === "checking"
 								? "Checking"
-								: `${suggestions.count.toLocaleString()} ${suggestions.count === 1 ? "suggestion" : "suggestions"}`}
+								: `${suggestions.count.toLocaleString()} ${suggestions.count === 1 ? "issue" : "issues"}`}
 					</button>
 				)}
 				<GoalPopover

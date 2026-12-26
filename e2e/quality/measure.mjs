@@ -419,7 +419,7 @@ async function signals() {
 		],
 		[
 			"The style check marks a very wordy draft",
-			() => /[1-9][\d,]* suggestion/.test(style) || { ok: false, note: style },
+			() => /[1-9][\d,]* issue/.test(style) || { ok: false, note: style },
 		],
 		["Save state is in words", () => /saved|saving|synced/i.test(status)],
 		[

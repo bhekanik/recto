@@ -837,11 +837,11 @@ export const ACTIONS: ActionDef[] = [
 	},
 	{
 		id: "next-issue",
-		label: "Go to the next suggestion",
+		label: "Go to the next issue",
 		section: "Notes and review",
 		aliases: [
 			"next error",
-			"next issue",
+			"next suggestion",
 			"fix",
 			"spelling",
 			"grammar",

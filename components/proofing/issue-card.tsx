@@ -150,7 +150,7 @@ export function IssueCard({
 								ref={previousRef}
 								size="icon-xs"
 								variant="ghost"
-								aria-label="Previous suggestion"
+								aria-label="Previous issue"
 								onClick={() => step(-1)}
 							>
 								<ChevronLeft aria-hidden />
@@ -162,7 +162,7 @@ export function IssueCard({
 								ref={nextRef}
 								size="icon-xs"
 								variant="ghost"
-								aria-label="Next suggestion"
+								aria-label="Next issue"
 								onClick={() => step(1)}
 							>
 								<ChevronRight aria-hidden />
