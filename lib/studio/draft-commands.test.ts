@@ -1,6 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import { getFunctionName } from "convex/server";
-import { act, createElement, createRef } from "react";
+import { act, createElement, createRef, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,7 +9,12 @@ import {
 	CodeMirrorEditor,
 	type CodeMirrorEditorHandle,
 } from "@/lib/editor/codemirror/editor";
+import {
+	MilkdownEditor,
+	type MilkdownEditorHandle,
+} from "@/lib/editor/milkdown";
 import { computePatch, encodePatch } from "@/lib/history/patch";
+import { charactersIn } from "@/lib/markdown/visible-text";
 import type { Mode } from "@/lib/modes/types";
 import type { OverflowNotes } from "@/lib/overflow/use-overflow-notes";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
@@ -74,10 +79,14 @@ function nodeOf(nodeId: string, parentNodeId: string | null, text: object) {
 	return { nodeId, parentNodeId, patch: "", createdAt: 1, ...text };
 }
 
-async function openDraft(first: string, writing?: WritingState) {
-	let activeMode: Mode = "raw";
+async function openDraft(
+	first: string,
+	writing?: WritingState,
+	rich?: RefObject<MilkdownEditorHandle | null>,
+) {
+	let activeMode: Mode = rich ? "rich" : "raw";
 	const editor = createRef<CodeMirrorEditorHandle>();
-	const getEditorHandle = () => editor.current;
+	const getEditorHandle = () => rich?.current ?? editor.current;
 	const registry = {
 		getPrimaryHandle: getEditorHandle,
 	} as unknown as DocumentModelRegistry;
@@ -92,7 +101,8 @@ async function openDraft(first: string, writing?: WritingState) {
 
 	let latestHistory: ReturnType<typeof useDocumentHistory> | null = null;
 	const getController = () => latestHistory;
-	const getActiveMarkdown = () => editor.current?.getCanonicalMarkdown() ?? "";
+	const getActiveMarkdown = () =>
+		getEditorHandle()?.getCanonicalMarkdown() ?? "";
 	const openComments = () => {};
 	const setPaneDocument = () => {};
 
@@ -143,11 +153,14 @@ async function openDraft(first: string, writing?: WritingState) {
 	let draft: ReturnType<typeof useDraft> | undefined;
 	function Host(props: { head: string; markdown: string; revision: number }) {
 		draft = useDraft(props.head, props.markdown, props.revision);
-		return createElement(CodeMirrorEditor, {
-			ref: editor,
-			vimEnabled: false,
-			onChange: () => draft?.history.recordChange(),
-		});
+		const onChange = () => draft?.history.recordChange();
+		return rich
+			? createElement(MilkdownEditor, { ref: rich, onChange })
+			: createElement(CodeMirrorEditor, {
+					ref: editor,
+					vimEnabled: false,
+					onChange,
+				});
 	}
 	const container = document.body.appendChild(document.createElement("div"));
 	const root = createRoot(container);
@@ -180,7 +193,7 @@ async function openDraft(first: string, writing?: WritingState) {
 	const typed = () => view().state.doc.toString();
 	return {
 		use,
-		handle: getEditorHandle,
+		handle: () => editor.current,
 		view,
 		typed,
 		notes: () => stored,
@@ -370,6 +383,452 @@ describe("commands on selected text in Markdown mode", () => {
 		expect(
 			draft.view().dom.querySelector(".recto-comment-mark")?.textContent,
 		).toBe(SELECTED);
+	});
+});
+
+async function openRich(markdown: string, writing?: WritingState) {
+	const rich = createRef<MilkdownEditorHandle>();
+	const draft = await openDraft(markdown, writing, rich);
+	await vi.waitFor(() =>
+		act(async () => expect(rich.current?.getPmView()).toBeTruthy()),
+	);
+	const handle = rich.current;
+	const pm = handle?.getPmView();
+	if (!handle || !pm) throw new Error("The editor is not open");
+	await vi.waitFor(() =>
+		act(async () => expect(handle.getCanonicalMarkdown()).toBe(markdown)),
+	);
+	const placeOf = (words: string) => {
+		const characters: { text: string; at: number }[] = [];
+		pm.state.doc.descendants(({ text = "" }, at) => {
+			for (const [index, character] of text.split("").entries())
+				characters.push({ text: character, at: at + index });
+		});
+		const start = characters
+			.map(({ text }) => text)
+			.join("")
+			.indexOf(words);
+		const anchor = characters[start]?.at ?? -1;
+		const head = (characters[start + words.length - 1]?.at ?? -1) + 1;
+		return { anchor, head };
+	};
+	const select = (words: string | { at: number }) =>
+		act(async () => {
+			if (typeof words !== "string") {
+				const { at } = words;
+				handle.importCaret({ offset: at, anchor: at, head: at });
+				return;
+			}
+			const { anchor, head } = placeOf(words);
+			handle.importCaret({ offset: head, anchor, head });
+		});
+	const typeAfter = (words: string, text: string) =>
+		pm.dispatch(pm.state.tr.insertText(text, placeOf(words).head));
+	const typeAtEnd = (text: string) =>
+		pm.dispatch(pm.state.tr.insertText(text, pm.state.doc.content.size - 1));
+	return { ...draft, handle, select, typeAfter, typeAtEnd };
+}
+
+describe("wordings of marked text in Rich", () => {
+	it.each([
+		["bold", "One **bold** end.\n", "bold", "One **new** end.\n"],
+		["italic", "One _slanted_ end.\n", "slanted", "One _new_ end.\n"],
+		["starred italic", "One *slanted* end.\n", "slanted", "One *new* end.\n"],
+		["both", "One **_both_** end.\n", "both", "One **_new_** end.\n"],
+		["both, in stars", "One ***both*** end.\n", "both", "One ***new*** end.\n"],
+		["struck", "One ~~gone~~ end.\n", "gone", "One ~~new~~ end.\n"],
+		[
+			"a link",
+			'Go [home](https://x.example "A b") now.\n',
+			"home",
+			'Go [new](https://x.example "A b") now.\n',
+		],
+		[
+			"a reference link",
+			"Go [home][id] now.\n\n[id]: https://x.example\n",
+			"home",
+			"Go [new][id] now.\n\n[id]: https://x.example\n",
+		],
+		["inline code", "Use `retry` now.\n", "retry", "Use `new` now.\n"],
+		[
+			"bold words",
+			"One **two three** end.\n",
+			"two three",
+			"One **new** end.\n",
+		],
+		[
+			"bold at the start of a paragraph",
+			"First.\n\n**Bold** end.\n",
+			"Bold",
+			"First.\n\n**new** end.\n",
+		],
+		[
+			"bold at the end of a paragraph",
+			"One **bold**\n\nLast.\n",
+			"bold",
+			"One **new**\n\nLast.\n",
+		],
+		["a bold paragraph", "**bold**\n", "bold", "**new**\n"],
+		[
+			"part of a bold word",
+			"One **bold** end.\n",
+			"bol",
+			"One **newd** end.\n",
+		],
+		["a partly bold word", "One **the**sis end.\n", "thesis", "One new end.\n"],
+		["plain text", "One bold end.\n", "bold", "One new end.\n"],
+	])("keeps the marks around %s", async (_, markdown, words, expected) => {
+		const draft = await openRich(markdown);
+		await draft.select(words);
+		await draft.run(({ alternatives }) => alternatives.open());
+		const targets = draft.use().alternatives.targets;
+		const range = targets?.ranges[targets.initial];
+		if (!targets || !range) throw new Error("There is nothing to compare");
+		await draft.run(({ alternatives }) =>
+			alternatives.add("new", targets.initial, range),
+		);
+		const wordings = () => {
+			const { alternatives } = draft.use();
+			const [group] = alternatives.writing().alternatives;
+			if (!group) throw new Error("There are no wordings");
+			return {
+				group,
+				shown: group.candidates.map(({ text }) =>
+					alternatives.shownAs(text, group),
+				),
+			};
+		};
+		const { group, shown } = wordings();
+		expect(shown).toEqual([words, "new"]);
+		const wording = group.candidates[1]?.id ?? "";
+		await draft.run(({ alternatives }) => alternatives.show(wording, group.id));
+		expect(draft.handle.getCanonicalMarkdown()).toBe(expected);
+		expect(wordings().shown).toEqual([words, "new"]);
+		await draft.run(({ alternatives }) => alternatives.keep());
+		expect(draft.recorded()).toBe(expected);
+		await draft.run(({ history }) => history.undo());
+		expect(draft.recorded()).toBe(markdown);
+		expect(draft.handle.getCanonicalMarkdown()).toBe(markdown);
+	});
+
+	it.each([
+		["the word is selected", "bold"],
+		["the caret is in the word", { at: 7 }],
+	])("still opens wordings that were saved with their marks when %s", async (_, selected) => {
+		const markdown = "One **bold** end.\n";
+		const draft = await openRich(markdown, {
+			version: 1,
+			ghosts: [],
+			alternatives: [
+				{
+					id: "passage",
+					scope: "word",
+					location: 4,
+					length: 8,
+					candidates: [
+						{ id: "bold", text: "**bold**", author: "human" },
+						{ id: "new", text: "new", author: "human" },
+					],
+					activeId: "bold",
+					detached: false,
+				},
+			],
+		});
+		await draft.select(selected);
+		await draft.run(({ alternatives }) => alternatives.open());
+		const { targets, writing, shownAs } = draft.use().alternatives;
+		expect(targets?.ranges.word).toEqual({ from: 4, to: 12 });
+		const [group] = writing().alternatives;
+		expect(group?.candidates.map(({ text }) => shownAs(text, group))).toEqual([
+			"bold",
+			"new",
+		]);
+	});
+
+	async function previewIn(markdown: string, words: string, wording: string) {
+		const draft = await openRich(markdown);
+		await draft.select(words);
+		await draft.run(({ alternatives }) => alternatives.open());
+		const targets = draft.use().alternatives.targets;
+		const range = targets?.ranges[targets.initial];
+		if (!targets || !range) throw new Error("There is nothing to compare");
+		await draft.run(({ alternatives }) =>
+			alternatives.add(wording, targets.initial, range),
+		);
+		const [group] = draft.use().alternatives.writing().alternatives;
+		const id = group?.candidates[1]?.id;
+		if (!group || !id) throw new Error("There are no wordings");
+		await draft.run(({ alternatives }) => alternatives.show(id, group.id));
+		return draft;
+	}
+
+	it.each([
+		[
+			"bold",
+			"One **bold** end.\n",
+			"bold",
+			"foo**",
+			"One **foo\\*\\*** end.\n",
+		],
+		[
+			"a link",
+			"Go [home](https://x.example) now.\n",
+			"home",
+			"a]b",
+			"Go [a\\]b](https://x.example) now.\n",
+		],
+	])("shows special characters as the writer typed them in %s", async (_, markdown, words, wording, expected) => {
+		const draft = await previewIn(markdown, words, wording);
+		expect(draft.handle.getCanonicalMarkdown()).toBe(expected);
+		const shown = () => {
+			const { alternatives } = draft.use();
+			const [group] = alternatives.writing().alternatives;
+			return group?.candidates.map(({ text }) =>
+				alternatives.shownAs(text, group),
+			);
+		};
+		expect(shown()).toEqual([words, wording]);
+		await draft.run(({ alternatives }) => alternatives.keep());
+		expect(draft.recorded()).toBe(expected);
+		expect(shown()).toEqual([words, wording]);
+		await draft.select(wording.slice(0, 1));
+		await draft.run(({ alternatives }) => alternatives.open());
+		const from = markdown.indexOf(words);
+		const to = from + expected.length - markdown.length + words.length;
+		expect(draft.use().alternatives.targets?.ranges.word).toEqual({ from, to });
+		await draft.run(({ alternatives }) => {
+			const [group] = alternatives.writing().alternatives;
+			alternatives.show(group?.candidates[0]?.id ?? "", group?.id ?? "");
+			return alternatives.keep();
+		});
+		expect(draft.recorded()).toBe(markdown);
+	});
+
+	it.each([
+		["a backtick in code", "Use `retry` now.\n", "retry", "a`b"],
+		["bold in bold", "One **bold** end.\n", "bold", "**Hey**"],
+		["italic in italic", "One _slanted_ end.\n", "slanted", "so *very* new"],
+		["italic in all of a bold passage", "One **bold** end.\n", "bold", "*Hey*"],
+	])("says so when a wording would put %s", async (_, markdown, words, wording) => {
+		toast.mockClear();
+		const draft = await previewIn(markdown, words, wording);
+		expect(draft.handle.getCanonicalMarkdown()).toBe(markdown);
+		expect(toast).toHaveBeenCalledWith(
+			expect.stringContaining("would break the formatting around it"),
+			"info",
+		);
+	});
+
+	it.each([
+		["tilted", "One _tilted_ end. More.\n"],
+		["foo*", "One _foo\\*_ end. More.\n"],
+	])("keeps %s when text is typed beside starred italics", async (wording, expected) => {
+		const draft = await previewIn("One *slanted* end.\n", "slanted", wording);
+		await draft.run(({ alternatives }) => {
+			const kept = alternatives.keep();
+			draft.typeAtEnd(" More.");
+			return kept;
+		});
+		expect(draft.handle.getCanonicalMarkdown()).toBe(expected);
+		const [group] = draft.use().alternatives.writing().alternatives;
+		expect(group?.detached).toBe(false);
+		expect(group?.candidates[0]?.text).toBe("slanted");
+		expect(group?.activeId).toBe(group?.candidates[1]?.id);
+	});
+
+	const PLACES = {
+		"plain text": ["Start ", " end."],
+		bold: ["Start **", "** end."],
+		"part of bold": ["Start **some ", " more** end."],
+		italic: ["Start _", "_ end."],
+		struck: ["Start ~~", "~~ end."],
+		"a link": ["Start [", '](https://x.example "A b") end.'],
+		"a reference link": ["Start [", "][id] end.\n\n[id]: https://x.example"],
+		code: ["Start `", "` end."],
+		"bold italic": ["Start _**", "**_ end."],
+		"a bold link": ["Start **[", "](https://x.example)** end."],
+		"a heading": ["## Start **", "** end.\n\nLast."],
+		"a list": ["- One.\n- Start _", "_ end.\n- Last."],
+		"a quote": ["> Start ", " end.\n\nLast."],
+		"a table": ["| Start | **", "** end. |\n| ----- | --- |\n| one   | two |"],
+		"a paragraph of its own": ["Start\n\n**", "**\n\n end."],
+	} as const;
+
+	const REWRITTEN_BY_RICH = ["a reference link", "a table"];
+
+	const marksIn = (markdown: string, isRewritten: boolean) =>
+		charactersIn(markdown, markdown).map(({ text, marks }) => ({
+			text,
+			marks: isRewritten ? "" : marks,
+		}));
+
+	it.each(Object.entries(PLACES))(
+		"chooses, goes back, types, undoes and reopens any wordings in %s",
+		async (place, [start, end]) => {
+			let seed = place.length * 7919 + end.length;
+			const pick = <T>(from: readonly T[]): T => {
+				seed = (seed * 48271) % 2147483647;
+				return from[seed % from.length] as T;
+			};
+			const usual = ["new", "*Hey*", "**Hey**", "foo*bar", "foo_bar", " x "];
+			const pieces = [
+				..."*_~`[]()<>\\&;#!|-.+ \n",
+				..."aé",
+				"1. ",
+				"**b**",
+				"_c_",
+				"~~d~~",
+				"`e`",
+				"[f](g)",
+			];
+			let chosen = 0;
+			for (let round = 0; round < 6; round++) {
+				const words = pick(["old", "two words"]);
+				const original = `${start}${words}${end}\n`;
+				const wordings = [
+					pick(usual),
+					`a${Array.from({ length: 1 + (seed % 5) }, () => pick(pieces)).join("")}`,
+				];
+				let unchosen = original;
+				let draft = await openRich(original);
+				const read = () => draft.handle.getCanonicalMarkdown();
+				const passage = () => {
+					const { alternatives } = draft.use().alternatives.writing();
+					if (!alternatives[0]) throw new Error("There are no wordings");
+					return alternatives[0];
+				};
+				const choose = async (id: string) => {
+					await draft.run(({ alternatives }) =>
+						alternatives.show(id, passage().id),
+					);
+					await draft.run(({ alternatives }) => alternatives.keep());
+				};
+				await draft.select(words);
+				for (const wording of wordings)
+					await draft.run(({ alternatives }) => {
+						const targets = alternatives.open();
+						const range = targets?.ranges[targets.initial];
+						if (!targets || !range) throw new Error("There is no passage");
+						return alternatives.add(wording, targets.initial, range);
+					});
+				const [first = ""] = passage().candidates.map(({ id }) => id);
+				const where = () => JSON.stringify([original, wordings, read()]);
+				const check = () => {
+					const { location, length, detached, activeId, candidates } =
+						passage();
+					const shown = marksIn(read(), detached);
+					const before = marksIn(unchosen, detached);
+					const from = charactersIn(unchosen, unchosen).findIndex(
+						(character) => character.from >= unchosen.indexOf(words),
+					);
+					const after = before.slice(from + words.replace(" ", "").length);
+					const held = shown.slice(from, shown.length - after.length);
+					const wording =
+						candidates.find(({ id }) => id === activeId)?.text ?? "";
+					const panel = draft.use().alternatives.shownAs(wording, passage());
+					expect(shown.slice(0, from), where()).toEqual(before.slice(0, from));
+					expect(shown.slice(from + held.length), where()).toEqual(after);
+					expect(held.map(({ text }) => text).join(""), where()).toBe(
+						panel.replace(/\s/g, ""),
+					);
+					for (const { marks } of held)
+						expect(marks.startsWith(before[from]?.marks ?? ""), where()).toBe(
+							true,
+						);
+					if (detached) expect(REWRITTEN_BY_RICH, where()).toContain(place);
+					else
+						expect(read().slice(location, location + length), where()).toBe(
+							wording,
+						);
+				};
+				for (const step of [
+					"choose",
+					"choose",
+					"back",
+					"choose",
+					"type",
+					"choose",
+					"back",
+				]) {
+					if (passage().detached) break;
+					if (step === "type") {
+						await act(async () => {
+							draft.typeAfter("Start", "X");
+							draft.use().history.flush();
+						});
+						unchosen = unchosen.replace("Start", "StartX");
+					} else if (step === "back") {
+						await choose(first);
+						expect(read(), where()).toBe(unchosen);
+					} else {
+						const id = pick(passage().candidates.slice(1)).id;
+						await choose(id);
+						if (passage().activeId === id) chosen++;
+					}
+					check();
+				}
+				await choose(passage().candidates[1]?.id ?? "");
+				check();
+				const saved = {
+					markdown: read(),
+					state: draft.use().alternatives.writing(),
+					isAttached: !passage().detached,
+				};
+				for (let step = 0; step < 12; step++)
+					await draft.run(({ history }) => history.undo());
+				expect(read(), where()).toBe(original);
+				close();
+				if (!saved.isAttached) continue;
+				draft = await openRich(saved.markdown, saved.state);
+				check();
+				await choose(first);
+				expect(read(), where()).toBe(unchosen);
+				close();
+			}
+			expect(chosen).toBeGreaterThan(9);
+		},
+		30_000,
+	);
+
+	it("changes the article before a marked word", async () => {
+		const draft = await previewIn(
+			"It was a **big** house.\n",
+			"big",
+			"enormous",
+		);
+		await draft.run(({ alternatives }) => alternatives.keep());
+		await vi.waitFor(() =>
+			expect(draft.recorded()).toBe("It was an **enormous** house.\n"),
+		);
+	});
+
+	it("shows signs that are not marks", async () => {
+		const draft = await openRich("Use 5 \\* 3 and `a*b` now.\n");
+		await draft.run(({ alternatives }) => {
+			const id = "passage";
+			const group = { id, location: 4, length: 6 };
+			expect(alternatives.shownAs("5 \\* 3", group)).toBe("5 * 3");
+			expect(alternatives.shownAs("5 * 3", group)).toBe("5 * 3");
+			expect(alternatives.shownAs("# five", group)).toBe("# five");
+			const first = { id, location: 0, length: 3 };
+			expect(alternatives.shownAs("# five", first)).toBe("# five");
+			expect(alternatives.shownAs("- five", first)).toBe("- five");
+			const code = { id, location: 16, length: 3 };
+			expect(alternatives.shownAs("*x*", code)).toBe("*x*");
+		});
+	});
+});
+
+describe("wordings of marked text in Markdown", () => {
+	it("compares the marks that the writer selected", async () => {
+		const draft = await openDraft("One **bold** end.\n");
+		await act(async () => draft.select("**bold**"));
+		await draft.run(({ alternatives }) => alternatives.open());
+		const { targets, shownAs } = draft.use().alternatives;
+		expect(targets?.ranges.word).toEqual({ from: 4, to: 12 });
+		expect(shownAs("**bold**", { id: "passage", location: 4, length: 8 })).toBe(
+			"**bold**",
+		);
 	});
 });
 

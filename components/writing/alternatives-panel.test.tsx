@@ -31,6 +31,7 @@ function controller(): AlternativesController {
 		targets: { ranges: { word: { from: 12, to: 19 } }, initial: "word" },
 		previewShownId: null,
 		writing: () => state,
+		shownAs: (text) => text,
 		open: vi.fn(() => null),
 		openAt: vi.fn(),
 		follow: vi.fn(() => () => null),

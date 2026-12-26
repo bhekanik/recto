@@ -98,7 +98,7 @@ export async function articleFix(
 	from: number,
 	wording: string,
 ): Promise<{ from: number; to: number; text: string } | null> {
-	const match = /(?:^|[^\p{L}\p{N}])(an?|AN?|An)(\s+)$/u.exec(
+	const match = /(?:^|[^\p{L}\p{N}])(an?|AN?|An)(\s+[*_~`[]*)$/u.exec(
 		text.slice(0, from),
 	);
 	const article = match?.[1];

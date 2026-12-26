@@ -1,14 +1,23 @@
-import { halfMarksFinder } from "../markdown/cut-marks";
-import { spliceMarkdown, spliceOut, wordingIn } from "../markdown/splice";
+import { type Edit, halfMarksFinder } from "../markdown/cut-marks";
+import {
+	type Surroundings,
+	spliceBack,
+	spliceMarkdown,
+	spliceOut,
+	spliceWording,
+	surroundings,
+	wordingIn,
+} from "../markdown/splice";
 import type {
 	AlternativeCandidate,
 	AlternativeGroup,
 	GhostSpan,
 	WritingState,
 } from "./state";
-import { mapWritingState } from "./state";
+import { emptyWritingState, mapWritingState } from "./state";
 
 type Place = { location: number; length: number };
+type Turn = { group: AlternativeGroup; around: Surroundings; edits: Edit[] };
 
 /** The ghost under `location`, edges included (`WritingState.ghost(containing:)`). */
 export function ghostContaining(
@@ -67,14 +76,18 @@ export function groupContaining(
 	);
 }
 
+function onOneLine(text: string): string {
+	return text.replace(/\s*[\r\n]\s*/g, " ").trim();
+}
+
 /**
- * Add `text` as a wording for `[from, to)` of `markdown`, starting a passage
- * there (its current text as the original) when none covers it. Null for a
- * range that overlaps another passage, so passages never nest.
+ * Add `typed`, on one line, as a wording for `[from, to)` of `markdown`,
+ * starting a passage there (its current text as the original) when none covers
+ * it. Null for a range that overlaps another passage, so passages never nest.
  */
 export function adding(
 	state: WritingState,
-	text: string,
+	typed: string,
 	author: AlternativeCandidate["author"],
 	scope: AlternativeGroup["scope"],
 	from: number,
@@ -82,6 +95,7 @@ export function adding(
 	markdown: string,
 	newId: () => string,
 ): WritingState | null {
+	const text = onOneLine(typed);
 	if (to <= from || to > markdown.length || text.length === 0) return null;
 	const exact = state.alternatives.findIndex(
 		(group) =>
@@ -251,10 +265,67 @@ export function removingRanges(
 	return splice && mappedThrough(state, markdown, splice.edits);
 }
 
+function turned(
+	{ group, around, edits }: Turn,
+	splice: { markdown: string; edits: Edit[] } | null,
+): Turn | null {
+	if (!splice) return null;
+	let state: WritingState = {
+		...emptyWritingState(),
+		alternatives: [group],
+	};
+	let draft = around.draft;
+	for (const edit of splice.edits) {
+		draft = draft.slice(0, edit.from) + edit.insert + draft.slice(edit.to);
+		state = mapWritingState(state, edit, draft);
+	}
+	const [next] = state.alternatives;
+	return next && !next.detached && draft === splice.markdown
+		? {
+				group: next,
+				around: { ...around, draft },
+				edits: [...edits, ...splice.edits],
+			}
+		: null;
+}
+
+function turnedTo(turn: Turn, candidateId: string): Turn | null {
+	const { group, around } = turn;
+	const candidate = group.candidates.find(({ id }) => id === candidateId);
+	if (!candidate) return null;
+	if (candidateId === group.activeId) return turn;
+	const firstId = group.candidates[0]?.id ?? candidateId;
+	const isFirst = candidateId === firstId;
+	const first =
+		!isFirst && group.activeId !== firstId ? turnedTo(turn, firstId) : null;
+	if (first) return turnedTo(first, candidateId);
+	const passage = {
+		from: group.location,
+		to: group.location + group.length,
+	};
+	const put = isFirst ? spliceBack : spliceWording;
+	const splice = put(around, passage, candidate.text);
+	if (!splice) return null;
+	const candidates = group.candidates.map((c) =>
+		c.id === group.activeId
+			? { ...c, text: wordingIn(around.draft, passage, splice.split) }
+			: c,
+	);
+	const next = turned(
+		{ ...turn, group: { ...group, candidates, activeId: candidateId } },
+		splice,
+	);
+	if (!next || group.activeId !== firstId) return next;
+	const back = turnedTo(next, firstId);
+	return back?.around.draft === around.draft ? next : null;
+}
+
 /**
  * Show `candidateId` in its passage: the resulting text and its state.
  * `article` replaces the a/an before the passage in the same change. A wording
- * that goes out of the text keeps the marks the passage cut, closed.
+ * that goes out of the text keeps the marks the passage cut, closed. Every
+ * other wording takes the place of the first one, and only when choosing the
+ * first one again gives back the same text.
  */
 export function choosing(
 	state: WritingState,
@@ -263,41 +334,56 @@ export function choosing(
 	markdown: string,
 	article?: { from: number; to: number; text: string },
 ): { state: WritingState; markdown: string } | null {
-	const index = state.alternatives.findIndex(
-		(group) => group.id === groupId && !group.detached,
-	);
-	const group = state.alternatives[index];
-	const candidate = group?.candidates.find((c) => c.id === candidateId);
-	if (!group || !candidate || group.location + group.length > markdown.length)
+	const group = state.alternatives.find(({ id }) => id === groupId);
+	if (
+		!group ||
+		group.detached ||
+		group.location + group.length > markdown.length ||
+		!group.candidates.some(({ id }) => id === candidateId) ||
+		(article && article.to > group.location)
+	)
 		return null;
-	if (article && article.to > group.location) return null;
-	const passage = {
-		from: group.location,
-		to: group.location + group.length,
+	if (candidateId === group.activeId && !article) return { state, markdown };
+	const around = surroundings(
+		markdown,
+		{
+			from: article?.from ?? group.location,
+			to: group.location + group.length,
+		},
+		group.candidates.map(({ text }) => text),
+	);
+	const { shift } = around;
+	const moved = (by: number, one: AlternativeGroup) => ({
+		...one,
+		location: one.location + by,
+	});
+	const chosen = turnedTo(
+		{ group: moved(-shift, group), around, edits: [] },
+		candidateId,
+	);
+	const place = article && {
+		from: article.from - shift,
+		to: article.to - shift,
 	};
-	let chosen = { state, markdown };
-	if (candidateId !== group.activeId) {
-		const splice = spliceMarkdown(markdown, passage, candidate.text, {
-			isVerbatim: true,
-		});
-		if (!splice) return null;
-		const candidates = group.candidates.map((c) =>
-			c.id === group.activeId
-				? { ...c, text: wordingIn(markdown, passage, splice.split) }
-				: c,
-		);
-		const alternatives = [...state.alternatives];
-		alternatives[index] = { ...group, candidates, activeId: candidateId };
-		chosen = mappedThrough(
-			{ ...state, alternatives },
-			markdown,
-			splice.edits,
-			groupId,
-		);
-	}
-	return article
-		? replacing(chosen.state, chosen.markdown, article, article.text)
-		: chosen;
+	const turn =
+		chosen && place
+			? turned(chosen, spliceBack(chosen.around, place, article.text))
+			: chosen;
+	if (!turn) return null;
+	const next = mappedThrough(
+		state,
+		markdown,
+		turn.edits.map(({ from, to, insert }) => ({
+			from: from + shift,
+			to: to + shift,
+			insert,
+		})),
+		groupId,
+	);
+	const alternatives = next.state.alternatives.map((one) =>
+		one.id === groupId ? moved(shift, turn.group) : one,
+	);
+	return { ...next, state: { ...next.state, alternatives } };
 }
 
 /** Remove a wording that is not showing; a passage left with its original goes. */

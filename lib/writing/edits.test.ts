@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { normalizeMarkdown } from "../markdown/normalize";
+import { knownTree, parseMarkdown, readTree } from "../markdown/parse";
+import { charactersIn } from "../markdown/visible-text";
 import {
 	adding,
 	addingAll,
@@ -30,6 +33,30 @@ describe("ghost edits on the web", () => {
 		expect(ghosting(emptyWritingState(), 4, 4, next)).toBeNull();
 	});
 });
+
+function start(markdown: string, passage: string, wordings: string[]) {
+	let id = 0;
+	const from = markdown.indexOf(passage);
+	const state = addingAll(
+		emptyWritingState(),
+		wordings,
+		"human",
+		"word",
+		from,
+		from + passage.length,
+		markdown,
+		() => `id${++id}`,
+	);
+	if (!state) throw new Error("adding failed");
+	return { state, markdown };
+}
+
+function choose(from: { state: WritingState; markdown: string }, at: number) {
+	const [group] = from.state.alternatives;
+	const id = group?.candidates[at]?.id;
+	if (!group || !id) throw new Error("no wording");
+	return choosing(from.state, id, group.id, from.markdown);
+}
 
 describe("alternative edits on the web, as on the Mac", () => {
 	const text = "Like a thumbtack, for example, and the tension.";
@@ -149,16 +176,12 @@ describe("alternative edits on the web, as on the Mac", () => {
 
 	it.each([
 		["One **foobar** four.\n", "One **foo"],
-		["One **foobar** four.\n", "bar** four"],
-		["One _foobar_ four.\n", "One _foo"],
 		["One ~~foobar~~ four.\n", "bar~~ four"],
 		["One `foobar` four.\n", "One `foo"],
 		["One ``foo` bar`` four.\n", "bar`` four"],
 		["One **two three** four.\n", "**two"],
-		["One **two three** four.\n", " three** four"],
 		["One **two _three four_ five** six.\n", "**two _three"],
 		["One **two three** and **four five** six.\n", "three** and **four"],
-		["One **two three four** five.\n", "three"],
 		["> One **two\n> three** four.\n", "**two"],
 		["Go [home page](https://x.example) now.\n", "Go [home"],
 		[
@@ -194,6 +217,26 @@ describe("alternative edits on the web, as on the Mac", () => {
 	});
 
 	it.each([
+		["One **foobar** four.\n", "bar** four", "Hi", "One **foo**Hi.\n"],
+		["One **foobar** four.\n", "bar** four", "**Hey** you", null],
+		["One _foobar_ four.\n", "One _foo", "Hi", null],
+		["One **two three** four.\n", " three** four", "Hi", "One **two**Hi.\n"],
+		["One **two three** four.\n", " three** four", "**Hey** you", null],
+		[
+			"One **two three four** five.\n",
+			"three",
+			"Hi",
+			"One **two Hi four** five.\n",
+		],
+		["One **two three four** five.\n", "three", "**Hey** you", null],
+	])("in %j, puts another wording for %j only where its marks stay apart", (markdown, passage, wording, written) => {
+		const first = start(markdown, passage, [wording]);
+		const there = choose(first, 1);
+		expect(there?.markdown ?? null).toBe(written);
+		if (there) expect(choose(there, 0)?.markdown).toBe(markdown);
+	});
+
+	it.each([
 		[
 			"a joined mark",
 			"One **two** **three** **four** five.",
@@ -220,21 +263,21 @@ describe("alternative edits on the web, as on the Mac", () => {
 			"Keep big[^1] now.\n\n[^1]: Note.\n",
 			" now.",
 			["Keep big[^1] now.", "Keep big[^1]"],
-			["Keep big[^1] now.", "new \n\n[^1]: Note.\n"],
+			["Keep big[^1] now.", "new\n\n[^1]: Note.\n"],
 		],
 		[
 			"the words after an image",
 			"See ![cat](https://x.y/a.png) now.",
 			" now.",
 			["See ![cat](https://x.y/a.png) now.", "See ![cat](https://x.y/a.png)"],
-			["See ![cat](https://x.y/a.png) now.", "new "],
+			["See ![cat](https://x.y/a.png) now.", "new"],
 		],
 		[
 			"the words after a flag",
 			"A wave<!--flag: rework--> now.",
 			" now.",
 			["A wave<!--flag: rework--> now.", "A wave<!--flag: rework-->"],
-			["A wave<!--flag: rework--> now.", "new "],
+			["A wave<!--flag: rework--> now.", "new"],
 		],
 	] as const)("leaves no half mark in a ghost or a passage after %s", (_, base, cut, [
 		ghost,
@@ -299,6 +342,260 @@ describe("alternative edits on the web, as on the Mac", () => {
 					choosing(there.state, original.id, group.id, draft)?.markdown,
 			),
 		).toEqual(["One **two 3 or 4** four.\n", "One **two** three four.\n"]);
+	});
+});
+
+describe("wordings with special characters inside marks", () => {
+	const MARKS = {
+		bold: ["**", "**"],
+		italic: ["_", "_"],
+		"starred italic": ["*", "*"],
+		struck: ["~~", "~~"],
+		link: ["[", '](https://x.example "A b")'],
+		code: ["`", "`"],
+		"bold italic": ["**_", "_**"],
+		"bold in a link": ["[**", "**](https://x.example)"],
+	} as const;
+
+	const marksIn = (markdown: string) =>
+		charactersIn(markdown, markdown).map(({ text, marks }) => [text, marks]);
+
+	it.each([
+		["bold", "foo**", "foo\\*\\*"],
+		["bold", "foo*", "foo\\*"],
+		["bold", "foo_", "foo\\_"],
+		["bold", "[a", "\\[a"],
+		["bold", "a]b", "a]b"],
+		["bold", "a`b", "a\\`b"],
+		["bold", "<tag>", "\\<tag>"],
+		["bold", "foo\\", "foo\\\\"],
+		["bold", " new ", "new"],
+		["bold", "*foo*", null],
+		["bold", "so *very* new", "so _very_ new"],
+		["italic", "foo**", "foo\\*\\*"],
+		["italic", "foo*", "foo\\*"],
+		["italic", "foo_", "foo\\_"],
+		["italic", "[a", "\\[a"],
+		["italic", "a]b", "a]b"],
+		["italic", "a`b", "a\\`b"],
+		["italic", "<tag>", "\\<tag>"],
+		["italic", "foo\\", "foo\\\\"],
+		["italic", " new ", "new"],
+		["italic", "so *very* new", null],
+		["italic", "so **very** new", "so **very** new"],
+		["link", "foo**", "foo\\*\\*"],
+		["link", "foo*", "foo\\*"],
+		["link", "foo_", "foo\\_"],
+		["link", "[a", "\\[a"],
+		["link", "a]b", "a\\]b"],
+		["link", "a`b", "a\\`b"],
+		["link", "<tag>", "\\<tag>"],
+		["link", "foo\\", "foo\\\\"],
+		["link", " new ", "new"],
+		["link", "so *very* new", "so _very_ new"],
+		["bold", "**x** y", null],
+		["bold", "**x**", null],
+		["bold", "so __very__ new", null],
+		["bold", "foo*bar", "foo\\*bar"],
+		["bold", "foo_bar", "foo\\_bar"],
+		["bold", "`x`", "`x`"],
+		["italic", "*x*", null],
+		["italic", "_x_", null],
+		["italic", "**x**", "**x**"],
+		["italic", "a[f](g)[f](g)", null],
+		["struck", "~~x~~", null],
+		["struck", "**x**", null],
+		["link", "_x_", null],
+		["link", "~~x~~", "~~x~~"],
+		["bold", "foo\n\n bar\n", "foo bar"],
+		["link", "<https://other.example>", null],
+		["link", "[a](https://other.example)", null],
+		["code", "foo**", "foo**"],
+		["code", "foo*", "foo*"],
+		["code", "foo_", "foo_"],
+		["code", "[a", "[a"],
+		["code", "a]b", "a]b"],
+		["code", "a`b", null],
+		["code", "`x`", null],
+		["code", "<tag>", "<tag>"],
+		["code", "foo\\", "foo\\"],
+		["code", "new ", "new"],
+		["bold in a link", "a]b", "a\\]b"],
+	] as const)("in %s, %j goes in as %j", (mark, wording, written) => {
+		const [open, close] = MARKS[mark];
+		const markdown = `One ${open}word${close} end.\n`;
+		const first = start(markdown, "word", [wording]);
+		const there = choose(first, 1);
+		expect(there?.markdown ?? null).toBe(
+			written === null ? null : `One ${open}${written}${close} end.\n`,
+		);
+		if (there) expect(choose(there, 0)?.markdown).toBe(markdown);
+	});
+
+	it("shows a tag that a reader would not see", () => {
+		const first = start("One word end.\n", "word", ["<tag>"]);
+		const there = choose(first, 1);
+		expect(there?.markdown).toBe("One \\<tag> end.\n");
+		expect(there && choose(there, 0)?.markdown).toBe("One word end.\n");
+	});
+
+	it("gives back a first wording that holds a tag", () => {
+		const markdown = "One **a <kbd>b</kbd>** end.\n";
+		const first = start(markdown, "a <kbd>b</kbd>", ["new"]);
+		const there = choose(first, 1);
+		expect(there?.markdown).toBe("One **new** end.\n");
+		expect(there && choose(there, 0)?.markdown).toBe(markdown);
+	});
+
+	it.each([
+		["# Title here\n", "Title", "New\nline", "# New line here\n"],
+		["# Title here\n", "Title", "a\n# b", "# a # b here\n"],
+		["One word end.\n", "word", "a\n# b", "One a # b end.\n"],
+		["> one two\n", "one", "a\r\n# b", "> a # b two\n"],
+		["- one two\n", "one", "a\n- b", "- a - b two\n"],
+		[
+			"| A | B |\n| - | - |\n| one | two |\n",
+			"one",
+			"a\nb|c",
+			"| A | B |\n| - | - |\n| a b\\|c | two |\n",
+		],
+		["Old line.\n\nLast.\n", "Old line.", "# New", "\\# New\n\nLast.\n"],
+		[
+			"In 1983. It was.\n",
+			"In 1983.",
+			"1984. A year.",
+			"1984\\. A year. It was.\n",
+		],
+		["# Old\n\nLast.\n", "# Old", "# New", "# New\n\nLast.\n"],
+	])("in %j, a wording for %j never changes the kind of block: %j", (markdown, passage, wording, written) => {
+		const first = start(markdown, passage, [wording]);
+		const there = choose(first, 1);
+		expect(there?.markdown).toBe(written);
+		expect(there && choose(there, 0)?.markdown).toBe(markdown);
+	});
+
+	it("does not add a wording without words", () => {
+		const first = start("One word end.\n", "word", ["new"]);
+		expect(
+			adding(
+				first.state,
+				" \n ",
+				"human",
+				"word",
+				0,
+				3,
+				first.markdown,
+				() => "id",
+			),
+		).toBeNull();
+	});
+
+	it("opens and leaves a wording that was saved on two lines", () => {
+		const markdown = "One word end.\n";
+		const saved = start(markdown, "word", ["new", "other"]);
+		const [group] = saved.state.alternatives;
+		const [first, , last] = group?.candidates ?? [];
+		if (!group || !first || !last) throw new Error("no wording");
+		const withText = (text: string) => ({
+			markdown,
+			state: {
+				...saved.state,
+				alternatives: [
+					{ ...group, candidates: [first, { ...last, id: "old", text }, last] },
+				],
+			},
+		});
+		const soft = choose(withText("new\nline"), 1);
+		expect(soft?.markdown).toBe("One new\nline end.\n");
+		expect(soft && choose(soft, 2)?.markdown).toBe("One other end.\n");
+		expect(choose(withText("a\n# b"), 1)?.markdown).toBe("One a\n\\# b end.\n");
+		expect(choose(withText("a\n\nb"), 1)).toBeNull();
+	});
+
+	const textIn = (wording: string) =>
+		charactersIn(`x ${wording}`, "")
+			.slice(1)
+			.map(({ text }) => text)
+			.join("");
+
+	it("reads only the changed block of a long draft", () => {
+		const sections = Array.from(
+			{ length: 1000 },
+			(_, index) =>
+				`## Part ${index}\n\nSome **bold${index}** and _italic_ words, a [link](https://x.example/${index}) and \`code\`. ${"More plain words follow here. ".repeat(6)}\n`,
+		);
+		const markdown = sections.join("\n");
+		const best = (work: () => void) =>
+			Math.min(
+				...[1, 2, 3, 4, 5].map(() => {
+					const from = performance.now();
+					work();
+					return performance.now() - from;
+				}),
+			);
+		const whole = best(() => parseMarkdown(markdown));
+		const first = start(markdown, "bold500", ["vivid", "bright"]);
+		readTree(markdown);
+		const second = choose(first, 1);
+		if (!second) throw new Error("refused");
+		expect(knownTree(markdown)).toBeDefined();
+		expect(best(() => choose(first, 1))).toBeLessThan(whole / 3);
+		readTree(second.markdown);
+		expect(best(() => choose(second, 2))).toBeLessThan(whole / 3);
+		expect(knownTree(second.markdown)).toBeDefined();
+	}, 20_000);
+
+	const isSameAgain = (markdown: string) =>
+		JSON.stringify(marksIn(normalizeMarkdown(markdown))) ===
+		JSON.stringify(marksIn(markdown));
+
+	it("holds the marks, shows the words and goes back, for any characters", () => {
+		let seed = 7;
+		const pick = <T>(from: readonly T[]): T => {
+			seed = (seed * 48271) % 2147483647;
+			return from[seed % from.length] as T;
+		};
+		const pieces = [..."*_~`[]()<>\\&;#!|-. ", "a", "é", "tag", "**", "amp"];
+		const passages = ["word", "two word", "word two"];
+		let written = 0;
+		for (let round = 0; round < 600; round++) {
+			const mark = pick(Object.keys(MARKS) as (keyof typeof MARKS)[]);
+			const [open, close] = MARKS[mark];
+			const passage = pick(passages);
+			const markdown = `One ${open}${passage}${close} end.\n`;
+			const wordings = [0, 1].map(() =>
+				Array.from({ length: 1 + (seed % 5) }, () => pick(pieces)).join(""),
+			);
+			if (wordings.some((wording) => !wording.trim())) continue;
+			let now = start(markdown, "word", wordings);
+			const marks = marksIn(markdown)[3]?.[1] ?? "";
+			for (const at of [1, 2]) {
+				const next = now.state.alternatives[0]?.candidates[at]
+					? choose(now, at)
+					: null;
+				if (!next) continue;
+				now = next;
+				written++;
+				const where = JSON.stringify([markdown, wordings, next.markdown]);
+				const shown = marksIn(next.markdown);
+				const held = shown.slice(3, -4);
+				if (held.every(([, own]) => own === marks)) {
+					const words = held.map(([text]) => text).join("");
+					const own = wordings[at - 1] ?? "";
+					const literal = mark === "code" ? own : textIn(own);
+					expect(words, where).toContain(literal.replace(/\s/g, ""));
+				}
+				for (const [, own = ""] of held)
+					expect(own.startsWith(marks), where).toBe(true);
+				expect(next.markdown, where).not.toMatch(/(?<!\\)&#x/);
+				expect(isSameAgain(next.markdown), where).toBe(true);
+				expect(choose(next, 0)?.markdown, where).toBe(markdown);
+				expect(validateWritingState(next.state, next.markdown)).toEqual(
+					next.state,
+				);
+			}
+		}
+		expect(written).toBeGreaterThan(600);
 	});
 });
 
