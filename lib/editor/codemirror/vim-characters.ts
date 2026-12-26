@@ -1,6 +1,9 @@
 import { CodeMirror, Vim } from "@replit/codemirror-vim";
 
-import { countWholeCharacters } from "@/packages/recto-vim-js/src/characters.js";
+import {
+	countWholeCharacters,
+	matchWholeCharacters,
+} from "@/packages/recto-vim-js/src/characters.js";
 import {
 	clusterEnd,
 	clusterStart,
@@ -11,14 +14,15 @@ type Place = { line: number; ch: number };
 
 /**
  * Vim counts in UTF-16 code units, so a command could cut an emoji or an
- * accented letter in two. The motions and `r` are the Mac editor's own; the
- * adapter methods below widen every other place that Vim asks for, as
+ * accented letter in two. The motions, `r`, `p` and `:s` are the Mac editor's
+ * own; the adapter methods below widen every other place that Vim asks for, as
  * `RectoCM` does on the Mac.
  */
 export function keepCharactersWholeInVim(): void {
 	countWholeCharacters(Vim, CodeMirror.commands.newlineAndIndent);
 
 	const adapter = CodeMirror.prototype;
+	matchWholeCharacters(adapter);
 	const { setCursor, setSelections, getRange, replaceRange, replaceSelection } =
 		adapter;
 	const startOf = (cm: CodeMirror, { line, ch }: Place) =>
@@ -62,7 +66,8 @@ export function keepCharactersWholeInVim(): void {
 			const isCaret = anchor.line === head.line && anchor.ch === head.ch;
 			const line = this.getLine(head.line);
 			if (!isCaret || head.ch >= line.length) return { anchor, head };
-			return { anchor, head: { ...head, ch: nextCluster(line, head.ch) } };
+			const next = { ...head, ch: nextCluster(line, head.ch) };
+			return { anchor: startOf(this, anchor), head: next };
 		});
 		const { mainIndex } = this.cm6.state.selection;
 		setSelections.call(this, overwritten, mainIndex);

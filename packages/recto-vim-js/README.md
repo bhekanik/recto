@@ -47,7 +47,7 @@ installing a pinned Bun.
 The bundle is **minified** (119 kB against 257 kB), unlike `recto-core.js`, which
 is not: the core is unminified because `write-good`'s transitive `adverb-where`
 assembles a RegExp from concatenated template literals and minifiers have
-corrupted it. Nothing in the vim core does that, and the 128-case keystroke suite
+corrupted it. Nothing in the vim core does that, and the keystroke suite
 runs against these exact bytes in both Bun and JavaScriptCore, so a minifier bug
 fails CI rather than shipping.
 
@@ -122,7 +122,7 @@ CodeMirror 6 itself uses (`findClusterBreak` in `@codemirror/state` is a one-lin
 re-export of it), so the web lens and the native lens break clusters by identical
 rules. It is 4 kB, dependency-free and touches no host globals, which is what
 lets it into a `JSContext` bundle. It is wired in at four points, all of them
-ours. The motion, `r` and `I` are in `src/characters.js`, which the web editor
+ours. The motion, `r`, `p`, `I` and the search are in `src/characters.js`, which the web editor
 also loads (`lib/editor/codemirror/vim-characters.ts`). Points 2 to 4 are in this
 package's adapter; the web file has its own version for CodeMirror's adapter:
 
@@ -145,14 +145,24 @@ than adapted, because upstream computes both its range and its resulting caret
 in code units, and a caret one character past the replacement cannot be corrected
 after the fact — "one character before the end" is character arithmetic, not an
 offset mapping. The replacement counts clusters and otherwise behaves as upstream
-does, clamping a too-large count to the end of the line.
+does, clamping a too-large count to the end of the line and leaving visual mode
+with the cursor at the start of the block.
+
+`p` is mapped to our own `pasteAfterCharacter`. It runs upstream's `paste` and
+wraps the `continuePaste` action inside it. Upstream counts the character under
+the cursor as one code unit, so after an emoji it put the cursor back on the
+emoji. Ours puts it on the last pasted character.
+
+`matchWholeCharacters` wraps the adapter's `getSearchCursor`, which `:s`, `/` and
+`n` use. A match does not start inside a character, and one that ends inside a
+character takes all of it.
 
 `I` is mapped to our own `insertAtTextStart`. Upstream moves the insertion point
 one code unit on when the caret is on an emoji, so the text went in after the
 first character of the line. The action finds the first character itself and
 hands upstream's `enterInsertMode` that position.
 
-Twenty-four cases in `fixtures/keystroke-suite.json` cover clamping. The web test
+The cases in `fixtures/keystroke-suite.json` cover clamping. The web test
 `lib/editor/codemirror/vim-characters.test.ts` runs the same cases, and
 `test/grapheme.bun.test.ts` pins the boundary maths directly.
 

@@ -8,7 +8,7 @@
  */
 
 import { RectoCM } from "./adapter.js";
-import { countWholeCharacters } from "./characters.js";
+import { countWholeCharacters, matchWholeCharacters } from "./characters.js";
 import { installDomShim } from "./dom-shim.js";
 import { initVim } from "./generated/vim-core.js";
 import { clusterAlignedDiff } from "./grapheme.js";
@@ -462,6 +462,7 @@ const Vim = initVim(RectoCM);
 	};
 }
 
+matchWholeCharacters(RectoCM.prototype);
 countWholeCharacters(Vim, (cm) => RectoCM.commands.newlineAndIndent(cm));
 
 /** @type {VimSession | null} */

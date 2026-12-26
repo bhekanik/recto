@@ -1160,6 +1160,139 @@
 			"keys": "x",
 			"expectText": "\r\nb\r\n",
 			"note": "The CRLF is one grapheme cluster, so a clamp that widened the deletion outwards would take it with the `a`. Vim never joins lines with `x`."
+		},
+		{
+			"name": "visual block r leaves visual mode at the start of the block",
+			"text": "abcd\nefgh\nijkl\n",
+			"cursor": [0, 1],
+			"keys": "<C-v>jr-x",
+			"expectText": "acd\ne-gh\nijkl\n",
+			"expectCursor": [0, 1]
+		},
+		{
+			"name": "visual block r on one line puts the cursor at the start",
+			"text": "abcd\nefgh\n",
+			"cursor": [0, 1],
+			"keys": "<C-v>lr-x",
+			"expectText": "a-d\nefgh\n",
+			"expectCursor": [0, 1]
+		},
+		{
+			"name": "p on an emoji leaves the cursor on the pasted letter",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": "yllpx",
+			"expectText": "a👨‍👩‍👧‍👦b"
+		},
+		{
+			"name": "p on an emoji puts the cursor on the pasted letter",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": "yllp",
+			"expectText": "a👨‍👩‍👧‍👦ab",
+			"expectCursor": [0, 12]
+		},
+		{
+			"name": "p on an emoji puts the cursor on the last of two letters",
+			"text": "ab👨‍👩‍👧‍👦c",
+			"cursor": [0, 0],
+			"keys": "y2lllpx",
+			"expectText": "ab👨‍👩‍👧‍👦ac",
+			"expectCursor": [0, 14]
+		},
+		{
+			"name": "p with a count puts the cursor on the last pasted letter",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": "yll3p",
+			"expectText": "a👨‍👩‍👧‍👦aaab",
+			"expectCursor": [0, 14]
+		},
+		{
+			"name": "p from a named register puts the cursor on the pasted letter",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": "\"ayll\"ap",
+			"expectText": "a👨‍👩‍👧‍👦ab",
+			"expectCursor": [0, 12]
+		},
+		{
+			"name": "p of an emoji puts the cursor on it",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 1],
+			"keys": "yl0p",
+			"expectText": "a👨‍👩‍👧‍👦👨‍👩‍👧‍👦b",
+			"expectCursor": [0, 1]
+		},
+		{
+			"name": "ex substitute replaces a whole emoji",
+			"text": "👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": ":s/./X/<CR>",
+			"expectText": "Xb"
+		},
+		{
+			"name": "ex substitute with the g flag counts whole characters",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": ":s/./X/g<CR>",
+			"expectText": "XXX"
+		},
+		{
+			"name": "ex substitute replaces a whole flag",
+			"text": "🇿🇦b",
+			"cursor": [0, 0],
+			"keys": ":s/./X/<CR>",
+			"expectText": "Xb"
+		},
+		{
+			"name": "ex substitute replaces an emoji with its skin tone",
+			"text": "👍🏽b",
+			"cursor": [0, 0],
+			"keys": ":s/./X/<CR>",
+			"expectText": "Xb"
+		},
+		{
+			"name": "ex substitute replaces a letter with its accent",
+			"text": "éb",
+			"cursor": [0, 0],
+			"keys": ":s/./X/<CR>",
+			"expectText": "Xb"
+		},
+		{
+			"name": "ex substitute of a letter takes its accent",
+			"text": "éb",
+			"cursor": [0, 0],
+			"keys": ":s/e//<CR>",
+			"expectText": "b"
+		},
+		{
+			"name": "ex substitute replaces a whole Hangul syllable",
+			"text": "가b",
+			"cursor": [0, 0],
+			"keys": ":s/./X/<CR>",
+			"expectText": "Xb"
+		},
+		{
+			"name": "ex substitute starts no match inside a character",
+			"text": "가b",
+			"cursor": [0, 0],
+			"keys": ":s/ᅡ/X/<CR>",
+			"expectText": "가b"
+		},
+		{
+			"name": "ex substitute puts back the whole character it matched",
+			"text": "👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": ":s/./<&>/<CR>",
+			"expectText": "<👨‍👩‍👧‍👦>b"
+		},
+		{
+			"name": "ex substitute puts back the whole character of a group",
+			"text": "👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": ":s/(.)/<$1>/<CR>",
+			"expectText": "<👨‍👩‍👧‍👦>b"
 		}
 	]
 }

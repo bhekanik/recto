@@ -1,4 +1,9 @@
-import { clusterStart, nextCluster, previousCluster } from "./grapheme.js";
+import {
+	clusterEnd,
+	clusterStart,
+	nextCluster,
+	previousCluster,
+} from "./grapheme.js";
 import { Pos } from "./pos.js";
 
 /**
@@ -84,6 +89,10 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 			return;
 		}
 
+		const replacement = replaceClusters(
+			cm.getRange(curStart, curEnd),
+			replaceWith,
+		);
 		if (vim.visualBlock) {
 			const spaces = " ".repeat(cm.getOption("tabSize") || 4);
 			cm.replaceSelections(
@@ -93,14 +102,7 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 						replaceClusters(piece.replace(/\t/g, spaces), replaceWith),
 					),
 			);
-			return;
-		}
-
-		const replacement = replaceClusters(
-			cm.getRange(curStart, curEnd),
-			replaceWith,
-		);
-		cm.replaceRange(replacement, curStart, curEnd);
+		} else cm.replaceRange(replacement, curStart, curEnd);
 
 		if (vim.visualMode) {
 			const first = selections[0];
@@ -123,6 +125,35 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 		}
 	});
 
+	/**
+	 * `p` — upstream counts the character under the cursor as one code unit, so
+	 * after an emoji it put the cursor back on the emoji.
+	 */
+	Vim.defineAction("pasteAfterCharacter", function (cm, actionArgs, vim) {
+		const continuePaste = (cm, args, vim, text, register) => {
+			const { line, ch } = cm.getCursor();
+			const { length } = cm.getLine(line);
+			const end = Math.min(nextCluster(cm.getLine(line), ch), length);
+			const isWide = !vim.visualMode && end - ch > 1;
+			this.continuePaste(cm, args, vim, text, register);
+			if (!text || !isWide || register.linewise) return;
+			if (register.blockwise || text.includes("\n")) {
+				cm.setCursor(new Pos(line, end));
+				return;
+			}
+			const last = end + text.length * (args.repeat || 1) - 1;
+			cm.setCursor(new Pos(line, clusterStart(cm.getLine(line), last)));
+		};
+		this.paste.call({ ...this, continuePaste }, cm, actionArgs, vim);
+	});
+	Vim.mapCommand(
+		"p",
+		"action",
+		"pasteAfterCharacter",
+		{ after: true, isEdit: true },
+		{ isEdit: true },
+	);
+
 	Vim.defineAction("insertAtTextStart", function (cm, actionArgs, vim) {
 		const { line } = cm.getCursor("head");
 		const head = new Pos(line, cm.getLine(line).search(/\S|$/));
@@ -132,6 +163,65 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 		isEdit: true,
 		context: "normal",
 	});
+}
+
+/**
+ * Make every search of `adapter` match whole characters: a match that ends
+ * inside one takes all of it, and one that starts inside a character is not a
+ * match. `:s` then never leaves half an emoji or a loose accent.
+ *
+ * @param {any} adapter the prototype of the editor the vim core drives
+ */
+export function matchWholeCharacters(adapter) {
+	const { getSearchCursor, replaceRange } = adapter;
+	adapter.getSearchCursor = function (query, pos) {
+		let cursor = getSearchCursor.call(this, query, pos);
+		let found = null;
+		return {
+			findNext() {
+				return this.find(false);
+			},
+			findPrevious() {
+				return this.find(true);
+			},
+			find: (back) => {
+				found = null;
+				while (!found && cursor.find(back)) {
+					const from = cursor.from();
+					const end = cursor.to();
+					if (clusterStart(this.getLine(from.line), from.ch) !== from.ch)
+						continue;
+					const ch = clusterEnd(this.getLine(end.line), end.ch);
+					const rest = this.getLine(end.line).slice(end.ch, ch);
+					const [whole] = cursor.match;
+					const match = rest
+						? cursor.match.map((part) =>
+								part && whole.endsWith(part) ? part + rest : part,
+							)
+						: cursor.match;
+					found = { from, to: new Pos(end.line, ch), match, rest };
+				}
+				return found?.match;
+			},
+			from: () => found?.from,
+			to: () => found?.to,
+			replace: (text) => {
+				if (!found) return;
+				if (!found.rest) {
+					cursor.replace(text);
+					found.to = cursor.to();
+					return;
+				}
+				const start = this.indexFromPos(found.from);
+				replaceRange.call(this, text, found.from, found.to);
+				found.to = this.posFromIndex(start + text.length);
+				cursor = getSearchCursor.call(this, query, found.to);
+			},
+			get match() {
+				return found?.match;
+			},
+		};
+	};
 }
 
 /**
