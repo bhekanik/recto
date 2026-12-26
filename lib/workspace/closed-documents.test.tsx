@@ -186,13 +186,17 @@ it("lets go of a closed document once its unsaved words are stored", async () =>
 it("tells Assist when the server has answered the last edit", async () => {
 	const shown = () => context.getDocumentHistory(ESSAY);
 	type(ESSAY, "Text of essay, and more.\n");
-	act(() => shown()?.flush());
+	act(() => {
+		shown()?.flush();
+		expect(shown()?.hasQueuedWrites()).toBe(true);
+	});
 	await wait(20);
 	expect(shown()?.hasPendingWrites).toBe(true);
 
 	for (const answer of server.answers.splice(0)) answer();
 	await wait(20);
 	expect(shown()?.hasPendingWrites).toBe(false);
+	expect(shown()?.hasQueuedWrites()).toBe(false);
 });
 
 it("holds a closed document until words it could not store reach the server", async () => {

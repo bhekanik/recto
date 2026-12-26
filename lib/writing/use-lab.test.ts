@@ -14,6 +14,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { sha256Text } from "@/lib/ai/request-owner";
 import { codeMirrorFlagEditing } from "@/lib/editor/codemirror/flags";
 import { createPreviewHandle, type EditorHandle } from "@/lib/editor/handle";
 import { canonicalCommonmark } from "@/lib/editor/milkdown/commonmark";
@@ -158,7 +159,14 @@ function openCode(mode: Mode, doc: string): Surface {
 const open = async (mode: Mode, text: string) =>
 	mode === "rich" ? openRich(text) : openCode(mode, text);
 
-function mountLab({ handle, mode }: Surface) {
+const SAVED = {
+	getHeadNodeId: () => "node",
+	flush() {},
+	hasPendingWrites: false,
+	hasQueuedWrites: () => false,
+};
+
+function mountLab({ handle, mode }: Surface, controller = SAVED) {
 	const lab: { current: ReturnType<typeof useLab> | null } = { current: null };
 	const args = {
 		registry: { getPrimaryHandle: () => handle },
@@ -167,11 +175,7 @@ function mountLab({ handle, mode }: Surface) {
 		activeMode: mode,
 		enabled: true,
 		headNodeId: "node",
-		getController: () => ({
-			getHeadNodeId: () => "node",
-			flush() {},
-			hasPendingWrites: false,
-		}),
+		getController: () => controller,
 		alternatives: { keep: async () => {}, targets: null },
 	} as unknown as Parameters<typeof useLab>[0];
 	const Harness = () => {
@@ -720,4 +724,45 @@ it("never gives the choice to the next metaphor when the decided one is lost", a
 		at: 1,
 		decided: { 0: "rework" },
 	});
+});
+
+it("reads the text at the node saved for it, also when the writer types during the wait", async () => {
+	const surface = await open("raw", "A first pillar.");
+	let saved = surface.read();
+	let head = 1;
+	let isQueued = false;
+	const lab = mountLab(surface, {
+		...SAVED,
+		getHeadNodeId: () => `node ${head}`,
+		flush() {
+			if (surface.read() === saved) return;
+			saved = surface.read();
+			head += 1;
+			isQueued = true;
+		},
+		hasQueuedWrites: () => isQueued,
+	});
+	const wait = (ms: number) =>
+		act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+	runReview.mockClear();
+	surface.type("first", "second");
+	let pass = Promise.resolve();
+	act(() => {
+		pass = lab().startReview("metaphors");
+	});
+	await wait(150);
+	surface.type("second", "third");
+	isQueued = false;
+	await wait(150);
+	expect(runReview).not.toHaveBeenCalled();
+
+	isQueued = false;
+	runReview.mockResolvedValueOnce({ assessment: "", findings: [] });
+	await act(() => pass);
+	expect(runReview).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({
+			sourceNodeId: "node 3",
+			sourceHash: await sha256Text("A third pillar."),
+		}),
+	);
 });
