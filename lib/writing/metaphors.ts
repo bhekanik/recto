@@ -64,8 +64,8 @@ export function startWalk(review: LabReview): LabReview {
 export function decideStop(
 	review: LabReview,
 	choice: MetaphorChoice,
+	at = review.walk?.at ?? null,
 ): LabReview {
-	const at = review.walk?.at ?? null;
 	if (!review.walk || at === null) return review;
 	const next = metaphorStops(review).find((stop) => stop.group > at);
 	return {

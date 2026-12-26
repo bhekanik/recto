@@ -195,7 +195,7 @@ describe("the Lab's review", () => {
 		]);
 	});
 
-	it.each([
+	it.each<[where: string, after: string, kept?: string[]]>([
 		[
 			"a link address",
 			"He built the [column](https://a.b/pillar). An anchor waits.",
@@ -208,8 +208,11 @@ describe("the Lab's review", () => {
 		[
 			"another paragraph",
 			"He built it. An anchor waits.\n\nShe saw the pillar.",
+			[],
 		],
-	])("does not move a deleted finding into %s", (_what, after) => {
+	])("does not move a deleted finding into %s", (_what, after, kept = [
+		"anchor",
+	]) => {
 		const before = "He built a pillar. An anchor waits.";
 		const found = (words: string) => ({
 			from: before.indexOf(words),
@@ -222,7 +225,22 @@ describe("the Lab's review", () => {
 		);
 		expect(
 			followed.findings.map((f) => [f.reason, after.slice(f.from, f.to)]),
-		).toEqual([["anchor", "anchor"]]);
+		).toEqual(kept.map((words) => [words, words]));
+	});
+
+	it.each([
+		"",
+		"\n\nThe end.",
+	])("drops the finding of a removed paragraph when the next one changes too%j", (rest) => {
+		const before = `He saw a pillar in the hall.\n\nShe saw a pillar in the yard.${rest}`;
+		const from = before.indexOf("pillar");
+		const findings = [{ from, to: from + 6, reason: "" }];
+		expect(
+			followReview(
+				{ ...review, text: before, findings },
+				`She saw a pillar in the garden.${rest}`,
+			).findings,
+		).toEqual([]);
 	});
 
 	it("follows findings between corrections in many paragraphs", () => {

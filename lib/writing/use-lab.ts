@@ -581,6 +581,7 @@ export function useLab({
 						)
 					: forgetFlag(followed, stop),
 				choice,
+				stop.group,
 			);
 			setReview(next);
 			if (!currentStop(next)) handle.focus();

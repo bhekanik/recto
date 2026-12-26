@@ -11,11 +11,24 @@ Status: open. Found by the independent checks of pull request #118. None of them
 
 - **Undo after `Keep it`.** The writer flags "pillar", changes the word to "column", goes back and selects `Keep it`. Undo brings the flag back. `Keep it` does not remove it a second time, because the note no longer has the same words.
 - **Short links in Rich mode.** Rich mode writes `[a link][]` as `[a link](address)` when its paragraph changes. A flag is such a change. It is the same for any other edit.
-- **The same words twice in one paragraph.** If only the second one has a flag, a later run gives that flag to the first one. The note and the paragraph are the same.
-- **Identical long paragraphs in Rich mode.** When four paragraphs in a row are the same and longer than 60 letters, the highlight for the third one is drawn in the second. The flag goes to the correct paragraph.
-- **A letter written as an entity in Rich mode.** A phrase with `&eacute;` in the Markdown source has no highlight in Rich mode. The flag works.
+- **The same words twice in one paragraph.** If only the second one has a flag, a later run gives that flag to the first one. The note and the paragraph are the same. It also happens for two phrases with the same letters, such as "pillar stone" and "pillar's tone".
+- **Identical long paragraphs.** When four paragraphs in a row are the same and longer than 60 letters, the highlight for the third one is drawn in the second. It happens in Rich mode, and in Raw and Vim when the draft on the screen is not in its tidy form. The flag goes to the correct paragraph.
+- **A letter written as an entity.** A phrase with `&eacute;` in the Markdown source has no highlight in Rich mode, or in Raw and Vim before the draft is tidied. The flag works.
+- **A `---` block at the start that is not YAML, in Rich mode.** If the draft also has two identical paragraphs, the flag can go to the wrong one of them.
+- **A phrase across a footnote mark.** The note of the flag keeps the `[^1]`.
 - **A paragraph that ends in one backslash in Raw and Vim.** `Flag to rework` shows a message and writes nothing, because the backslash would break the flag.
 - **`Flag to rework` in Rich mode on a very long draft.** It takes about 0.9 seconds at 50,000 words. About 0.6 seconds of this is Rich mode writing the draft as Markdown, before and after the flag.
+
+## Metaphors: findings lost or stretched after an edit
+
+A finding follows the edits that the writer makes after a run. When the place is not clear, the finding is removed. A new run finds it again.
+
+- **A new, removed or split paragraph next to a changed one.** If one step does both, the findings in the changed paragraphs are removed. One edit in one place, such as a new paragraph, keeps them.
+- **A moved paragraph** loses its findings. The other paragraphs keep theirs.
+- **More than 200 changed paragraphs in one step** remove every finding.
+- **A longer word that starts with the same word.** If "a pillar" becomes "a pillar-free column" and something else changes in the same step, the finding stays on "pillar".
+- **A replaced word.** If only "pillar" becomes "column", the finding stays, now on "column".
+- **A pasted paragraph that starts with the same words as the next one** can stretch the finding at the start of that next one over both.
 
 ## Corrections
 

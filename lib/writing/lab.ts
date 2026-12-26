@@ -1,6 +1,6 @@
-import { diffArrays, diffWordsWithSpace } from "diff";
 import { computePatch } from "@/lib/history/patch";
 import { countWords } from "@/lib/markdown";
+import { followThroughBlocks } from "./follow";
 import { contextOf } from "./locate";
 import type { WritingMark } from "./marks";
 import { keepWalkOnAStop, type MetaphorWalk, metaphorMarks } from "./metaphors";
@@ -218,104 +218,21 @@ export type LabReview = {
 	walk?: MetaphorWalk;
 };
 
-const MAX_CHANGES = 400;
-const BLOCK_BREAK = /(\n[ \t]*\n\s*)/;
-const WORD_BEFORE = /[\p{L}\p{N}][^\p{L}\p{N}]+$/u;
-const WORD_AFTER = /^[^\p{L}\p{N}]+[\p{L}\p{N}]/u;
-const NO_WORD = /^[^\p{L}\p{N}]*$/u;
-
-type Kept = Range & { delta: number };
-
-function keptInBlock(before: string, after: string): Kept[] {
-	const kept: Kept[] = [];
-	let from = 0;
-	let to = 0;
-	for (const part of diffWordsWithSpace(before, after, {
-		maxEditLength: MAX_CHANGES,
-	}) ?? []) {
-		const { length } = part.value;
-		if (!part.added && !part.removed)
-			kept.push({ from, to: from + length, delta: to - from });
-		if (!part.added) from += length;
-		if (!part.removed) to += length;
-	}
-	return kept;
-}
-
-function followThroughBlocks(
-	before: string,
-	after: string,
-): (range: Range) => Range | null {
-	const old = before.split(BLOCK_BREAK);
-	const now = after.split(BLOCK_BREAK);
-	const startsOf = (blocks: readonly string[]) => {
-		let at = 0;
-		return blocks.map((block) => {
-			at += block.length;
-			return at - block.length;
-		});
-	};
-	const oldStarts = startsOf(old);
-	const nowStarts = startsOf(now);
-	const same = new Map<number, number>();
-	const changed = new Map<number, number>();
-	let from = 0;
-	let to = 0;
-	let removed = 0;
-	for (const part of diffArrays(old, now, { maxEditLength: MAX_CHANGES }) ??
-		[]) {
-		const length = part.value.length;
-		if (part.removed) removed = length;
-		else if (part.added)
-			for (let i = 0; i < Math.min(removed, length); i++)
-				changed.set(from - removed + i, to + i);
-		else {
-			removed = 0;
-			for (let i = 0; i < length; i++) same.set(from + i, to + i);
-		}
-		if (!part.added) from += length;
-		if (!part.removed) to += length;
-	}
-	return (range) => {
-		const index = oldStarts.findLastIndex((start) => start <= range.from);
-		const start = oldStarts[index] ?? 0;
-		const block = old[index] ?? "";
-		if (range.to > start + block.length) return null;
-		const unchanged = same.get(index);
-		if (unchanged !== undefined) {
-			const delta = (nowStarts[unchanged] ?? 0) - start;
-			return { from: range.from + delta, to: range.to + delta };
-		}
-		const next = changed.get(index);
-		if (next === undefined) return null;
-		const at = range.from - start;
-		const end = range.to - start;
-		const kept = keptInBlock(block, now[next] ?? "").find(
-			(part) => part.from <= at && end <= part.to,
-		);
-		if (!kept) return null;
-		const left = block.slice(kept.from, at);
-		const known =
-			WORD_BEFORE.test(left) ||
-			WORD_AFTER.test(block.slice(end, kept.to)) ||
-			(kept.from === 0 && kept.delta === 0 && NO_WORD.test(left));
-		const delta = (nowStarts[next] ?? 0) - start + kept.delta;
-		return known ? { from: range.from + delta, to: range.to + delta } : null;
-	};
-}
-
 /**
  * Shift the review's ranges through the edit from its text to `markdown`. A
  * finding the edit cut across is dropped; an edit inside it keeps it. When the
- * edit is several at once, a finding stays only where its block still has its
- * words beside a word that was there before.
+ * edit is several at once, a finding stays only where its block still shows
+ * its words beside a word that was there before, or shows the same letters.
  */
 export function followReview(review: LabReview, markdown: string): LabReview {
 	if (review.text === markdown) return review;
 	const patch = computePatch(review.text, markdown);
 	const delta = patch.insert.length - (patch.to - patch.from);
 	let follow: ReturnType<typeof followThroughBlocks> | undefined;
-	const shift = (range: Range): Range | null => {
+	const shift = (
+		range: Range,
+		kind: "words" | "flag" = "words",
+	): Range | null => {
 		if (patch.to <= range.from)
 			return { from: range.from + delta, to: range.to + delta };
 		if (patch.from >= range.to) return range;
@@ -326,7 +243,7 @@ export function followReview(review: LabReview, markdown: string): LabReview {
 		)
 			return { from: range.from, to: range.to + delta };
 		follow ??= followThroughBlocks(review.text, markdown);
-		return follow(range);
+		return follow[kind](range);
 	};
 	const findings: LabFinding[] = [];
 	for (const finding of review.findings) {
@@ -335,7 +252,7 @@ export function followReview(review: LabReview, markdown: string): LabReview {
 	}
 	const flags: Record<number, Range> = {};
 	for (const [group, range] of Object.entries(review.walk?.flags ?? {})) {
-		const moved = shift(range);
+		const moved = shift(range, "flag");
 		if (moved) flags[Number(group)] = moved;
 	}
 	return keepWalkOnAStop({

@@ -30,7 +30,8 @@ import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import { CANONICAL_STRINGIFY, normalizeMarkdown } from "@/lib/markdown";
 import { flagPlaceIn } from "@/lib/markdown/flag-place";
 import { findFlags } from "@/lib/markdown/flags";
-import type { LabMarksDetail } from "./lab";
+import { visibleText } from "@/lib/markdown/visible-text";
+import type { LabMarksDetail, LabReview } from "./lab";
 
 const runReview = vi.fn();
 vi.mock("convex/react", () => ({
@@ -519,4 +520,136 @@ it("in Rich, leaves the draft alone when a linked metaphor was replaced", async 
 	act(() => lab().decideMetaphor("rework"));
 	expect(surface.read()).toBe(typed);
 	expect(lab().review?.walk?.decided).toEqual({});
+});
+
+const REST = "\n\nAn anchor waits.\n\nA beacon.";
+const TABLE =
+	"| Image  | Note   |\n| ------ | ------ |\n| pillar | first  |\n| anchor | second |\n\nA beacon stands.";
+const FLAGGED_TABLE = `| Image                                          | Note   |\n| ---------------------------------------------- | ------ |\n| pillar${TOKEN} | first  |\n| anchor                                         | second |\n\nA beacon stands.`;
+
+const REWRITTEN: [mode: Mode, text: string, phrase: string][] = [
+	...MODES.flatMap((mode): [Mode, string, string][] => [
+		[mode, TABLE, "pillar"],
+		[mode, TABLE.replace("pillar", "stone pillar"), "stone pillar"],
+		[mode, "[pillar][] anchor. A beacon.\n\n[pillar]: https://a.b", "pillar"],
+	]),
+	["rich", `A *pillar* stands.${REST}`, "pillar"],
+	["rich", `A __pillar__ stands.${REST}`, "pillar"],
+	["rich", `A ~pillar~ stands.${REST}`, "pillar"],
+	["rich", `* pillar\n* other${REST}`, "pillar"],
+	["rich", `1) pillar\n2) other${REST}`, "pillar"],
+	["rich", `pillar\n===${REST}`, "pillar"],
+	["rich", `The pillar&rsquo;s shadow.${REST}`, "pillar&rsquo;s"],
+	["rich", `He saw &ldquo;dark storm&rdquo; ahead.${REST}`, "dark storm"],
+	["rich", `Un caf&eacute;.${REST}`, "caf&eacute;"],
+	["rich", `A pillar\\! stands.${REST}`, "pillar\\!"],
+	["rich", `A | B\n- | -\nx | pillar${REST}`, "pillar"],
+	["rich", `A *pillar* *anchor*.\n\nA beacon.`, "pillar"],
+];
+
+const shownWords = (review: LabReview | null) =>
+	review?.findings.map(({ from, to }) => {
+		expect(review.text.slice(from, to)).not.toContain("<!--");
+		return visibleText(review.text, from, to);
+	});
+
+describe.each(
+	REWRITTEN,
+)("in %s, a choice about %j on %j", (mode, text, phrase) => {
+	it("is kept for that metaphor, and every metaphor is shown", async () => {
+		const surface = await open(mode, text);
+		const lab = mountLab(surface);
+		await findMetaphors(lab, surface, [phrase, "anchor", "beacon"]);
+		const words = shownWords(lab().review);
+
+		act(() => lab().decideMetaphor("rework"));
+		expect(notes(surface)).toHaveLength(1);
+		expect(shownWords(lab().review)).toEqual(words);
+		expect(lab().review?.walk).toMatchObject({
+			at: 1,
+			decided: { 0: "rework" },
+		});
+
+		act(() => lab().previousMetaphor());
+		expect(lab().review?.walk?.at).toBe(0);
+		act(() => lab().decideMetaphor("keep"));
+		expect(notes(surface)).toEqual([]);
+		expect(shownWords(lab().review)).toEqual(words);
+		expect(lab().review?.walk).toEqual({
+			at: 1,
+			decided: { 0: "keep" },
+			flags: {},
+		});
+	});
+});
+
+describe.each(
+	MODES,
+)("in %s, a table with metaphors in its first column", (mode) => {
+	it("gives each its own flag, and takes each away again", async () => {
+		const surface = await open(mode, TABLE.replace("anchor", "pillar"));
+		const lab = mountLab(surface);
+		await findMetaphors(
+			lab,
+			surface,
+			["pillar", "pillar", "beacon"],
+			[0, 1, 0],
+		);
+		act(() => lab().decideMetaphor("rework"));
+		act(() => lab().decideMetaphor("rework"));
+		expect(surface.read().match(/\| pillar<!--/g)).toHaveLength(2);
+		expect(lab().review?.walk).toMatchObject({
+			at: 2,
+			decided: { 0: "rework", 1: "rework" },
+		});
+		act(() => lab().previousMetaphor());
+		act(() => lab().previousMetaphor());
+		act(() => lab().decideMetaphor("keep"));
+		expect(surface.read()).toMatch(/\| pillar +\| first/);
+		expect(surface.read()).toMatch(/\| pillar<!--.*--> +\| second/);
+		act(() => lab().decideMetaphor("keep"));
+		expect(notes(surface)).toEqual([]);
+	});
+
+	it("loses only its own flag when an earlier run left one", async () => {
+		const surface = await open(mode, FLAGGED_TABLE);
+		const lab = mountLab(surface);
+		await findMetaphors(lab, surface, ["pillar", "anchor", "beacon"]);
+		act(() => lab().decideMetaphor("keep"));
+		expect(notes(surface)).toEqual([]);
+		expect(lab().review?.walk).toMatchObject({ at: 1, decided: { 0: "keep" } });
+		expect(shownWords(lab().review)).toEqual(["pillar", "anchor", "beacon"]);
+	});
+
+	it("keeps them all when a heading of the column changes", async () => {
+		const surface = await open(mode, TABLE);
+		const lab = mountLab(surface);
+		await findMetaphors(lab, surface, ["pillar", "anchor", "beacon"]);
+		act(() => lab().decideMetaphor("rework"));
+		surface.type("Image", "A much longer heading than any flag could ever be");
+		act(() => lab().previousMetaphor());
+		expect(shownWords(lab().review)).toEqual(["pillar", "anchor", "beacon"]);
+		expect(lab().review?.walk?.at).toBe(0);
+		act(() => lab().decideMetaphor("keep"));
+		expect(notes(surface)).toEqual([]);
+	});
+});
+
+it("never gives the choice to the next metaphor when the decided one is lost", async () => {
+	const surface = await open("raw", "A pillar.\n\nAn anchor.\n\nA beacon.");
+	const lab = mountLab(surface);
+	await findMetaphors(lab, surface, ["pillar", "anchor", "beacon"]);
+	const { flags } = surface.handle;
+	if (!flags) throw new Error("no flags");
+	const insertAt = flags.insertAt.bind(flags);
+	flags.insertAt = (at, note) => {
+		const index = insertAt(at, note);
+		surface.type("A pillar", "Two walls and a door");
+		return index;
+	};
+	act(() => lab().decideMetaphor("rework"));
+	expect(lab().review?.walk).toMatchObject({
+		at: 1,
+		decided: { 0: "rework" },
+	});
 });
