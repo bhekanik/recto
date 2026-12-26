@@ -55,13 +55,17 @@ struct DiffRunsView: View {
 struct DiffRunsToggle: View {
     let settings: StudioSettings
     let theme: RectoEditorTheme
+    var wordsUnavailable = false
 
     var body: some View {
         HStack(spacing: 8) {
-            Picker("Granularity", selection: Binding(get: { settings.diffGranularity }, set: { settings.diffGranularity = $0 })) {
+            Picker("Granularity", selection: Binding(
+                get: { wordsUnavailable ? .line : settings.diffGranularity }, set: { settings.diffGranularity = $0 }
+            )) {
                 Text("Word").tag(DiffGranularity.word)
                 Text("Line").tag(DiffGranularity.line)
             }
+            .disabled(wordsUnavailable)
             Picker("Layout", selection: Binding(get: { settings.diffLayout }, set: { settings.diffLayout = $0 })) {
                 Text("Inline").tag(StudioSettings.DiffLayout.inline)
                 Text("Side by side").tag(StudioSettings.DiffLayout.sideBySide)

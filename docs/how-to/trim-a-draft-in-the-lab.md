@@ -34,7 +34,7 @@ Metaphors are easy to read past, and two that are fine alone can clash when they
 
 1. Choose `Find the metaphors` in the Assist tab or the command palette. The side panel closes, so that you see only the draft. Recto highlights each metaphor in the draft. It also highlights words whose feeling does not fit the sentence, such as an attack that is "nestled" in a year of war.
 2. Choose `Walk through`. The rest of the draft fades. The bar quotes the metaphors that you read together and says what would happen if they were literally true. Then it asks if the picture does the job there.
-3. Choose `Keep it`, or choose `Flag to rework` to leave a writing flag after the words. The flags are in the Notes tab. You can also edit the sentence there. `Back` returns to the last stop.
+3. Choose `Keep it`, or choose `Flag to rework` to leave a writing flag at the end of that paragraph. The flag names the words. The flags are in the Notes tab. You can also edit the sentence there. `Back` returns to the last stop.
 
 `Show Assist’s view` gives the feeling of the sentence and any word that does not share it, says if the literal picture could happen, and then gives an opinion. An impossible picture can still be a good metaphor: "time flies" is one. The view stays hidden until you ask, so that you judge first.
 

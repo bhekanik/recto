@@ -6,6 +6,7 @@ import { EmailPreview } from "@/components/workspace/email-preview";
 import { splitFrontmatter } from "@/lib/markdown";
 import { renderPreviewHtml } from "@/lib/preview/render";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
+import { cn } from "@/lib/utils";
 
 type PreviewPaneProps = {
 	markdown: string;
@@ -35,7 +36,12 @@ export function PreviewPane({
 	}
 
 	return (
-		<article className={className}>
+		<article
+			aria-label="Preview"
+			// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs keyboard focus
+			tabIndex={0}
+			className={cn("focus-visible:-outline-offset-2", className)}
+		>
 			{hasHeader && (
 				<div className="recto-doc-header">
 					{meta.title.trim() && (

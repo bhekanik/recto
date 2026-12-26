@@ -113,6 +113,10 @@ type PaneEditorProps = {
 	onClose: () => void;
 };
 
+const FOCUS_WITHOUT_RING: FocusOptions & { focusVisible: boolean } = {
+	focusVisible: false,
+};
+
 function focusEditor(handle: EditorHandle): void {
 	handle.focus();
 	requestAnimationFrame(() => handle.focus());
@@ -146,6 +150,7 @@ export function PaneEditor({
 	const typewriterEffective = (typewriter || focusBlur) && !isMobile;
 	const richRef = useRef<MilkdownEditorHandle>(null);
 	const cmRef = useRef<CodeMirrorEditorHandle>(null);
+	const previewRef = useRef<HTMLDivElement>(null);
 	const [vimSubMode, setVimSubMode] = useState<VimSubMode>("normal");
 	const [editorReady, setEditorReady] = useState(false);
 	const CodeMirrorEditor = useLazyModule(codeEditor)?.CodeMirrorEditor;
@@ -340,13 +345,18 @@ export function PaneEditor({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: loadedEditors re-applies the marks into an editor that just mounted
 	useEffect(() => {
 		if (!documentId || markdown === null || leaf.mode === "preview") return;
-		const timer = setTimeout(() => {
-			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-			const live = handle?.getCanonicalMarkdown() ?? markdown;
-			const marks = writingMarksFor(live, getDocumentHistory(documentId));
-			cmRef.current?.setWritingMarks(marks);
-			richRef.current?.setWritingMarks(marks);
-		}, 200);
+		let timer: ReturnType<typeof setTimeout>;
+		const drawOnceSettled = () => {
+			timer = setTimeout(() => {
+				const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
+				if (handle?.hasUnreportedEdit?.()) return drawOnceSettled();
+				const live = handle?.getCanonicalMarkdown() ?? markdown;
+				const marks = writingMarksFor(live, getDocumentHistory(documentId));
+				cmRef.current?.setWritingMarks(marks);
+				richRef.current?.setWritingMarks(marks);
+			}, 200);
+		};
+		drawOnceSettled();
 		return () => clearTimeout(timer);
 	}, [documentId, markdown, leaf.mode, loadedEditors, getDocumentHistory]);
 
@@ -803,34 +813,44 @@ export function PaneEditor({
 			window.removeEventListener(FORMAT_EVENT, onFormat as EventListener);
 	}, [isActive, getEditorHandle]);
 
+	const focusPreview = useCallback(() => {
+		previewRef.current?.querySelector("article")?.focus(FOCUS_WITHOUT_RING);
+	}, []);
+
+	const isActiveRef = useRef(isActive);
+	isActiveRef.current = isActive;
+	useEffect(() => {
+		if (leaf.mode === "preview" && PreviewPane && isActiveRef.current)
+			focusPreview();
+	}, [leaf.mode, PreviewPane, focusPreview]);
+
 	// Writing is primary: any chrome interaction hands focus back to the editor.
 	useEffect(() => {
 		if (!isActive) return;
 		const onFocusEditor = () => {
-			const handle =
-				leaf.mode === "rich"
-					? richRef.current
-					: leaf.mode === "raw" || leaf.mode === "vim"
-						? cmRef.current
-						: null;
+			if (leaf.mode === "preview") {
+				focusPreview();
+				requestAnimationFrame(focusPreview);
+				return;
+			}
+			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 			if (!handle) return;
 			handle.focus();
 			requestAnimationFrame(() => handle.focus());
 		};
 		window.addEventListener(FOCUS_EDITOR_EVENT, onFocusEditor);
 		return () => window.removeEventListener(FOCUS_EDITOR_EVENT, onFocusEditor);
-	}, [isActive, leaf.mode]);
+	}, [isActive, leaf.mode, focusPreview]);
 
 	// Keyboard pane navigation moves editor focus into the now-active pane.
 	useEffect(() => {
 		const onFocusPane = (event: CustomEvent<{ paneId: string }>) => {
 			if (event.detail.paneId !== leaf.paneId) return;
-			const handle =
-				leaf.mode === "rich"
-					? richRef.current
-					: leaf.mode === "preview"
-						? null
-						: cmRef.current;
+			if (leaf.mode === "preview") {
+				focusPreview();
+				return;
+			}
+			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 			handle?.focus();
 		};
 		window.addEventListener(FOCUS_PANE_EVENT, onFocusPane as EventListener);
@@ -839,7 +859,7 @@ export function PaneEditor({
 				FOCUS_PANE_EVENT,
 				onFocusPane as EventListener,
 			);
-	}, [leaf.paneId, leaf.mode]);
+	}, [leaf.paneId, leaf.mode, focusPreview]);
 
 	if (!documentId) {
 		return (
@@ -981,7 +1001,11 @@ export function PaneEditor({
 							isCode && <EditorLoading load={codeEditor.load} />
 						)}
 					</div>
-					<div className={paneClass(isPreview)} inert={!isPreview}>
+					<div
+						ref={previewRef}
+						className={paneClass(isPreview)}
+						inert={!isPreview}
+					>
 						{hasPreview && PreviewPane && (
 							<PreviewPane
 								markdown={shownPreviewRef.current.markdown}

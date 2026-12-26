@@ -35,14 +35,13 @@ private actor TestTransport: RectoTransport {
     func rename(documentId: String, title: String) async throws { throw Failure.unexpectedCall }
     func remove(documentId: String) async throws { throw Failure.unexpectedCall }
     func recordWritingStat(date: String, words: Int) async throws { throw Failure.unexpectedCall }
-    func listNodes(documentId: String, sinceCreatedAt: Double?) async throws -> [RemoteNode] { [] }
+    func newestNodePosition(documentId: String) async throws -> Double { 0 }
     func getDocument(documentId: String) async throws -> RemoteDocument? { nil }
     func documentsStream() -> AsyncThrowingStream<[RemoteDocumentSummary], any Error> {
         documentStreamStarts += 1
         return AsyncThrowingStream<[RemoteDocumentSummary], any Error> { $0.finish() }
     }
-    func nodesStream(documentId: String, sinceCreatedAt: Double?)
-        -> AsyncThrowingStream<[RemoteNode], any Error> {
+    func nodePages(documentId: String, range: NodeRange) -> AsyncThrowingStream<NodePage, any Error> {
         AsyncThrowingStream { $0.finish() }
     }
     func loginFromCache() async -> Bool { false }
@@ -918,6 +917,13 @@ struct AITests {
         try await waitFor { ai.sheet == .transform }
         await ai.runTransform(instruction: "x", presetId: nil)
         #expect(ai.errorMessage == "Assist is off while a document is shared.")
+        await api.fail(
+            ConvexFunction.aiTransformRun,
+            RemoteCallError(code: "request_outcome_unknown", message: "Do not retry it with the same id."))
+        ai.beginTransform(on: range)
+        try await waitFor { ai.sheet == .transform }
+        await ai.runTransform(instruction: "x", presetId: nil)
+        #expect(ai.errorMessage == AIClient.Failure.stillRunning.errorDescription, "never the server's own words")
         #expect(model.storage.markdown == "Some text to change.", "nothing applied")
         await model.close()
     }
@@ -930,8 +936,9 @@ struct AITests {
         await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"old","status":"succeeded"}"#)
         try await client.clearLeftoverRun(documentId: "doc1", kind: "transform")
         #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).first?.args["requestId"] == "old")
-        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"busy","status":"provider_started"}"#)
-        await #expect(throws: AIClient.Failure.self) { try await client.clearLeftoverRun(documentId: "doc1", kind: "review") }
+        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"busy","status":"outcome_unknown"}"#)
+        await api.respond(ConvexFunction.aiRunsAcknowledge, json: #"{"acknowledged":false}"#)
+        await #expect(throws: AIClient.Failure.stillRunning) { try await client.clearLeftoverRun(documentId: "doc1", kind: "review") }
         await model.close()
     }
 

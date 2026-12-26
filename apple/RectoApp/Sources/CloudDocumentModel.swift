@@ -545,9 +545,8 @@ final class CloudDocumentModel {
 
     /// A pointer move to any node: the undo tree's click.
     func navigate(to nodeId: String) async {
-        await performNavigation {
+        await performNavigation(ifNotMoved: "New text arrived, so Recto didn’t move in the history. Try again.") {
             try await session.navigate(to: nodeId)
-            return true
         }
     }
 
@@ -596,12 +595,14 @@ final class CloudDocumentModel {
         await registry.release(localId)
     }
 
-    private func performNavigation(_ action: () async throws -> Bool) async {
+    private func performNavigation(
+        ifNotMoved notMoved: String? = nil, _ action: () async throws -> Bool
+    ) async {
         await edits.waitUntilDrained()
         do {
-            _ = try await action()
+            let moved = try await action()
             if let updated = await session.currentState { adopt(updated) }
-            errorMessage = nil
+            errorMessage = moved ? nil : notMoved
         } catch {
             errorMessage = writerMessage(
                 error, otherwise: "Recto couldn’t move in the history. Your text hasn’t changed.")

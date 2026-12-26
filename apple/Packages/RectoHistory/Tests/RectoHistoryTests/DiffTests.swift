@@ -28,7 +28,13 @@ struct DiffCases: Decodable {
     let lines: [Run]
   }
   let cases: [Case]
+  struct PreviewLimitCase: Decodable {
+    let replaced: Int
+    let granularity: String
+    let runCount: Int?
+  }
   let lineCases: [LineCase]
+  let previewLimitCases: [PreviewLimitCase]
 }
 
 @Suite("diff parity with jsdiff 9 and lib/history/diff.ts")
@@ -74,6 +80,22 @@ struct DiffTests {
       let runs = diffRuns(testCase.current, testCase.branch)
       #expect(applyAcceptedHunks(runs, groupHunks(runs).map(\.index)) == testCase.branch)
       #expect(applyAcceptedHunks(runs, []) == testCase.current)
+    }
+  }
+
+  @Test("a review stops comparing at the same number of changes as the server")
+  func previewLimit() throws {
+    let fixture: DiffCases = try Fixtures.load("diff-cases")
+    #expect(!fixture.previewLimitCases.isEmpty)
+    for testCase in fixture.previewLimitCases {
+      func text(_ word: String) -> String {
+        (0..<testCase.replaced).map { "\(word)\($0)\nkept\n" }.joined()
+      }
+      let runs = previewRuns(
+        current: text("old"), merged: text("new"),
+        granularity: DiffGranularity(rawValue: testCase.granularity)!)
+      #expect(
+        runs?.count == testCase.runCount, "\(testCase.replaced) by \(testCase.granularity)")
     }
   }
 

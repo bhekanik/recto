@@ -87,6 +87,7 @@ struct CloudDocumentView: View {
             zen.leave()
             autoVersions.stop()
             comments.stop()
+            closeReview()
             let closing = model
             let closingStorage = storage
             model = nil
@@ -184,12 +185,9 @@ struct CloudDocumentView: View {
         .sheet(isPresented: $showsSharing) {
             ShareSheet(title: model.state.title, cloud: chrome.cloud, dismiss: { showsSharing = false })
         }
-        .sheet(isPresented: Binding(get: { review != nil }, set: { if !$0 { review?.stop(); review = nil } })) {
+        .sheet(isPresented: Binding(get: { review != nil }, set: { if !$0 { closeReview() } })) {
             if let review {
-                ReviewSurface(review: review, settings: settings, theme: styler.theme, dismiss: {
-                    review.stop()
-                    self.review = nil
-                })
+                ReviewSurface(review: review, settings: settings, theme: styler.theme, dismiss: closeReview)
             }
         }
         .modifier(DocumentChanges(model: model, react: { react($0, model) }, panesActive: panes?.isActive, historyView: historyView))
@@ -317,6 +315,7 @@ struct CloudDocumentView: View {
         chrome.review = ReviewHooks(
             openSharing: { showsSharing = true },
             openReview: {
+                closeReview()
                 let surface = ReviewSurfaceModel()
                 surface.follow(chrome.cloud)
                 review = surface
@@ -343,6 +342,7 @@ struct CloudDocumentView: View {
             chrome.cloud = cloudContext(model, convexId: convexId)
             history?.followVersions(chrome.cloud)
             comments.follow(chrome.cloud)
+            review?.follow(chrome.cloud)
         case .title(let title):
             chrome.documentTitle = title
         case .head:
@@ -605,7 +605,13 @@ struct CloudDocumentView: View {
         }
     }
 
+    private func closeReview() {
+        review?.stop()
+        review = nil
+    }
+
     private func open() async {
+        closeReview()
         if let documents = panes?.documents {
             await openShared(documents)
             return

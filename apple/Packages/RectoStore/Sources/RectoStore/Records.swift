@@ -62,6 +62,9 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
   /// (`documents.markdownHeadNodeId`). `nil` means the provenance is unknown and
   /// the text must NOT be treated as the head's — the DAG materialization wins.
   public var remoteMarkdownHeadNodeId: String?
+  /// How far this device has read the server's history, in the server's
+  /// insertion time. Written with the nodes it covers.
+  public var historyPosition: Double?
   /// Why this document's queue is held, or `nil` when it drains normally.
   ///
   /// Persisted rather than kept in memory: backgrounding the app tears the sync
@@ -105,6 +108,7 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
     remoteTitleUpdatedAt: Double? = nil,
     remotePointerRevision: Double? = nil,
     remoteMarkdownHeadNodeId: String? = nil,
+    historyPosition: Double? = nil,
     queueBlockedReason: String? = nil,
     draftRevision: Int = 0,
     editorIngressRevision: Int? = nil,
@@ -132,6 +136,7 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
     self.remoteTitleUpdatedAt = remoteTitleUpdatedAt
     self.remotePointerRevision = remotePointerRevision
     self.remoteMarkdownHeadNodeId = remoteMarkdownHeadNodeId
+    self.historyPosition = historyPosition
     self.queueBlockedReason = queueBlockedReason
     self.draftRevision = draftRevision
     self.editorIngressRevision = editorIngressRevision
@@ -182,7 +187,7 @@ public struct DocNodeRecord: Codable, Sendable, FetchableRecord, PersistableReco
   public var materialized: String?
   public var materializedAt: Double?
   /// The server has this node (an outbox commit was acknowledged, or it arrived
-  /// from `docNodes.listSince`).
+  /// from `docNodes.listRange`).
   public var synced: Bool
   /// The node's explicit `WritingState`, encoded; nil where it is derived.
   public var writing: String?

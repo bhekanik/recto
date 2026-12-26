@@ -948,9 +948,26 @@ public actor RectoStore {
 
   /// Insert nodes that arrived from the server. Append-only: an existing node is
   /// never overwritten, only marked synced (blueprint 07 §7, ADR-10).
-  public func mergeRemoteNodes(documentLocalId: String, nodes: [DocNodeRecord]) throws {
-    guard !nodes.isEmpty else { return }
+  ///
+  /// With `requiringParents`, a new node whose parent is in neither `nodes` nor
+  /// the store writes nothing and returns false. A missing node in the middle
+  /// makes one branch look like two, and materializes to the wrong text.
+  @discardableResult
+  public func mergeRemoteNodes(
+    documentLocalId: String, nodes: [DocNodeRecord], position: Double? = nil,
+    requiringParents: Bool = false
+  ) throws -> Bool {
     try writer.write { db in
+      func isStored(_ nodeId: String) throws -> Bool {
+        try DocNodeRecord.exists(db, key: ["documentLocalId": documentLocalId, "nodeId": nodeId])
+      }
+      if requiringParents {
+        let incoming = Set(nodes.map(\.nodeId))
+        for node in nodes {
+          guard let parent = node.parentNodeId, !incoming.contains(parent) else { continue }
+          if try !isStored(parent), try !isStored(node.nodeId) { return false }
+        }
+      }
       for node in nodes {
         if var existing = try DocNodeRecord.fetchOne(
           db, key: ["documentLocalId": documentLocalId, "nodeId": node.nodeId])
@@ -965,6 +982,12 @@ public actor RectoStore {
           try incoming.insert(db)
         }
       }
+      if let position {
+        try db.execute(
+          sql: "UPDATE documents SET historyPosition = MAX(COALESCE(historyPosition, 0), ?) WHERE localId = ?",
+          arguments: [position, documentLocalId])
+      }
+      return true
     }
   }
 
