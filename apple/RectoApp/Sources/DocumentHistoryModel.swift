@@ -63,7 +63,8 @@ final class DocumentHistoryModel {
             do {
                 for try await list in stream { self?.versions = list }
             } catch {
-                self?.errorMessage = error.localizedDescription
+                self?.errorMessage = writerMessage(
+                    error, otherwise: "Recto couldn’t load the saved versions. Check that you’re online, then open History again.")
             }
         }
     }

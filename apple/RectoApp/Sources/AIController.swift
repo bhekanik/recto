@@ -5,6 +5,7 @@ import RectoCore
 import RectoCoreJS
 import RectoEditor
 import RectoHistory
+import RectoSync
 
 /// `lib/ai/instructions.ts`'s presets, verbatim.
 struct TransformPreset: Identifiable, Equatable {
@@ -180,7 +181,8 @@ final class AIController {
             afterConsent = nil
             next?()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "That didn’t work. Check that you’re online, then try again.")
         }
     }
 
@@ -195,7 +197,8 @@ final class AIController {
             try await client.saveKey(key.trimmingCharacters(in: .whitespacesAndNewlines))
             sheet = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "That didn’t work. Check that you’re online, then try again.")
         }
     }
 
@@ -206,7 +209,8 @@ final class AIController {
         case AIClient.Failure.keyRequired:
             sheet = .key
         case let explained:
-            errorMessage = explained.localizedDescription
+            errorMessage = writerMessage(
+                explained, otherwise: "Assist couldn’t finish. Check that you’re online, then try again.")
         }
     }
 

@@ -16,12 +16,10 @@ public enum RectoAuthError: LocalizedError, Equatable {
 
   public var errorDescription: String? {
     switch self {
-    case .clerkNotLoaded: "Clerk has not finished loading."
-    case .noActiveSession: "No active Clerk session."
-    case .noToken: "Clerk returned no JWT for the \"\(convexJWTTemplate)\" template."
-    case .wrongAudience(let audience):
-      "Clerk minted a token with audience \(audience ?? "<none>"); Convex requires \"convex\"."
-    case .featureDisabled(let name): "\(name) is not enabled on this Clerk instance yet."
+    case .clerkNotLoaded: "Recto is still getting ready to sign you in. Try again in a moment."
+    case .noActiveSession: "You’re signed out. Sign in again."
+    case .noToken, .wrongAudience: "Recto couldn’t confirm your sign-in. Sign out, then sign in again."
+    case .featureDisabled(let name): "\(name) isn’t available yet. Use your email instead."
     case .unsyncedWork(let count):
       "\(count) change\(count == 1 ? " has" : "s have") not reached the server yet. "
         + "Signing out would delete that work."

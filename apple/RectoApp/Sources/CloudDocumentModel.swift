@@ -5,6 +5,7 @@ import Observation
 import RectoCore
 import RectoEditor
 import RectoHistory
+import RectoSync
 
 @MainActor
 @Observable
@@ -293,12 +294,12 @@ final class CloudDocumentModel {
         }
     }
 
-    /// Add AI wordings for `range` as one history step, so one Undo removes them.
+    /// Add Assist wordings for `range` as one history step, so one Undo removes them.
     func addSuggestedAlternatives(_ texts: [String], at range: NSRange, scope: AlternativeGroup.Scope, on base: String) async {
         await keepAlternative()
         await edits.waitUntilDrained()
         guard (storage.markdown as NSString).isEqual(to: base) else {
-            errorMessage = "The draft changed while the AI was suggesting. Try again."
+            errorMessage = "The draft changed while Assist was suggesting. Try again."
             return
         }
         var next = writing
@@ -506,7 +507,8 @@ final class CloudDocumentModel {
             try await session.flush()
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
         }
     }
 
@@ -558,7 +560,8 @@ final class CloudDocumentModel {
             accept(RectoEditorEdit(markdown: text, structural: true), from: storage)
             await save()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t restore this version. Your current text hasn’t changed.")
         }
     }
 
@@ -583,7 +586,8 @@ final class CloudDocumentModel {
         do {
             try await session.flush()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
         }
         if let ingressId {
             await registry.unregisterIngress(ingressId)
@@ -599,7 +603,8 @@ final class CloudDocumentModel {
             if let updated = await session.currentState { adopt(updated) }
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t move in the history. Your text hasn’t changed.")
         }
     }
 
@@ -609,7 +614,8 @@ final class CloudDocumentModel {
             try await action()
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "That didn’t work. Your text hasn’t changed. Try again.")
         }
         if let updated = await session.currentState { adopt(updated) }
     }
