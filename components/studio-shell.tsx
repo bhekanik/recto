@@ -264,7 +264,7 @@ function StudioWorkspace() {
 		canOpenUnlisted: documentsError !== null,
 		activePaneId: workspace?.activePaneId,
 		setPaneDocument: (paneId, documentId) => {
-			actions.setPaneDocument(paneId, documentId, "link");
+			actions.setPaneDocument(paneId, documentId, "automatic");
 		},
 	});
 	const [isAtList, setIsAtList] = useState(isDocumentListLink);
@@ -295,7 +295,7 @@ function StudioWorkspace() {
 		if (!linkSettled || isAtList || creating || activeDocId || !activePaneId)
 			return;
 		if (!fallbackDocumentId) return;
-		setPaneDocument(activePaneId, fallbackDocumentId, "fallback");
+		setPaneDocument(activePaneId, fallbackDocumentId, "automatic");
 		dispatchFocusEditor();
 	}, [
 		linkSettled,

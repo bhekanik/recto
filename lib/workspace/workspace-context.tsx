@@ -718,7 +718,7 @@ export function WorkspaceProvider({
 		}
 		if (!workspace || !storedWorkspace || workspace === storedWorkspace) return;
 		setWorkspace(workspace);
-		scheduleSave(workspace, "fallback");
+		scheduleSave(workspace, "automatic");
 		const open = new Set(openDocumentIdsFromTree(workspace.paneTree));
 		for (const id of openDocumentIdsFromTree(storedWorkspace.paneTree)) {
 			const title = sharedTitlesRef.current.get(id);

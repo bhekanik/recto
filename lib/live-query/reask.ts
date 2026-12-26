@@ -43,10 +43,16 @@ function subscribe(key: string, listener: () => void): () => void {
 	return () => {
 		readers.delete(listener);
 		if (readers.size > 0) return;
-		askings.get(key)?.stop();
-		askings.delete(key);
 		listeners.delete(key);
+		stopAsking(key);
 	};
+}
+
+export function stopAsking(key: string): void {
+	const asking = askings.get(key);
+	if (!asking) return;
+	asking.stop();
+	set(key, null);
 }
 
 export function askAgain(key: string): void {
@@ -100,10 +106,7 @@ export function reportFailure(key: string, failure: Failure): void {
 }
 
 export function reportAnswer(key: string): void {
-	const asking = askings.get(key);
-	if (!asking || asking.status === "asking") return;
-	asking.stop();
-	set(key, null);
+	if (askings.get(key)?.status !== "asking") stopAsking(key);
 }
 
 export function useAsking(key: string | null): Asking | undefined {

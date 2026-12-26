@@ -49,12 +49,14 @@ export function useLiveQuery<Query extends FunctionReference<"query">>(
 	}
 	const failure = result.status === "error" ? result.error : null;
 	const isRefused = failure !== null && isRefusal(failure);
+	const wasRefused = isRefusal(keptRef.current.error);
 	if (result.status === "success") {
 		keptRef.current = { key, data: result.data, error: null };
-	} else if (failure) {
-		const data = isRefused ? undefined : keptRef.current.data;
-		keptRef.current = { key, data, error: failure };
-	} else if (!isAsking || isRefusal(keptRef.current.error)) {
+	} else if (isRefused) {
+		keptRef.current = { key, data: undefined, error: failure };
+	} else if (!wasRefused && failure) {
+		keptRef.current = { key, data: keptRef.current.data, error: failure };
+	} else if (!wasRefused && !isAsking) {
 		keptRef.current = { key, data: undefined, error: null };
 	}
 	const { data, error } = keptRef.current;

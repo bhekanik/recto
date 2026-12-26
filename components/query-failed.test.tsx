@@ -200,29 +200,65 @@ it("offers to load the Overflow notes again", async () => {
 	expect(page()).not.toContain("did not load");
 });
 
-it.each([
+describe.each([
 	"not_found",
 	"unauthenticated",
-])("takes the Overflow notes off the screen after the refusal %s, and keeps words not sent yet", async (code) => {
+])("Overflow notes after the refusal %s", (code) => {
 	const notes = { markdown: "Private note", revision: 3 };
-	server.answers["overflow:get"] = notes;
-	await show(<Overflow />);
 	const area = () => document.querySelector("textarea");
-	expect(area()?.value).toBe("Private note");
-	await act(async () => {
-		overflow.setText("Private note and more");
+	const saved: unknown[] = [];
+	const wait = (ms: number) =>
+		act(async () => {
+			await vi.advanceTimersByTimeAsync(ms);
+		});
+	const expectNoNotes = () => {
+		expect(area()?.value).toBe("");
+		expect(area()?.disabled).toBe(true);
+		expect(overflow.currentText()).toBe("");
+		expect(page()).toContain("These notes did not load.");
+	};
+	beforeEach(async () => {
+		saved.length = 0;
+		server.mutations["overflow:save"] = async ({ markdown }) => {
+			saved.push(markdown);
+			return { saved: true, revision: 4 };
+		};
+		server.answers["overflow:get"] = notes;
+		await show(<Overflow />);
+		expect(area()?.value).toBe("Private note");
+		await act(async () => overflow.setText("Private note and more"));
+		const refused = new ConvexError({ code });
+		await act(async () => server.push("overflow:get", refused));
 	});
-	await act(async () => server.push("overflow:get", new ConvexError({ code })));
-	expect(area()?.value).toBe("");
-	expect(area()?.disabled).toBe(true);
-	expect(overflow.currentText()).toBe("");
-	expect(await overflow.replaceAndSave("Other")).toBe(false);
-	expect(page()).toContain("These notes did not load.");
 
-	server.answers["overflow:get"] = notes;
-	await tryAgain();
-	expect(area()?.value).toBe("Private note and more");
-	expect(page()).not.toContain("did not load");
+	it("are off the screen and not saved, also when Try again times out", async () => {
+		expectNoNotes();
+		await wait(600);
+		server.answers["overflow:get"] = TIMED_OUT;
+		await tryAgain();
+		expectNoNotes();
+		expect(await overflow.replaceAndSave("Other")).toBe(false);
+		await act(async () => overflow.setText("Other"));
+		await wait(600);
+		expectNoNotes();
+
+		await show(null);
+		await show(<Overflow />);
+		expectNoNotes();
+		await show(null);
+		expect(saved).toEqual([]);
+	});
+
+	it("come back with the words not sent yet, which are then saved", async () => {
+		server.answers["overflow:get"] = TIMED_OUT;
+		await tryAgain();
+		server.answers["overflow:get"] = notes;
+		await tryAgain();
+		expect(area()?.value).toBe("Private note and more");
+		expect(area()?.disabled).toBe(false);
+		expect(page()).not.toContain("did not load");
+		expect(saved).toEqual(["Private note and more"]);
+	});
 });
 
 it("stops showing shared documents after a refusal, and does not ask again", async () => {

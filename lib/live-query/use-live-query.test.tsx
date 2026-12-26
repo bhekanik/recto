@@ -152,17 +152,21 @@ describe("a refusal", () => {
 		expect(seen.one?.data).toEqual(["Ada"]);
 	});
 
-	it("is not shown again while the server is asked by hand", async () => {
+	it("stays in force through Try again and a timeout, until an answer comes", async () => {
 		await push(REFUSED);
-		server.answers[NAME] = ["Ada"];
+		const refused = { data: undefined, error: REFUSED, isStuck: true };
+		server.answers[NAME] = TIMED_OUT;
 		await act(async () => seen.one?.retry());
+		expect(seen.one).toMatchObject(refused);
+		await wait(10);
+		expect(seen.one).toMatchObject(refused);
+		server.answers[NAME] = ["Ada"];
+		await wait(2_050);
 		expect(seen.one).toMatchObject({
-			data: undefined,
+			data: ["Ada"],
 			error: null,
 			isStuck: false,
 		});
-		await wait(10);
-		expect(seen.one).toMatchObject({ data: ["Ada"], error: null });
 	});
 });
 

@@ -1,7 +1,12 @@
 "use client";
 
 import { useMutation } from "convex/react";
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useSyncExternalStore,
+} from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { isRefusal } from "@/lib/live-query/reask";
@@ -12,6 +17,7 @@ import {
 	LOADING_NOTES,
 	notesView,
 	receiveNotes,
+	refuseNotes,
 	replaceNotes,
 	resolveNotes,
 	subscribeNotes,
@@ -44,10 +50,12 @@ export function useOverflowNotes(documentId: Id<"documents"> | null) {
 			documentId ? subscribeNotes(documentId, listener) : () => {},
 		[documentId],
 	);
-	const isRefused = error !== null && isRefusal(error);
-	const shownId = isRefused ? null : documentId;
-	const read = () => (shownId ? notesView(shownId) : LOADING_NOTES);
+	const read = () => (documentId ? notesView(documentId) : LOADING_NOTES);
 	const view = useSyncExternalStore(subscribe, read, () => LOADING_NOTES);
+
+	useLayoutEffect(() => {
+		if (documentId && isRefusal(error)) refuseNotes(documentId);
+	}, [documentId, error]);
 
 	useEffect(() => {
 		if (remote && documentId) receiveNotes(documentId, remote, save);
@@ -66,20 +74,20 @@ export function useOverflowNotes(documentId: Id<"documents"> | null) {
 	);
 	const setText = useCallback(
 		(next: string) => {
-			if (shownId) editNotes(shownId, next, save);
+			if (documentId) editNotes(documentId, next, save);
 		},
-		[shownId, save],
+		[documentId, save],
 	);
 	const replaceAndSave = useCallback(
 		async (next: string) =>
-			shownId ? await replaceNotes(shownId, next, save) : false,
-		[shownId, save],
+			documentId ? await replaceNotes(documentId, next, save) : false,
+		[documentId, save],
 	);
 	const resolve = useCallback(
 		async (keepMine: boolean) => {
-			if (shownId) await resolveNotes(shownId, keepMine, save);
+			if (documentId) await resolveNotes(documentId, keepMine, save);
 		},
-		[shownId, save],
+		[documentId, save],
 	);
 
 	return {
@@ -91,7 +99,7 @@ export function useOverflowNotes(documentId: Id<"documents"> | null) {
 		/** Set when the notes did not load and there is no copy to show. */
 		retryLoad: error && view.status === "loading" ? retry : null,
 		/** The text as the latest edit left it, for actions outside React's render. */
-		currentText: () => (shownId ? notesView(shownId).text : ""),
+		currentText: () => (documentId ? notesView(documentId).text : ""),
 	};
 }
 

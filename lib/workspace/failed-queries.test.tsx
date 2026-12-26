@@ -437,66 +437,38 @@ describe("a stored layout that could not be read", () => {
 		expect(saved).toEqual([]);
 	});
 
-	it("takes the place of the pane that Recto opened, and is never saved over", async () => {
+	it("stays away until the next load, and is never saved over", async () => {
 		await start();
 		await wait(11_200);
 		expect(context.loading).toBe(false);
-		act(() => context.actions.setPaneDocument(paneId(), ESSAY, "fallback"));
+		act(() => context.actions.setPaneDocument(paneId(), ESSAY, "automatic"));
+		act(() => context.actions.setPaneMode(paneId(), "vim"));
 		act(() =>
 			context.actions.setPaneViewState(paneId(), {
 				selection: null,
 				scrollTop: 40,
 			}),
 		);
+		const { workspace } = context;
+		act(leave);
+		readable();
+		await wait(9_000);
+		expect(context.workspace).toBe(workspace);
 		act(leave);
 		await wait(3_000);
-		expect(openIds()).toEqual([ESSAY]);
 		expect(saved).toEqual([]);
 		expect(unsaved()).toBeNull();
 
-		readable();
-		await wait(8_100);
+		act(() => root.unmount());
+		await start();
 		expect(openIds()).toEqual([ESSAY, NOTES]);
-		act(leave);
-		await wait(3_000);
-		expect(saved).not.toContainEqual([ESSAY]);
 	});
 
-	it("does not take the place of panes that the writer changed, which are saved", async () => {
+	it("gives way to panes that the writer changed, which are saved", async () => {
 		await start();
 		await wait(11_200);
 		act(() => context.actions.setPaneDocument(paneId(), NOTES));
 		readable();
-		await wait(9_000);
-		expect(openIds()).toEqual([NOTES]);
-		expect(saved.at(-1)).toEqual([NOTES]);
-	});
-
-	it.each([
-		["a link opened", "link" as const],
-		["the writer typed in", "fallback" as const],
-	])("keeps a document that %s", async (_, change) => {
-		const linked = "linked" as Id<"documents">;
-		server.answers["documents:list"] = [ESSAY, NOTES, linked].map(documentOf);
-		await start();
-		await wait(11_200);
-		act(() => context.actions.setPaneDocument(paneId(), linked, change));
-		if (change === "fallback") {
-			const pane = document.body.appendChild(document.createElement("p"));
-			pane.dataset.paneId = paneId();
-			pane.dispatchEvent(new Event("beforeinput", { bubbles: true }));
-			pane.remove();
-		}
-		readable();
-		await wait(9_000);
-		expect(openIds()).toEqual([linked, NOTES]);
-	});
-
-	it("leaves the pane on screen when there is no stored layout after all", async () => {
-		await start();
-		await wait(11_200);
-		act(() => context.actions.setPaneDocument(paneId(), NOTES, "fallback"));
-		server.answers["workspaces:getForDevice"] = null;
 		await wait(9_000);
 		expect(openIds()).toEqual([NOTES]);
 		expect(saved.at(-1)).toEqual([NOTES]);

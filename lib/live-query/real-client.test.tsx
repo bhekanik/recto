@@ -1,4 +1,5 @@
 import { ConvexProvider, ConvexReactClient } from "convex/react";
+import { ConvexError } from "convex/values";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -153,18 +154,25 @@ it("counts a retry as failed when the removal and the new failure arrive togethe
 	expect(socket.requests("Add")).toHaveLength(3);
 });
 
-it("does not show an old refusal while the server is asked again", async () => {
+it("keeps a refusal in force until the server answers", async () => {
 	const [first] = socket.requests("Add");
+	await socket.answer(worked(first, ["Ada"]));
 	await socket.answer(failed(first, { code: "not_found" }));
-	expect(seen.isStuck).toBe(true);
 
 	history = [];
 	await act(async () => seen.retry());
 	await wait(1);
 	const [, second] = socket.requests("Add");
 	await socket.answer(removed(first));
-	expect(history.some(({ error, isStuck }) => error || isStuck)).toBe(false);
+	await socket.answer(failed(second));
+	expect(history.length).toBeGreaterThan(0);
+	for (const shown of history) {
+		expect(shown).toMatchObject({ data: undefined, isStuck: true });
+		expect(shown.error).toBeInstanceOf(ConvexError);
+	}
 
-	await socket.answer(worked(second, []));
+	await wait(2_005);
+	const [, , third] = socket.requests("Add");
+	await socket.answer(removed(second), worked(third, []));
 	expect(seen).toMatchObject({ data: [], error: null });
 });

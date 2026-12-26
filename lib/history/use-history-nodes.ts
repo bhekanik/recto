@@ -10,6 +10,7 @@ import {
 	isRefusal,
 	reportAnswer,
 	reportFailure,
+	stopAsking,
 	useAsking,
 } from "@/lib/live-query/reask";
 import {
@@ -116,7 +117,9 @@ export function useHistoryNodes(
 	const failedRef = useRef({ client, queries, failures });
 	failedRef.current = { client, queries, failures };
 	const hasFailed = failure !== undefined;
-	const isWhole = covered.nodes !== null;
+	const isRecovered = Object.keys(asking?.requests ?? {}).every(
+		(id) => !(id in queries) || results[id] !== undefined,
+	);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new answer can fail the same way as the last one
 	useEffect(() => {
 		if (key === null) return;
@@ -130,8 +133,12 @@ export function useHistoryNodes(
 				}),
 			);
 			reportFailure(key, { client, requests, error: first.error });
-		} else if (isWhole) reportAnswer(key);
-	}, [key, askingStatus, hasFailed, isWhole]);
+		} else if (isRecovered) reportAnswer(key);
+	}, [key, askingStatus, hasFailed, isRecovered]);
+
+	useEffect(() => {
+		if (key !== null) return () => stopAsking(key);
+	}, [key]);
 
 	const nextOpened = opened || (documentId !== null && covered.nodes !== null);
 	if (

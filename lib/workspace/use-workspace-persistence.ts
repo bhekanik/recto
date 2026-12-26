@@ -78,11 +78,8 @@ function layoutJson(state: WorkspaceState): string {
 	});
 }
 
-/**
- * What changed: panes changed by the writer, the place in a pane, a document
- * that a link opened, or one that Recto chose.
- */
-type LayoutChange = "structure" | "viewState" | "link" | "fallback";
+/** What changed: the panes, the place in a pane, or the panes without the writer. */
+type LayoutChange = "structure" | "viewState" | "automatic";
 
 function panesOf(tree: PaneTree): string {
 	return JSON.stringify(tree, (key, value) =>
@@ -164,13 +161,10 @@ export function useWorkspacePersistence({
 	const isLayoutStuck = deviceRow.isStuck || legacyRow.isStuck;
 	/**
 	 * The panes shown because the stored layout could not be read, as Recto made
-	 * them. Null once a layout is read or the writer changes the panes. Until
-	 * then nothing is saved, and the stored layout takes their place when it
-	 * loads.
+	 * them. Nothing is saved until the writer changes them, so the stored layout
+	 * comes back at the next load.
 	 */
 	const standInRef = useRef<string | null>(null);
-	/** The document in the stand-in was opened by a link or typed in. */
-	const isInUseRef = useRef(false);
 	const saveWorkspace = useMutation(api.workspaces.saveForDevice);
 
 	const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
@@ -212,8 +206,7 @@ export function useWorkspacePersistence({
 		(state: WorkspaceState, kind: LayoutChange = "structure") => {
 			if (standInRef.current !== null) {
 				const panes = panesOf(state.paneTree);
-				if (kind === "link") isInUseRef.current = true;
-				if (kind === "link" || kind === "fallback") standInRef.current = panes;
+				if (kind === "automatic") standInRef.current = panes;
 				if (standInRef.current === panes) return;
 				standInRef.current = null;
 			}
@@ -237,9 +230,7 @@ export function useWorkspacePersistence({
 	}, [debouncedPersist, debouncedViewStatePersist, persist]);
 
 	useEffect(() => {
-		if (!enabled) return;
-		if (hydratedRef.current && (standInRef.current === null || isLayoutUnread))
-			return;
+		if (!enabled || hydratedRef.current) return;
 		if (!validDocumentIds && !canOpenUnlisted) return;
 		// Still waiting on this device's row, or on the legacy row it would
 		// migrate from.
@@ -255,12 +246,11 @@ export function useWorkspacePersistence({
 				? parseStoredLayout(deviceWorkspace.json)
 				: (legacyWorkspace ?? null));
 
-		const standIn = hydratedRef.current ? workspaceRef.current : null;
 		const finish = (state: WorkspaceState) => {
 			const isStandIn = isLayoutUnread && kept === null;
 			standInRef.current = isStandIn ? panesOf(state.paneTree) : null;
 			setWorkspace(state);
-			if (kept || isAtList || standIn) scheduleSave(state);
+			if (kept || isAtList) scheduleSave(state);
 			hydratedRef.current = true;
 			setHydrated(true);
 		};
@@ -268,7 +258,7 @@ export function useWorkspacePersistence({
 		let tree =
 			stored === null || isAtList ? null : parsePaneTree(stored.paneTree);
 		if (stored === null || !tree) {
-			finish(standIn ?? createDefaultWorkspace());
+			finish(createDefaultWorkspace());
 			return;
 		}
 
@@ -288,16 +278,8 @@ export function useWorkspacePersistence({
 		const activePaneId = leaves.some((l) => l.paneId === stored.activePaneId)
 			? stored.activePaneId
 			: (leaves[0]?.paneId ?? createDefaultWorkspace().activePaneId);
-		const documentId = getActiveLeaf(standIn)?.documentId;
-		if (!documentId || !isInUseRef.current) {
-			finish({ paneTree: tree, activePaneId });
-			return;
-		}
-		const open = leaves.find((leaf) => leaf.documentId === documentId);
-		if (!open) tree = setPaneDocument(tree, activePaneId, documentId);
-		const paneId = open?.paneId ?? activePaneId;
-		finish({ paneTree: tree, activePaneId: paneId });
-		emitFocusPane(paneId);
+
+		finish({ paneTree: tree, activePaneId });
 	}, [
 		enabled,
 		userId,
@@ -309,15 +291,6 @@ export function useWorkspacePersistence({
 		canOpenUnlisted,
 		scheduleSave,
 	]);
-
-	useEffect(() => {
-		const onInput = ({ target }: Event) => {
-			if (target instanceof Element && target.closest("[data-pane-id]"))
-				isInUseRef.current = true;
-		};
-		window.addEventListener("beforeinput", onInput, true);
-		return () => window.removeEventListener("beforeinput", onInput, true);
-	}, []);
 
 	useEffect(() => {
 		const onVisibility = () => {
@@ -363,7 +336,7 @@ export type WorkspaceActions = {
 	setPaneDocument: (
 		paneId: string,
 		documentId: Id<"documents"> | null,
-		change?: "link" | "fallback",
+		change?: "automatic",
 	) => void;
 	setPaneMode: (paneId: string, mode: Mode) => void;
 	setPaneViewState: (paneId: string, viewState: PaneViewState) => void;
