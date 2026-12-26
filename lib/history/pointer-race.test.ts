@@ -463,7 +463,11 @@ type ServerDoc = {
 	markdownHeadNodeId?: string;
 };
 
-const titleOf = (markdown: string) => readTextFacts(markdown).title;
+let titleError: Error | null = null;
+const titleOf = (markdown: string) => {
+	if (titleError) throw titleError;
+	return readTextFacts(markdown).title;
+};
 
 /**
  * Mounts the sync hook and the history hook wired exactly as workspace-context
@@ -4882,6 +4886,63 @@ describe("two windows were both typed in", () => {
 			s.unmount();
 		});
 
+		/** Saves a letter, and leaves the save that removes it unanswered. */
+		async function sendARemovedLetter(s: ReturnType<typeof mountStudio>) {
+			await settle();
+			s.type(`${BASE}x`);
+			s.run(() => void s.sync.flushMarkdown());
+			await respond(NAMES.updateMarkdown, OK_SAVE, {
+				server: { ...serverAt(ROOT, `${BASE}x`, 1), updatedAt: 1_500 },
+			});
+			s.type(BASE);
+			await settle(550);
+			expect(outstanding()[0]).toMatchObject({
+				name: NAMES.updateMarkdown,
+				args: { markdown: BASE },
+			});
+		}
+		async function answerHeadMoved() {
+			await respond(
+				NAMES.updateMarkdown,
+				{ updatedAt: 2_000, stale: true, headMoved: true },
+				{
+					server: serverAt(THEIRS, THEIR_TEXT, 2),
+					dag: [...(dagRows ?? []), theirs],
+				},
+			);
+		}
+
+		it("shows the other window's text when the save that removes a letter meets a moved head", async () => {
+			const { s, handle } = open();
+			await sendARemovedLetter(s);
+			await answerHeadMoved();
+			await untilJoined();
+			expect(handle.text).toBe(THEIR_TEXT);
+			expect(s.history.currentNodeId).toBe(THEIRS);
+			expect(s.syncStatus).toBe("saved");
+			expect(loadDraft(DOC_ID)).toBeNull();
+			expect(commits()).toEqual([]);
+			s.unmount();
+		});
+
+		it("keeps words typed before the save that removes a letter meets a moved head", async () => {
+			const mine = `${FIRST}\n\n${LAST} Mine.\n`;
+			const { s, handle } = open();
+			await sendARemovedLetter(s);
+			s.type(mine);
+			await answerHeadMoved();
+			expect(loadDraft(DOC_ID)?.markdown).toBe(mine);
+			expect(s.syncStatus).toBe("unsynced");
+			await settle(600);
+			await refuseCommit(theirs);
+			await untilJoined();
+			await acceptAll();
+			await settle();
+			expect(handle.text).toBe(`${CHANGED}\n\n${LAST} Mine.\n`);
+			expect(s.syncStatus).toBe("saved");
+			s.unmount();
+		});
+
 		it("keeps the copy in storage until the server answers the undo before it", async () => {
 			const { s } = open();
 			await settle();
@@ -6490,6 +6551,115 @@ describe("two windows were both typed in", () => {
 			window.s.run(() => window.s.history.resolveBlockedWrite());
 			await finish(window, server, AHEAD);
 			expect(await server.history()).toEqual(["", "Start.\n"]);
+		});
+
+		describe("after the writer took back words that another window saved", () => {
+			/** The held words became a version on the way, and that write failed. */
+			async function tookBack(server: Awaited<ReturnType<typeof backend>>) {
+				const handle = fakeHandle();
+				dagRows = await server.rows();
+				const s = mountStudio(handle);
+				s.render(await server.asSeen());
+				await settle();
+				await server.saveAhead(AHEAD);
+				s.render(await server.asSeen());
+				await untilJoined();
+				expect(handle.text).toBe(AHEAD);
+				s.type("Start.\n");
+				await settle(600);
+				expect(commits()[0]?.markdown).toBe(AHEAD);
+				await stumbleNext(NAMES.commitEdit);
+				return { s, handle };
+			}
+
+			it("shows those words again", async () => {
+				const server = await backend();
+				const window = await tookBack(server);
+				window.s.run(() => window.s.history.resolveBlockedWrite());
+				await finish(window, server, AHEAD);
+				expect(await server.history()).toEqual(["", "Start.\n"]);
+			});
+
+			it.each([
+				["at once", 0],
+				["later", 3_000],
+			])("keeps those words in History when the writer types %s", async (_name, wait) => {
+				const server = await backend();
+				const window = await tookBack(server);
+				window.s.run(() => window.s.history.resolveBlockedWrite());
+				await settle(wait);
+				window.s.type(MINE);
+				await settle(600);
+				await finish(window, server, MINE);
+				expect(await server.history()).toEqual(["", "Start.\n", AHEAD, MINE]);
+			});
+		});
+
+		describe("while the document query is behind the writes that landed", () => {
+			const ONE = "Start. One.\n";
+
+			/** One edit landed and the next was refused; the query shows neither. */
+			async function behind(server: Awaited<ReturnType<typeof backend>>) {
+				const handle = fakeHandle();
+				dagRows = await server.rows();
+				const s = mountStudio(handle);
+				s.render(await server.asSeen());
+				await settle();
+				s.type(ONE);
+				await settle(600);
+				s.type(MINE);
+				await settle(600);
+				const landed = outstanding()[0];
+				if (!landed) throw new Error("no commit went out");
+				await respond(NAMES.commitEdit, await server.send(landed));
+				await refuseNext(NAMES.commitEdit, "Too large", "too_large");
+				return { s, handle, landed: sentNode(0).nodeId };
+			}
+
+			it.each([
+				["text that is on no version", "Start. Short.\n"],
+				["the text of the older version", "Start.\n"],
+			])("saves %s on the newer version", async (_name, kept) => {
+				const server = await backend();
+				const window = await behind(server);
+				window.s.type(kept);
+				const sent = commits().length;
+				window.s.run(() => window.s.history.resolveBlockedWrite());
+				expect(commits()[sent]).toMatchObject({
+					markdown: kept,
+					expectedHeadNodeId: window.landed,
+				});
+				await finish(window, server, kept);
+				expect(await server.history()).toEqual(["", "Start.\n", ONE, kept]);
+			});
+
+			it("does not go back to the older version when the screen shows the newer one", async () => {
+				const server = await backend();
+				const window = await behind(server);
+				window.s.type(ONE);
+				const seeds = window.handle.seeds.length;
+				window.s.run(() => window.s.history.resolveBlockedWrite());
+				await settle();
+				expect(window.s.history.currentNodeId).toBe(window.landed);
+				await finish(window, server, ONE);
+				expect(window.handle.seeds.slice(seeds)).toEqual([]);
+				expect(await server.history()).toEqual(["", "Start.\n", ONE]);
+			});
+		});
+
+		it("asks to keep unseen text only for the discard, also when the discard fails", async () => {
+			const server = await backend();
+			const window = await refused(server);
+			titleError = new Error("no title");
+			expect(() =>
+				window.s.run(() => window.s.history.resolveBlockedWrite()),
+			).toThrow("no title");
+			titleError = null;
+			window.s.type(`${MINE}More.\n`);
+			await settle(600);
+			expect(commits().at(-1)).toMatchObject({ markdown: `${MINE}More.\n` });
+			expect(commits().at(-1)?.textSeenAt).toBeUndefined();
+			window.s.unmount();
 		});
 
 		it("adds nothing to History when the head's own text is all the server has", async () => {
