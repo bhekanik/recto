@@ -8,6 +8,7 @@ export type MetaphorChoice = "keep" | "rework";
 export type MetaphorWalk = {
 	at: number | null;
 	decided: Readonly<Record<number, MetaphorChoice>>;
+	flags?: Readonly<Record<number, Range>>;
 };
 
 export type MetaphorStop = { group: number; findings: LabFinding[] };
@@ -69,6 +70,7 @@ export function decideStop(
 	return {
 		...review,
 		walk: {
+			...review.walk,
 			at: next?.group ?? null,
 			decided: { ...review.walk.decided, [at]: choice },
 		},
@@ -89,8 +91,16 @@ export function keepWalkOnAStop(review: LabReview): LabReview {
 	return moveTo(review, next?.group ?? null);
 }
 
+const REWORK = "Rework the metaphor: ";
+
 export function reworkNote(review: LabReview, stop: MetaphorStop): string {
-	return `Rework the metaphor: ${phrases(review, stop).join(", ")}`;
+	return `${REWORK}${phrases(review, stop).join(", ")}`;
+}
+
+const CLOSING_MARKUP = /^[*_~`]*(?:\]\([^)\n]*\))?[*_~`]*$/;
+
+function endOf(stop: MetaphorStop): number {
+	return Math.max(...stop.findings.map(({ to }) => to));
 }
 
 export function flagOfStop(
@@ -98,24 +108,42 @@ export function flagOfStop(
 	stop: MetaphorStop,
 	flags: readonly Flag[],
 ): number {
-	const noteOf = (other: MetaphorStop) =>
-		cleanFlagNote(reworkNote(review, other));
-	const startOf = (other: MetaphorStop) =>
-		Math.min(...other.findings.map(({ from }) => from));
-	const note = noteOf(stop);
-	const start = startOf(stop);
-	const nextAlike = Math.min(
-		...metaphorStops(review)
-			.filter((other) => startOf(other) > start && noteOf(other) === note)
-			.map(startOf),
+	const own = review.walk?.flags?.[stop.group];
+	const followed = flags.findIndex(
+		({ from, to, note }) =>
+			from === own?.from && to === own.to && note.startsWith(REWORK),
 	);
+	if (followed !== -1) return followed;
+
+	const note = cleanFlagNote(reworkNote(review, stop));
+	const end = endOf(stop);
 	return flags.findIndex(
 		(flag) =>
 			flag.note === note &&
-			flag.from > start &&
-			flag.from < nextAlike &&
-			!review.text.slice(start, flag.from).includes("\n\n"),
+			flag.from >= end &&
+			CLOSING_MARKUP.test(review.text.slice(end, flag.from)),
 	);
+}
+
+export function rememberFlag(
+	review: LabReview,
+	stop: MetaphorStop,
+	flags: readonly Flag[],
+): LabReview {
+	const note = cleanFlagNote(reworkNote(review, stop));
+	const end = endOf(stop);
+	const flag = flags.find(
+		(candidate) => candidate.note === note && candidate.from >= end,
+	);
+	if (!review.walk || !flag) return review;
+	const { from, to } = flag;
+	return {
+		...review,
+		walk: {
+			...review.walk,
+			flags: { ...review.walk.flags, [stop.group]: { from, to } },
+		},
+	};
 }
 
 const LINE_START = /^(?:\s|[-*+>#]|\d{1,9}[.)]\s)+/;

@@ -242,8 +242,14 @@ export function followReview(review: LabReview, markdown: string): LabReview {
 		const moved = shift(finding);
 		if (moved) findings.push({ ...finding, ...moved });
 	}
+	const flags: Record<number, Range> = {};
+	for (const [group, range] of Object.entries(review.walk?.flags ?? {})) {
+		const moved = shift(range);
+		if (moved) flags[Number(group)] = moved;
+	}
 	return keepWalkOnAStop({
 		...review,
+		...(review.walk?.flags ? { walk: { ...review.walk, flags } } : {}),
 		findings,
 		opening: review.opening ? shift(review.opening) : null,
 		text: markdown,

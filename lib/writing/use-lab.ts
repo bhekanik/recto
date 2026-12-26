@@ -40,6 +40,7 @@ import {
 	flagOfStop,
 	type MetaphorChoice,
 	NEW_WALK,
+	rememberFlag,
 	reworkNote,
 	startWalk,
 	stepBack,
@@ -555,8 +556,15 @@ export function useLab({
 					return;
 				}
 			}
+			const followed = followReview(current, live() ?? current.text);
 			const next = decideStop(
-				followReview(current, live() ?? current.text),
+				choice === "rework" && flagged === -1
+					? rememberFlag(
+							followed,
+							currentStop(followed) ?? stop,
+							findFlags(followed.text),
+						)
+					: followed,
 				choice,
 			);
 			setReview(next);

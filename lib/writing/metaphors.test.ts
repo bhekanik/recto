@@ -9,6 +9,7 @@ import {
 	metaphorStops,
 	NEW_WALK,
 	phrases,
+	rememberFlag,
 	reworkNote,
 	startWalk,
 	stepBack,
@@ -152,5 +153,47 @@ describe("the flag of a stop", () => {
 		expect(flags(flagAfter(alike, 1))).toEqual([-1, 0, -1]);
 		expect(flags(flagAfter(flagAfter(alike, 0), 1))).toEqual([0, 1, -1]);
 		expect(flags(flagAfter(flagAfter(alike, 2), 0))).toEqual([0, -1, 1]);
+	});
+
+	it("is found after the last metaphor of a group in two paragraphs", () => {
+		const group: LabReview = {
+			...alike,
+			findings: alike.findings.slice(1).map((one) => ({ ...one, group: 0 })),
+		};
+		const at = group.findings[1]?.to ?? 0;
+		const stop = metaphorStops(group)[0];
+		const token = stop ? flagToken(reworkNote(group, stop)) : "";
+		const flagged = followReview(
+			group,
+			draft.slice(0, at) + token + draft.slice(at),
+		);
+		expect(flags(flagged)).toEqual([0]);
+	});
+
+	const remembered = (group: number) => {
+		const shown = flagAfter(alike, group);
+		const stop = metaphorStops(shown)[group];
+		if (!stop) throw new Error("no stop");
+		return rememberFlag(shown, stop, findFlags(shown.text));
+	};
+	const edited = (shown: LabReview, words: string, text: string) =>
+		followReview(shown, shown.text.replace(words, text));
+
+	it.each([
+		["the phrase", "Another pillar", "Another column", [-1, 0, -1]],
+		["the whole metaphor", "Another pillar", "A column", [-1, -1]],
+		["the words before it", "Another", "The other", [-1, 0, -1]],
+	])("stays with its stop after an edit to %s", (_what, words, text, found) => {
+		expect(flags(edited(remembered(1), words, text))).toEqual(found);
+	});
+
+	it("is still found when words are typed before it", () => {
+		const typed = edited(remembered(1), "<!--", " of hope<!--");
+		expect(flags(typed)).toEqual([-1, 0, -1]);
+	});
+
+	it("is never another stop's, even when it was not remembered", () => {
+		const typed = edited(flagAfter(alike, 1), "Another pillar", "A column");
+		expect(flags(typed)).toEqual([-1, -1]);
 	});
 });
