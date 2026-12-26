@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 
 import type { AssistAvailability } from "@/components/ai/assist-panel";
 import { Button } from "@/components/ui/button";
+import { visibleText } from "@/lib/markdown/visible-text";
 import type { Issue } from "@/lib/proofing/types";
 import type { Rewrites } from "@/lib/writing/rewrites";
 
@@ -22,9 +23,13 @@ export type RewriteSource = {
 const note =
 	"text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]";
 
+function shown(text: string) {
+	return visibleText(text, 0, text.length);
+}
+
 function Changed({ before, after }: { before: string; after: string }) {
 	let at = 0;
-	return diffWordsWithSpace(before, after)
+	return diffWordsWithSpace(shown(before), shown(after))
 		.filter((part) => !part.removed)
 		.map((part) => {
 			const key = at;

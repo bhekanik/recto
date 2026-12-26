@@ -286,6 +286,19 @@ describe("suggested rewrites", () => {
 		expect(card()).toBeNull();
 	});
 
+	it("shows the words without their marks, and uses them with the marks", async () => {
+		const bold = {
+			passage: "**These things exist.",
+			from: 0,
+			texts: ["**Both exist.**"],
+		};
+		await open("ready");
+		ask.mockResolvedValueOnce(bold);
+		await settle();
+		await inCard("Both exist.");
+		expect(apply).toHaveBeenLastCalledWith(bold, "**Both exist.**");
+	});
+
 	it("sends nothing when the writer goes on typing at once", async () => {
 		await open("ready");
 		await act(async () => closeIssue());
