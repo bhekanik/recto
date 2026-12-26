@@ -75,9 +75,9 @@ describe("style checks", () => {
 		).toEqual([["was taken", "“was taken”"]]);
 	});
 
-	it("knows a regular verb in the passive from an adjective", async () => {
+	it("knows a regular verb in the passive from an adjective or a name", async () => {
 		const { issues } = await style(
-			"The gate was opened at noon. She was tired. The wall is red. It was\n\nplanted here.",
+			"The gate was opened at noon. She was tired. The wall is red. He is Mohammed. It was\n\nplanted here.",
 		);
 		expect(issues.map((issue) => issue.text)).toEqual(["was opened"]);
 	});

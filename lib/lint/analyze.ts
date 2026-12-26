@@ -78,7 +78,9 @@ function regularPassives(text: string): LintIssue[] {
 	const issues: LintIssue[] = [];
 	for (const match of text.matchAll(REGULAR_PASSIVE)) {
 		const verb = match[1];
-		if (!verb || ADJECTIVES_IN_ED.has(verb.toLowerCase())) continue;
+		if (!verb || ADJECTIVES_IN_ED.has(verb)) continue;
+		const isName = /^\p{Lu}/u.test(verb);
+		if (isName) continue;
 		const to = match.index + match[0].length;
 		issues.push({
 			from: to - verb.length,
