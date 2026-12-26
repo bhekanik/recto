@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
+import { snapshotText } from "@/lib/editor/text-snapshot";
 import { type GroupCommit, GroupingController } from "@/lib/history/grouping";
 import {
 	childrenByParent,
@@ -180,10 +181,9 @@ export function useReviewerHistory(args: {
 			try {
 				const handle = opts?.handle ?? getHandleRef.current();
 				if (!handle) return;
-				const markdown = handle.getCanonicalMarkdown();
 				const caret = handle.exportCaret();
 				controller.record(
-					markdown,
+					snapshotText(handle),
 					{ anchor: caret.anchor, head: caret.head },
 					{ structural: opts?.structural },
 				);

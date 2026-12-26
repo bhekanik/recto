@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 
-import { emailInboxModel } from "@/lib/export";
+import { emailInboxModel } from "@/lib/export/email";
 
 type EmailPreviewProps = {
 	markdown: string;

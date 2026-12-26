@@ -1,9 +1,6 @@
 import path from "node:path";
 import type { NextConfig } from "next";
 
-const isomorphicCharacterReferences =
-	"./node_modules/decode-named-character-reference/index.js";
-
 const SECURITY_HEADERS = [
 	{
 		key: "Content-Security-Policy",
@@ -14,21 +11,24 @@ const SECURITY_HEADERS = [
 	{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
 ];
 
+const LINT_WORKER = path.join(process.cwd(), "lib/lint/worker.ts");
+
 const nextConfig: NextConfig = {
 	reactStrictMode: true,
 	turbopack: {
 		resolveAlias: {
-			"decode-named-character-reference": isomorphicCharacterReferences,
+			"decode-named-character-reference":
+				"./node_modules/decode-named-character-reference/index.js",
 		},
 	},
 	webpack: (config) => {
-		config.resolve.alias = {
-			...config.resolve.alias,
-			"decode-named-character-reference$": path.resolve(
-				process.cwd(),
-				isomorphicCharacterReferences,
-			),
-		};
+		config.module.rules.push(
+			{ test: LINT_WORKER, layer: "lint-worker" },
+			{
+				issuerLayer: "lint-worker",
+				resolve: { conditionNames: ["worker", "..."] },
+			},
+		);
 		return config;
 	},
 	headers: async () => [{ source: "/:path*", headers: SECURITY_HEADERS }],

@@ -6,7 +6,10 @@ import { afterEach, beforeAll, expect, it } from "vitest";
 import type { Id } from "@/convex/_generated/dataModel";
 import { BridgeSession } from "@/lib/bridge/coordinator";
 import { DocumentModelRegistry } from "@/lib/workspace/document-registry";
-import { CodeMirrorEditor, type CodeMirrorEditorHandle } from "./codemirror";
+import {
+	CodeMirrorEditor,
+	type CodeMirrorEditorHandle,
+} from "./codemirror/editor";
 import { MilkdownEditor, type MilkdownEditorHandle } from "./milkdown";
 
 const DOC = "d" as Id<"documents">;

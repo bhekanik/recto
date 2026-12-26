@@ -1,5 +1,5 @@
 import { toast } from "@/lib/ui/toast";
-import { generateExportHtml } from "./html";
+import { exportHtml } from "./load";
 
 /** What every copy/export action funnels through — derived from the canonical model. */
 /**
@@ -40,9 +40,14 @@ export async function copyAsRichText(source: ExportSource): Promise<void> {
 	}
 
 	try {
-		const html = generateExportHtml(source.markdown, source.title);
+		const html = exportHtml.load().then(
+			({ generateExportHtml }) =>
+				new Blob([generateExportHtml(source.markdown, source.title)], {
+					type: "text/html",
+				}),
+		);
 		const item = new ClipboardItem({
-			"text/html": new Blob([html], { type: "text/html" }),
+			"text/html": html,
 			"text/plain": new Blob([source.markdown], { type: "text/plain" }),
 		});
 		await navigator.clipboard.write([item]);

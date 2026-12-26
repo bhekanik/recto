@@ -1,0 +1,197 @@
+import { getFunctionName } from "convex/server";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import type { Id } from "@/convex/_generated/dataModel";
+import type { EditorHandle } from "@/lib/editor/handle";
+import { createMemoryStorage } from "@/lib/sync/memory-storage";
+
+type Query = Parameters<typeof getFunctionName>[0];
+type Doc = Record<string, unknown>;
+
+const ESSAY = "essay" as Id<"documents">;
+const NOTES = "notes" as Id<"documents">;
+const server = vi.hoisted(() => ({
+	docs: {} as Record<string, unknown>,
+	nodes: {} as Record<string, unknown[]>,
+	answers: [] as (() => void)[],
+	workspace: null as unknown,
+}));
+
+vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ userId: "owner" }) }));
+vi.mock("convex/react", () => ({
+	useQueries: (
+		requests: Record<
+			string,
+			{ query: Query; args: { documentId: string; after?: number } }
+		>,
+	) =>
+		Object.fromEntries(
+			Object.entries(requests).map(([key, { query, args }]) => [
+				key,
+				getFunctionName(query) === "docNodes:newestPosition"
+					? 0
+					: { nodes: server.nodes[args.documentId], next: null },
+			]),
+		),
+	useQuery: (query: Query, args: "skip" | { documentId?: string }) => {
+		if (args === "skip") return undefined;
+		const id = args.documentId ?? "";
+		return {
+			"workspaces:getForDevice": server.workspace,
+			"documents:list": Object.values(server.docs),
+			"documents:get": server.docs[id],
+			"docNodes:listSince": server.nodes[id],
+			"versions:list": [],
+			"review:documentShareState": null,
+			"review:listSharedWithMe": [],
+		}[getFunctionName(query)];
+	},
+	useMutation: (mutation: Query) => {
+		const name = getFunctionName(mutation);
+		return (args: { node?: { nodeId: string } }) =>
+			new Promise((resolve) => {
+				server.answers.push(() =>
+					resolve(
+						name === "documents:commitEdit"
+							? {
+									committed: true,
+									headNodeId: args.node?.nodeId,
+									updatedAt: 2_000,
+									pointerRevision: 2,
+								}
+							: { updatedAt: 2_000, stale: false, headMoved: false },
+					),
+				);
+			});
+	},
+}));
+
+const { WorkspaceProvider, useWorkspace } = await import("./workspace-context");
+
+let root: Root;
+let context: ReturnType<typeof useWorkspace>;
+let text: string;
+
+const wait = (ms: number) =>
+	act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+
+function addDocument(id: string): Doc {
+	const markdown = `Text of ${id}.\n`;
+	server.nodes[id] = [
+		{
+			nodeId: `root-${id}`,
+			parentNodeId: null,
+			patch: JSON.stringify({ from: 0, to: 0, insert: markdown }),
+			snapshot: markdown,
+			selection: null,
+			origin: "server",
+			createdAt: 1,
+		},
+	];
+	const doc = {
+		_id: id,
+		markdown,
+		currentNodeId: `root-${id}`,
+		markdownHeadNodeId: `root-${id}`,
+		updatedAt: 1_000,
+		pointerRevision: 1,
+	};
+	server.docs[id] = doc;
+	return doc;
+}
+
+async function open(id: Id<"documents">) {
+	act(() => context.actions.setPaneDocument("pane", id));
+	context.registry.acquire(id);
+	const editor = {
+		seed: (markdown: string) => {
+			text = markdown;
+		},
+		getCanonicalMarkdown: () => text,
+		exportCaret: () => ({ offset: 0, anchor: 0, head: 0 }),
+		importCaret: () => {},
+		isFocused: () => true,
+	} as unknown as EditorHandle;
+	context.registry.registerPane(id, {
+		paneId: "pane",
+		mode: "raw",
+		richRef: { current: null },
+		cmRef: { current: editor as never },
+	});
+	await wait(150);
+}
+
+function type(id: Id<"documents">, next: string) {
+	text = next;
+	act(() => context.getDocumentSync(id)?.handleEditorChange());
+}
+
+beforeEach(async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	vi.stubGlobal("localStorage", createMemoryStorage());
+	server.answers = [];
+	addDocument(ESSAY);
+	addDocument(NOTES);
+	server.workspace = {
+		json: JSON.stringify({
+			paneTree: JSON.stringify({
+				type: "pane",
+				paneId: "pane",
+				documentId: ESSAY,
+				mode: "raw",
+				viewState: { selection: null, scrollTop: 0 },
+			}),
+			activePaneId: "pane",
+			perPaneViewState: "{}",
+		}),
+	};
+	function Inside() {
+		context = useWorkspace();
+		return null;
+	}
+	root = createRoot(document.createElement("div"));
+	await act(async () => {
+		root.render(
+			<WorkspaceProvider enabled>
+				<Inside />
+			</WorkspaceProvider>,
+		);
+	});
+	await open(ESSAY);
+});
+
+afterEach(() => {
+	act(() => root.unmount());
+	vi.unstubAllGlobals();
+});
+
+it("lets go of a closed document once its unsaved words are stored", async () => {
+	type(ESSAY, "Text of essay, and more.\n");
+	expect(context.getDocumentHistory(ESSAY)).not.toBeNull();
+	await open(NOTES);
+	const stored = Array.from({ length: localStorage.length }, (_, index) =>
+		localStorage.getItem(localStorage.key(index) ?? ""),
+	);
+	expect(stored.join()).toContain("and more");
+	expect(context.getDocumentSync(ESSAY)).toBeNull();
+	expect(context.getDocumentHistory(ESSAY)).toBeNull();
+	expect(context.getDocumentSync(NOTES)?.markdown).toBe("Text of notes.\n");
+});
+
+it("holds a closed document until words it could not store reach the server", async () => {
+	localStorage.setItem = () => {
+		throw new DOMException("full", "QuotaExceededError");
+	};
+	type(ESSAY, "Text of essay, and more.\n");
+	await open(NOTES);
+	expect(context.getDocumentSync(ESSAY)).not.toBeNull();
+
+	for (let round = 0; round < 4; round++) {
+		for (const answer of server.answers.splice(0)) answer();
+		await wait(20);
+	}
+	act(() => context.actions.setPaneDocument("pane", null));
+	expect(context.getDocumentSync(ESSAY)).toBeNull();
+});

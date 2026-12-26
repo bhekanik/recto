@@ -3,7 +3,7 @@
 import { useAuth } from "@clerk/nextjs";
 import { useConvex, useMutation } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { z } from "zod";
+import * as z from "zod/v4-mini";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
@@ -310,7 +310,7 @@ function unknownOutcome(partial = ""): AiTransformState {
 
 const aiTransformErrorSchema = z.object({
 	error: z.string(),
-	code: z.string().optional(),
+	code: z.optional(z.string()),
 });
 
 export async function readAiTransformError(response: Response): Promise<{

@@ -1,4 +1,4 @@
-import { act, createElement, createRef } from "react";
+import { act, createElement, createRef, StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -9,8 +9,8 @@ vi.mock("@/lib/markdown", async (importOriginal) => {
 	return { ...actual, normalizeMarkdown };
 });
 
-const { CodeMirrorEditor } = await import("./index");
-type Handle = import("./index").CodeMirrorEditorHandle;
+const { CodeMirrorEditor } = await import("./editor");
+type Handle = import("./editor").CodeMirrorEditorHandle;
 
 beforeEach(() => {
 	(
@@ -41,5 +41,28 @@ it("serializes a document version once, and always the current one", async () =>
 
 	type(" three");
 	expect(handle.getCanonicalMarkdown()).toBe("One.\n\n- Two three\n");
+	act(() => root.unmount());
+});
+
+it("keeps its text when React rebuilds it straight after the first seed", async () => {
+	const ref = createRef<Handle>();
+	const root = createRoot(document.createElement("div"));
+	function Pane({ isLoaded }: { isLoaded: boolean }) {
+		useEffect(() => {
+			if (isLoaded) ref.current?.seed("One.\n", { programmatic: true });
+		}, [isLoaded]);
+		return isLoaded
+			? createElement(CodeMirrorEditor, { ref, vimEnabled: false })
+			: null;
+	}
+	const show = (isLoaded: boolean) =>
+		act(async () =>
+			root.render(
+				createElement(StrictMode, null, createElement(Pane, { isLoaded })),
+			),
+		);
+	await show(false);
+	await show(true);
+	expect(ref.current?.getCanonicalMarkdown()).toBe("One.\n");
 	act(() => root.unmount());
 });

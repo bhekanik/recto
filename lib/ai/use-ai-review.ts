@@ -3,7 +3,7 @@
 import { useAction, useConvex, useMutation } from "convex/react";
 import { ConvexError } from "convex/values";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { z } from "zod";
+import * as z from "zod/v4-mini";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
@@ -35,7 +35,7 @@ const reviewSummarySchema = z.object({
 	editsPlaced: z.number(),
 	editsTotal: z.number(),
 	editsDropped: z.number(),
-	branchId: z.string().nullable(),
+	branchId: z.nullable(z.string()),
 });
 
 type ReviewRun = {

@@ -32,7 +32,8 @@ import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
 import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
 import type { LintIssue } from "@/lib/lint";
-import { markdownFromHtml, normalizeMarkdown } from "@/lib/markdown";
+import { normalizeMarkdown } from "@/lib/markdown";
+import { markdownFromHtml } from "@/lib/markdown/from-html";
 import { exportCaretFromCm, importCaretToCm } from "@/lib/modes/caret";
 import type { CaretPosition, VimSubMode } from "@/lib/modes/types";
 import { sectionAtOffset } from "@/lib/outline/section";
@@ -425,6 +426,7 @@ export const CodeMirrorEditor = forwardRef<
 ) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const viewRef = useRef<EditorView | null>(null);
+	const heldTextRef = useRef<Text | undefined>(undefined);
 	const snapshotRef = useRef<{ doc: Text; text: TextSnapshot } | null>(null);
 	const onChangeRef = useRef(onChange);
 	const onUploadImageRef = useRef(onUploadImage);
@@ -575,7 +577,7 @@ export const CodeMirrorEditor = forwardRef<
 		];
 
 		const view = new EditorView({
-			state: EditorState.create({ doc: "", extensions }),
+			state: EditorState.create({ doc: heldTextRef.current, extensions }),
 			parent: containerRef.current,
 		});
 		viewRef.current = view;
@@ -588,6 +590,7 @@ export const CodeMirrorEditor = forwardRef<
 
 		return () => {
 			cm?.off("vim-mode-change", vimHandler);
+			heldTextRef.current = view.state.doc;
 			view.destroy();
 			viewRef.current = null;
 		};
@@ -763,11 +766,3 @@ export const CodeMirrorEditor = forwardRef<
 
 	return <div ref={containerRef} className={className} />;
 });
-
-/** Window event name for "open the find/replace panel in the active editor". */
-export const SEARCH_EVENT = "recto:open-search";
-
-/** Ask the active pane's CodeMirror editor to open its search panel. */
-export function dispatchOpenSearch(): void {
-	window.dispatchEvent(new CustomEvent(SEARCH_EVENT));
-}
