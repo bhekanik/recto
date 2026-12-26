@@ -93,14 +93,16 @@ export function AlternativesPanel({
 									: "text-[var(--color-ink-secondary)]",
 							)}
 						>
-							{candidate.author === "ai" ? (
-								<Lightbulb aria-label="Suggested" className="size-3 shrink-0" />
-							) : (
-								<Circle
-									aria-label="Your wording"
-									className="size-2 shrink-0 fill-current"
-								/>
-							)}
+							<Circle
+								aria-label={
+									candidate.author === "ai" ? "Suggested" : "Your wording"
+								}
+								strokeWidth={4}
+								className={cn(
+									"size-2 shrink-0",
+									candidate.author !== "ai" && "fill-current",
+								)}
+							/>
 							<button
 								type="button"
 								className="min-w-0 flex-1 text-left"
