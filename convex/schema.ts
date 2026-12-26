@@ -57,6 +57,11 @@ export default defineSchema({
 				pointerRevision: v.number(),
 			}),
 		),
+		// A rename moves updatedAt but not the text. This is the time when the
+		// text was saved, and it holds only while updatedAt is still the rename's.
+		lastRename: v.optional(
+			v.object({ updatedAt: v.number(), textSavedAt: v.number() }),
+		),
 		// Client-chosen idempotency key for creation. An offline client mints the
 		// document locally and only later reaches `documents.create`; without a key
 		// a retried create makes a second document holding the same text. Optional:

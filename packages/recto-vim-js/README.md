@@ -47,7 +47,7 @@ installing a pinned Bun.
 The bundle is **minified** (119 kB against 257 kB), unlike `recto-core.js`, which
 is not: the core is unminified because `write-good`'s transitive `adverb-where`
 assembles a RegExp from concatenated template literals and minifiers have
-corrupted it. Nothing in the vim core does that, and the 128-case keystroke suite
+corrupted it. Nothing in the vim core does that, and the keystroke suite
 runs against these exact bytes in both Bun and JavaScriptCore, so a minifier bug
 fails CI rather than shipping.
 
@@ -60,13 +60,18 @@ fails CI rather than shipping.
 4. `bun run vim:test`, then `swift test --package-path apple/Packages/RectoVim`.
    Both run `fixtures/keystroke-suite.json`; the Swift side also replays it
    through a headless `NSTextView`.
-5. Re-check the four upstream behaviours this package leans on, because none of
+5. Re-check the seven upstream behaviours this package leans on, because none of
    them is covered by upstream's own tests: `initVim(CM)` still takes the adapter
    class as its only argument; `Vim.defineMotion("moveByCharacters", …)` still
    overrides the motion the operators use; `Vim.defineAction("replace", …)` still
-   overrides `r`; and `vim-command-done` still fires when a command completes
-   (the pending-key display is cleared on it). The keystroke and session suites
-   fail loudly if any of them changes.
+   overrides `r`; an action still runs with upstream's action table as `this`,
+   which is how `insertAtTextStart` overrides `I`, and `paste` still ends in
+   `this.continuePaste`; an operator and a motion still run with their own table
+   as `this`, with `textObjectManipulation` and `moveToOtherHighlightedEnd` in
+   the motions; a visual operator still gets the selection in `args.lastSel`,
+   which `.` uses again; and `vim-command-done` still
+   fires when a command completes (the pending-key display is cleared on it). The
+   keystroke and session suites fail loudly if any of them changes.
 
 If upstream ever inlines the adapter into the core, this approach dies and the
 fallback is a native Swift subset (see the spike report).
@@ -121,9 +126,11 @@ CodeMirror 6 itself uses (`findClusterBreak` in `@codemirror/state` is a one-lin
 re-export of it), so the web lens and the native lens break clusters by identical
 rules. It is 4 kB, dependency-free and touches no host globals, which is what
 lets it into a `JSContext` bundle. It is wired in at four points, all of them
-ours:
+ours. The motions, `r`, paste, `I` and the search are in `src/characters.js`,
+which the web editor also loads (`lib/editor/codemirror/vim-characters.ts`). Points 2 to 4 are in this
+package's adapter; the web file has its own version for CodeMirror's adapter:
 
-1. **`Vim.defineMotion("moveByCharacters", …)`** in `src/index.js`. Upstream's is
+1. **`Vim.defineMotion("moveByCharacters", …)`** in `src/characters.js`. Upstream's is
    `new Pos(cur.line, cur.ch ± repeat)` — plain arithmetic. Replacing the motion
    through a documented extension point fixes `h`, `l`, `x`, `X`, `s`, `~`, `dl`,
    `dh` and every count on them at the source, and operators, dot-repeat and
@@ -133,7 +140,10 @@ ours:
    in (which is where `p` means to be). This is the backstop for the paths that
    do their own arithmetic — `r`, `p`, replace mode.
 3. **`RectoCM._snapCaret`**, on `setCursor` and `setSelections`: a caret is a
-   boundary, never a position inside a character.
+   boundary, never a position inside a character. A selection that is not empty
+   takes the whole of the characters at both ends. In visual mode the selection
+   stays as upstream made it, because upstream reads it again. Only the copy that
+   goes to Swift is whole (`wholeSelection`).
 4. **`RectoCM.keys.Backspace`/`Delete`** and `overWriteSelection`, which step one
    cluster in insert and replace mode.
 
@@ -142,9 +152,44 @@ than adapted, because upstream computes both its range and its resulting caret
 in code units, and a caret one character past the replacement cannot be corrected
 after the fact — "one character before the end" is character arithmetic, not an
 offset mapping. The replacement counts clusters and otherwise behaves as upstream
-does, clamping a too-large count to the end of the line.
+does, clamping a too-large count to the end of the line and leaving visual mode
+with the cursor at the start of the block.
 
-Twenty-one cases in `fixtures/keystroke-suite.json` cover clamping, and
+The visual operators run upstream's own through `operateOnCharacters`, which first
+widens the selection to whole characters. Visual `r` and `p` widen in the same
+way. In a block of several rows, a row takes only the characters that start in
+the block. `iw` and the other text objects, and `o`, put the end of a visual
+selection on the start of a character, because upstream would step out of an
+emoji onto the next character. `V` does not need that. What is still wrong is in
+`docs/issues/rare-vim-and-header-faults.md`.
+
+`p`, `P`, `]p` and `[p` run upstream's `paste` through `pasteAroundCharacters`.
+A block paste first moves the cursor to a column and then selects that column in
+every row. If the cursor snaps to a whole character in between, the paste writes
+over text. So the cursor and the selection do not snap until upstream's
+`continuePaste` is done (`isPasting`). After `p` on an emoji the cursor is on the
+emoji, not on the pasted text.
+
+`T`, `;` and `,` run upstream's motion and then go to the end of the character
+they found. Upstream stops one code unit after its start.
+
+`matchWholeCharacters` wraps the adapter's `getSearchCursor`, which `:s`, `/` and
+`n` use. A match that starts or ends inside a character is no match. One
+exception: a match without groups that ends inside a character takes all of it,
+so `:s/./X/` replaces an emoji. A group that is only part of a character, such as
+one half of a flag, is also no match.
+
+`test/random-characters.ts` makes random texts and commands. Both suites run them
+and compare with plain text, where one letter stands for each emoji or accented
+letter.
+
+`I` is mapped to our own `insertAtTextStart`. Upstream moves the insertion point
+one code unit on when the caret is on an emoji, so the text went in after the
+first character of the line. The action finds the first character itself and
+hands upstream's `enterInsertMode` that position.
+
+The cases in `fixtures/keystroke-suite.json` cover clamping. The web test
+`lib/editor/codemirror/vim-characters.test.ts` runs the same cases, and
 `test/grapheme.bun.test.ts` pins the boundary maths directly.
 
 **Swift does not repeat this.** The JS mirror is the authority; a Swift-side
@@ -304,6 +349,7 @@ src/generated/            output of the above (gitignored)
 src/document.js           line-array mirror, UTF-16 offsets
 src/adapter.js            RectoCM — the ~60-member adapter
 src/grapheme.js           cluster boundaries (@marijn/find-cluster-break)
+src/characters.js         commands by whole characters, shared with the web
 src/prompt.js             the `:` / `/` line
 src/dom-shim.js           the four host things the core needs
 src/host.js               Swift-side contract, JSON wire

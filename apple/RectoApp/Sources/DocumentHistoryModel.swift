@@ -115,7 +115,7 @@ final class DocumentHistoryModel {
     @discardableResult
     func tagCurrent(label: String) async -> Bool {
         guard let cloud, let convexId = cloud.convexId else {
-            errorMessage = "This document hasn't synced yet, so it can't be tagged."
+            errorMessage = "This document hasn’t synced yet. Save a version once it has."
             return false
         }
         guard await cloud.syncForExport() else {
@@ -130,7 +130,7 @@ final class DocumentHistoryModel {
             return true
         } catch {
             errorMessage = refusalMessage(
-                error, otherwise: "The version didn’t change. Check that you’re online, then try again.")
+                error, otherwise: "The version wasn’t saved. Check that you’re online, then try again.")
             return false
         }
     }
@@ -191,5 +191,11 @@ enum TextPrompt {
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         return field.stringValue
+    }
+
+    static func askVersionName() -> String? {
+        ask(
+            "Save a version", defaultValue: "Version \(Date().formatted(date: .abbreviated, time: .shortened))",
+            confirm: "Save version")
     }
 }

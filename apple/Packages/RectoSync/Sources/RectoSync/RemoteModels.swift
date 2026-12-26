@@ -291,18 +291,21 @@ public struct CommitEditResponse: Decodable, Sendable, Equatable {
   public let headNodeId: String?
   public let updatedAt: Double?
   public let pointerRevision: Double?
+  public let isReplay: Bool?
   public let diverged: Bool?
   public let remoteHeadNodeId: String?
   public let remotePointerRevision: Double?
 
   public init(
     committed: Bool, headNodeId: String?, updatedAt: Double?, pointerRevision: Double? = nil,
-    diverged: Bool? = nil, remoteHeadNodeId: String? = nil, remotePointerRevision: Double? = nil
+    isReplay: Bool? = nil, diverged: Bool? = nil, remoteHeadNodeId: String? = nil,
+    remotePointerRevision: Double? = nil
   ) {
     self.committed = committed
     self.headNodeId = headNodeId
     self.updatedAt = updatedAt
     self.pointerRevision = pointerRevision
+    self.isReplay = isReplay
     self.diverged = diverged
     self.remoteHeadNodeId = remoteHeadNodeId
     self.remotePointerRevision = remotePointerRevision
@@ -311,7 +314,8 @@ public struct CommitEditResponse: Decodable, Sendable, Equatable {
   public var outcome: CommitOutcome {
     if committed, let headNodeId {
       return .committed(
-        headNodeId: headNodeId, updatedAt: updatedAt ?? 0, pointerRevision: pointerRevision)
+        headNodeId: headNodeId, updatedAt: updatedAt ?? 0, pointerRevision: pointerRevision,
+        isReplay: isReplay ?? false)
     }
     return .diverged(
       remoteHeadNodeId: remoteHeadNodeId ?? "", remotePointerRevision: remotePointerRevision)
@@ -319,7 +323,8 @@ public struct CommitEditResponse: Decodable, Sendable, Equatable {
 }
 
 public enum CommitOutcome: Sendable, Equatable {
-  case committed(headNodeId: String, updatedAt: Double, pointerRevision: Double?)
+  case committed(
+    headNodeId: String, updatedAt: Double, pointerRevision: Double?, isReplay: Bool)
   case diverged(remoteHeadNodeId: String, remotePointerRevision: Double?)
 }
 

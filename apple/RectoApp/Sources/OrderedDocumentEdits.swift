@@ -30,7 +30,11 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     @Published private(set) var lastTitleError: String?
     @Published private(set) var isAccepting = true
     private(set) var lastAcceptedMarkdown: String
+    private(set) var textRevision: Int?
     var onAcceptanceChanged: ((Bool) -> Void)?
+    var beforeDrain: (() async -> Void)?
+    var onDrained: (() -> Void)?
+    var onSaved: (() -> Void)?
 
     private let store: RectoStore
     private let documentLocalId: String
@@ -43,6 +47,8 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     private let tracksHistoryReceipts: Bool
     private var pendingTitle: Change?
     private var titleWorker: Task<Void, Never>?
+    private var isUnsaved = false
+    private var lostMarkdown: String?
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
     private var titleDrainWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -57,6 +63,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
         },
         publishTitle: PublishTitle? = nil,
         initialMarkdown: String = "",
+        initialRevision: Int? = nil,
         tracksHistoryReceipts: Bool = false,
         submit: @escaping Submit
     ) {
@@ -86,6 +93,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             )
         }
         lastAcceptedMarkdown = initialMarkdown
+        textRevision = initialRevision
         let pair = AsyncStream<Change>.makeStream()
         continuation = pair.continuation
         worker = Task { [weak self] in
@@ -98,6 +106,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
                     } catch { failure = failure ?? error }
                     self?.receipts.remove(receipt)
                 }
+                if failure == nil { self?.settleSave() }
                 self?.didFinish(error: failure)
             }
         }
@@ -114,9 +123,10 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
 
     @discardableResult
     func accept(
-        markdown: String, selection: NodeSelection? = nil, structural: Bool = false, origin: String? = nil
+        markdown: String, selection: NodeSelection? = nil, structural: Bool = false, origin: String? = nil,
+        takenBeforeFreeze: Bool = false
     ) -> Bool {
-        guard isAccepting else { return false }
+        guard isAccepting || takenBeforeFreeze && worker != nil else { return false }
         do {
             let wordCount = countWords(markdown)
             let receipt = tracksHistoryReceipts ? UUID() : nil
@@ -130,11 +140,14 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
                 draftPayload: OutboxPayload(
                     title: nil, markdown: markdown, wordCount: wordCount
                 ).encoded,
-                orderedReceipt: receipt
+                orderedReceipt: receipt,
+                textRevision: textRevision
             )
             if let receipt { receipts.insert(receipt) }
             pendingCount += 1
             lastAcceptedMarkdown = markdown
+            lostMarkdown = nil
+            textRevision = generation
             let change = Change(
                 markdown: markdown,
                 selection: selection,
@@ -148,32 +161,63 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             enqueueTitle(change)
             return true
         } catch {
+            noteFailure()
+            lostMarkdown = markdown
             lastError = writerMessage(
                 error, otherwise: "Recto couldn’t save your last change on this Mac. Copy your text to keep it safe.")
             return false
         }
     }
 
+    func noteFailure() {
+        isUnsaved = true
+    }
+
+    func settle(replacingLostText: Bool = false) async {
+        if replacingLostText { lostMarkdown = nil }
+        settleSave()
+        await settleTitle()
+    }
+
+    private func settleSave() {
+        guard isUnsaved, let document = storedDocument(), !document.hasLocalDraft,
+              lostMarkdown.map({ ($0 as NSString).isEqual(to: document.markdown) }) ?? true else { return }
+        isUnsaved = false
+        lostMarkdown = nil
+        lastError = nil
+        onSaved?()
+    }
+
+    private func settleTitle() async {
+        guard lastTitleError != nil, let document = storedDocument() else { return }
+        let title = await deriveTitle(document.displayMarkdown)
+        guard let stored = storedDocument(),
+              stored.titleMode != .derived || stored.title == title
+                && (stored.displayMarkdown as NSString).isEqual(to: document.displayMarkdown) else { return }
+        lastTitleError = nil
+    }
+
+    private func storedDocument() -> DocumentRecord? {
+        try? store.documentSynchronously(localId: documentLocalId)
+    }
+
     func waitUntilDrained() async {
-        if pendingCount > 0 {
+        while pendingCount > 0 || pendingTitle != nil || titleWorker != nil {
             await withCheckedContinuation { continuation in
-                drainWaiters.append(continuation)
-            }
-        }
-        if pendingTitle != nil || titleWorker != nil {
-            await withCheckedContinuation { continuation in
-                titleDrainWaiters.append(continuation)
+                if pendingCount > 0 { drainWaiters.append(continuation) } else { titleDrainWaiters.append(continuation) }
             }
         }
     }
 
     func drain() async {
+        await beforeDrain?()
         await waitUntilDrained()
     }
 
     func freezeAndDrain() async {
         isAccepting = false
         onAcceptanceChanged?(false)
+        await beforeDrain?()
         await waitUntilDrained()
     }
 
@@ -182,9 +226,10 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
         onAcceptanceChanged?(true)
     }
 
-    func adoptAuthoritativeMarkdown(_ markdown: String) {
-        guard pendingCount == 0 else { return }
+    func adoptAuthoritativeMarkdown(_ markdown: String, revision: Int?) {
+        guard pendingCount == 0, let revision, revision >= textRevision ?? revision else { return }
         lastAcceptedMarkdown = markdown
+        textRevision = revision
     }
 
     func invalidate() {
@@ -209,10 +254,13 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
 
     private func didFinish(error: (any Error)?) {
         pendingCount = max(pendingCount - 1, 0)
-        lastError = error.map {
-            writerMessage($0, otherwise: "Recto couldn’t add your last change to the history. The text is saved on this Mac.")
+        if let error {
+            noteFailure()
+            lastError = writerMessage(
+                error, otherwise: "Recto couldn’t add your last change to the history. The text is saved on this Mac.")
         }
         guard pendingCount == 0 else { return }
+        onDrained?()
         let waiters = drainWaiters
         drainWaiters.removeAll()
         waiters.forEach { $0.resume() }
@@ -231,7 +279,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             guard !Task.isCancelled else { break }
             do {
                 try await publishTitle(change, title)
-                lastTitleError = nil
+                await settleTitle()
             } catch {
                 lastTitleError = writerMessage(
                     error, otherwise: "Recto couldn’t update the title. Your text is saved on this Mac.")

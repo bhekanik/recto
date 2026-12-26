@@ -49,7 +49,7 @@ struct HistoryPanel: View {
                 .foregroundStyle(Color(nsColor: theme.ink2))
             Spacer()
             Picker("View", selection: Binding(get: { view ?? .tree }, set: { view = $0 })) {
-                Label("Tree", systemImage: "arrow.triangle.branch").tag(HistoryView.tree)
+                Label("All edits", systemImage: "arrow.triangle.branch").tag(HistoryView.tree)
                 Label("Versions", systemImage: "clock.arrow.circlepath").tag(HistoryView.versions)
             }
             .pickerStyle(.segmented)
@@ -81,6 +81,7 @@ struct HistoryPanel: View {
         let node = row.node
         let isCurrent = node.nodeId == history.currentNodeId
         let selected = history.compareSelection.contains(node.nodeId)
+        let versions = history.versions(at: node.nodeId)
         return HStack(spacing: 6) {
             Button {
                 Task { await history.navigate(to: node.nodeId) }
@@ -93,16 +94,27 @@ struct HistoryPanel: View {
                     Text(nodeLabel(patch: node.patch, parentNodeId: node.parentNodeId, origin: node.origin))
                         .lineLimit(1)
                         .foregroundStyle(Color(nsColor: isCurrent ? theme.ink : theme.ink2))
-                    ForEach(history.versions(at: node.nodeId)) { version in
-                        Text(version.label)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let newest = versions.first {
+                        Text(newest.label)
                             .font(.system(size: 10))
+                            .lineLimit(1)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color(nsColor: theme.accent.withAlphaComponent(0.15)), in: RoundedRectangle(cornerRadius: 3))
                             .foregroundStyle(Color(nsColor: theme.accent2))
                     }
-                    Spacer(minLength: 4)
+                    if versions.count > 1 {
+                        let older = versions.dropFirst().map(\.label).joined(separator: ", ")
+                        Text("+\(versions.count - 1)")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color(nsColor: theme.accent2))
+                            .fixedSize()
+                            .help(older)
+                            .accessibilityLabel(older)
+                    }
                     Text(Self.time(node.createdAt))
+                        .fixedSize()
                         .foregroundStyle(Color(nsColor: theme.ink3))
                 }
                 .padding(.leading, CGFloat(row.depth) * 16 + 8)
@@ -113,12 +125,16 @@ struct HistoryPanel: View {
             Button {
                 Task { await history.toggleCompare(node.nodeId) }
             } label: {
-                Text(selected ? "✓" : "⇄").font(.system(size: 10))
+                Image(systemName: selected ? "checkmark" : "arrow.left.arrow.right")
+                    .font(.system(size: 10))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color(nsColor: selected ? theme.accent : theme.ink3))
             .help("Select for compare")
             .accessibilityLabel("Select for compare")
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
         .font(.system(size: 12))
         .padding(.horizontal, 8)
@@ -127,13 +143,13 @@ struct HistoryPanel: View {
 
     private var versionsList: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button("Tag current version") {
-                if let label = TextPrompt.ask("Name this version", defaultValue: "Version \(Date().formatted(date: .abbreviated, time: .shortened))") {
+            Button("Save a version") {
+                if let label = TextPrompt.askVersionName() {
                     Task { await history.tagCurrent(label: label.isEmpty ? "Version" : label) }
                 }
             }
             .controlSize(.small)
-            Text("Restore is additive — it never erases later edits.")
+            Text("Restoring keeps every later edit, so you can always go back.")
                 .font(.system(size: 11))
                 .foregroundStyle(Color(nsColor: theme.ink3))
             ScrollView {
@@ -142,7 +158,7 @@ struct HistoryPanel: View {
                         versionRow(version)
                     }
                     if history.versions.isEmpty {
-                        Text("No versions yet. Tag one to keep a durable point.")
+                        Text("No versions yet. Save one before a big change.")
                             .font(.system(size: 12))
                             .foregroundStyle(Color(nsColor: theme.ink3))
                     }
@@ -156,10 +172,10 @@ struct HistoryPanel: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(version.label).lineLimit(1).foregroundStyle(Color(nsColor: theme.ink))
-                Text(version.kind.rawValue.uppercased())
-                    .font(.system(size: 9))
-                    .foregroundStyle(Color(nsColor: version.kind == .manual ? theme.ink2 : theme.ink3))
                 Spacer()
+                if version.kind == .auto {
+                    Text("Automatic").foregroundStyle(Color(nsColor: theme.ink3))
+                }
                 Text(Self.time(version.createdAt)).foregroundStyle(Color(nsColor: theme.ink3))
             }
             HStack(spacing: 10) {
@@ -169,7 +185,7 @@ struct HistoryPanel: View {
                 }
                 if version.kind == .manual {
                     Button("Rename") {
-                        if let label = TextPrompt.ask("Rename version", defaultValue: version.label), !label.isEmpty {
+                        if let label = TextPrompt.ask("Rename version", defaultValue: version.label, confirm: "Rename"), !label.isEmpty {
                             Task { await history.rename(version, to: label) }
                         }
                     }

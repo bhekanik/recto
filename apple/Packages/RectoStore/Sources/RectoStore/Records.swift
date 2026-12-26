@@ -53,6 +53,7 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
   /// in, replaced, or found to belong to another node. Text newer than this has
   /// not been looked at yet, whatever `remoteUpdatedAt` says.
   public var serverBodySeenAt: Double?
+  public var unconfirmedDraftHeadNodeId: String?
   /// Newest `documents.list` revision whose title metadata was accepted.
   public var remoteTitleUpdatedAt: Double?
   /// The server's `pointerRevision` as last observed. `updatedAt` is a clock and
@@ -105,6 +106,7 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
     remoteHeadNodeId: String? = nil,
     remoteUpdatedAt: Double? = nil,
     serverBodySeenAt: Double? = nil,
+    unconfirmedDraftHeadNodeId: String? = nil,
     remoteTitleUpdatedAt: Double? = nil,
     remotePointerRevision: Double? = nil,
     remoteMarkdownHeadNodeId: String? = nil,
@@ -133,6 +135,7 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
     self.remoteHeadNodeId = remoteHeadNodeId
     self.remoteUpdatedAt = remoteUpdatedAt
     self.serverBodySeenAt = serverBodySeenAt
+    self.unconfirmedDraftHeadNodeId = unconfirmedDraftHeadNodeId
     self.remoteTitleUpdatedAt = remoteTitleUpdatedAt
     self.remotePointerRevision = remotePointerRevision
     self.remoteMarkdownHeadNodeId = remoteMarkdownHeadNodeId
@@ -156,11 +159,16 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
     draftMarkdown != nil && draftFromServer && editorIngressRevision == nil
   }
 
-  public var hasLocalDraft: Bool { draftMarkdown != nil && !holdsServerDraft }
-
-  public var holdsUnsentText: Bool {
-    guard hasLocalDraft, !editorIngressAcknowledged, let draftMarkdown else { return false }
+  public var hasLocalDraft: Bool {
+    guard let draftMarkdown, !holdsServerDraft else { return false }
     return !(draftMarkdown as NSString).isEqual(to: markdown)
+  }
+
+  public var holdsUnsentText: Bool { hasLocalDraft && !editorIngressAcknowledged }
+
+  mutating func sawServerText(at updatedAt: Double) {
+    serverBodySeenAt = updatedAt
+    unconfirmedDraftHeadNodeId = nil
   }
 
   public var draftSelection: NodeSelection? {

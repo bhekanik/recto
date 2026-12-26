@@ -354,8 +354,8 @@ struct RootLifecycleAttackTests {
             try await signOut.value
             Issue.record("sign-out discarded an accepted local edit")
         } catch {
-            // Durable ingress marker, create, body commit, then title repair.
-            #expect(error as? RectoAuthError == .unsyncedWork(count: 4))
+            // Create, body commit, then title repair.
+            #expect(error as? RectoAuthError == .unsyncedWork(count: 3))
         }
         #expect(try await store.document(localId: document.localId)?.displayMarkdown == expected)
         let afterRefusal = try await library.createDocument(title: "Accepted after refusal")

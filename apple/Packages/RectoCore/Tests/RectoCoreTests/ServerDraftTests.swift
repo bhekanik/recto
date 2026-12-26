@@ -142,7 +142,7 @@ struct ServerDraftTests {
 
     try await session.applyLocalChange(markdown: "one two three!", selection: nil)
     #expect(try await context.document().hasLocalDraft)
-    #expect(try await context.mac.store.unsyncedWorkCount() == 1)
+    #expect(try await context.mac.store.unsyncedWorkCount() == 2)
     try await context.webDraft("typed on the web meanwhile")
     try await context.readLibrary()
     #expect(try await context.document().displayMarkdown == "one two three!")

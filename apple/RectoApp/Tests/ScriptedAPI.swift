@@ -15,6 +15,7 @@ actor ScriptedAPI: RectoAPI {
     private(set) var ended: [String] = []
     private var responses: [String: String] = [:]
     private var failures: [String: RemoteCallError] = [:]
+    private var held: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var subscribers: [String: [@Sendable (Data) -> Void]] = [:]
 
     /// `json` is the function's return value, e.g. `"null"` or `#"{"versionId":"v1"}"#`.
@@ -32,12 +33,34 @@ actor ScriptedAPI: RectoAPI {
         failures[name] = error
     }
 
+    /// Calls to `name` are recorded, then wait for `release`.
+    func hold(_ name: String) { held[name] = [] }
+
+    func release(_ name: String) {
+        for waiter in held.removeValue(forKey: name) ?? [] { waiter.resume() }
+    }
+
+    private func pass(_ name: String) async {
+        guard held[name] != nil else { return }
+        await withCheckedContinuation { held[name]?.append($0) }
+    }
+
     func calls(to name: String) -> [Call] {
         calls.filter { $0.name == name }
     }
 
+    private func answerWhenReleased<T: Decodable>(_ name: String, _ args: [String: ConvexValue]) async throws -> T {
+        calls.append(Call(name: name, args: args))
+        await pass(name)
+        return try reply(name)
+    }
+
     private func answer<T: Decodable>(_ name: String, _ args: [String: ConvexValue]) throws -> T {
         calls.append(Call(name: name, args: args))
+        return try reply(name)
+    }
+
+    private func reply<T: Decodable>(_ name: String) throws -> T {
         if let failure = failures[name] { throw failure }
         let json = responses[name] ?? "null"
         if T.self == ConvexVoid.self { return ConvexVoid() as! T }
@@ -45,7 +68,7 @@ actor ScriptedAPI: RectoAPI {
     }
 
     func query<T: Decodable & Sendable>(_ name: String, args: [String: ConvexValue]) async throws -> T {
-        try answer(name, args)
+        try await answerWhenReleased(name, args)
     }
 
     func subscribe<T: Decodable & Sendable>(_ name: String, args: [String: ConvexValue])
@@ -68,10 +91,10 @@ actor ScriptedAPI: RectoAPI {
     private func end(_ name: String) { ended.append(name) }
 
     func mutation<T: Decodable & Sendable>(_ name: String, args: [String: ConvexValue]) async throws -> T {
-        try answer(name, args)
+        try await answerWhenReleased(name, args)
     }
 
     func action<T: Decodable & Sendable>(_ name: String, args: [String: ConvexValue]) async throws -> T {
-        try answer(name, args)
+        try await answerWhenReleased(name, args)
     }
 }

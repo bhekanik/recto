@@ -11,6 +11,7 @@ import {
 	EditorLoading,
 	EditorSkeleton,
 	LoadFailed,
+	OpeningNotice,
 } from "@/components/workspace/editor-loading";
 import { EmptyPaneBound } from "@/components/workspace/empty-pane";
 import { PaneShell } from "@/components/workspace/pane-shell";
@@ -54,7 +55,7 @@ import {
 	EMPTY_META,
 	normalizeMarkdown,
 } from "@/lib/markdown";
-import type { CaretPosition, Mode, VimSubMode } from "@/lib/modes/types";
+import type { Mode, VimSubMode } from "@/lib/modes/types";
 import { writingChecks } from "@/lib/proofing/load";
 import { useWritingCheck } from "@/lib/proofing/use-writing-check";
 import {
@@ -175,8 +176,8 @@ export function PaneEditor({
 	// unchanged: pinning the pane to it indefinitely hid every remote projection
 	// and let a switch back flush the stale snapshot under the adopted node.
 	const [paneSnapshot, setPaneSnapshot] = useState<PaneSnapshot>(null);
-	const [pendingCaret, setPendingCaret] = useState<{
-		place: CaretPosition;
+	const [leftCaret, setLeftCaret] = useState<{
+		documentId: Id<"documents"> | null;
 		markdown: string;
 		offset: number;
 	} | null>(null);
@@ -190,6 +191,7 @@ export function PaneEditor({
 	}, []);
 
 	const documentId = leaf.documentId;
+	const pendingCaret = leftCaret?.documentId === documentId ? leftCaret : null;
 	// Image paste/drop (plan 008) — upload to Convex storage, then the editor's
 	// paste/drop handler (CodeMirror or Milkdown) inserts a canonical image. The
 	// URL resolve happens inside an event handler, so use the imperative client
@@ -245,9 +247,12 @@ export function PaneEditor({
 
 	// Milkdown reports frontmatter on every seed. While the writer is editing the
 	// header, IT is the source of truth — a seed's (possibly stale) metadata must
-	// not clobber the title/subtitle being typed.
+	// not clobber the title/subtitle being typed. Until the pane has its text,
+	// nobody can have typed there, so the header takes what arrives.
+	const paneSeededRef = useRef(false);
 	const handleEditorMeta = useCallback((meta: DocumentMeta) => {
-		if (document.activeElement?.closest("[data-doc-header]")) return;
+		const isInHeader = document.activeElement?.closest("[data-doc-header]");
+		if (paneSeededRef.current && isInHeader) return;
 		setHeaderMeta(meta);
 	}, []);
 
@@ -270,6 +275,17 @@ export function PaneEditor({
 	);
 	const markdown = paneMarkdown ?? sync?.markdown ?? "";
 	const bridgeSession = useBridgeSession(documentId, markdown);
+	const openingMarkdown =
+		sync?.markdown === null && leaf.mode !== "preview"
+			? sync.openingMarkdown
+			: null;
+	const isOpening = openingMarkdown !== null;
+	// `markdown === null` means the history hook has not decided what this
+	// document shows yet (ADR-19 V2). An editor that takes typing would then hold
+	// words the DAG has no place for, so the pane shows the opening text, read
+	// only, or no editor at all.
+	const loading =
+		!editorReady || !sync || (sync.markdown === null && !isOpening);
 
 	const modeRef = useRef(leaf.mode);
 	modeRef.current = leaf.mode;
@@ -277,26 +293,29 @@ export function PaneEditor({
 	const paneMarkdownRef = useRef(paneMarkdown);
 	paneMarkdownRef.current = paneMarkdown;
 
-	const paneSeededRef = useRef(false);
 	const settledProjectionRef = useRef("");
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset on document rebind only
+	const editor = editorForMode(leaf.mode);
+	const filledEditorRef = useRef<typeof editor | null>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another document, or an editor that goes or comes, starts a new opening
 	useEffect(() => {
 		paneSeededRef.current = false;
 		settledProjectionRef.current = "";
+		filledEditorRef.current = null;
 		// The pane outlives the document it was showing, so anything captured
 		// from the previous one has to go: a snapshot of A's text seeded into B
 		// gets flushed under B's head, and A's caret offsets mean nothing here.
 		setPaneSnapshot(null);
-		setPendingCaret(null);
-	}, [documentId]);
+		setLeftCaret(null);
+	}, [documentId, loading]);
 
 	const getEditorHandle = useCallback((): EditorHandle | null => {
+		if (isOpening) return null;
 		if (modeRef.current === "rich") return richRef.current;
 		if (modeRef.current === "raw" || modeRef.current === "vim") {
 			return cmRef.current;
 		}
 		return createPreviewHandle(() => paneMarkdownRef.current ?? markdown);
-	}, [markdown]);
+	}, [markdown, isOpening]);
 
 	// The writing check's re-check signal: it reads live editor text, never a
 	// reactive query, so the editor keeps owning live state.
@@ -326,7 +345,7 @@ export function PaneEditor({
 		documentId,
 		settings,
 		isActive,
-		isEditing: editorReady && leaf.mode !== "preview",
+		isEditing: editorReady && !isOpening && leaf.mode !== "preview",
 		editor: leaf.mode === "rich" ? "rich" : "code",
 		getSurface: () => getEditorHandle()?.checks ?? null,
 		getAllSurfaces: () => [richRef.current?.checks, cmRef.current?.checks],
@@ -423,7 +442,7 @@ export function PaneEditor({
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: loadedEditors starts the bounded wiring retry again once a view can exist
 	useEffect(() => {
-		if (!documentId) return;
+		if (!documentId || isOpening) return;
 		registry.registerPane(documentId, {
 			paneId: leaf.paneId,
 			mode: leaf.mode,
@@ -459,6 +478,7 @@ export function PaneEditor({
 	}, [
 		bridgeSession,
 		documentId,
+		isOpening,
 		leaf.mode,
 		leaf.paneId,
 		loadedEditors,
@@ -539,11 +559,44 @@ export function PaneEditor({
 		};
 		restoreFrameRef.current = requestAnimationFrame(restoreWhenShown);
 	}, []);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: another document or mode brings another editor
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another document has another editor
 	useEffect(
 		() => () => cancelAnimationFrame(restoreFrameRef.current),
-		[documentId, leaf.mode],
+		[documentId, editor],
 	);
+
+	const showInPlace = useCallback((handle: EditorHandle, text: string) => {
+		if (isShowing(handle, text)) return;
+		const caret = handle.exportCaret();
+		handle.seed(text, { programmatic: true });
+		handle.importCaret(caret);
+	}, []);
+
+	// While the history loads, the editor shows the server's text and takes no
+	// typing (ADR-44). The seed below then finds that text already in place.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: loadedEditors seeds the editor that just mounted
+	useEffect(() => {
+		if (!editorReady || openingMarkdown === null) return;
+		paneSeededRef.current = false;
+		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
+		if (!handle) return;
+		if (filledEditorRef.current === editor) {
+			showInPlace(handle, openingMarkdown);
+			return;
+		}
+		filledEditorRef.current = editor;
+		handle.seed(openingMarkdown, { programmatic: true });
+		restoreView(handle);
+	}, [
+		editorReady,
+		loadedEditors,
+		documentId,
+		openingMarkdown,
+		editor,
+		leaf.mode,
+		restoreView,
+		showInPlace,
+	]);
 
 	// A pane is seeded once, when it first shows a document. Whether that landed
 	// is the editor's business: it holds the seed until it can show it. From then
@@ -557,11 +610,15 @@ export function PaneEditor({
 		// (ADR-19 V2). Seeding raw documents.markdown here is exactly how an
 		// unstamped legacy body used to reach the editor.
 		if (!editorReady || !documentId || !sync || sync.markdown === null) return;
-		if (leaf.mode === "preview") return;
+		if (leaf.mode === "preview") {
+			filledEditorRef.current = null;
+			return;
+		}
 		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 		if (!handle) return;
 
-		if (paneSeededRef.current) {
+		const isFilled = filledEditorRef.current === editor;
+		if (paneSeededRef.current && isFilled) {
 			if (followProjectionRef.current()) return;
 			let timer: ReturnType<typeof setTimeout>;
 			const stop = () => {
@@ -585,24 +642,32 @@ export function PaneEditor({
 			return stop;
 		}
 
-		paneSeededRef.current = true;
 		settledProjectionRef.current = sync.projectionGeneration;
-		if (paneMarkdown !== null) return; // a local mode-switch owns this pane's content
-
-		const recorded = registry.isShared(documentId) ? recordEverything() : null;
-		handle.seed(recorded ?? sync.markdown, { programmatic: true });
-
-		restoreView(handle);
+		// A local mode-switch owns the content of a pane that has a snapshot.
+		const recorded =
+			paneMarkdown ??
+			(registry.isShared(documentId) ? recordEverything() : null);
+		const text = recorded ?? sync.markdown;
+		if (isFilled) showInPlace(handle, text);
+		else {
+			filledEditorRef.current = editor;
+			handle.seed(text, { programmatic: true });
+			if (!pendingCaret) restoreView(handle);
+		}
+		paneSeededRef.current = true;
 	}, [
 		editorReady,
 		loadedEditors,
 		documentId,
 		sync,
+		editor,
 		leaf.mode,
 		paneMarkdown,
+		pendingCaret,
 		registry,
 		recordEverything,
 		restoreView,
+		showInPlace,
 	]);
 
 	useEffect(() => {
@@ -614,7 +679,7 @@ export function PaneEditor({
 	// Capture this pane's cursor/scroll when it loses focus so cross-device resume
 	// can restore a recent caret position (blueprint 09 §4.2 — recent is enough).
 	const savePlace = () => {
-		if (leaf.mode === "preview") return;
+		if (leaf.mode === "preview" || isOpening) return;
 		const isRich = leaf.mode === "rich";
 		const isShown = isRich
 			? richRef.current?.getPmView()
@@ -648,12 +713,10 @@ export function PaneEditor({
 	const isSearchWaitingRef = useRef(false);
 
 	useEffect(() => {
-		if (!editorReady || !documentId) return;
+		if (!documentId || loading || isOpening) return;
 
 		const previousMode = lastModeRef.current;
-		const isInitial = previousMode === null;
-		const isModeSwitch = previousMode !== null && previousMode !== leaf.mode;
-		if (!isInitial && !isModeSwitch) return;
+		if (previousMode === leaf.mode && !pendingCaret) return;
 
 		if (leaf.mode === "preview") {
 			lastModeRef.current = leaf.mode;
@@ -665,24 +728,18 @@ export function PaneEditor({
 			if (cancelled) return true;
 			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 			if (!handle) return false;
-			if (isModeSwitch && handle === richRef.current && !handle.getPmView())
+			if (previousMode && handle === richRef.current && !handle.getPmView())
 				return false;
 
-			if (isModeSwitch) {
-				handle.seed(markdown, { programmatic: true });
-				if (pendingCaret) {
-					const { place, markdown: from, offset } = pendingCaret;
-					const isSameEditor =
-						previousMode !== "rich" &&
-						previousMode !== "preview" &&
-						leaf.mode !== "rich";
-					if (isSameEditor) handle.importCaret(place);
-					else handle.importMarkdownCaret?.(from, offset);
-					setPendingCaret(null);
-				}
+			if (pendingCaret) {
+				handle.importMarkdownCaret?.(
+					pendingCaret.markdown,
+					pendingCaret.offset,
+				);
+				setLeftCaret(null);
 			}
 
-			if (isActive) focusEditor(handle, () => isActiveRef.current);
+			if (isActiveRef.current) focusEditor(handle, () => isActiveRef.current);
 			lastModeRef.current = leaf.mode;
 			if (isSearchWaitingRef.current && leaf.mode !== "rich") {
 				isSearchWaitingRef.current = false;
@@ -701,7 +758,7 @@ export function PaneEditor({
 			cancelled = true;
 			window.clearInterval(interval);
 		};
-	}, [editorReady, documentId, leaf.mode, markdown, pendingCaret, isActive]);
+	}, [documentId, loading, isOpening, leaf.mode, pendingCaret]);
 
 	const switchModeRef = useRef((_to: Mode) => {});
 	const switchMode = useCallback(
@@ -746,12 +803,12 @@ export function PaneEditor({
 				markdown: liveMarkdown,
 				basisGeneration: sync?.projectionGeneration ?? "",
 			});
-			if (leaf.mode !== "preview") {
-				const place = outgoing.exportCaret();
-				setPendingCaret({
-					place,
+			const isShown = lastModeRef.current === leaf.mode;
+			if (leaf.mode !== "preview" && isShown && incoming !== editor) {
+				setLeftCaret({
+					documentId,
 					markdown: live,
-					offset: outgoing.getMarkdownCaret?.() ?? place.head,
+					offset: outgoing.getMarkdownCaret?.() ?? outgoing.exportCaret().head,
 				});
 			}
 			actions.setPaneMode(leaf.paneId, to);
@@ -759,6 +816,8 @@ export function PaneEditor({
 		},
 		[
 			actions,
+			documentId,
+			editor,
 			getEditorHandle,
 			leaf.mode,
 			leaf.paneId,
@@ -776,7 +835,7 @@ export function PaneEditor({
 		[],
 	);
 
-	const isWaitingForEditor = !editorForMode(leaf.mode).get();
+	const isWaitingForEditor = !editor.get();
 	useEffect(() => {
 		if (!documentId || isWaitingForEditor) return;
 		return whenIdle(() => {
@@ -923,10 +982,6 @@ export function PaneEditor({
 		);
 	}
 
-	// `markdown === null` means the history hook has not decided what this
-	// document shows yet (ADR-19 V2). Rendering an interactive editor then gives
-	// the writer an empty pane they can type into before the DAG has resolved.
-	const loading = !editorReady || !sync || sync.markdown === null;
 	const surfaceClass =
 		"recto-editor-body h-full min-h-0 overflow-auto bg-[var(--color-bg-surface)]";
 
@@ -1006,13 +1061,16 @@ export function PaneEditor({
 								<DocumentHeader
 									meta={headerMeta}
 									onChange={handleMetaChange}
+									readOnly={isOpening}
 									onEnterBody={() => richRef.current?.focus()}
 								/>
 								<div className="contents" spellCheck={needsBrowserSpelling}>
 									<MilkdownEditor
 										key={documentId}
 										ref={richRef}
-										bridgeSession={leaf.mode === "rich" ? bridgeSession : null}
+										bridgeSession={
+											leaf.mode === "rich" && !isOpening ? bridgeSession : null
+										}
 										onChange={
 											leaf.mode === "rich" ? handleRichChange : undefined
 										}
@@ -1022,7 +1080,8 @@ export function PaneEditor({
 										focusDimScope={focusDimScope}
 										focusBlur={focusBlur}
 										smartPaste={smartPaste}
-										onUploadImage={handleRichImage}
+										onUploadImage={isOpening ? undefined : handleRichImage}
+										readOnly={isOpening}
 										className="milkdown"
 									/>
 								</div>
@@ -1037,7 +1096,7 @@ export function PaneEditor({
 								key={documentId}
 								ref={cmRef}
 								vimEnabled={leaf.mode === "vim"}
-								bridgeSession={isCode ? bridgeSession : null}
+								bridgeSession={isCode && !isOpening ? bridgeSession : null}
 								onChange={isCode ? handleCodeChange : undefined}
 								onVimModeChange={setVimSubMode}
 								spellcheck={needsBrowserSpelling}
@@ -1046,7 +1105,8 @@ export function PaneEditor({
 								focusDim={focusDim}
 								focusDimScope={focusDimScope}
 								focusBlur={focusBlur}
-								onUploadImage={handleCodeImage}
+								onUploadImage={isOpening ? undefined : handleCodeImage}
+								readOnly={isOpening}
 								className={`codemirror ${surfaceClass} font-[family-name:var(--font-mono)] text-[length:var(--text-body)]`}
 							/>
 						) : (
@@ -1069,6 +1129,9 @@ export function PaneEditor({
 							<EditorLoading load={previewPane.load} />
 						)}
 					</div>
+					{isOpening && (
+						<OpeningNotice isActive={isActive} onRetry={sync.retryOpen} />
+					)}
 				</div>
 			)}
 		</PaneShell>

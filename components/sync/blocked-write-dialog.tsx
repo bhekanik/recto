@@ -69,8 +69,8 @@ export function BlockedWriteDialog({
 					>
 						Discarding gives up {discards.join(", ")}. The words on screen stay.{" "}
 						{tooLarge
-							? "Make the document shorter and your next edit saves them."
-							: "Your next edit saves them as a new change."}
+							? "Make the document shorter before you discard, or they are refused again."
+							: "They are saved as a new change."}
 					</p>
 				)}
 

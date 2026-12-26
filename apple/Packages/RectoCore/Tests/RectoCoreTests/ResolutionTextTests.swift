@@ -31,6 +31,28 @@ struct ResolutionTextTests {
     return (server, mac, session, localId)
   }
 
+  @Test("keeping the web's version leaves the document in sync, but only after a read of the server", arguments: [false, true])
+  func keepingRemoteSettles(readFails: Bool) async throws {
+    let (server, mac, session, localId) = try await diverged()
+    let documentId = try #require(try await mac.store.document(localId: localId)?.convexId)
+    let web = try #require(await server.documents[documentId])
+    try await server.writeServerDraft(
+      documentId: documentId, markdown: "one web draft", stampedHeadNodeId: web.currentNodeId)
+
+    try await session.resolveDivergenceKeepingRemote()
+    #expect(try await mac.store.pendingJobs(documentLocalId: localId).isEmpty)
+    if readFails {
+      await server.failBodyReads(documentId: documentId, count: 1)
+      await mac.sync.drainNow()
+      #expect(try await mac.store.document(localId: localId)?.syncState == .pending)
+    }
+    await mac.sync.drainNow()
+
+    let settled = try #require(try await mac.store.document(localId: localId))
+    #expect(settled.syncState == .synced)
+    #expect(settled.displayMarkdown == "one web draft")
+  }
+
   /// A request that left before the conflict was recorded and is still open.
   private func holdRequest(
     _ server: InMemoryTransport, _ mac: Harness, _ localId: String

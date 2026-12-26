@@ -1,7 +1,8 @@
 import Foundation
 import RectoCore
+import RectoEditor
 import RectoHistory
-import RectoStore
+@testable import RectoStore
 import RectoSync
 import Testing
 
@@ -346,6 +347,48 @@ struct OrderedDocumentEditsTests {
     }
 
     @MainActor
+    @Test("waiting ends only when an edit that arrives during the wait is in the history")
+    func waitCoversLaterEdits() async throws {
+        let store = try RectoStore.inMemory()
+        let library = DocumentLibrary(store: store, sync: nil, origin: "mac")
+        let document = try await library.createDocument(title: "Later")
+        let title = TitleGate()
+        let write = EditGate()
+        let published = EditGate()
+        let queue = OrderedDocumentEdits(
+            store: store,
+            documentLocalId: document.localId,
+            deriveTitle: { await title.derive($0) },
+            publishTitle: { change, _ in
+                if change.markdown == "second" {
+                    await published.release()
+                    await published.suspendFirstWrite()
+                }
+            }
+        ) { if $0.markdown == "second" { await write.suspendFirstWrite() } }
+
+        await withCheckedContinuation { drained in
+            queue.onDrained = { drained.resume() }
+            queue.accept(markdown: "first")
+        }
+        queue.onDrained = nil
+        await title.waitUntilStarted()
+        let leftOver = Task {
+            await queue.waitUntilDrained()
+            return queue.pendingCount
+        }
+        await Task.yield()
+        queue.accept(markdown: "second")
+        await write.waitUntilStarted()
+        await title.release()
+        await published.waitUntilStarted()
+        for _ in 0..<100 { await Task.yield() }
+        await write.release()
+
+        #expect(await leftOver.value == 0)
+    }
+
+    @MainActor
     @Test("a fast body acknowledgement does not discard its delayed title")
     func acknowledgedBodyStillPublishesTitle() async throws {
         let store = try RectoStore.inMemory()
@@ -386,7 +429,14 @@ struct OrderedDocumentEditsTests {
             store: store,
             documentLocalId: document.localId,
             deriveTitle: { _ in "Derived" },
-            publishTitle: { try await publisher.publish($0, $1) }
+            publishTitle: { change, title in
+                try await publisher.publish(change, title)
+                try await store.finishEditorIngressTitle(
+                    documentLocalId: document.localId, markdown: change.markdown, expectedDraftRevision: change.generation, title: title,
+                    job: OutboxJob(
+                        documentLocalId: document.localId, kind: .draftSave, clientMutationId: ulid(),
+                        payload: OutboxPayload(title: title, markdown: change.markdown).encoded, createdAt: 0))
+            }
         ) { change in
             await recorder.record(change.markdown)
         }
@@ -671,6 +721,150 @@ struct OrderedDocumentEditsTests {
     }
 
     @MainActor
+    @Test("a key typed before the editor shows the web's text keeps both", arguments: [false, true])
+    func keyOverUnseenWebText(isDraft: Bool) async throws {
+        let store = try RectoStore.inMemory()
+        let library = DocumentLibrary(store: store, sync: nil, origin: "test")
+        let document = try await library.createDocument(title: "Unseen")
+        for job in try await store.pendingJobs() { try await store.completeJob(id: try #require(job.id)) }
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "test")
+        let model = try await CloudDocumentModel.open(localId: document.localId, registry: registry)
+        let root = document.localHeadNodeId
+        if isDraft {
+            _ = try await store.recordServerCopy(
+                documentLocalId: document.localId, headNodeId: root,
+                body: .init(markdown: "web", wordCount: 1, headNodeId: root, updatedAt: .greatestFiniteMagnitude),
+                pointerRevision: 1)
+        } else {
+            try await store.mergeRemoteNodes(
+                documentLocalId: document.localId,
+                nodes: [DocNodeRecord(
+                    documentLocalId: document.localId, nodeId: "web", parentNodeId: root,
+                    patch: computePatch("", "web").encoded, origin: "web", createdAt: 1)])
+            #expect(try await store.adoptRemoteHead(
+                documentLocalId: document.localId, observedLocalHeadNodeId: root, remoteHeadNodeId: "web",
+                markdown: "web", wordCount: 1, remoteUpdatedAt: 1, remotePointerRevision: 1))
+        }
+        #expect(try await store.document(localId: document.localId)?.displayMarkdown == "web")
+        #expect(model.storage.markdown == "")
+
+        model.accept("k")
+        await model.save()
+
+        let stored = try #require(try await store.document(localId: document.localId))
+        #expect(stored.displayMarkdown == "k")
+        #expect(model.storage.markdown == "k")
+        #expect(try await store.node(documentLocalId: document.localId, nodeId: stored.localHeadNodeId)?.parentNodeId == root)
+        if isDraft {
+            #expect(try #require(stored.serverBodySeenAt) < .greatestFiniteMagnitude)
+        } else {
+            #expect(try await store.materializedMarkdown(documentLocalId: document.localId, nodeId: "web") == "web")
+        }
+        await model.close()
+    }
+
+    @MainActor
+    @Test("web text that arrives while the last key is still queued is shown")
+    func webTextBehindTheLastKey() async throws {
+        let store = try RectoStore.inMemory()
+        let (model, registry) = try await Self.open(store, markdown: "mac")
+        let localId = model.localId
+        model.storage.markdown = "mac!"
+        model.accept(RectoEditorEdit(markdown: "mac!", structural: false))
+        model.storage.markdown = "mac"
+        model.accept(RectoEditorEdit(markdown: "mac", structural: false))
+        AlternativesTests.holdMain {
+            do {
+                for job in try await store.pendingJobs() { try await store.completeJob(id: job.id ?? 0) }
+                let head = try await store.document(localId: localId)?.localHeadNodeId ?? ""
+                try await store.mergeRemoteNodes(
+                    documentLocalId: localId,
+                    nodes: [DocNodeRecord(
+                        documentLocalId: localId, nodeId: "web", parentNodeId: head,
+                        patch: computePatch("mac", "mac web").encoded, origin: "web", createdAt: 1)])
+                #expect(try await store.adoptRemoteHead(
+                    documentLocalId: localId, observedLocalHeadNodeId: head, remoteHeadNodeId: "web",
+                    markdown: "mac web", wordCount: 2, remoteUpdatedAt: 1, remotePointerRevision: 1))
+            } catch {
+                Issue.record(error)
+            }
+        }
+        #expect(model.pendingEditCount == 2)
+        await model.save()
+
+        #expect(model.state.markdown == "mac web")
+        #expect(model.storage.markdown == "mac web")
+        await model.close()
+        _ = registry
+    }
+
+    @MainActor
+    private static func open(_ store: RectoStore, markdown: String) async throws
+        -> (CloudDocumentModel, DocumentSessionRegistry)
+    {
+        let library = DocumentLibrary(store: store, sync: nil, origin: "test")
+        let document = try await library.createDocument(title: "Race")
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "test")
+        let model = try await CloudDocumentModel.open(localId: document.localId, registry: registry)
+        model.storage.markdown = markdown
+        model.accept(RectoEditorEdit(markdown: markdown, structural: true))
+        await model.save()
+        return (model, registry)
+    }
+
+    private static func holdActor(of store: RectoStore) -> DispatchSemaphore {
+        let isHeld = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        Task.detached { await store.hold(until: release, holding: isHeld) }
+        isHeld.wait()
+        return release
+    }
+
+    @MainActor
+    @Test("a version restored right after a key replaces the key")
+    func restoreRightAfterAKey() async throws {
+        let store = try RectoStore.inMemory()
+        let (model, registry) = try await Self.open(store, markdown: "one")
+        let release = Self.holdActor(of: store)
+        model.storage.markdown = "one!"
+        model.accept(RectoEditorEdit(markdown: "one!", structural: false))
+        let head = model.state.head
+        let restoring = Task { await model.restore(head) }
+        for _ in 0..<200 where model.pendingEditCount < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.pendingEditCount == 2)
+        release.signal()
+        await restoring.value
+
+        #expect(try await store.document(localId: model.localId)?.displayMarkdown == "one")
+        #expect(model.storage.markdown == "one")
+        await model.close()
+        _ = registry
+    }
+
+    @MainActor
+    @Test("a key and Backspace typed at once leave nothing of the key after a relaunch", arguments: [1, 2])
+    func keyAndBackspaceAtOnce(panes: Int) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "recto-backspace-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "recto.sqlite")
+        let store = try RectoStore(url: url)
+        let (model, registry) = try await Self.open(store, markdown: "one")
+
+        let second = panes == 1 ? model.storage : model.makeMirror()
+        model.storage.markdown = "one!"
+        model.accept(RectoEditorEdit(markdown: "one!", structural: false), from: model.storage)
+        second.markdown = "one"
+        model.accept(RectoEditorEdit(markdown: "one", structural: false), from: second)
+
+        #expect(try await RectoStore(url: url).document(localId: model.localId)?.displayMarkdown == "one")
+        await model.save()
+        #expect(model.storage.markdown == "one")
+        #expect(second.markdown == "one")
+        await model.close()
+        _ = registry
+    }
+
+    @MainActor
     @Test("canceling an ordered queue releases only its own pending acknowledgements")
     func cancelledReceipts() async throws {
         let store = try RectoStore.inMemory()
@@ -691,4 +885,11 @@ struct OrderedDocumentEditsTests {
         await titleGate.release()
     }
 
+}
+
+extension RectoStore {
+    fileprivate func hold(until release: DispatchSemaphore, holding: DispatchSemaphore) {
+        holding.signal()
+        release.wait()
+    }
 }

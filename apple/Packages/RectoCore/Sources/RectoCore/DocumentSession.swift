@@ -23,6 +23,10 @@ public struct DocumentState: Sendable, Equatable {
   public var canRedo: Bool
   /// Alternatives for `markdown`, in its UTF-16 offsets.
   public var writing: WritingState = WritingState()
+  public var textRevision: Int?
+  /// Counts up with each state a session builds. ``DocumentSession/states`` can
+  /// deliver a state after a direct read already gave a newer one.
+  public var order: Int = 0
 }
 
 /// A queued change the server will never take as it is, so nothing in this
@@ -131,6 +135,7 @@ public actor DocumentSession {
   private var liveWritingHead = ""
   /// Materialized writing state per node. Nodes are immutable, so are these.
   private var writingByNode: [String: WritingState] = [:]
+  private var statesBuilt = 0
   private var stateContinuations: [UUID: AsyncStream<DocumentState>.Continuation] = [:]
   private var idleTask: Task<Void, Never>?
   private var draftTask: Task<Void, Never>?
@@ -227,7 +232,7 @@ public actor DocumentSession {
     // engine writes head moves and divergences from its own actor and this
     // session only learns about them through an event, so a second window that
     // opened between the write and the event would render a stale snapshot.
-    try await reload()
+    try await followStore()
     guard controller == nil else {
       didCount = true
       publish()
@@ -321,12 +326,18 @@ public actor DocumentSession {
 
   public var currentState: DocumentState? {
     guard let document else { return nil }
+    statesBuilt += 1
+    let shown = shownMarkdown ?? document.displayMarkdown
+    let showsStoredText =
+      document.holdsServerDraft || controller == nil
+      || (controller?.currentNodeId == document.localHeadNodeId
+        && Self.sameText(shown, document.displayMarkdown))
     return DocumentState(
       localId: document.localId,
       convexId: document.convexId,
       title: document.title,
       titleMode: document.titleMode,
-      markdown: shownMarkdown ?? document.displayMarkdown,
+      markdown: shown,
       head: document.localHeadNodeId,
       wordCount: document.wordCount,
       syncState: document.syncState,
@@ -341,7 +352,9 @@ public actor DocumentSession {
       canUndo: undoTarget(from: document.localHeadNodeId) != nil || controller?.hasPendingDraft == true
         || document.holdsServerDraft,
       canRedo: redoTarget(from: document.localHeadNodeId) != nil,
-      writing: liveWriting)
+      writing: liveWriting,
+      textRevision: showsStoredText ? document.draftRevision : nil,
+      order: statesBuilt)
   }
 
   private var shownMarkdown: String? {
@@ -489,6 +502,8 @@ public actor DocumentSession {
         // A post-reset accepted callback may start the new cohort. Rebuild
         // from its head, leaving the newer durable buffer for queued callbacks.
         try await rebuildControllerFromStore(restoreDraft: !preserveAcceptedOrder)
+      } else {
+        document = stored
       }
       // Later callbacks are already durable. Their snapshots still follow this
       // one in the ordered lane, so retain its grouping boundary without replacing them.
@@ -500,6 +515,12 @@ public actor DocumentSession {
       // Write-ahead: the text is on disk BEFORE any in-memory state moves. A
       // crash between here and the commit loses nothing.
       editorTitleLaneOwnsDraft = false
+      try await catchUpWithStore()
+      if let document, document.holdsServerDraft,
+        !Self.sameText(document.displayMarkdown, markdown)
+      {
+        try await performFlush(claimingServerDraft: true)
+      }
       generation = try await store.saveDraft(
         documentLocalId: documentLocalId, markdown: markdown, selection: selection,
         wordCount: countWords(markdown), title: derivedTitle(for: markdown), job: nil,
@@ -510,11 +531,8 @@ public actor DocumentSession {
     // Stage the grouping decision in a copy; the live controller is only
     // replaced once every store write for it has succeeded.
     var staged = controller!
-    if document.holdsServerDraft {
-      guard !Self.sameText(document.displayMarkdown, markdown) else { return }
-      staged.restorePendingDraft(
-        markdown: document.displayMarkdown, selection: nil, now: timestamp)
-    }
+    if document.holdsServerDraft, Self.sameText(document.displayMarkdown, markdown) { return }
+    syncLiveWriting()
     let previousWriting = liveWriting
     let previousWritingMarkdown = liveWritingMarkdown
     let commits = staged.record(
@@ -527,7 +545,8 @@ public actor DocumentSession {
       for (index, commit) in commits.enumerated() {
         // An override (an AI edit's `ai:<label>`) names this change's own node,
         // the last commit; a draft it closed on the way keeps the device origin.
-        let isThisChange = index == commits.count - 1
+        let isThisChange =
+          index == commits.count - 1 && Self.sameText(commit.markdown, markdown)
         let persisted = try await persist(
           commit, base: head, expectedDraftRevision: expectedGeneration,
           includeDerivedTitle: !editorTitleLaneOwnsDraft,
@@ -675,6 +694,7 @@ public actor DocumentSession {
     includeDerivedTitle: Bool = true,
     origin: String? = nil,
     retainNewerEditorIngress: Bool = false,
+    replacesDraft: Bool = false,
     overflowMove: OverflowMoveIntent? = nil,
     live: WritingState? = nil,
     at timestamp: Double
@@ -686,7 +706,7 @@ public actor DocumentSession {
       documentLocalId: documentLocalId, node: staged.draft.node, markdown: commit.markdown,
       wordCount: staged.words, title: staged.title,
       preserveQueuedDraftJob: !includeDerivedTitle,
-      retainNewerEditorIngress: retainNewerEditorIngress,
+      retainNewerEditorIngress: retainNewerEditorIngress, replacesDraft: replacesDraft,
       expectedHeadNodeId: base, expectedDraftRevision: expectedDraftRevision,
       overflowMove: overflowMove, job: staged.draft.job, now: timestamp)
     writingByNode[commit.nodeId] = staged.writing
@@ -700,7 +720,7 @@ public actor DocumentSession {
   ) throws -> (
     draft: RectoStore.PendingDraft, writing: WritingState, words: Int, title: String?
   ) {
-    let origin = origin ?? self.origin
+    let origin = ownerOrigin(origin ?? self.origin)
     let writing = try nodeWriting(for: commit, live: live)
     let words = countWords(commit.markdown)
     let title = includeDerivedTitle ? derivedTitle(for: commit.markdown) : nil
@@ -791,11 +811,8 @@ public actor DocumentSession {
     expectedMarkdown: String, replacing range: NSRange? = nil, with replacement: String = "",
     writing: WritingState, selection: NodeSelection? = nil
   ) async throws -> Bool {
-    try await withTransition {
-      try requireWritable()
-      try await performFlush(claimingServerDraft: shows(expectedMarkdown))
+    try await changeStoredText(expectedMarkdown) {
       guard let document, var staged = controller else { throw SessionError.notOpen }
-      guard Self.sameText(document.displayMarkdown, expectedMarkdown) else { return false }
       var next = expectedMarkdown
       if let range {
         guard NSMaxRange(range) <= (expectedMarkdown as NSString).length else { return false }
@@ -817,7 +834,7 @@ public actor DocumentSession {
         var expectedRevision = document.draftRevision
         for (index, commit) in commits.enumerated() {
           let persisted = try await persist(
-            commit, base: head, expectedDraftRevision: expectedRevision,
+            commit, base: head, expectedDraftRevision: expectedRevision, replacesDraft: true,
             live: index == commits.count - 1 ? state : nil, at: timestamp)
           head = persisted.localHeadNodeId
           expectedRevision = persisted.draftRevision
@@ -836,6 +853,62 @@ public actor DocumentSession {
       await sync?.requestDrain()
       return true
     }
+  }
+
+  public func applyRewrite(
+    expectedMarkdown: String, with markdown: String, origin: String
+  ) async throws -> String? {
+    var nodeId: String?
+    try await changeStoredText(expectedMarkdown) {
+      guard let document, var staged = controller else { throw SessionError.notOpen }
+      let timestamp = now()
+      guard let commit = staged.record(
+        markdown: markdown, selection: nil, structural: true, now: timestamp).last
+      else { return false }
+      _ = try await persist(
+        commit, base: document.localHeadNodeId, expectedDraftRevision: document.draftRevision,
+        origin: origin, replacesDraft: true, at: timestamp)
+      controller = staged
+      nodeId = commit.nodeId
+      try await reload()
+      editorTitleLaneOwnsDraft = self.document?.editorIngressRevision != nil
+      publish()
+      await sync?.requestDrain()
+      return true
+    }
+    return nodeId
+  }
+
+  @discardableResult
+  private func changeStoredText(
+    _ expectedMarkdown: String, _ change: () async throws -> Bool
+  ) async throws -> Bool {
+    try await withTransition {
+      try requireWritable()
+      do {
+        return try await attemptChange(expectedMarkdown, change)
+      } catch let error as StoreError {
+        switch error {
+        case .staleGeneration, .headMoved, .parentMismatch: break
+        default: throw error
+        }
+        try await rebuildControllerFromStore()
+        return try await attemptChange(expectedMarkdown, change)
+      }
+    }
+  }
+
+  private func attemptChange(
+    _ expectedMarkdown: String, _ change: () async throws -> Bool
+  ) async throws -> Bool {
+    try await catchUpWithStore()
+    guard shows(expectedMarkdown) else {
+      publish()
+      return false
+    }
+    try await performFlush(claimingServerDraft: true)
+    guard shows(expectedMarkdown) else { return false }
+    return try await change()
   }
 
   // MARK: - Overflow moves
@@ -870,11 +943,8 @@ public actor DocumentSession {
   private func performOverflowMove(
     expectedMarkdown: String, range: NSRange, replacement: String, intent: OverflowMoveIntent
   ) async throws -> Bool {
-    try await withTransition {
-      try requireWritable()
-      try await performFlush(claimingServerDraft: shows(expectedMarkdown))
+    try await changeStoredText(expectedMarkdown) {
       guard let document, var staged = controller else { throw SessionError.notOpen }
-      guard (document.displayMarkdown as NSString).isEqual(to: expectedMarkdown) else { return false }
       let next = (expectedMarkdown as NSString).replacingCharacters(in: range, with: replacement)
       let caret = range.location + (replacement as NSString).length
       let timestamp = now()
@@ -933,10 +1003,13 @@ public actor DocumentSession {
   /// Move to the parent node, past any suggestion. Returns false at the root, and
   /// when new text arrived while the move was prepared: the text stays.
   @discardableResult
-  public func undo() async throws -> Bool {
+  public func undo(only nodeId: String? = nil) async throws -> Bool {
     try await moving {
-      try await performFlush(claimingServerDraft: true)
+      try await performFlush(claimingServerDraft: nodeId == nil)
       guard let document, let target = undoTarget(from: document.localHeadNodeId) else {
+        return false
+      }
+      if let nodeId, document.localHeadNodeId != nodeId || document.holdsServerDraft {
         return false
       }
       try await performNavigate(to: target)
@@ -944,8 +1017,8 @@ public actor DocumentSession {
     }
   }
 
-  /// Move to the most recently created child that is not a suggestion — vim's
-  /// behaviour, and the web's.
+  /// Move to the most recently created child that is neither a suggestion nor a
+  /// draft that the server kept — vim's behaviour, and the web's.
   @discardableResult
   public func redo() async throws -> Bool {
     try await moving {
@@ -971,12 +1044,7 @@ public actor DocumentSession {
   private func moving(_ move: () async throws -> Bool) async throws -> Bool {
     try await withTransition {
       try requireWritable()
-      try await followStore()
-      if let document, document.hasLocalDraft, let draft = document.draftMarkdown,
-        controller.map({ !Self.sameText($0.draft, draft) }) == true
-      {
-        try await rebuildControllerFromStore()
-      }
+      try await catchUpWithStore()
       for _ in 0..<Self.maxMoveAttempts {
         guard !Task.isCancelled else { return false }
         let conflict = document?.divergedRemoteHeadNodeId
@@ -1096,8 +1164,10 @@ public actor DocumentSession {
     let commits = staged.record(
       markdown: markdown, selection: nodesById[nodeId]?.selection, structural: true, now: now())
     for commit in commits {
-      _ = try await persist(
-        commit, base: base, expectedDraftRevision: document.draftRevision, live: state, at: now())
+      let persisted = try await persist(
+        commit, base: base, expectedDraftRevision: document.draftRevision,
+        replacesDraft: !document.hasLocalDraft, live: state, at: now())
+      lastOrderedIngressGeneration = max(lastOrderedIngressGeneration, persisted.draftRevision)
     }
     controller = staged
     try await reload()
@@ -1309,6 +1379,15 @@ public actor DocumentSession {
     }
   }
 
+  private func catchUpWithStore() async throws {
+    try await followStore()
+    if let document, !document.holdsServerDraft, let draft = document.draftMarkdown,
+      controller.map({ !Self.sameText($0.draft, draft) }) == true
+    {
+      try await rebuildControllerFromStore()
+    }
+  }
+
   private func reload() async throws {
     document = try await store.document(localId: documentLocalId)
     nodesById = indexNodes(try await store.nodes(documentLocalId: documentLocalId).map(\.docNode))
@@ -1352,15 +1431,20 @@ public actor DocumentSession {
 
   private func redoTarget(from nodeId: String) -> String? {
     guard !ancestorChain(nodeId, nodesById).contains(where: isSuggestion) else { return nil }
-    return nodesById.values
-      .filter { $0.parentNodeId == nodeId && !isSuggestion($0.nodeId) }
-      .max { ($0.createdAt, $0.nodeId) < ($1.createdAt, $1.nodeId) }?
-      .nodeId
+    var parents: Set = [nodeId]
+    var steps: [DocNode] = []
+    while !parents.isEmpty {
+      let children = nodesById.values.filter {
+        $0.parentNodeId.map(parents.contains) == true && !isSuggestion($0.nodeId)
+      }
+      steps += children.filter { !isKeptDraft($0) }
+      parents = Set(children.filter(isKeptDraft).map(\.nodeId))
+    }
+    return steps.max { ($0.createdAt, $0.nodeId) < ($1.createdAt, $1.nodeId) }?.nodeId
   }
 
   private func isSuggestion(_ nodeId: String) -> Bool {
-    guard let origin = nodesById[nodeId]?.origin else { return false }
-    return origin.hasPrefix("review:") || origin.hasPrefix("ai:review:")
+    nodesById[nodeId].map { isSuggestionOrigin($0.origin) } ?? false
   }
 
   private func scheduleIdleCommit(generation: Int) {

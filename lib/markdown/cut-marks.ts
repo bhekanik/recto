@@ -2,7 +2,7 @@ import type { Nodes, Root } from "mdast";
 
 import { bodyOf } from "./frontmatter";
 import { parseMarkdown, readTree } from "./parse";
-import { codeFence } from "./visible-text";
+import { codeFence, TEXT_BLOCKS } from "./visible-text";
 
 export type Range = { from: number; to: number };
 export type Edit = Range & { insert: string };
@@ -17,6 +17,8 @@ export type Mark = Range & {
 };
 
 const ENDS_IN_SPACE = /[ \t]*(?:\\?\r?\n[ \t>]*)*$/;
+const LATER_LINE_START = /\n[ \t>]*$/;
+const QUOTED_LINE = /\n[ \t]*>/;
 const STARTS_WITH_SPACE = /^(?:[ \t]|\\?\r?\n[ \t>]*)*/;
 
 export function rangeOf(node: Nodes): Range {
@@ -117,6 +119,62 @@ export function halfMarksFinder(markdown: string): (range: Range) => Range[] {
 				{ from: mark.content.to, to: mark.to },
 			])
 			.filter((half) => half.from < to && from < half.to);
+}
+
+/**
+ * `range` without the marks that hold all of it and no other text. A link that
+ * is written as its own target stays: other words would lose the target.
+ */
+export function insideMarks(markdown: string, range: Range): Range {
+	let inside = range;
+	const walk = (node: Nodes) => {
+		const { from, to } = rangeOf(node);
+		if (inside.from < from || to < inside.to) return;
+		const mark = markOf(node, markdown);
+		if (
+			mark &&
+			inside.from <= mark.content.from &&
+			mark.content.to <= inside.to
+		) {
+			const { open, close } = mark.around("x");
+			const isWritten = markdown.slice(from, to).startsWith(open);
+			if (!isWritten || !markdown.slice(from, to).endsWith(close)) return;
+			inside = mark.content;
+		}
+		if ("children" in node) node.children.forEach(walk);
+	};
+	walk(bodyOf(readTree(markdown), markdown));
+	return inside;
+}
+
+/**
+ * `range` without the mark of its block, such as `#`, `-` or `>`. Null when it
+ * is not in one block of text, or when more of its lines have such a mark.
+ */
+export function insideBlock(markdown: string, range: Range): Range | null {
+	const blocks: Nodes[] = [];
+	const walk = (node: Nodes) => {
+		const { from, to } = rangeOf(node);
+		if (to <= range.from || range.to <= from) return;
+		if (TEXT_BLOCKS.has(node.type) || !("children" in node)) blocks.push(node);
+		else node.children.forEach(walk);
+	};
+	walk(bodyOf(readTree(markdown), markdown));
+	const [block, other] = blocks;
+	if (!block || other) return null;
+	if (!("children" in block)) {
+		const { from, to } = rangeOf(block);
+		return from < range.from && range.to < to ? range : null;
+	}
+	const [first, last] = [block.children[0], block.children.at(-1)];
+	if (!first || !last) return null;
+	const start = Math.max(range.from, rangeOf(first).from);
+	const isLaterLine = LATER_LINE_START.test(markdown.slice(0, start));
+	const line = markdown.slice(start).replace(isLaterLine ? /^[ \t>]+/ : "", "");
+	const from = markdown.length - line.length;
+	const to = Math.min(range.to, rangeOf(last).to);
+	const isQuoted = QUOTED_LINE.test(markdown.slice(from, to));
+	return from < to && !isQuoted ? { from, to } : null;
 }
 
 export function withStars(mark: Mark, markdown: string): Mark {

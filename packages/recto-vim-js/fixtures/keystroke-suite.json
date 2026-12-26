@@ -513,6 +513,30 @@
 			"expectCursor": [0, 12]
 		},
 		{
+			"name": "I types before a leading emoji",
+			"text": "🎩 Goals",
+			"cursor": [0, 5],
+			"keys": "Ix<Esc>",
+			"expectText": "x🎩 Goals",
+			"expectCursor": [0, 0]
+		},
+		{
+			"name": "I with a count types before a leading emoji",
+			"text": "😀 b",
+			"cursor": [0, 0],
+			"keys": "3Ix<Esc>",
+			"expectText": "xxx😀 b",
+			"expectCursor": [0, 2]
+		},
+		{
+			"name": "I repeats with a dot before a leading emoji",
+			"text": "😀 b\n😀 c",
+			"cursor": [0, 0],
+			"keys": "Ix<Esc>j.",
+			"expectText": "x😀 b\nx😀 c",
+			"expectCursor": [1, 0]
+		},
+		{
 			"name": "r replaces a whole family with one character",
 			"text": "a👨‍👩‍👧‍👦b",
 			"cursor": [0, 1],
@@ -1136,6 +1160,355 @@
 			"keys": "x",
 			"expectText": "\r\nb\r\n",
 			"note": "The CRLF is one grapheme cluster, so a clamp that widened the deletion outwards would take it with the `a`. Vim never joins lines with `x`."
+		},
+		{
+			"name": "visual block r leaves visual mode at the start of the block",
+			"text": "abcd\nefgh\nijkl\n",
+			"cursor": [0, 1],
+			"keys": "<C-v>jr-x",
+			"expectText": "acd\ne-gh\nijkl\n",
+			"expectCursor": [0, 1]
+		},
+		{
+			"name": "visual block r on one line puts the cursor at the start",
+			"text": "abcd\nefgh\n",
+			"cursor": [0, 1],
+			"keys": "<C-v>lr-x",
+			"expectText": "a-d\nefgh\n",
+			"expectCursor": [0, 1]
+		},
+		{
+			"name": "p on an emoji pastes after it",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": "yllp",
+			"expectText": "a👨‍👩‍👧‍👦ab"
+		},
+		{
+			"name": "p of two letters on an emoji",
+			"text": "ab👨‍👩‍👧‍👦c",
+			"cursor": [0, 0],
+			"keys": "y2lllp",
+			"expectText": "ab👨‍👩‍👧‍👦abc"
+		},
+		{
+			"name": "p with a count on an emoji",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": "yll3p",
+			"expectText": "a👨‍👩‍👧‍👦aaab"
+		},
+		{
+			"name": "p from a named register on an emoji",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": "\"ayll\"ap",
+			"expectText": "a👨‍👩‍👧‍👦ab"
+		},
+		{
+			"name": "p of an emoji puts the cursor on it",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 1],
+			"keys": "yl0p",
+			"expectText": "a👨‍👩‍👧‍👦👨‍👩‍👧‍👦b",
+			"expectCursor": [0, 1]
+		},
+		{
+			"name": "ex substitute replaces a whole emoji",
+			"text": "👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": ":s/./X/<CR>",
+			"expectText": "Xb"
+		},
+		{
+			"name": "ex substitute with the g flag counts whole characters",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": ":s/./X/g<CR>",
+			"expectText": "XXX"
+		},
+		{
+			"name": "ex substitute replaces a whole flag",
+			"text": "🇿🇦b",
+			"cursor": [0, 0],
+			"keys": ":s/./X/<CR>",
+			"expectText": "Xb"
+		},
+		{
+			"name": "ex substitute replaces an emoji with its skin tone",
+			"text": "👍🏽b",
+			"cursor": [0, 0],
+			"keys": ":s/./X/<CR>",
+			"expectText": "Xb"
+		},
+		{
+			"name": "ex substitute replaces a letter with its accent",
+			"text": "éb",
+			"cursor": [0, 0],
+			"keys": ":s/./X/<CR>",
+			"expectText": "Xb"
+		},
+		{
+			"name": "ex substitute of a letter takes its accent",
+			"text": "éb",
+			"cursor": [0, 0],
+			"keys": ":s/e//<CR>",
+			"expectText": "b"
+		},
+		{
+			"name": "ex substitute replaces a whole Hangul syllable",
+			"text": "가b",
+			"cursor": [0, 0],
+			"keys": ":s/./X/<CR>",
+			"expectText": "Xb"
+		},
+		{
+			"name": "ex substitute starts no match inside a character",
+			"text": "가b",
+			"cursor": [0, 0],
+			"keys": ":s/ᅡ/X/<CR>",
+			"expectText": "가b"
+		},
+		{
+			"name": "ex substitute puts back the whole character it matched",
+			"text": "👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": ":s/./<&>/<CR>",
+			"expectText": "<👨‍👩‍👧‍👦>b"
+		},
+		{
+			"name": "ex substitute with a group passes over an emoji it would cut",
+			"text": "👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": ":s/(.)/<$1>/<CR>",
+			"expectText": "👨‍👩‍👧‍👦<b>"
+		},
+		{
+			"name": "block p after an emoji deletes nothing",
+			"text": "a👨‍👩‍👧‍👦b\ncdef",
+			"cursor": [0, 0],
+			"keys": "<C-v>+ylp",
+			"expectText": "a👨‍👩‍👧‍👦ab\ncdcef"
+		},
+		{
+			"name": "block p after an emoji in every row deletes nothing",
+			"text": "a👨‍👩‍👧‍👦b\nc👨‍👩‍👧‍👦d",
+			"cursor": [0, 0],
+			"keys": "<C-v>+ylp",
+			"expectText": "a👨‍👩‍👧‍👦ab\nc👨‍👩‍👧‍👦cd"
+		},
+		{
+			"name": "block P before an emoji deletes nothing",
+			"text": "a👨‍👩‍👧‍👦b\nc👨‍👩‍👧‍👦d",
+			"cursor": [0, 0],
+			"keys": "<C-v>+ylP",
+			"expectText": "aa👨‍👩‍👧‍👦b\ncc👨‍👩‍👧‍👦d"
+		},
+		{
+			"name": "block ]p after an emoji deletes nothing",
+			"text": "a👨‍👩‍👧‍👦b\ncdef",
+			"cursor": [0, 0],
+			"keys": "<C-v>+yl]p",
+			"expectText": "a👨‍👩‍👧‍👦ab\ncdcef"
+		},
+		{
+			"name": "ex substitute gives an accent to no other group",
+			"text": "eé",
+			"cursor": [0, 0],
+			"keys": ":s/(e)(e)/$1-$2/<CR>",
+			"expectText": "eé"
+		},
+		{
+			"name": "ex substitute with groups replaces whole letters",
+			"text": "abé",
+			"cursor": [0, 0],
+			"keys": ":s/(a)(b)/$2-$1/<CR>",
+			"expectText": "b-aé"
+		},
+		{
+			"name": "dT keeps the accented letter it finds",
+			"text": "xxéyy",
+			"cursor": [0, 5],
+			"keys": "dTe",
+			"expectText": "xxéy",
+			"expectCursor": [0, 4]
+		},
+		{
+			"name": "T stops after an accented letter",
+			"text": "xxéyy",
+			"cursor": [0, 5],
+			"keys": "Te",
+			"expectText": "xxéyy",
+			"expectCursor": [0, 4]
+		},
+		{
+			"name": "d; after T keeps the accented letter it finds",
+			"text": "éxéyy",
+			"cursor": [0, 6],
+			"keys": "Ted;",
+			"expectText": "éyy"
+		},
+		{
+			"name": "r in a visual block that ends on a family",
+			"text": "a👨‍👩‍👧‍👦c",
+			"cursor": [0, 0],
+			"keys": "<C-v>lr-x",
+			"expectText": "-c",
+			"expectCursor": [0, 0]
+		},
+		{
+			"name": "r in visual mode replaces a whole family",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 1],
+			"keys": "vr-",
+			"expectText": "a-b"
+		},
+		{
+			"name": "l after v on an emoji selects two characters",
+			"text": "🎩éb",
+			"cursor": [0, 0],
+			"keys": "vld",
+			"expectText": "b"
+		},
+		{
+			"name": "viw d on a family at a line end",
+			"text": "hello 👨‍👩‍👧‍👦\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwd",
+			"expectText": "hello \nnext line"
+		},
+		{
+			"name": "vaw d on a family at a line end",
+			"text": "hello 👨‍👩‍👧‍👦\nnext line",
+			"cursor": [0, 6],
+			"keys": "vawd",
+			"expectText": "hello\nnext line"
+		},
+		{
+			"name": "viw c on a family at a line end",
+			"text": "hello 👨‍👩‍👧‍👦\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwcX<Esc>",
+			"expectText": "hello X\nnext line"
+		},
+		{
+			"name": "viw y and p of a family at a line end",
+			"text": "hello 👨‍👩‍👧‍👦\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwyp",
+			"expectText": "hello 👨‍👩‍👧‍👦👨‍👩‍👧‍👦\nnext line"
+		},
+		{
+			"name": "viw d on a flag at a line end",
+			"text": "hello 🇿🇦\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwd",
+			"expectText": "hello \nnext line"
+		},
+		{
+			"name": "viw d on a skin tone at a line end",
+			"text": "hello 👍🏽\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwd",
+			"expectText": "hello \nnext line"
+		},
+		{
+			"name": "viw d on Hangul in parts at a line end",
+			"text": "hello 가\nnext line",
+			"cursor": [0, 6],
+			"keys": "viwd",
+			"expectText": "hello \nnext line"
+		},
+		{
+			"name": "viw d on a word that ends with an accent",
+			"text": "hello café\nnext line",
+			"cursor": [0, 9],
+			"keys": "viwd",
+			"expectText": "hello \nnext line"
+		},
+		{
+			"name": "viw d on a word before a full stop",
+			"text": "hello café. end",
+			"cursor": [0, 9],
+			"keys": "viwd",
+			"expectText": "hello . end"
+		},
+		{
+			"name": "viw d on Hangul in parts before a full stop",
+			"text": "c가. end",
+			"cursor": [0, 1],
+			"keys": "viwd",
+			"expectText": ". end"
+		},
+		{
+			"name": "viw d on a flag at a line start",
+			"text": "🇿🇦b",
+			"cursor": [0, 0],
+			"keys": "viwd",
+			"expectText": "b"
+		},
+		{
+			"name": "v * d takes both flags",
+			"text": "a 🇿🇦\n🇿🇦 b",
+			"cursor": [0, 2],
+			"keys": "v*d",
+			"expectText": "a  b"
+		},
+		{
+			"name": "v on a family then d and a dot",
+			"text": "👨‍👩‍👧‍👦bcd",
+			"cursor": [0, 0],
+			"keys": "vd.",
+			"expectText": "cd"
+		},
+		{
+			"name": "v o p over a family",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 0],
+			"keys": "ylvlop",
+			"expectText": "ab"
+		},
+		{
+			"name": "visual block d keeps a family that starts before the block",
+			"text": "abcd\n👨‍👩‍👧‍👦efg",
+			"cursor": [0, 1],
+			"keys": "<C-v>jd",
+			"expectText": "ad\n👨‍👩‍👧‍👦efg"
+		},
+		{
+			"name": "visual block j o d keeps a family that starts before the block",
+			"text": "'abcd\n👨‍👩‍👧‍👦) ",
+			"cursor": [0, 2],
+			"keys": "<C-v>jod",
+			"expectText": "'acd\n👨‍👩‍👧‍👦) "
+		},
+		{
+			"name": "v s on an emoji keeps the next character",
+			"text": "🎩ab",
+			"cursor": [0, 0],
+			"keys": "vsQ<Esc>",
+			"expectText": "Qab"
+		},
+		{
+			"name": "v h s over an emoji",
+			"text": "a🎩b",
+			"cursor": [0, 1],
+			"keys": "vhsQ<Esc>",
+			"expectText": "Qb"
+		},
+		{
+			"name": "v s on an accented letter",
+			"text": "cafe\u0301 au",
+			"cursor": [0, 3],
+			"keys": "vsQ<Esc>",
+			"expectText": "cafQ au"
+		},
+		{
+			"name": "v Del on an emoji keeps the next character",
+			"text": "🎩ab",
+			"cursor": [0, 0],
+			"keys": "v<Del>",
+			"expectText": "ab"
 		}
 	]
 }

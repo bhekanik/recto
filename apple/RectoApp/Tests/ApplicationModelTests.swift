@@ -23,11 +23,11 @@ private actor TestTransport: RectoTransport {
     func updateCurrentNodeId(
         documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
         updatedAt: Double, expectedPointerRevision: Double?, title: String?,
-        clientMutationId: String?
+        clientMutationId: String?, textSeenAt: Double?
     ) async throws -> UpdateCurrentNodeResponse { throw Failure.unexpectedCall }
     func updateMarkdown(
         documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
-        expectedHeadNodeId: String?, title: String?
+        expectedHeadNodeId: String?, title: String?, textSeenAt: Double?
     ) async throws -> UpdateMarkdownResponse { throw Failure.unexpectedCall }
     func appendNode(documentId: String, node: CommitEditRequest) async throws {
         throw Failure.unexpectedCall
@@ -235,6 +235,18 @@ struct ApplicationModelTests {
         try await signOut.value
         #expect(!components.auth.isTransitioning)
         #expect(await transport.documentStreamStarts == 0)
+    }
+
+    @MainActor
+    @Test("signing out with no editor open removes the saved Vim registers")
+    func signOutForgetsRegisters() async throws {
+        let (_, components) = try await signedInModel(transport: TestTransport())
+        let key = "vim.registers"
+        let previous = UserDefaults.standard.string(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        UserDefaults.standard.set(#"{"registers":{"a":{"text":"private"}},"marks":{}}"#, forKey: key)
+        try await components.auth.signOut()
+        #expect(UserDefaults.standard.string(forKey: key) == nil)
     }
 
     @MainActor
@@ -844,8 +856,10 @@ struct AutoVersioningTests {
 @Suite("AI", .serialized)
 struct AITests {
     @MainActor
-    private func setUp(_ text: String) async throws -> (CloudDocumentModel, AIController, ScriptedAPI, StudioSettings) {
-        let components = try await makeComponents()
+    private func setUp(
+        _ text: String, components: RectoApplicationModel.Components? = nil
+    ) async throws -> (CloudDocumentModel, AIController, ScriptedAPI, StudioSettings) {
+        let components = if let components { components } else { try await makeComponents() }
         let document = try await components.library.createDocument(title: "AI")
         let model = try await CloudDocumentModel.open(localId: document.localId, registry: components.registry)
         model.storage.markdown = text
@@ -897,6 +911,277 @@ struct AITests {
 
         await ai.reject()
         #expect(model.storage.markdown == source)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("Reject leaves text that came after the rewrite alone and says so")
+    func rejectAfterMoreText() async throws {
+        let (model, ai, api, _) = try await setUp("Keep. Very wordy. End.")
+        await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Wordy.","runId":"r1"}"#)
+        ai.beginTransform(on: (model.storage.markdown as NSString).range(of: "Very wordy."))
+        await ai.runTransform(instruction: "x", presetId: nil)
+        let more = model.storage.markdown + "More.\n"
+        model.storage.markdown = more
+        model.accept(RectoEditorEdit(markdown: more, structural: false))
+        await ai.reject()
+        #expect(model.storage.markdown == more)
+        #expect(ai.errorMessage == "The draft changed after the rewrite, so Recto didn’t undo it. The earlier text is in History.")
+        await model.close()
+    }
+
+    @MainActor
+    @Test("a rewrite equal to the selection says nothing changed, and closing it undoes nothing", arguments: [StudioSettings.AITransformMode.pending, .replace])
+    func sameText(mode: StudioSettings.AITransformMode) async throws {
+        let (model, ai, api, settings) = try await setUp("Keep. Fine text. End.")
+        settings.aiTransformMode = mode
+        await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Fine text.","runId":"r1"}"#)
+        let source = model.storage.markdown
+        let nodes = await model.historyNodes().count
+        ai.beginTransform(on: (source as NSString).range(of: "Fine text."))
+        try await waitFor { ai.sheet == .transform }
+        await ai.runTransform(instruction: "x", presetId: nil)
+        #expect(ai.transformState == .unchanged)
+        #expect(ai.sheet == .transform)
+        await ai.reject()
+        #expect(ai.sheet == nil)
+        #expect(model.storage.markdown == source)
+        #expect(await model.historyNodes().count == nodes)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("a rewrite asked for with a wording on show keeps the wording, and Reject takes back only the rewrite")
+    func transformDuringPreview() async throws {
+        let (model, ai, api, _) = try await setUp("Like a thumbtack here. Very wordy. End.\n")
+        await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Wordy.","runId":"r1"}"#)
+        await model.addAlternative("eraser", at: (model.storage.markdown as NSString).range(of: "thumbtack"), scope: .word)
+        let group = try #require(model.writing.alternatives.first)
+        model.showAlternative(group.candidates[1].id, in: group.id)
+        ai.beginTransform(on: (model.storage.markdown as NSString).range(of: "Very wordy."))
+        await ai.runTransform(instruction: "x", presetId: nil)
+        #expect(ai.selection?.text == "Very wordy.")
+        guard case .done = ai.transformState else { Issue.record("not done: \(ai.errorMessage ?? "-")"); return }
+        #expect(model.state.markdown == "Like an eraser here. Wordy. End.\n")
+        await ai.reject()
+        #expect(model.state.markdown == "Like an eraser here. Very wordy. End.\n")
+        #expect(model.writing.alternatives.first?.isOnOriginal == false)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("a rewrite of text that the web has since changed goes nowhere and says so")
+    func webChangesDuringTransform() async throws {
+        let components = try await makeComponents()
+        let (model, ai, api, _) = try await setUp("Keep. Very wordy. End.", components: components)
+        await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Wordy.","runId":"r1"}"#)
+        await api.hold(ConvexFunction.aiTransformRun)
+        ai.beginTransform(on: (model.storage.markdown as NSString).range(of: "Very wordy."))
+        let run = Task { await ai.runTransform(instruction: "x", presetId: nil) }
+        while await api.calls(to: ConvexFunction.aiTransformRun).isEmpty { await Task.yield() }
+        let document = try #require(try await components.store.document(localId: model.localId))
+        let web = document.markdown + " Web."
+        let node = DocNodeRecord(
+            documentLocalId: model.localId, nodeId: ulid(), parentNodeId: document.localHeadNodeId,
+            patch: computePatch(document.markdown, web).encoded, origin: "web", createdAt: document.updatedAt + 1)
+        try await components.store.mergeRemoteNodes(documentLocalId: model.localId, nodes: [node])
+        _ = try await components.store.moveHead(
+            documentLocalId: model.localId, to: node.nodeId, markdown: web, wordCount: 1,
+            expectedHeadNodeId: document.localHeadNodeId, job: nil)
+        await api.release(ConvexFunction.aiTransformRun)
+        await run.value
+        #expect(ai.transformState == .picking)
+        #expect(ai.errorMessage == "The document changed during the rewrite. Nothing was applied.")
+        #expect(try await components.store.document(localId: model.localId)?.displayMarkdown == web)
+        #expect(model.storage.markdown == web)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("a rewrite that cannot be saved is never offered as done", arguments: [true, false])
+    func frozenDuringTransform(wholeApp: Bool) async throws {
+        let components = try await makeComponents()
+        let (model, ai, api, _) = try await setUp("Keep. Very wordy. End.", components: components)
+        await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Wordy.","runId":"r1"}"#)
+        await api.hold(ConvexFunction.aiTransformRun)
+        let source = model.storage.markdown
+        ai.beginTransform(on: (source as NSString).range(of: "Very wordy."))
+        let run = Task { await ai.runTransform(instruction: "x", presetId: nil) }
+        while await api.calls(to: ConvexFunction.aiTransformRun).isEmpty { await Task.yield() }
+        if wholeApp {
+            _ = await components.registry.freezeAndFlushAll()
+        } else {
+            await (try await components.registry.session(for: model.localId)).freeze()
+        }
+        await api.release(ConvexFunction.aiTransformRun)
+        await run.value
+        #expect(ai.transformState == .picking)
+        #expect(ai.errorMessage == "Recto couldn’t put the rewrite in the draft. Your text hasn’t changed.")
+        #expect(model.storage.markdown == source)
+        #expect(try await components.store.document(localId: model.localId)?.displayMarkdown == source)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("a rewrite is one undo step whatever its instruction says, and the title follows it")
+    func undoRewriteLabelledReview() async throws {
+        let (model, ai, api, _) = try await setUp("# Very wordy\n\nBody.\n")
+        await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Wordy","runId":"r1"}"#)
+        let source = model.storage.markdown
+        ai.beginTransform(on: (source as NSString).range(of: "Very wordy"))
+        await ai.runTransform(instruction: "review: x", presetId: nil)
+        ai.keep()
+        let rewritten = "# Wordy\n\nBody.\n"
+        #expect(model.state.markdown == rewritten)
+        #expect(model.state.title == "Wordy")
+        #expect(await model.historyNodes().last?.origin == "ai: review: x")
+        await model.undo()
+        #expect(model.storage.markdown == source)
+        await model.redo()
+        #expect(model.storage.markdown == rewritten)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("closing Assist while it saves the wording on show does not open the sheet again")
+    func closeWhileOpening() async throws {
+        let (model, ai, _, _) = try await setUp("Like a thumbtack here. Very wordy. End.\n")
+        await model.addAlternative("eraser", at: (model.storage.markdown as NSString).range(of: "thumbtack"), scope: .word)
+        let group = try #require(model.writing.alternatives.first)
+        model.showAlternative(group.candidates[1].id, in: group.id)
+        ai.beginTransform(on: (model.storage.markdown as NSString).range(of: "Very wordy."))
+        await Task.yield()
+        #expect(model.preview != nil)
+        ai.keep()
+        try await waitFor { model.preview == nil }
+        for _ in 0..<200 { await Task.yield() }
+        #expect(ai.sheet == nil)
+        #expect(ai.selection == nil)
+        #expect(ai.errorMessage == nil)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("text typed at any moment of a rewrite stays in the draft", arguments: [0, 1, 2, 4, 8, 12, 16, 20, 24, 28, 32, 48, 64])
+    func typeDuringTransform(yields: Int) async throws {
+        let (model, ai, api, _) = try await setUp("Keep. Very wordy. End.")
+        await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Wordy.","runId":"r1"}"#)
+        ai.beginTransform(on: (model.storage.markdown as NSString).range(of: "Very wordy."))
+        let run = Task { await ai.runTransform(instruction: "x", presetId: nil) }
+        for _ in 0..<yields { await Task.yield() }
+        model.storage.markdown += "Typed."
+        model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false))
+        await run.value
+        await model.save()
+        #expect(model.storage.markdown.contains("Typed."))
+        #expect(model.state.markdown == model.storage.markdown)
+        if case .done = ai.transformState {
+            #expect(model.storage.markdown.hasPrefix("Keep. Wordy. End."))
+        } else {
+            #expect(model.storage.markdown == "Keep. Very wordy. End.Typed.")
+        }
+        await model.close()
+    }
+
+    @MainActor
+    @Test("Cancel stops the wait, and the late answer is settled but changes nothing",
+          arguments: [ConvexFunction.aiRunsLatestRecoverable, ConvexFunction.aiTransformRun, ConvexFunction.aiRunsAcknowledge])
+    func cancel(waitingFor function: String) async throws {
+        let (model, ai, api, _) = try await setUp("Keep. Very wordy. End.")
+        await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Wordy.","runId":"r1"}"#)
+        await api.hold(function)
+        let source = model.storage.markdown
+        ai.beginTransform(on: (source as NSString).range(of: "Very wordy."))
+        try await waitFor { ai.sheet == .transform }
+        let run = Task { await ai.runTransform(instruction: "x", presetId: nil) }
+        while await api.calls(to: function).isEmpty { await Task.yield() }
+        #expect(ai.transformState == .running)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: AISheetView(ai: ai, settings: StudioSettings()))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let escape = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false, keyCode: 53))
+        #expect(window.performKeyEquivalent(with: escape))
+        try await waitFor { ai.sheet == nil }
+        #expect(ai.sheet == nil)
+        #expect(ai.transformState == .picking)
+
+        await api.release(function)
+        await run.value
+        #expect(model.storage.markdown == source)
+        #expect(ai.sheet == nil)
+        #expect(ai.errorMessage == nil)
+        let sent = await api.calls(to: ConvexFunction.aiTransformRun).map { $0.args["requestId"] }
+        #expect(sent.count == (function == ConvexFunction.aiRunsLatestRecoverable ? 0 : 1))
+        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).map { $0.args["requestId"] } == sent)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("Cancel while the rewrite is being saved takes it back")
+    func cancelWhileSaving() async throws {
+        let (model, ai, api, _) = try await setUp("Keep. Very wordy. End.")
+        await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Wordy.","runId":"r1"}"#)
+        let source = model.storage.markdown
+        ai.beginTransform(on: (source as NSString).range(of: "Very wordy."))
+        try await waitFor { ai.sheet == .transform }
+        await api.hold(ConvexFunction.aiRunsAcknowledge)
+        let run = Task { await ai.runTransform(instruction: "x", presetId: nil) }
+        while await api.calls(to: ConvexFunction.aiRunsAcknowledge).isEmpty { await Task.yield() }
+        let nodes = await model.historyNodes().count
+        withObservationTracking { _ = model.state } onChange: {
+            MainActor.assumeIsolated {
+                #expect(ai.transformState == .running)
+                ai.sheet = nil
+            }
+        }
+        await api.release(ConvexFunction.aiRunsAcknowledge)
+        await run.value
+        #expect(ai.sheet == nil)
+        #expect(await model.historyNodes().count == nodes + 1, "the rewrite was in the history when Cancel came")
+        #expect(model.storage.markdown == source)
+        #expect(ai.errorMessage == nil)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("suggested wordings join the passage they were asked for when the text before it changes",
+          arguments: ["So much of the tension in design.", "Much about the tension in design."])
+    func suggestionsFollowText(typed: String) async throws {
+        let (model, ai, api, _) = try await setUp("Much of the tension in design.")
+        await api.respond(ConvexFunction.aiLabAlternatives, json: #"{"alternatives":["pressure"]}"#)
+        await api.hold(ConvexFunction.aiConsentGet)
+        ai.suggestAlternatives(for: (model.storage.markdown as NSString).range(of: "tension"), scope: .word)
+        while await api.calls(to: ConvexFunction.aiConsentGet).isEmpty { await Task.yield() }
+        model.storage.markdown = typed
+        model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false))
+        await api.release(ConvexFunction.aiConsentGet)
+        try await waitFor { !model.writing.alternatives.isEmpty }
+        #expect(model.writing.alternatives.first?.candidates.map(\.text) == ["tension", "pressure"])
+        await model.close()
+    }
+
+    @MainActor
+    @Test("suggested wordings are not saved when a word was typed against the passage")
+    func suggestionsLoseTouchedText() async throws {
+        let (model, ai, api, _) = try await setUp("Much of the tension in design.")
+        await api.respond(ConvexFunction.aiLabAlternatives, json: #"{"alternatives":["pressure"]}"#)
+        await api.hold(ConvexFunction.aiConsentGet)
+        ai.suggestAlternatives(for: (model.storage.markdown as NSString).range(of: "tension"), scope: .word)
+        while await api.calls(to: ConvexFunction.aiConsentGet).isEmpty { await Task.yield() }
+        model.storage.markdown = "Much of the true tension in design."
+        model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false))
+        await api.release(ConvexFunction.aiConsentGet)
+        try await waitFor { ai.errorMessage != nil }
+        #expect(ai.errorMessage == "The draft changed while Assist was suggesting. Try again.")
+        #expect(model.writing.alternatives.isEmpty)
+        #expect(model.storage.markdown == "Much of the true tension in design.")
         await model.close()
     }
 

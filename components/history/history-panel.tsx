@@ -410,13 +410,19 @@ export function HistoryPanel({
 					aria-label="Version text"
 					// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs keyboard focus
 					tabIndex={0}
-					className="max-h-[28%] shrink-0 overflow-y-auto border-t border-[var(--color-line)] bg-[var(--color-bg-app)] px-[var(--space-3)] py-[var(--space-2)] font-[family-name:var(--font-mono)] text-[0.75rem] text-[var(--color-ink-tertiary)]"
+					className="h-[28%] shrink-0 overflow-y-auto border-t border-[var(--color-line)] bg-[var(--color-bg-app)] px-[var(--space-3)] py-[var(--space-2)] font-[family-name:var(--font-mono)] text-[0.75rem] text-[var(--color-ink-tertiary)]"
 				>
 					<div className="whitespace-pre-wrap">
 						{preview.slice(0, 500) || "(empty)"}
 						{preview.length > 500 ? "…" : ""}
 					</div>
 				</section>
+			) : view === "tree" || versions?.length ? (
+				<p className="h-[28%] shrink-0 border-t border-[var(--color-line)] bg-[var(--color-bg-app)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+					{view === "tree"
+						? "The text of an edit shows here."
+						: "The text of a version shows here."}
+				</p>
 			) : null}
 			{suggestionId !== null &&
 				createPortal(

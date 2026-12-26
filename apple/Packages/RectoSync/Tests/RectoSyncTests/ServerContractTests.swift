@@ -58,14 +58,15 @@ struct ServerContractTests {
     #expect(document.pointerRevision == 0)
   }
 
-  @Test("documents.commitEdit — committed")
-  func commitCommitted() throws {
+  @Test("documents.commitEdit — committed, now or by an earlier attempt",
+    arguments: [(#""#, false), (#","isReplay":true"#, true)])
+  func commitCommitted(field: String, isReplay: Bool) throws {
     let response: CommitEditResponse = try decode(
       """
-      {"committed":true,"headNodeId":"01ARZ","updatedAt":1756000009000,"pointerRevision":5}
+      {"committed":true,"headNodeId":"01ARZ","updatedAt":1756000009000,"pointerRevision":5\(field)}
       """)
     #expect(response.outcome == .committed(
-      headNodeId: "01ARZ", updatedAt: 1_756_000_009_000, pointerRevision: 5))
+      headNodeId: "01ARZ", updatedAt: 1_756_000_009_000, pointerRevision: 5, isReplay: isReplay))
   }
 
   @Test("documents.commitEdit — diverged")

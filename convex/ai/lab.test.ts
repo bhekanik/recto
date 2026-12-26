@@ -7,6 +7,7 @@ import {
 	parseCuts,
 	parseMetaphors,
 	parseReview,
+	parseRewrites,
 	readAll,
 } from "./lab";
 
@@ -43,6 +44,29 @@ describe("Lab trim cuts", () => {
 		expect(dropped).toBe(2);
 	});
 
+	it("cuts in an opening passage between two rules", () => {
+		const source = "---\n\nNote: buy milk now.\n\n---\n\nOne two.";
+		const { cuts } = locateCuts(source, [{ text: " now", reason: "a" }]);
+		expect(cuts).toHaveLength(1);
+		const opening = openingRange(source);
+		expect(opening && source.slice(opening.from, opening.to)).toBe(
+			"Note: buy milk now.",
+		);
+	});
+
+	it.each([
+		["a byte order mark", "\uFEFF---\n\nNote: buy milk\n\n---\n\nBody.\n"],
+		[
+			"Windows line ends",
+			"---\r\n\r\nNote: buy milk\r\n\r\n---\r\n\r\nBody.\r\n",
+		],
+	])("finds the opening of a draft with %s", (_, source) => {
+		const opening = openingRange(source);
+		expect(opening && source.slice(opening.from, opening.to)).toBe(
+			"Note: buy milk",
+		);
+	});
+
 	it("reads the JSON object out of a reply, fenced or not", () => {
 		expect(
 			parseCuts('```json\n{"cuts":[{"text":"a","reason":"b"}]}\n```'),
@@ -69,6 +93,152 @@ describe("Lab alternatives", () => {
 	});
 });
 
+describe("rewrites", () => {
+	it("keeps three on one line, never the passage, with the draft's apostrophe", () => {
+		const reply = JSON.stringify({
+			alternatives: ["It’s so.", "It isn't.", "One.\nTwo.", "Three.", "Four."],
+		});
+		expect(parseRewrites(reply, "It’s so.", "It’s so. More.", 0)).toEqual({
+			rewrites: ["It isn’t.", "One. Two.", "Three."],
+		});
+		expect(
+			parseRewrites(reply, "Other.", "Other. It's so.", 0).rewrites[0],
+		).toBe("It isn't.");
+	});
+
+	const offered = (source: string, text: string, passage = PASSAGE) =>
+		parseRewrites(
+			JSON.stringify({ alternatives: [text] }),
+			passage,
+			source,
+			source.indexOf(passage),
+		).rewrites;
+	const PASSAGE = "It has various forms.";
+
+	it.each([
+		[
+			"the next sentence",
+			"It has various forms. It never explains why (yet). More.",
+			"It has forms. It never explains why (yet).",
+		],
+		[
+			"two next sentences",
+			"It has various forms. It never explains why. More here.",
+			"It has forms. It never explains why. More here.",
+		],
+		[
+			"a short next sentence",
+			"It has various forms. It did.",
+			"It has forms. It did.",
+		],
+		[
+			"the last sentence, in bold that runs on",
+			"**We looked at it. It has various forms. It never explains** why.",
+			"**We looked at it. It has forms.",
+		],
+		[
+			"a sentence in straight quotes",
+			"It doesn’t work well. It has various forms. It won’t help you.",
+			"It has forms. It won't help you.",
+		],
+		[
+			"a sentence that ends in a mark",
+			"**We looked at it.** It has various forms.",
+			"**We looked at it.** It has forms.",
+		],
+		[
+			"a sentence that ends in a quote",
+			"“We looked at it.” It has various forms.",
+			'"We looked at it." It has forms.',
+		],
+		[
+			"a sentence in brackets",
+			"(We looked at it.) It has various forms.",
+			"(We looked at it.) It has forms.",
+		],
+		[
+			"a sentence with a footnote",
+			"We looked at it.[^1] It has various forms.",
+			"We looked at it.[^1] It has forms.",
+		],
+		[
+			"the first sentence of its list item",
+			"- We looked at it. It has various forms.",
+			"We looked at it. It has forms.",
+		],
+		[
+			"the list item before",
+			"- We looked at it.\n- It has various forms.",
+			"We looked at it. It has forms.",
+		],
+		[
+			"the list item after",
+			"- It has various forms.\n- We looked at it.",
+			"It has forms. We looked at it.",
+		],
+		[
+			"the item after in a loose list",
+			"1. It has various forms.\n\n2. We looked at it.",
+			"It has forms. We looked at it.",
+		],
+		[
+			"the table cell beside it",
+			"| A | B |\n| - | - |\n| It has various forms. | We looked at it. |",
+			"It has forms. We looked at it.",
+		],
+		[
+			"both sentences around it",
+			"First sentence here. It has various forms. Last sentence here.",
+			"First sentence here. [^1] Last sentence here.",
+		],
+	])("drops an answer that repeats %s", (_what, source, text) => {
+		expect(offered(source, text)).toEqual([]);
+	});
+
+	it.each([
+		[
+			"There are various companies here. We hired Acme Inc. to build the app.",
+			"One firm stands out. We hired Acme Inc.",
+		],
+		[
+			"There are various times. Meet at 9 a.m. or later.",
+			"There are times. Meet at 9 a.m.",
+		],
+		[
+			"There are various places. Sales grew in the U.S. last year.",
+			"There are places. Sales grew in the U.S.",
+		],
+		[
+			"There are various ways. Wait and see... nobody knew.",
+			"There are ways. Wait and see.",
+		],
+		[
+			"There are various things I want to say. I want to help.",
+			"Specifically, I want to help.",
+		],
+		[
+			"This has various problems. Talk to Dr. Jones right now.",
+			"It fails. Talk to Dr. Smith instead.",
+		],
+		["Check various items\nCheck the list, then ship.", "Check the list"],
+	])("never cuts an answer short: %j", (source, text) => {
+		const passage = source.split(/(?<=\.) |\n/)[0] ?? "";
+		expect(offered(source, text, passage)).toEqual([text]);
+	});
+
+	it.each([
+		"**",
+		"[](https://a.b)",
+		"[^1]",
+		"<!--flag: Check-->",
+		"[][ref]",
+		"[](https://en.wikipedia.org/wiki/Foo_(bar)_baz)",
+		"![](https://a.b/(x)_y.png)",
+	])("offers nothing for %j, which has no words", (text) => {
+		expect(offered(PASSAGE, text)).toEqual([]);
+	});
+});
+
 describe("Lab review", () => {
 	const source =
 		"---\ntitle: Draft\n---\n# The Obvious\n\nMuch of the struggle comes from balance. It all depends.\n\nThe core should be obvious.";
@@ -79,6 +249,8 @@ describe("Lab review", () => {
 			"Much of the struggle comes from balance. It all depends.",
 		);
 		expect(openingRange("# Only a heading\n")).toBeUndefined();
+		const broken = openingRange("---\ntitle: a: b\n---\n\nThe text.");
+		expect(broken).toEqual({ from: 21, to: 30 });
 	});
 
 	it("places findings exactly, keeps useful suggestions and caps openings", () => {

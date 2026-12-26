@@ -105,7 +105,7 @@ struct StaleSnapshotTests {
     arguments: [true, false])
   func olderAnswerKeepsTheConflict(reconciling: Bool) async throws {
     let context = try await Context()
-    await context.transport.delayBodyReads()
+    await context.transport.delayBodyReads(count: 1)
     let reading = Task {
       if reconciling {
         try await context.engine.reconcileHead(localId: context.localId)

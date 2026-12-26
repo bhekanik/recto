@@ -213,4 +213,32 @@ struct RefusedTextTests {
     #expect(try await context.remote().markdown == "one HUGE")
     #expect(try await context.mac.store.document(localId: context.localId)?.syncState == .synced)
   }
+
+  @Test("an edit accepted before a jump to refused text does not land on that text")
+  func lateEditAfterTheJump() async throws {
+    let context = try await refused()
+    #expect(try await context.session.undo())
+    await context.mac.sync.drainNow()
+    func save(_ markdown: String) async throws -> Int {
+      let revision = try await context.mac.store.document(localId: context.localId)?.draftRevision
+      return try context.mac.store.saveEditorIngressSynchronously(
+        documentLocalId: context.localId, markdown: markdown, selection: nil, wordCount: 1,
+        clientMutationId: ulid(), draftPayload: "{}", textRevision: revision)
+    }
+    let late = try await save("late")
+    _ = try await save("one")
+    try await context.session.navigate(to: context.refused)
+    _ = try await save("one HUGE step")
+
+    try await context.session.applyPersistedLocalChange(
+      markdown: "late", selection: nil, structural: true, generation: late,
+      preserveAcceptedOrder: true)
+
+    #expect(
+      try await !context.mac.store.nodes(documentLocalId: context.localId)
+        .contains { $0.patch.contains("late") })
+    #expect(
+      try await context.mac.store.document(localId: context.localId)?.displayMarkdown
+        == "one HUGE step")
+  }
 }
