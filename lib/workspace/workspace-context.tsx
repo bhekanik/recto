@@ -72,6 +72,8 @@ export type DocumentSyncState = {
 	recordHistory: (opts?: { structural?: boolean }) => void;
 	flushHistory: () => void;
 	hasUnstoredWork: () => boolean;
+	/** Set when the document could not be opened, until the writer tries again. */
+	retryOpen: (() => void) | null;
 };
 
 type WorkspaceContextValue = {
@@ -369,6 +371,7 @@ function OwnerSyncHost({
 		recordHistory: history.recordChange,
 		flushHistory: history.flush,
 		hasUnstoredWork: sync.hasUnstoredWork,
+		retryOpen: history.retryOpen,
 	};
 
 	const historyRef = useRef<HistoryController>(history);
@@ -386,6 +389,7 @@ function OwnerSyncHost({
 		sync.draftConflict,
 		history.hasPendingWrites,
 		history.blockedWrite,
+		history.retryOpen,
 		// The PROJECTION, not documents.markdown: a change that only moves what
 		// the panes should render — an undo, a branch switch, a remote projection
 		// at the same word count — never touched the raw field, so it never
@@ -521,6 +525,7 @@ function ReviewerSyncHost({
 		recordHistory: canSuggest ? history.recordChange : noopRecord,
 		flushHistory: canSuggest ? history.flush : noopFlush,
 		hasUnstoredWork: () => false,
+		retryOpen: null,
 	};
 
 	const historyRef = useRef<HistoryController>(history);

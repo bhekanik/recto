@@ -12,6 +12,29 @@ export function EditorSkeleton() {
 	);
 }
 
+export function LoadFailed({
+	title,
+	onRetry,
+}: {
+	title: string;
+	onRetry: () => void;
+}) {
+	return (
+		<div className="p-[var(--space-4)]">
+			<Alert>
+				<AlertTitle>{title}</AlertTitle>
+				<AlertDescription>
+					Your text is safe. Check your connection, then try again. If that
+					doesn't work, reload the page.
+				</AlertDescription>
+				<Button className="mt-2 justify-self-start" size="sm" onClick={onRetry}>
+					Try again
+				</Button>
+			</Alert>
+		</div>
+	);
+}
+
 export function EditorLoading({ load }: { load: () => Promise<unknown> }) {
 	const [hasFailed, setHasFailed] = useState(false);
 	const start = useCallback(() => {
@@ -21,18 +44,5 @@ export function EditorLoading({ load }: { load: () => Promise<unknown> }) {
 	useEffect(start, [start]);
 
 	if (!hasFailed) return <EditorSkeleton />;
-	return (
-		<div className="p-[var(--space-4)]">
-			<Alert>
-				<AlertTitle>This view did not load</AlertTitle>
-				<AlertDescription>
-					Your text is safe. Check your connection, then try again. If that
-					doesn't work, reload the page.
-				</AlertDescription>
-				<Button className="mt-2 justify-self-start" size="sm" onClick={start}>
-					Try again
-				</Button>
-			</Alert>
-		</div>
-	);
+	return <LoadFailed title="This view did not load" onRetry={start} />;
 }

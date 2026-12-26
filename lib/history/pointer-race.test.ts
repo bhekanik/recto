@@ -1777,7 +1777,7 @@ describe("studio sync + history contract", () => {
 		s.unmount();
 	});
 
-	it("T3: bounds ensureRoot retries and reports the failure once", async () => {
+	it("T3: bounds ensureRoot retries, then lets the writer try again", async () => {
 		const handle = fakeHandle();
 		dagRows = []; // a legacy document with no root node
 		const s = mountStudio(handle);
@@ -1805,8 +1805,13 @@ describe("studio sync + history contract", () => {
 		const attempts = callsTo(NAMES.ensureRoot).length;
 		expect(attempts).toBeGreaterThan(1);
 		expect(attempts).toBeLessThanOrEqual(4);
-		expect(toasts).toHaveLength(1);
-		expect(toasts[0]).toContain("Reload");
+		expect(toasts).toEqual([]);
+
+		const retry = s.history.retryOpen;
+		expect(retry).toBeTypeOf("function");
+		await act(async () => retry?.());
+		expect(callsTo(NAMES.ensureRoot)).toHaveLength(attempts + 1);
+		expect(s.history.retryOpen).toBeNull();
 		s.unmount();
 	});
 

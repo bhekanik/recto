@@ -42,6 +42,8 @@ export type HistoryNode = DocNode & {
 };
 
 export type HistoryController = {
+	/** Set when the document could not be opened, until the writer tries again. */
+	retryOpen: (() => void) | null;
 	nodes: HistoryNode[];
 	currentNodeId: string | null;
 	canUndo: boolean;
@@ -1171,10 +1173,6 @@ export function useDocumentHistory(args: {
 					ensureRootAttemptsRef.current += 1;
 					if (ensureRootAttemptsRef.current >= ENSURE_ROOT_MAX_ATTEMPTS) {
 						setRootFailed(true);
-						toast(
-							"Couldn't open this document's history. Reload to try again.",
-							"error",
-						);
 						return;
 					}
 					const delay =
@@ -1618,6 +1616,11 @@ export function useDocumentHistory(args: {
 			committed === markdown ||
 			normalizeMarkdown(committed) === normalizeMarkdown(markdown)
 		);
+	}, []);
+
+	const retryOpen = useCallback(() => {
+		ensureRootAttemptsRef.current = 0;
+		setRootFailed(false);
 	}, []);
 
 	/**
@@ -2068,6 +2071,7 @@ export function useDocumentHistory(args: {
 		getRecordedText,
 		getDraftLineage,
 		isCommitted,
+		retryOpen: rootFailed ? retryOpen : null,
 		hasPendingWrites: pendingWriteCount + restoringCount > 0,
 		blockedWrite,
 		retryBlockedWrite,
