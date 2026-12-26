@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 
+import { QueryFailed } from "@/components/query-failed";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import type { ActionId } from "@/lib/keyboard/actions";
@@ -11,7 +12,12 @@ import { REVIEW_PASSES, TRIM_PRESETS } from "@/lib/writing/lab";
 export const ASSIST_FOCUS_ID = "assist-focus";
 
 export type AssistView = "menu" | "review" | "related";
-export type AssistAvailability = "ready" | "off" | "shared" | "not-owned";
+export type AssistAvailability =
+	| "ready"
+	| "off"
+	| "shared"
+	| "not-owned"
+	| "unknown";
 
 /** Actions whose result shows in the draft, which this panel covers on a phone. */
 export function showsInDraft(id: ActionId): boolean {
@@ -24,10 +30,12 @@ export function showsInDraft(id: ActionId): boolean {
 
 type AssistPanelProps = {
 	availability: AssistAvailability;
+	/** Set when the check that decides `availability` failed. */
+	onCheckAgain: (() => void) | null;
 	busy: boolean;
 	reviewFirst: boolean;
 	result: ReactNode | null;
-	savedKeyLast4: string | null;
+	savedKeyLast4: string | null | undefined;
 	onBack: () => void;
 	onReviewFirstChange: () => void;
 	onRun: (id: ActionId) => void;
@@ -51,6 +59,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 
 export function AssistPanel({
 	availability,
+	onCheckAgain,
 	busy,
 	reviewFirst,
 	result,
@@ -61,6 +70,22 @@ export function AssistPanel({
 	onManageKey,
 }: AssistPanelProps) {
 	const body = "flex flex-col gap-[var(--space-5)] p-[var(--space-4)]";
+	if (availability === "unknown") {
+		return (
+			<div className={body}>
+				{onCheckAgain ? (
+					<QueryFailed onRetry={onCheckAgain}>
+						Recto could not check if Assist can be used here. It stays off until
+						the check works.
+					</QueryFailed>
+				) : (
+					<p className="text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]">
+						Loading…
+					</p>
+				)}
+			</div>
+		);
+	}
 	if (availability === "shared" || availability === "not-owned") {
 		return (
 			<div className={body}>
@@ -166,7 +191,9 @@ export function AssistPanel({
 				>
 					{savedKeyLast4
 						? `OpenRouter key ending ${savedKeyLast4}`
-						: "Add your OpenRouter key"}
+						: savedKeyLast4 === null
+							? "Add your OpenRouter key"
+							: "Your OpenRouter key"}
 				</Button>
 				<Button
 					variant="ghost"

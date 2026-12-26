@@ -49,6 +49,7 @@
 | [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
 | [ADR-53](#adr-53--deletion-is-limited-by-bytes-and-ends-reviewers-access-first) | Deletion is limited by bytes and ends reviewers' access first | — |
 | [ADR-54](#adr-54--a-reviewers-unsent-text-stays-on-the-device-and-the-head-never-moves-to-a-suggestion) | A reviewer's unsent text stays on the device, and the head never moves to a suggestion | P1 |
+| [ADR-55](#adr-55--a-failed-live-query-never-takes-the-editor-away) | A failed live query never takes the editor away | — |
 
 ---
 
@@ -1999,6 +2000,51 @@ Three faults broke the promise that suggestions are saved and stay apart from th
 - Suggestions from two open tabs still replace each other: [`../issues/reviewer-suggestions-in-two-tabs.md`](../issues/reviewer-suggestions-in-two-tabs.md).
 - On the Mac, a click on a suggestion in History still sends the move that the server refuses: [`../issues/mac-history-click-on-a-suggestion.md`](../issues/mac-history-click-on-a-suggestion.md).
 - Nodes stored before this change with an origin such as `ai:review:grammar` still read as suggestions.
+
+## ADR-55 — A failed live query never takes the editor away
+
+**Status:** Accepted (2026-12-26).
+
+### Context
+
+Convex `useQuery` throws when a query fails. One timeout in any live query on the page, such as the list of comments, replaced the editor with the error page.
+
+A test on a local backend showed two more facts:
+
+- The server does not run a failed query again by itself. The query stayed failed for the 12 seconds of the test after its cause was gone. A new subscription got the answer at once.
+- Convex shares one subscription between all readers of the same query. A new subscription starts only after every reader lets go.
+
+### Decision
+
+1. **Every live query in the app goes through `useLiveQuery`** (`lib/live-query/`). It returns the last answer and the error as values. `use-history-nodes.ts` reads many ranges at once with `useQueries`, and follows the same rules.
+2. **Recto asks again** 1, 3, 7, 11, 19 and 34 seconds after the first failure, then at longer intervals, up to one minute. "Try again" does this at once. For each query, one small state machine (`reask.ts`) owns the timer and the new question:
+   - `waiting`: the query failed, and a timer runs until the next question.
+   - `asking`: all readers of the query let go. The state machine holds the new subscription and waits for its answer. The Convex client keeps the old failure until then, so a reader that subscribes too early gets the old failure again.
+   - `answered`: the readers subscribe again and get the new answer. A good answer ends the state. A new failure starts the next wait.
+3. **A failure is "stuck" when a question asked 10 seconds or more after the first failure fails too.** With the times above, that is after about 11 seconds. A shorter outage never takes the document off the screen.
+4. **The last answer stays only for the same query and the same arguments.** It is in the memory of the component. Another document, sign-out or a closed panel removes it.
+5. **A coded refusal is not a failure.** If the server says that this person may not read the data, the last answer goes at once and Recto does not ask again by itself. The refusal stays in force until the server gives a good answer. "Try again", or a new question that fails in another way, never brings the old answer back. Every live query refuses with a code (`convex/access.test.ts` checks this). An older backend can send a refusal without a code. Recto treats that as a failure: it keeps the last answer and asks again.
+6. **An unknown answer is never "empty", "not shared" or "allowed".** The part of the page that needs the answer shows a short error with "Try again". Comments and Assist stay off until the person's access is known. Assist also needs the consent.
+7. **Recto does not write over a stored value that it has not read.** Settings and the words of a writing session wait in the browser until the stored ones load. After a refusal, Overflow notes leave the screen and Recto does not send them. Notes that were not sent stay in memory. They come back with access, and Recto then sends them.
+8. **A document opens if its own text loads.**
+   - If the sharing state is unknown, the list of shared documents gives the role. If that list does not name the document, `documents.get` opens it, and it answers only for the owner. So a reviewer never gets the owner's way of saving.
+   - If a list of documents is stuck, the stored panes open without a check. A lost document closes when the lists load.
+   - If the text itself is stuck, the error page shows only if no other document was open since that document was opened. In all other cases, its pane shows the error.
+9. **If the stored layout is stuck, Recto opens one pane in its place, for the whole visit.** If the stored layout loads later, nothing on the screen changes. Recto saves nothing until the writer changes the panes, so the stored layout comes back at the next load. A document that Recto or a link opened, or a change of mode, is not a change of panes.
+
+### Alternatives rejected
+
+- **An error boundary around each panel.** Rejected: the queries that broke the page are in the shell and the document host, above the editor.
+- **Keep the last answers in a store for the whole app.** Rejected: it could show data after access was removed.
+- **Let the readers subscribe again after a fixed time.** Rejected: the Convex client gives the old failure to a new reader until the server answers, and that time is not known.
+- **Put the stored layout on the screen when it loads later.** Rejected: the pane gets a new editor, and words typed in the last seconds were lost.
+
+### Consequences
+
+- A new live query must use `useLiveQuery`, not `useQuery`, and must refuse with a code.
+- Words typed while the stored count is unread are lost from the count if the tab closes. The text is not affected.
+- After rule 9, a writer who opens another document or splits the pane saves these panes over the stored layout.
+- Queries that run once, such as the start of a review, already handle their own errors and do not change.
 
 ## ADR-22 — Writing check: Harper in a worker, with our own style rules
 
