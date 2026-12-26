@@ -117,6 +117,7 @@ struct EditorStatusBarTests {
         #expect(SyncIndicator.label(state: .syncing, pendingCount: 0) == "Saving")
         #expect(SyncIndicator.label(state: .failed, pendingCount: 0) == "Unsynced")
         #expect(SyncIndicator.label(state: .diverged, pendingCount: 0) == "Not synced")
+        #expect(SyncIndicator.label(state: .pending, pendingCount: 1, isBlocked: true) == "Not synced")
         #expect(SyncIndicator.label(state: .synced, pendingCount: 1) == "Saving")
         #expect(SyncIndicator.label(state: .diverged, pendingCount: 1) == "Saving")
         #expect(SyncIndicator.label(state: .failed, pendingCount: 1) == "Saving")

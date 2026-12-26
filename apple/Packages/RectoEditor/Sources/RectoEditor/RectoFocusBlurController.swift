@@ -68,7 +68,11 @@ public final class RectoFocusBlurController {
         }
         guard tokens.isEmpty else { return }
         let center = NotificationCenter.default
-        for name in [NSTextView.didChangeSelectionNotification, NSText.didChangeNotification] {
+        textView.postsFrameChangedNotifications = true
+        for name in [
+            NSTextView.didChangeSelectionNotification, NSText.didChangeNotification,
+            NSView.frameDidChangeNotification,
+        ] {
             tokens.append(center.addObserver(forName: name, object: textView, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.scheduleUpdate() }
             })

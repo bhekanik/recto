@@ -52,6 +52,18 @@ struct RefusedTextTests {
       documentId: seeded.documentId, refused: "")
   }
 
+  @Test("the state says why refused text does not sync, until shorter text replaces it", .timeLimit(.minutes(1)))
+  func stateNamesTheBlock() async throws {
+    let context = try await refused()
+    for await state in await context.session.states where state.syncBlock == .tooLarge { break }
+    try await context.session.applyLocalChange(markdown: "one small", selection: nil, structural: true)
+    await context.mac.sync.drainNow()
+    for await state in await context.session.states where state.syncState == .synced {
+      #expect(state.syncBlock == nil)
+      break
+    }
+  }
+
   @Test("an undo the server refuses does not hold back the edit after it")
   func refusedUndo() async throws {
     let context = try await opened()

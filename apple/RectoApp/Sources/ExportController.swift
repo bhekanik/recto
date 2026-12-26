@@ -113,9 +113,13 @@ enum ExportController {
     /// what failed — the reasons (core not loaded, server refusal, HTTP) all
     /// read better as the error's own description.
     static func presentError(_ headline: String, _ error: any Error, window: NSWindow?) {
+        presentError(headline, writerMessage(error, otherwise: "Check that you’re online, then try again."))
+    }
+
+    static func presentError(_ headline: String, _ message: String) {
         let alert = NSAlert()
         alert.messageText = headline
-        alert.informativeText = error.localizedDescription
+        alert.informativeText = message
         alert.runModal()
     }
 }

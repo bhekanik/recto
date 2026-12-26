@@ -11,7 +11,7 @@ const SECURITY_HEADERS = [
 	{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
 ];
 
-const LINT_WORKER = path.join(process.cwd(), "lib/lint/worker.ts");
+const CHECK_WORKER = path.join(process.cwd(), "lib/proofing/worker.ts");
 
 const nextConfig: NextConfig = {
 	reactStrictMode: true,
@@ -23,9 +23,9 @@ const nextConfig: NextConfig = {
 	},
 	webpack: (config) => {
 		config.module.rules.push(
-			{ test: LINT_WORKER, layer: "lint-worker" },
+			{ test: CHECK_WORKER, layer: "check-worker" },
 			{
-				issuerLayer: "lint-worker",
+				issuerLayer: "check-worker",
 				resolve: { conditionNames: ["worker", "..."] },
 			},
 		);

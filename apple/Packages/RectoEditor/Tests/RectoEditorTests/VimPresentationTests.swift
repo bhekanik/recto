@@ -1092,6 +1092,25 @@ struct VimPresentationTests {
         #expect(mounted.mirrorMatchesStorage())
     }
 
+    @Test("text held during a composition reaches vim's mirror once it commits")
+    func externalTextDuringComposition() throws {
+        let mounted = try mount("ab\n")
+        defer { mounted.harness.tearDown() }
+        mounted.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        try mounted.press("i")
+        beginComposition(mounted, "ni")
+
+        mounted.storage.markdown = "ab\nweb\n"
+        mounted.harness.layout()
+        mounted.textView.insertText("\u{65E5}", replacementRange: NSRange(location: NSNotFound, length: 0))
+        mounted.harness.layout()
+
+        #expect(mounted.storage.markdown == "\u{65E5}ab\nweb\n")
+        #expect(mounted.textView.string == mounted.storage.markdown)
+        #expect(mounted.mirrorMatchesStorage())
+        #expect(mounted.failures.isEmpty)
+    }
+
     @Test("a cancelled composition does not swallow the next caret move")
     func cancelledCompositionReleasesSelectionHandoff() throws {
         let mounted = try mount("abcd\n")

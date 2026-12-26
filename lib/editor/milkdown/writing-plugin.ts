@@ -1,6 +1,9 @@
 import type { Node as PMNode } from "@milkdown/prose/model";
-import { Plugin, PluginKey } from "@milkdown/prose/state";
+import { type EditorState, Plugin, PluginKey } from "@milkdown/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/prose/view";
+import { lettersOfBlockAt } from "@/lib/markdown/flag-place";
+import { lettersOf } from "@/lib/markdown/visible-text";
+import { markLocator } from "@/lib/writing/locate";
 import type { WritingMark } from "@/lib/writing/marks";
 
 export const writingPluginKey = new PluginKey<DecorationSet>("RECTO_WRITING");
@@ -12,8 +15,8 @@ export const setLabMeta = "recto-set-lab";
 
 /**
  * Rich-mode positions are tree positions, not Markdown offsets, so each mark
- * is found by its text, in document order, within a single text leaf. Display
- * only: a passage that cannot be found this way is simply not drawn here; raw
+ * is found by its text, in document order, within a single text leaf, or by
+ * the letters around it when it carries its context. Display only: a passage that cannot be found this way is simply not drawn here; raw
  * and vim draw it exactly.
  */
 function decorate(doc: PMNode, marks: WritingMark[]): DecorationSet {
@@ -23,10 +26,26 @@ function decorate(doc: PMNode, marks: WritingMark[]): DecorationSet {
 		return true;
 	});
 	const decorations: Decoration[] = [];
+	const locate = marks.some((mark) => mark.context)
+		? markLocator(segments)
+		: null;
 	let segment = 0;
 	let offset = 0;
 	for (const mark of marks) {
 		if (mark.text.length === 0) continue;
+		const exact = mark.context && locate?.(mark);
+		if (exact) {
+			decorations.push(
+				Decoration.inline(
+					exact.from,
+					exact.to,
+					{ class: `recto-writing-${mark.kind}` },
+					{ kind: mark.kind },
+				),
+			);
+			continue;
+		}
+		if (mark.kind !== "lab-finding" && mark.context) continue;
 		for (let index = segment; index < segments.length; index++) {
 			const current = segments[index];
 			if (!current) break;
@@ -75,4 +94,40 @@ export function writingPlugin(
 			},
 		},
 	});
+}
+
+export function currentMetaphor(
+	state: EditorState,
+): { from: number; to: number } | null {
+	const marks = labPluginKey
+		.getState(state)
+		?.find(
+			undefined,
+			undefined,
+			(spec) => spec.kind === "lab-metaphor-current",
+		);
+	if (!marks?.length) return null;
+	return {
+		from: Math.min(...marks.map((mark) => mark.from)),
+		to: Math.max(...marks.map((mark) => mark.to)),
+	};
+}
+
+export function metaphorFlagPlace(
+	doc: PMNode,
+	markdown: string,
+	range: { from: number; to: number },
+): number | null {
+	const wanted = lettersOfBlockAt(markdown, range);
+	if (!wanted) return null;
+	let toSkip = wanted.sameBefore;
+	let place: number | null = null;
+	doc.descendants((node, pos) => {
+		if (place !== null) return false;
+		if (!node.isTextblock) return true;
+		if (!node.type.spec.code && lettersOf(node.textContent) === wanted.letters)
+			if (toSkip-- === 0) place = pos + 1 + node.content.size;
+		return false;
+	});
+	return place;
 }

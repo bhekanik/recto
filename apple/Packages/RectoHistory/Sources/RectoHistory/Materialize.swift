@@ -43,9 +43,11 @@ public struct DocNode: Equatable, Sendable {
   }
 }
 
-public enum MaterializeError: Error, Equatable, Sendable {
+public enum MaterializeError: LocalizedError, Equatable, Sendable {
   case unknownNode(String)
   case emptyChain
+
+  public var errorDescription: String? { "Recto can’t read this version. Your current text hasn’t changed." }
 }
 
 /// Reconstruct the canonical Markdown at a node: walk up to the nearest ancestor

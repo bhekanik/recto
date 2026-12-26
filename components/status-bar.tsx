@@ -33,7 +33,8 @@ export type StatusBarProps = {
 	onModeChange: (mode: Mode) => void;
 	syncStatus: SyncStatus;
 	onShowBlocked?: () => void;
-	styleCheck: { count: number | null } | null;
+	suggestions: { count: number | "checking" | "failed" } | null;
+	onOpenWritingCheck: () => void;
 	wordCount: number;
 	readingMinutes: number;
 	sessionWords: number;
@@ -214,7 +215,8 @@ export function StatusBar({
 	onModeChange,
 	syncStatus,
 	onShowBlocked,
-	styleCheck,
+	suggestions,
+	onOpenWritingCheck,
 	wordCount,
 	readingMinutes,
 	sessionWords,
@@ -238,12 +240,19 @@ export function StatusBar({
 		<footer className="flex h-8 shrink-0 items-center justify-between gap-[var(--space-3)] border-t border-[var(--color-line)] bg-[var(--color-bg-raised)] px-[var(--space-3)] text-[length:var(--text-ui-sm)] leading-[var(--leading-ui-sm)] text-[var(--color-ink-tertiary)]">
 			<ModeSwitcher mode={mode} onModeChange={onModeChange} />
 			<div className="flex items-center gap-[var(--space-3)]">
-				{styleCheck && (
-					<span className="hidden tabular-nums sm:inline">
-						{styleCheck.count === null
-							? "Style check failed"
-							: `${styleCheck.count.toLocaleString()} style ${styleCheck.count === 1 ? "mark" : "marks"}`}
-					</span>
+				{suggestions && (
+					<button
+						type="button"
+						className="hidden h-6 items-center rounded-[var(--radius-sm)] px-1.5 tabular-nums transition-colors duration-[var(--motion-instant)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-ink-secondary)] sm:flex"
+						title={withShortcut("Writing check", "writing-check")}
+						onClick={onOpenWritingCheck}
+					>
+						{suggestions.count === "failed"
+							? "Writing check failed"
+							: suggestions.count === "checking"
+								? "Checking"
+								: `${suggestions.count.toLocaleString()} ${suggestions.count === 1 ? "suggestion" : "suggestions"}`}
+					</button>
 				)}
 				<GoalPopover
 					open={goalOpen}

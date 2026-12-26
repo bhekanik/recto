@@ -191,6 +191,13 @@
 			"at": 1,
 			"note": " two\nlines --> here- ",
 			"inserted": "<!--flag: two lines –> here–-->"
+		},
+		{
+			"name": "a note in a table cell",
+			"markdown": "| a |\n| - |\n| b |\n",
+			"at": 15,
+			"note": "one | two",
+			"inserted": "<!--flag: one / two-->"
 		}
 	]
 }

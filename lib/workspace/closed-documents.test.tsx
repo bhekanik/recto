@@ -183,6 +183,18 @@ it("lets go of a closed document once its unsaved words are stored", async () =>
 	expect(context.getDocumentSync(NOTES)?.markdown).toBe("Text of notes.\n");
 });
 
+it("tells Assist when the server has answered the last edit", async () => {
+	const shown = () => context.getDocumentHistory(ESSAY);
+	type(ESSAY, "Text of essay, and more.\n");
+	act(() => shown()?.flush());
+	await wait(20);
+	expect(shown()?.hasPendingWrites).toBe(true);
+
+	for (const answer of server.answers.splice(0)) answer();
+	await wait(20);
+	expect(shown()?.hasPendingWrites).toBe(false);
+});
+
 it("holds a closed document until words it could not store reach the server", async () => {
 	localStorage.setItem = () => {
 		throw new DOMException("full", "QuotaExceededError");
