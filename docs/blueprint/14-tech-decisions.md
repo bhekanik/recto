@@ -424,7 +424,7 @@ Persisting an undo tree to the cloud and keeping it correct across multiple devi
 
 The cloud-persisted undo tree is made tractable by a structural property: **`docNodes` are append-only and immutable** ([`README.md`](./README.md) §7, §9.2). Each node has a globally unique client-generated `nodeId` (ULID) and is never mutated after creation. Therefore:
 
-- **Nodes union-merge across devices with no conflict** — merging two devices' `docNodes` sets is set union keyed by `nodeId`; since nodes are immutable, two devices can never produce *different* content for the *same* node.
+- **Nodes union-merge across devices with no conflict** — merging two devices' `docNodes` sets is set union keyed by `nodeId`; since nodes are immutable, two devices can never produce *different* text for the *same* node. When retention has deleted a node's parent, the server's copy also holds the node's full text, and the merge keeps the copy that has it (`unionMerge`).
 - **The current pointer is last-write-wins** — `documents.currentNodeId` is a single small scalar, resolved by LWW (consistent with [ADR-07](#adr-07--sync-is-a-convex-debounced-last-write-wins-snapshot-of-the-canonical-markdown-string)).
 
 ### Alternatives rejected
@@ -612,6 +612,12 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 - An action that runs out of memory or time cannot record that it failed, so each attempt at a document is counted before it starts. After two attempts that never finished, the document is logged and skipped, and the rest of the deployment is still indexed.
 - Every client write of a history node is refused with `invalid_argument` if its patch cannot be parsed. An empty patch is accepted by `docNodes.append` only with a snapshot. A stored node with a snapshot never needs its patch, so a bad one there does not stop the sweep.
 - A client that was offline can write a node whose parent retention has already deleted. Without its own text such a node could never be rebuilt, and every sweep would keep all files older than it. `documents.commitEdit` receives the full text, so it stores that text as the node's snapshot. `docNodes.append` does not, so it refuses the node with `unknown_node`, and the client keeps its copy.
+- The web History lists a node whose parent is gone as a root of its own, and shows the text the server stored with it. A node stored without that text, before the server did this, is listed too. Its text cannot be rebuilt, so a preview or Compare shows none, and a click or a restore shows a notice and leaves the draft alone (`readText`).
+- When the head itself has no text that can be read, the web shows `documents.markdown` as a saved draft on that head. The first edit stores that draft as a node with its full text, and then the edit. A window that is already open follows such a head only if `markdownHeadNodeId` names it. If not, its screen does not change. Unsent text that was written on such a node comes back on the screen or goes to History with its full text. Undo on such a head, with nothing typed, shows the notice and saves nothing.
+- A node on a parent whose text is not known always holds its own full text and an empty patch. No patch is computed against text that is not known (`GroupingController`).
+- The web opens a document only when its loaded history holds the head. Until then the pane shows its loading state, nothing is stored, and unsent text stays in the browser's storage. The document and its history usually arrive in one answer, so this adds no wait. The head can be missing when the history has just grown and a new part of it still loads. When every part has loaded to its end and the head is still missing 3 seconds later, its row is gone. It then opens as a head that cannot be read. The time starts again when the head changes or a part loads again (`useHistoryNodes`).
+- The server checks only that a node's parent is stored, not that the parent's text can be rebuilt. The full check would read the way up on every commit.
+- A node cannot be its own parent: `documents.commitEdit` and `docNodes.append` refuse it. The server does not look for longer loops, because no Recto client can write one. Code that walks up the history stops at a node it already passed (`pathUp`).
 - Retention moves on to the next draft before it reads this one. A draft whose versions or branches cannot be read is logged and skipped, and the sweep continues.
 - Retention deletes deepest-first. Each batch re-reads the head, versions and open branches, and stops at a node that has gained a child (`docNodes.by_document_parent`). A batch ends when the transaction's remaining read bytes are needed for the deletes, because a delete reads its row again.
 
@@ -896,8 +902,9 @@ commitEdit({ documentId, node, markdown, wordCount, expectedHeadNodeId, clientMu
    Remote state is projected when the grouping controller holds no uncommitted
    draft and the editor has been quiet for 2s; a blur is an extra trigger, not
    the condition. The caret is restored by clamped offset and the writer is told
-   ("Updated from another device") — state changing under them silently is worse
-   than the interruption.
+   ("Updated from another window or device") — state changing under them silently is worse
+   than the interruption. When only `updatedAt` moved and the text on screen is
+   already that text, nothing is loaded again and there is no notice.
 
 8. **A draft is only ever retired by a completed projection.** An autosave with
    no known head does not flush at all (there is nothing to compare against),
@@ -922,6 +929,8 @@ commitEdit({ documentId, node, markdown, wordCount, expectedHeadNodeId, clientMu
    because the server made it, and it is not a suggestion, so the owner can go
    to it from History. It never becomes the head by itself, and redo never goes
    to it (`isKeptDraft`). Its `createdAt` is the time when that text was saved.
+   A rename moves `updatedAt` but not the text, so it writes the time of the last
+   text save to `documents.lastRename`, and does not make old text look unseen.
    Retention counts its 30 days from the time when the row was stored, so an old
    draft is not deleted soon after it was kept. A client cannot store a node
    with the origin `server`: `ownerOrigin` changes it. A draft that no patch can
@@ -1025,6 +1034,15 @@ headless saves outright. That is a follow-up, deliberately not in this change.
   start or end with the same word, the text on screen stays whole, the other
   text is in History, and a notice says so. The same is true when the shared
   text is gone.
+  Any later text from another window or device can take words of this window off
+  the screen. The notice then also says that they are in History
+  (`lib/history/own-words.ts`). Words that only moved do not count, nor do list
+  markers and the line under a heading. Text that an undo, a choice in History or
+  a restore put on the screen does not count either. A missed notice is
+  acceptable, a false one is not. Two limits are known. When the
+  other window moves words of this window and later deletes them, no notice says
+  so. When one update has more than 1,000 changes, the diff gives up, and the
+  notice can be wrong.
   The join never builds text from pieces of the two additions; that broke
   tables, code and emoji. The joined text goes out as an ordinary child of the
   new head, and the draft copy in the browser holds it until the server has it.
@@ -2047,7 +2065,7 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 - **Model thinking is off for this pass.** With it on, a 640-word note used the whole output limit and returned nothing. With it off, a reading takes seconds and the clashes are still found.
 - **Lab rewrites must not bring in a new metaphor.** The prompts for reviews and alternatives say so.
 - **The writing check is a tab of the side panel** (ADR-50). The metaphors pass closes the side panel, and closing the panel does not end the walkthrough, because the writer reads the draft itself.
-- **Every mark leads to an action.** Pointing at a mark opens a card with the reason and a fix, or `Edit it` where no safe fix exists. A click in a hard sentence only places the caret, because a card there would interrupt editing. Turning on a check opens the panel.
+- **Every mark leads to an action.** Pointing at a mark opens a card with the reason and a fix, and `Suggest a rewrite` for a style note. A click in a hard sentence only places the caret, because a card there would interrupt editing. Turning on a check opens the panel.
 - **The panel lists mistakes before style, and a repeated issue once.** Only a repeated mistake can be corrected everywhere at once. A style change depends on its sentence, so the writer goes to each place.
 - **Dismissing an issue and turning off a check can be undone** from the toast. The panel can also show dismissed issues again.
 - **A repeated correction is one step to undo.** Raw and Vim make all of the changes in one edit.
@@ -2059,7 +2077,15 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 - **"It was" and "there are" are not marked.** The rule fired on most plain sentences and had no better wording to offer.
 - **Each metaphor reading asks for permission before it is sent, and records its own cost.** If the writer withdraws consent, the readings that have not started are not sent. A reading that is already sent still records its cost. The run stays open until every sent reading has ended, and becomes `outcome_unknown` if one of them has no known result, so the same request is never paid for twice (ADR-48). Each reading counts against the request limit.
 - **The metaphors result has a size limit.** A group keeps 20 phrases, and the result is cut at 256 KB, or less beside a large draft. The run row also holds the draft, and Convex stores at most 1 MiB in a row.
-- **Adverbs that carry meaning are not marked**, such as "only" and "probably".
+- **Words that carry meaning are not marked**, such as "only", "probably" and "many". A word such as "particularly" is also not marked after "not", "without" or "no longer", because its removal would change the claim. A test makes sure that the check never offers a wording that it would mark again.
+- **A style card says why, with an example.** "Various is vague" left a writer to ask "like what?". Each group of words has its own reason and a short sentence before and after (`lib/proofing/reasons.ts`). The example is fixed text, so it needs no Assist.
+- **`Suggest a rewrite` shows whole sentences in the card.** Many style notes have no one-word answer, so a card that only named the problem left all of the work to the writer. Assist gets the draft, the sentence and the problem, and returns up to three sentences. The rewrites run without model thinking: they take about one second, and in six test sentences they were as good as with it. A rewrite that loses a link, a footnote, code or a flag, or that breaks the block, is not shown. A click on a marked word asks for them, if Assist is on. The owner chose this over a button, and accepts that each such click sends the draft. Pointing at a word, or going through the issues with the arrows, still needs the button. A request that the writer did not press for must not get in the way: it waits a quarter of a second, stops when the card closes, leaves the caret and the focus in the draft, and fails without a message. **It saves nothing**, because a click that saved the draft could move the head under another window that is still typing. It sends the draft only when the saved text and the text on screen are the same string. If they differ, the card offers the button. The button first saves what the writer typed in this window, never the words of another one, and then makes the same check. If the texts still differ, a message asks the writer to edit the draft once.
+- **A rewrite works only on the exact draft it was made for.** Any change to the draft removes the suggestions, and a rewrite that is chosen too late changes and saves nothing. An earlier version followed the sentence through edits, and could replace another copy of the same sentence.
+- **The place of a marked word is found by counting the characters that show** (`rangeIn` in `lib/editor/checks.ts`). The whole text on screen must be the same as the visible text of the Markdown, or there is no rewrite. A caret sentinel was used first. After a reference link it pointed at another paragraph. Reading the place never moves the caret or the selection.
+- **A rewrite keeps the markup of its sentence** (`lib/markdown/kept-markup.ts`). Links, images, code, notes, flags and HTML must all be there in the same form. Only the words of a link may change. Outside them, the rewrite may not have more Markdown characters than the sentence had. The check reads only the sentence, so it takes the same time in a long draft.
+- **An answer that repeats the sentence beside the passage is dropped, not cut.** A cut could stop at an abbreviation and leave half a thought. The request shows the draft with a gap where the passage was, because the model then seldom repeats what is around it. In 210 live requests for each form, the writer got no suggestion once with the gap, and 10 times when the passage was marked in the draft.
+- **`Suggest a rewrite` stays visible when Assist is off.** The card then says that Assist is off and offers to turn it on. It was hidden at first, so writers without Assist did not know that rewrites existed.
+- **"wellbeing" is accepted.** Harper asks for "well being" in every English except American.
 - **A failed check says so** in the status bar and the panel. It never shows zero suggestions.
 
 ### Two build faults it depends on

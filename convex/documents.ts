@@ -161,13 +161,20 @@ const wholeTextWithoutWriting = (markdown: string) => ({
 	writing: JSON.stringify(emptyWritingState()),
 });
 
+function textSavedAt({ lastRename, updatedAt }: Doc<"documents">): number {
+	return lastRename?.updatedAt === updatedAt
+		? lastRename.textSavedAt
+		: updatedAt;
+}
+
 async function keepUnseenDraft(
 	ctx: MutationCtx,
 	doc: Doc<"documents">,
 	replacement: { markdown: string; textSeenAt?: number },
 ): Promise<void> {
 	const { markdown, textSeenAt } = replacement;
-	if (textSeenAt === undefined || doc.updatedAt <= textSeenAt) return;
+	const savedAt = textSavedAt(doc);
+	if (textSeenAt === undefined || savedAt <= textSeenAt) return;
 	if (doc.markdownHeadNodeId !== doc.currentNodeId) return;
 	if (doc.markdown === markdown) return;
 	const head = await headText(ctx, doc);
@@ -181,7 +188,7 @@ async function keepUnseenDraft(
 		...(patch === null ? wholeTextWithoutWriting(doc.markdown) : { patch }),
 		selection: null,
 		origin: "server",
-		createdAt: doc.updatedAt,
+		createdAt: savedAt,
 		offHead: true as const,
 	};
 	const nodeRowId = await ctx.db.insert("docNodes", node);
@@ -600,6 +607,9 @@ export const commitEdit = mutation({
 		if (args.node.parentNodeId !== null) {
 			requireId(args.node.parentNodeId, "node.parentNodeId");
 		}
+		if (args.node.parentNodeId === args.node.nodeId) {
+			refuse("invalid_argument", "A node cannot be its own parent");
+		}
 		// An empty patch cannot be applied, so it would poison every
 		// materialization that walks through this node.
 		if (args.node.patch.length === 0)
@@ -739,10 +749,12 @@ export const rename = mutation({
 	},
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
+		const updatedAt = nextDocumentUpdatedAt(doc.updatedAt);
 		await ctx.db.patch(args.documentId, {
 			title: shortLabel(args.title, "Untitled"),
 			titleMode: "manual",
-			updatedAt: nextDocumentUpdatedAt(doc.updatedAt),
+			updatedAt,
+			lastRename: { updatedAt, textSavedAt: textSavedAt(doc) },
 		});
 		await syncDocumentSummaryById(ctx, args.documentId);
 	},

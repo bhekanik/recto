@@ -72,8 +72,8 @@ export function OverflowPanel({ notes, onMoveIntoDraft }: OverflowPanelProps) {
 					<Alert>
 						<AlertDescription className="flex flex-col gap-[var(--space-2)]">
 							<span>
-								Overflow changed on another device. Both copies are kept until
-								you choose.
+								Overflow changed in another window or device. Both copies are
+								kept until you choose.
 							</span>
 							<Button
 								variant="ghost"
