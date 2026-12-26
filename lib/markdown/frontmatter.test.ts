@@ -6,6 +6,9 @@ import {
 	EMPTY_META,
 	splitFrontmatter,
 } from "@/lib/markdown/frontmatter";
+import fixture from "@/packages/editor-fixtures/header.json";
+import { countWords } from "./count-words";
+import { deriveTitleFromMarkdown } from "./derive-title";
 
 const BODY = `## Section\n\nA paragraph with **bold** and a list:\n\n- one\n- two\n`;
 
@@ -293,5 +296,66 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 			subject: "",
 			preview: "",
 		});
+	});
+});
+
+describe("which opening --- block is a header", () => {
+	it.each(fixture.cases)("reads $name", (expected) => {
+		const { markdown, isHeader, words, title } = expected;
+		const { meta, body, frontmatter } = splitFrontmatter(markdown);
+		expect(frontmatter.trim() !== "").toBe(isHeader);
+		expect(frontmatter + body).toBe(markdown);
+		expect(composeFrontmatter(meta, body, frontmatter)).toBe(markdown);
+		expect(countWords(markdown)).toBe(words);
+		expect(deriveTitleFromMarkdown(markdown)).toBe(title);
+	});
+
+	it.each(
+		fixture.cases.filter(({ isHeader }) => !isHeader),
+	)("puts a title above $name and takes it away again", ({
+		markdown,
+		words,
+	}) => {
+		const text = markdown.replace("\uFEFF", "");
+		const eol = markdown.includes("\r\n") ? "\r\n" : "\n";
+		const { meta, body, frontmatter } = splitFrontmatter(markdown);
+		const titled = composeFrontmatter(
+			{ ...meta, title: "Book" },
+			body,
+			frontmatter,
+		);
+		expect(titled).toBe(["---", "title: Book", "---", "", text].join(eol));
+		expect(countWords(titled)).toBe(words);
+		const again = splitFrontmatter(titled);
+		expect(again.meta.title).toBe("Book");
+		expect(again.body).toBe(text);
+		expect(composeFrontmatter(EMPTY_META, again.body, again.frontmatter)).toBe(
+			text,
+		);
+	});
+
+	it.each([
+		"\n",
+		"\r\n",
+	])("keeps a block below blank lines on show when a title comes and goes (%j)", (eol) => {
+		const markdown = ["", "", "---", "Note: buy milk", "---", "", "Body."].join(
+			eol,
+		);
+		const set = (text: string, title: string) => {
+			const { body, frontmatter } = splitFrontmatter(text);
+			return composeFrontmatter({ ...EMPTY_META, title }, body, frontmatter);
+		};
+		const cleared = set(set(markdown, "Book"), "");
+		expect(cleared).toBe(markdown.replace(eol, ""));
+		expect(countWords(cleared)).toBe(countWords(markdown));
+	});
+
+	it("keeps the other keys a header when its title goes", () => {
+		const { meta, body, frontmatter } = splitFrontmatter(
+			"---\n\ntitle: T\nlayout: post\n---\n\nBody.\n",
+		);
+		expect(composeFrontmatter({ ...meta, title: "" }, body, frontmatter)).toBe(
+			"---\nlayout: post\n---\n\nBody.\n",
+		);
 	});
 });

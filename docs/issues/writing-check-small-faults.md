@@ -14,7 +14,7 @@ Status: open. Found by the independent checks of pull request #118. None of them
 - **The same words twice in one paragraph.** If only the second one has a flag, a later run gives that flag to the first one. The note and the paragraph are the same. It also happens for two phrases with the same letters, such as "pillar stone" and "pillar's tone".
 - **Identical long paragraphs.** When four paragraphs in a row are the same and longer than 60 letters, the highlight for the third one is drawn in the second. It happens in Rich mode, and in Raw and Vim when the draft on the screen is not in its tidy form. The flag goes to the correct paragraph.
 - **A letter written as an entity.** A phrase with `&eacute;` in the Markdown source has no highlight in Rich mode, or in Raw and Vim before the draft is tidied. The flag works.
-- **A `---` block at the start that is not YAML, in Rich mode.** If the draft also has two identical paragraphs, the flag can go to the wrong one of them.
+- **A `---` block at the start that is text, in Rich mode.** If the draft also has two identical paragraphs, the flag can go to the wrong one of them.
 - **A phrase across a footnote mark.** The note of the flag keeps the `[^1]`.
 - **A paragraph that ends in one backslash in Raw and Vim.** `Flag to rework` shows a message and writes nothing, because the backslash would break the flag.
 - **`Flag to rework` in Rich mode on a very long draft.** It takes about 0.9 seconds at 50,000 words. About 0.6 seconds of this is Rich mode writing the draft as Markdown, before and after the flag.
