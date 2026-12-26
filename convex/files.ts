@@ -447,7 +447,9 @@ export const sweepFiles = internalMutation({
 			return;
 		}
 		if (state.keepUntil >= state.cutoff) {
-			console.error("orphanSweep: a skipped history could use every file, nothing deleted");
+			console.error(
+				"orphanSweep: a skipped history could use every file, nothing deleted",
+			);
 			await saveSweep(ctx, "orphanSweep", state, true);
 			return;
 		}

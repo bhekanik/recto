@@ -18,6 +18,13 @@ describe("countWords", () => {
 		expect(countWords(md)).toBeGreaterThan(0);
 	});
 
+	it("counts a first passage between two rules, but not front matter", () => {
+		expect(countWords("---\n\nIntro the writer typed.\n\n---\n\nBody.")).toBe(
+			5,
+		);
+		expect(countWords("---\ntitle: Not counted\n---\n\nBody.")).toBe(1);
+	});
+
 	it("counts list item text", () => {
 		const md = "- first item\n- second item";
 		expect(countWords(md)).toBe(4);

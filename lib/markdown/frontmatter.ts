@@ -1,4 +1,8 @@
 import { dump, load } from "js-yaml";
+import type { Root } from "mdast";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 
 import { parseMarkdown } from "./parse";
 
@@ -92,6 +96,20 @@ export function splitFrontmatter(markdown: string): SplitDocument {
 		frontmatter: markdown.slice(0, bodyStart),
 		body: markdown.slice(bodyStart),
 	};
+}
+
+const bodyParser = unified().use(remarkParse).use(remarkGfm);
+
+export function bodyOf(root: Root, markdown: string): Root {
+	const [first, ...children] = root.children;
+	if (first?.type !== "yaml") return root;
+	return parseYaml(first.value)
+		? { ...root, children }
+		: bodyParser.parse(markdown);
+}
+
+export function parseBody(markdown: string): Root {
+	return bodyOf(parseMarkdown(markdown), markdown);
 }
 
 function setYamlKey(
