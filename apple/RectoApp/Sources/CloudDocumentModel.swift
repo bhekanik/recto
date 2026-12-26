@@ -690,6 +690,7 @@ final class CloudDocumentModel {
     }
 
     private func adopt(_ updated: DocumentState) {
+        guard updated.order > state.order else { return }
         state = updated
         guard edits.pendingCount == 0 else { return }
         edits.adoptAuthoritativeMarkdown(updated.markdown, revision: updated.textRevision)

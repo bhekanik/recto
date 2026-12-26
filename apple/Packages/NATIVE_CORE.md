@@ -94,7 +94,9 @@ and the purge would be deleted without anyone consenting.
 
 `DocumentState` carries `markdown`, `head`, `wordCount`, `syncState`,
 `divergence`, `canUndo`, `canRedo`. Render from it; do not read the store
-directly.
+directly. A view that also reads `currentState` directly must ignore a state
+whose `order` is lower than the one it shows: `states` can still be delivering
+older ones.
 
 **Word counting is injected.** `RectoWordCount.plainText` is a stand-in that
 over-counts Markdown syntax. Pass W8's `countWords` (the Swift port of

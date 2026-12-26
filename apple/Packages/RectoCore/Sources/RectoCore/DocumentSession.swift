@@ -24,6 +24,9 @@ public struct DocumentState: Sendable, Equatable {
   /// Alternatives for `markdown`, in its UTF-16 offsets.
   public var writing: WritingState = WritingState()
   public var textRevision: Int?
+  /// Counts up with each state a session builds. ``DocumentSession/states`` can
+  /// deliver a state after a direct read already gave a newer one.
+  public var order: Int = 0
 }
 
 /// A queued change the server will never take as it is, so nothing in this
@@ -132,6 +135,7 @@ public actor DocumentSession {
   private var liveWritingHead = ""
   /// Materialized writing state per node. Nodes are immutable, so are these.
   private var writingByNode: [String: WritingState] = [:]
+  private var statesBuilt = 0
   private var stateContinuations: [UUID: AsyncStream<DocumentState>.Continuation] = [:]
   private var idleTask: Task<Void, Never>?
   private var draftTask: Task<Void, Never>?
@@ -322,6 +326,7 @@ public actor DocumentSession {
 
   public var currentState: DocumentState? {
     guard let document else { return nil }
+    statesBuilt += 1
     let shown = shownMarkdown ?? document.displayMarkdown
     let showsStoredText =
       document.holdsServerDraft || controller == nil
@@ -348,7 +353,8 @@ public actor DocumentSession {
         || document.holdsServerDraft,
       canRedo: redoTarget(from: document.localHeadNodeId) != nil,
       writing: liveWriting,
-      textRevision: showsStoredText ? document.draftRevision : nil)
+      textRevision: showsStoredText ? document.draftRevision : nil,
+      order: statesBuilt)
   }
 
   private var shownMarkdown: String? {

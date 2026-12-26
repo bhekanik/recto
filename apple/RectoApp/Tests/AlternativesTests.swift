@@ -58,6 +58,43 @@ struct AlternativesTests {
         await model.close()
     }
 
+    @Test("a wording added while older changes are still arriving stays, and so does the next one")
+    func addDuringBacklog() async throws {
+        let store = try RectoStore.inMemory()
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
+        let model = try await open(registry: registry, store: store)
+        let session = try await registry.session(for: model.localId)
+        let repeats = 1_000
+        Self.holdMain {
+            for _ in 0..<repeats { try? await session.open() }
+        }
+
+        await model.addAlternative("pressure", at: (draft as NSString).range(of: "tension"), scope: .word)
+        var shown = Set<Int>()
+        for _ in 0..<50 {
+            shown.insert(model.writing.alternatives.count)
+            await Task.yield()
+        }
+        #expect(shown == [1])
+        await model.addAlternative("craft", at: (draft as NSString).range(of: "design"), scope: .word)
+        #expect(model.writing.alternatives.count == 2)
+        #expect(await session.currentState?.writing.alternatives.count == 2)
+
+        for _ in 0..<repeats { await session.close() }
+        await registry.release(model.localId)
+        await model.close()
+    }
+
+    /// Runs `work` off the main actor and keeps the main actor busy until it ends.
+    private static func holdMain(_ work: @escaping @Sendable () async -> Void) {
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            await work()
+            done.signal()
+        }
+        done.wait()
+    }
+
     @Test("a preview that ends over a changed draft shows the current draft in every pane", arguments: [true, false])
     func draftChangedUnderPreview(keep: Bool) async throws {
         let store = try RectoStore.inMemory()
