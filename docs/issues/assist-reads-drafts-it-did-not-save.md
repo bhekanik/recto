@@ -8,6 +8,12 @@ Another window or device can save words before it makes a version of them. They 
 
 - `Shorten` and the reviews in Assist read this text and store nothing.
 - `Suggest wordings`, `Rewrite`, the AI draft review and "compare" on a finding store their answer as a version. That version would hold the other window's words. If the writer then deletes them in the other window, they can come back. So these four do not start, and a message says to make one edit first.
+- An edit by the writer stores this text as its own step, as typing does: keeping a wording that is previewed, removing a wording, flagging or keeping a metaphor, and making the cuts. To start a pass or to look at a wording is not an edit and stores nothing.
+
+## Two small faults on words that another device then deletes
+
+- `Add this draft` stores these words for search under the current version, so `Find related passages` can still find them after they are deleted, until the draft gets a new version (`handleReindex`, and `allStaleDocuments` in `convex/embeddings.ts`).
+- A Lab request that lost its connection on these words blocks new Lab requests on the same version for about 30 minutes, also after the words are deleted; one edit ends the block (`latestRecoverable` and the claim check in `convex/ai/runs.ts`).
 
 ## What the first repair showed
 

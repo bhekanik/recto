@@ -310,10 +310,7 @@ export function useAlternatives({
 		if (!target) return;
 		const text = markdown ?? target.handle.getCanonicalMarkdown();
 		const valid = validateWritingState(state, text);
-		const nodeId = target.controller.commitWriting(
-			JSON.stringify(valid),
-			text,
-		);
+		const nodeId = target.controller.commitWriting(JSON.stringify(valid), text);
 		committedRef.current = nodeId
 			? { nodeId, state: valid, markdown: text }
 			: null;
@@ -454,7 +451,7 @@ export function useAlternatives({
 			if (!target) return;
 			let shown = previewRef.current;
 			if (!shown || !isOnScreen(shown)) {
-				target.controller.flush();
+				target.controller.flush({ typedOnly: true });
 				const base = target.handle.getCanonicalMarkdown();
 				const baseState =
 					writingStateFor(base, target.controller) ?? emptyWritingState();

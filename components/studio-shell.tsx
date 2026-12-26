@@ -675,7 +675,7 @@ function StudioWorkspace() {
 		activePaneId: workspace?.activePaneId ?? null,
 		activeMode,
 		enabled: effectiveAiEnabled && activeDocIsOwned,
-		headNodeId: activeHistory?.currentNodeId ?? null,
+		projectionGeneration: activeSync?.projectionGeneration ?? null,
 		getController: () => activeHistoryRef.current,
 		alternatives,
 	});

@@ -114,7 +114,7 @@ async function mount(isRich: boolean, markdown: string) {
 		activePaneId: "pane",
 		activeMode: isRich ? "rich" : "raw",
 		enabled: true,
-		headNodeId: "node",
+		projectionGeneration: "shown",
 		getController: () => ({
 			getHeadNodeId: () => "node",
 			getRecordedText: () => stored.markdown,
