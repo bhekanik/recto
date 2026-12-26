@@ -1,6 +1,14 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 
 /**
  * The migration from the single shared `workspaces` row to per-device rows is
@@ -50,9 +58,11 @@ vi.mock("convex/react", async () => {
 	};
 });
 
-const { createWorkspaceActions, useWorkspacePersistence } = await import(
-	"./use-workspace-persistence"
-);
+const {
+	createWorkspaceActions,
+	useWorkspacePersistence,
+	WORKSPACE_DEBOUNCE_MS,
+} = await import("./use-workspace-persistence");
 const { DEVICE_ID_STORAGE_KEY } = await import("./device");
 const { collectLeaves } = await import("./queries");
 const { serializeWorkspace } = await import("./operations");
@@ -81,6 +91,7 @@ let latest: ReturnType<typeof useWorkspacePersistence> | null = null;
 function Harness() {
 	latest = useWorkspacePersistence({
 		enabled: true,
+		userId: "owner",
 		validDocumentIds: new Set<string>(),
 	});
 	return null;
@@ -216,6 +227,47 @@ describe("useWorkspacePersistence device migration", () => {
 			window.localStorage.getItem(DEVICE_ID_STORAGE_KEY),
 		);
 		expect(JSON.parse(sent.json)).toHaveProperty("paneTree");
+	});
+});
+
+describe("useWorkspacePersistence leaving before the save", () => {
+	const splitPanes = () => {
+		if (!latest) throw new Error("hook did not render");
+		const actions = createWorkspaceActions(
+			() => latest?.workspace ?? null,
+			latest.setWorkspace,
+			latest.scheduleSave,
+		);
+		act(() => {
+			actions.splitActivePane("vertical");
+		});
+	};
+	const reopen = () => {
+		act(() => root.unmount());
+		root = createRoot(container);
+		render();
+	};
+	const paneCount = () =>
+		latest?.workspace ? collectLeaves(latest.workspace.paneTree).length : 0;
+
+	it("reopens the last layout until the server has it, then the server's", async () => {
+		vi.useFakeTimers();
+		onTestFinished(() => void vi.useRealTimers());
+		state.device = { json: JSON.stringify(twoPaneLayout()), updatedAt: 5 };
+		render();
+		saveMock.mockReturnValue(new Promise(() => {}));
+		splitPanes();
+		reopen();
+		expect(paneCount()).toBe(2);
+
+		saveMock.mockResolvedValue({ updatedAt: 6 });
+		await act(() => vi.advanceTimersByTimeAsync(WORKSPACE_DEBOUNCE_MS));
+		const sent = saveMock.mock.calls.at(-1)?.[0];
+		expect(JSON.parse(sent?.json ?? "{}")).toMatchObject({
+			paneTree: expect.stringContaining("split"),
+		});
+		reopen();
+		expect(paneCount()).toBe(1);
 	});
 });
 
