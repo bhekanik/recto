@@ -2,6 +2,7 @@ import AppKit
 import RectoCore
 import RectoEditor
 import RectoHistory
+import RectoStore
 import RectoSync
 import SwiftUI
 
@@ -825,18 +826,25 @@ private struct DocumentCloudStatus: View {
                 openInWeb(model.state.convexId)
             }
             SyncIndicator(
-                state: isSaving && !savingIsSlow ? .synced : model.state.syncState,
-                pendingCount: savingIsSlow ? pendingCount : 0,
+                state: isSaving ? wait.shown(model.state.syncState, lastSettled: lastSettled) : model.state.syncState,
+                pendingCount: wait == .slow ? pendingCount : 0,
                 theme: theme,
                 isBlocked: model.state.syncBlock != nil
             )
         }
         .onReceive(model.pendingEditCounts) { pendingCount = $0 }
+        .onChange(of: isSaving ? nil : model.state.syncState, initial: true) { _, settled in
+            if let settled { lastSettled = settled }
+        }
         .task(id: isSaving) {
-            savingIsSlow = false
+            wait = .brief
             guard isSaving else { return }
             try? await Task.sleep(for: Self.savingDelay)
-            if !Task.isCancelled { savingIsSlow = true }
+            guard !Task.isCancelled else { return }
+            wait = .slow
+            try? await Task.sleep(for: Self.unsyncedDelay)
+            guard !Task.isCancelled else { return }
+            wait = .stuck
         }
     }
 
@@ -845,8 +853,11 @@ private struct DocumentCloudStatus: View {
     /// "Saving" shows only once a save has taken this long; failures and
     /// divergence still show at once.
     static let savingDelay: Duration = .seconds(1)
+    /// A save this late may never settle, so "Unsynced" replaces "Saving".
+    static let unsyncedDelay: Duration = .seconds(10)
 
-    @State private var savingIsSlow = false
+    @State private var wait = SaveWait.brief
+    @State private var lastSettled = SyncState.synced
     @State private var pendingCount = 0
 
     private var isSaving: Bool {

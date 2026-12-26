@@ -96,3 +96,16 @@ struct SyncIndicator: View {
         }
     }
 }
+
+/// How long the save in progress has taken.
+enum SaveWait {
+    case brief, slow, stuck
+
+    func shown(_ state: SyncState, lastSettled: SyncState) -> SyncState {
+        switch self {
+        case .brief: lastSettled
+        case .slow: state
+        case .stuck: .failed
+        }
+    }
+}

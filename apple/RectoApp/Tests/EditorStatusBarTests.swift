@@ -123,6 +123,17 @@ struct EditorStatusBarTests {
         #expect(SyncIndicator.label(state: .failed, pendingCount: 1) == "Saving")
     }
 
+    @Test("a save that starts after a failure, or never settles, does not claim to be saved")
+    func unsettledSaves() {
+        func label(_ wait: SaveWait, lastSettled: SyncState) -> String {
+            SyncIndicator.label(state: wait.shown(.pending, lastSettled: lastSettled), pendingCount: 0)
+        }
+        #expect(label(.brief, lastSettled: .synced) == "Saved")
+        #expect(label(.brief, lastSettled: .failed) == "Unsynced")
+        #expect(label(.slow, lastSettled: .synced) == "Saving")
+        #expect(label(.stuck, lastSettled: .synced) == "Unsynced")
+    }
+
     @Test("the sync indicator's rendered width is identical across every SyncState and pendingCount 0/1")
     func syncIndicatorWidthIsStable() {
         _ = NSApplication.shared
