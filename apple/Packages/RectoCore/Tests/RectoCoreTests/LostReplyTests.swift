@@ -1,4 +1,5 @@
 import Foundation
+import RectoHistory
 import RectoStore
 import RectoSync
 import RectoSyncTesting
@@ -41,6 +42,37 @@ struct LostReplyTests {
     #expect(local.displayMarkdown == "one mac web")
     #expect(await server.documents[seeded.documentId]?.markdown == "one mac web")
     #expect(try await mac.store.pendingJobs(documentLocalId: localId).isEmpty)
+  }
+
+  @Test("does not stop the Mac when the app saved the text", arguments: [false, true])
+  func savedByTheEditor(relaunched: Bool) async throws {
+    let mac = try await EditorMac(markdown: "one")
+    await mac.server.inject([.dropAcknowledgement])
+    let sent = try await mac.type("one mac", structural: true)
+    await mac.harness.sync.drainNow()
+    #expect(await mac.server.documents[mac.documentId]?.currentNodeId == sent.head)
+    _ = try await mac.server.commitFromOtherClient(
+      documentId: mac.documentId, parentNodeId: sent.head, markdown: "one mac web")
+
+    var harness = mac.harness
+    if relaunched {
+      for job in try await harness.store.pendingJobs(documentLocalId: mac.localId) {
+        try await harness.store.completeJob(id: try #require(job.id))
+      }
+      #expect(try await mac.document().draftMarkdown == "one mac")
+      harness = try Harness(directory: harness.directory, transport: mac.server, origin: "mac")
+      #expect(try await harness.store.unsyncedWorkCount() == 0)
+      await harness.sync.reconcileAbandonedBarriers()
+    } else {
+      let job = try #require(
+        try await harness.store.pendingJobs(documentLocalId: mac.localId).first?.id)
+      try await harness.store.deferJob(id: job, retryAfter: -10)
+      await harness.sync.drainNow()
+    }
+
+    let local = try #require(try await harness.store.document(localId: mac.localId))
+    #expect(local.displayMarkdown == "one mac web")
+    #expect(local.syncState == .synced)
   }
 
   @Test("of an undo keeps the moves queued behind it", arguments: [false, true])
@@ -169,7 +201,113 @@ struct LostReplyTests {
     #expect(try await mac.store.pendingJobs(documentLocalId: localId).isEmpty)
   }
 
+  @Test("a key typed before the editor shows the web's change keeps both texts", arguments: [false, true])
+  func typedOverAnUnseenChange(webUndo: Bool) async throws {
+    let mac = try await EditorMac(markdown: "one")
+    let shown = try #require(await mac.session.currentState)
+    if webUndo {
+      let revision = try #require(await mac.server.documents[mac.documentId]?.pointerRevision)
+      let move = try await mac.server.updateCurrentNodeId(
+        documentId: mac.documentId, currentNodeId: mac.rootNodeId, markdown: "", wordCount: 0,
+        updatedAt: 0, expectedPointerRevision: revision)
+      #expect(move.applied)
+    } else {
+      _ = try await mac.server.commitFromOtherClient(
+        documentId: mac.documentId, parentNodeId: shown.head, markdown: "one web")
+    }
+    let web = try #require(await mac.server.documents[mac.documentId])
+    try await mac.harness.sync.reconcileHead(localId: mac.localId)
+    let followed = try await mac.document()
+    #expect(followed.localHeadNodeId == web.currentNodeId)
+
+    try await mac.type("one!", shown: shown)
+    #expect(try await mac.document().serverBodySeenAt == followed.serverBodySeenAt)
+    #expect(await mac.session.currentState?.markdown == "one!")
+    try await mac.session.flush()
+    await mac.harness.sync.drainNow()
+
+    let asked = try await mac.document()
+    #expect(asked.syncState == .diverged)
+    #expect(asked.displayMarkdown == "one!")
+    #expect(asked.divergedRemoteHeadNodeId == web.currentNodeId)
+    #expect(await mac.server.documents[mac.documentId]?.markdown == web.markdown)
+  }
+
+  @Test("a key typed and removed before the editor shows the web's change follows the web")
+  func typedAndRemovedOverAnUnseenChange() async throws {
+    let mac = try await EditorMac(markdown: "one")
+    let shown = try #require(await mac.session.currentState)
+    let web = try await mac.server.commitFromOtherClient(
+      documentId: mac.documentId, parentNodeId: shown.head, markdown: "one web")
+    try await mac.harness.sync.reconcileHead(localId: mac.localId)
+
+    try await mac.type("one!", shown: shown)
+    try await mac.type("one")
+    await mac.harness.sync.drainNow()
+
+    let local = try await mac.document()
+    #expect(local.localHeadNodeId == web)
+    #expect(local.displayMarkdown == "one web")
+    #expect(local.syncState == .synced)
+  }
+
   enum QueuedMoves: CaseIterable {
     case undoRedo, undoRedoAfterRefresh, commitThenMove
+  }
+}
+
+private struct EditorMac {
+  let server = InMemoryTransport()
+  let harness: Harness
+  let session: DocumentSession
+  let localId: String
+  let documentId: String
+  let rootNodeId: String
+
+  init(markdown: String) async throws {
+    let seeded = await server.seedDocument(title: "editor")
+    documentId = seeded.documentId
+    rootNodeId = seeded.rootNodeId
+    _ = try await server.commitFromOtherClient(
+      documentId: documentId, parentNodeId: rootNodeId, markdown: markdown)
+    harness = try Harness(directory: Harness.makeDirectory(), transport: server, origin: "mac")
+    try await harness.sync.mirrorLibrary(await server.summaries())
+    localId = try #require(try await harness.store.documents().first?.localId)
+    session = DocumentSession(
+      documentLocalId: localId, store: harness.store, sync: harness.sync, origin: "mac",
+      schedulesTimers: false)
+    try await session.open()
+  }
+
+  func document() async throws -> DocumentRecord {
+    try #require(try await harness.store.document(localId: localId))
+  }
+
+  @discardableResult
+  func type(_ markdown: String, structural: Bool = false, shown: DocumentState? = nil)
+    async throws -> DocumentState
+  {
+    var state = shown
+    if state == nil { state = await session.currentState }
+    let receipt = UUID()
+    let generation = try harness.store.saveEditorIngressSynchronously(
+      documentLocalId: localId, markdown: markdown, selection: nil, wordCount: 1,
+      clientMutationId: ulid(), draftPayload: payload(markdown, title: nil),
+      orderedReceipt: receipt, textRevision: try #require(state?.textRevision))
+    try await session.applyPersistedLocalChange(
+      markdown: markdown, selection: nil, structural: structural, generation: generation,
+      preserveAcceptedOrder: true)
+    try harness.store.completeOrderedEditorReceipt(documentLocalId: localId, receipt: receipt)
+    let title = try await document().title
+    _ = try await harness.store.finishEditorIngressTitle(
+      documentLocalId: localId, markdown: markdown, expectedDraftRevision: generation, title: title,
+      job: OutboxJob(
+        documentLocalId: localId, kind: .draftSave, clientMutationId: ulid(),
+        payload: payload(markdown, title: title), createdAt: 0))
+    return try #require(await session.currentState)
+  }
+
+  private func payload(_ markdown: String, title: String?) -> String {
+    OutboxPayload(title: title, markdown: markdown, wordCount: 1).encoded
   }
 }

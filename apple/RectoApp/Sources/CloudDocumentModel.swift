@@ -105,6 +105,7 @@ final class CloudDocumentModel {
         storage = RectoTextStorage(documentId: localId, markdown: state.markdown)
         edits = OrderedDocumentEdits(
             store: registry.store, documentLocalId: localId, initialMarkdown: state.markdown,
+            initialRevision: state.textRevision,
             tracksHistoryReceipts: true
         ) { change in
             try await session.applyPersistedLocalChange(
@@ -624,7 +625,7 @@ final class CloudDocumentModel {
     private func adopt(_ updated: DocumentState) {
         state = updated
         guard edits.pendingCount == 0 else { return }
-        edits.adoptAuthoritativeMarkdown(updated.markdown)
+        edits.adoptAuthoritativeMarkdown(updated.markdown, revision: updated.textRevision)
         guard preview == nil else { return }
         showAcceptedText()
     }

@@ -30,6 +30,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     @Published private(set) var lastTitleError: String?
     @Published private(set) var isAccepting = true
     private(set) var lastAcceptedMarkdown: String
+    private(set) var textRevision: Int?
     var onAcceptanceChanged: ((Bool) -> Void)?
 
     private let store: RectoStore
@@ -57,6 +58,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
         },
         publishTitle: PublishTitle? = nil,
         initialMarkdown: String = "",
+        initialRevision: Int? = nil,
         tracksHistoryReceipts: Bool = false,
         submit: @escaping Submit
     ) {
@@ -86,6 +88,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             )
         }
         lastAcceptedMarkdown = initialMarkdown
+        textRevision = initialRevision
         let pair = AsyncStream<Change>.makeStream()
         continuation = pair.continuation
         worker = Task { [weak self] in
@@ -130,11 +133,13 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
                 draftPayload: OutboxPayload(
                     title: nil, markdown: markdown, wordCount: wordCount
                 ).encoded,
-                orderedReceipt: receipt
+                orderedReceipt: receipt,
+                textRevision: textRevision
             )
             if let receipt { receipts.insert(receipt) }
             pendingCount += 1
             lastAcceptedMarkdown = markdown
+            textRevision = generation
             let change = Change(
                 markdown: markdown,
                 selection: selection,
@@ -182,9 +187,10 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
         onAcceptanceChanged?(true)
     }
 
-    func adoptAuthoritativeMarkdown(_ markdown: String) {
-        guard pendingCount == 0 else { return }
+    func adoptAuthoritativeMarkdown(_ markdown: String, revision: Int?) {
+        guard pendingCount == 0, let revision, revision >= textRevision ?? revision else { return }
         lastAcceptedMarkdown = markdown
+        textRevision = revision
     }
 
     func invalidate() {

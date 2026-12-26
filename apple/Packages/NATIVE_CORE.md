@@ -302,6 +302,22 @@ A newer body replaces it, close and flush do not commit it, and sign-out does no
 count it. The first local edit makes the draft local. Undo, a jump and a conflict
 choice commit it first, so its text stays in the history.
 
+**A draft that equals the head is not local work either**
+(`DocumentRecord.hasLocalDraft`, compared by UTF-16 unit). The app keeps the
+draft row after a commit until the server confirms the text and the title. If the
+web moves the head first, the server refuses that save and nothing confirms the
+row. It must not stop an adoption, or the Mac no longer follows the document.
+
+**A save names the text it was typed on.** `DocumentState.textRevision` is the
+`draftRevision` of the text on screen, or `nil` while the session still shows an
+older text than the store. The editor sends it with each save. If the store
+adopted a web head after that revision, `saveEditorIngressSynchronously` goes back
+to the head it replaced in the same transaction. The commit then lands on the old
+head, the server answers `diverged`, and the writer chooses. If it took in a
+server draft instead, that draft becomes a node in this Mac's history before the
+typed text replaces it. The store keeps the replaced heads in memory only, because
+the text on screen does not survive a relaunch.
+
 ## Conflict states (plan 023 §4.4)
 
 `DocumentRecord.syncState` is one of `synced`, `pending`, `syncing`, `diverged`,
@@ -313,7 +329,7 @@ its answer:
 | `inSync` | heads agree | marks `synced` |
 | `uploadAncestors(missing:rebaseOnto:)` | the server is behind us | leaves the outbox to catch it up |
 | `adoptRemote(headNodeId:whenIdle:)` (remote head is an ancestor **and** `pointerRevision` advanced) | a remote **undo**: they moved back deliberately, after everything we sent. Ancestry alone cannot tell this from server lag — the revision counter can |
-| `adoptRemote(headNodeId:whenIdle:)` | someone built on our work | adopts when idle, keeping the caret; defers while there is pending local work. The adopt itself is a CAS inside one transaction (`RectoStore.adoptRemoteHead`) on the observed head plus "still no draft and no queued job", because materializing the target suspends and a keystroke can land in that gap |
+| `adoptRemote(headNodeId:whenIdle:)` | someone built on our work | adopts when idle, keeping the caret; defers while there is pending local work. The adopt itself is a CAS inside one transaction (`RectoStore.adoptRemoteHead`) on the observed head plus "still no local draft and no queued job", because materializing the target suspends and a keystroke can land in that gap |
 | `diverged(local:remote:)` | neither head reaches the other | keeps **both** branches, sets `divergedRemoteHeadNodeId`, emits `.diverged` |
 | `awaitingNodes(remoteHeadNodeId:)` | their head is not in our DAG yet | reads the history after the saved position with `docNodes.listRange`, or all of it if a parent is still missing (ADR-33), and re-resolves once — it does **not** wait for the subscription to deliver it, because one that hit a server error is closed until its backoff ends |
 
@@ -394,10 +410,15 @@ destroy. Only `mirror-owner` and `device-origin` survive a purge: the first so a
 cold start can still tell whose database this is, the second because it
 identifies the machine rather than the account.
 
-The `VACUUM` that follows a purge is **best-effort maintenance**. It runs after
-the transaction has committed, so reporting its failure as the failure of the
+The clean-up that follows a purge is **best-effort maintenance**: a `VACUUM`, then
+a truncating checkpoint. Without the checkpoint, the deleted text stays in the main
+file, because `VACUUM` writes the clean copy to the `-wal` file. The clean-up runs
+after the transaction has committed, so reporting its failure as the failure of the
 identity transition told the caller to retry a decision whose destructive half
-had already happened.
+had already happened. The purge records the clean-up as a setting
+(`purge-residue`). If it cannot finish, for example because another connection still
+reads the old pages, the store tries again with a growing delay and at the next
+launch.
 
 An owner mismatch on a mirror that still holds unsynced work does **not** purge:
 `status` becomes `.blockedByRetainedWork(owner:count:)` and the UI must offer
