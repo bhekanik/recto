@@ -46,7 +46,7 @@ public actor SyncEngine: SyncControlling {
   /// call, so a task that was awaiting the transport when an account switch ran
   /// can resume afterwards and write the OLD account's data. Every task checks
   /// this after each external await and before each store write.
-  private var lifecycle = 0
+  private(set) var lifecycle = 0
 
   /// Documents a window has open. Held separately from the subscription tasks
   /// so `stop()` / `resume()` can tear the sockets down and bring the same set
@@ -61,7 +61,7 @@ public actor SyncEngine: SyncControlling {
   private var rehydration: Task<Void, Never>?
   private var overflowStart: Task<Void, Never>?
   private var isLoggingIn = false
-  private(set) var stopsInProgress = 0
+  private var stopsInProgress = 0
   private var directCalls = 0
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var exclusiveQueues: Set<String> = []
