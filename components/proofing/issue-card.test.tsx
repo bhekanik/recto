@@ -4,14 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CheckSurface } from "@/lib/editor/checks";
 import { pickCheck } from "@/lib/editor/checks";
-import { openNextIssue, publishCheck } from "@/lib/proofing/active-check";
+import {
+	closeIssue,
+	openNextIssue,
+	publishCheck,
+} from "@/lib/proofing/active-check";
 import type { DraftStats, Issue } from "@/lib/proofing/types";
 import { StudioSettingsProvider } from "@/lib/studio/settings-context";
 import { DEFAULTS } from "@/lib/studio/settings-schema";
 import type { StudioSettingsApi } from "@/lib/studio/use-studio-settings";
 import type { ToastDetail } from "@/lib/ui/toast";
+import type { Rewrites } from "@/lib/writing/rewrites";
 import { CheckPanel } from "./check-panel";
 import { IssueCard } from "./issue-card";
+import type { RewriteSource } from "./rewrite-list";
 
 const issue = (text: string, part: Partial<Issue> = {}): Issue => ({
 	id: text,
@@ -42,12 +48,21 @@ const ADVERB = issue("really", {
 });
 
 let root: Root;
+const editor = document.createElement("div");
+const pick = (
+	{ id }: Issue,
+	by: "click" | "hover" = "click",
+	from: HTMLElement = editor,
+) => pickCheck({ id, by, editor: from });
 let surface: CheckSurface;
 const addToDictionary = vi.fn();
 const setCheckOff = vi.fn();
 const toggleSpellcheck = vi.fn();
 const toggleLint = vi.fn();
-const panel = (part: Partial<StudioSettingsApi> = {}) => (
+const panel = (
+	part: Partial<StudioSettingsApi> = {},
+	rewriting?: RewriteSource,
+) => (
 	<StudioSettingsProvider
 		value={
 			{
@@ -61,11 +76,12 @@ const panel = (part: Partial<StudioSettingsApi> = {}) => (
 			} as unknown as StudioSettingsApi
 		}
 	>
-		<IssueCard />
-		<CheckPanel isPreview={false} onGoTo={(go) => go()} />
+		<IssueCard rewriting={rewriting} />
+		<CheckPanel canRewrite isPreview={false} onGoTo={(go) => go()} />
 	</StudioSettingsProvider>
 );
 
+const CARD = "[data-slot=popover-content]";
 const button = (name: string) =>
 	[...document.querySelectorAll("button")].find(
 		(candidate) => candidate.textContent?.trim() === name,
@@ -117,8 +133,9 @@ beforeEach(async () => {
 		clear: () => {},
 		replace: vi.fn(() => true),
 		reveal: vi.fn(() => true),
+		offsetOf: () => null,
 		rect: () => new DOMRect(10, 10, 20, 10),
-		element: () => null,
+		element: () => editor,
 		next: (among) => [FIRST.id, SECOND.id].find((id) => among.has(id)) ?? null,
 	};
 	const container = document.createElement("div");
@@ -141,14 +158,36 @@ afterEach(async () => {
 const card = () => document.querySelector("[data-slot=popover-content]");
 
 describe("the correction card", () => {
+	it.each([
+		"hover",
+		"click",
+	] as const)("ignores a %s on the same word in a pane that is not in use", async (by) => {
+		await act(async () => pick(FIRST, by, document.createElement("div")));
+		expect(document.querySelector(CARD)).toBeNull();
+		await act(async () => pick(FIRST, by));
+		expect(button("the")).toBeDefined();
+	});
+
 	it("opens on the word that was clicked and applies its fix", async () => {
-		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => pick(FIRST));
 		expect(card()?.textContent).toContain("“teh” is not in the dictionary.");
 		await act(async () => {
 			card()?.querySelector<HTMLButtonElement>(".bg-primary")?.click();
 		});
 		expect(surface.replace).toHaveBeenCalledWith(FIRST, FIRST.fixes[0]);
 		expect(card()).toBeNull();
+	});
+
+	it("shows the example of a style note", async () => {
+		const example = {
+			before: "It was really cold.",
+			after: "It was freezing.",
+		};
+		publish([{ ...ADVERB, example }]);
+		await act(async () => pick(ADVERB));
+		expect(document.body.textContent).toContain(
+			"For example, “It was really cold.” becomes “It was freezing.”",
+		);
 	});
 
 	it("moves on to the next issue when it was opened from the keyboard", async () => {
@@ -167,7 +206,7 @@ describe("the correction card", () => {
 		const listen = (event: Event) =>
 			said.push((event as CustomEvent<{ message: string }>).detail.message);
 		window.addEventListener("recto:toast", listen);
-		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => pick(FIRST));
 		await act(async () => {
 			card()?.querySelector<HTMLButtonElement>(".bg-primary")?.click();
 		});
@@ -178,17 +217,186 @@ describe("the correction card", () => {
 	});
 
 	it("adds an unknown word to the dictionary", async () => {
-		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => pick(FIRST));
 		await press("Add to dictionary");
 		expect(addToDictionary).toHaveBeenCalledWith("teh");
 	});
 
 	it("turns off a grammar check, and never offers that for spelling", async () => {
-		await act(async () => pickCheck(FIRST.id, "click"));
+		await act(async () => pick(FIRST));
 		expect(button("Turn off this check")).toBeUndefined();
-		await act(async () => pickCheck(SECOND.id, "click"));
+		await act(async () => pick(SECOND));
 		await press("Turn off this check");
 		expect(setCheckOff).toHaveBeenCalledWith("ModalOf", true);
+	});
+});
+
+describe("suggested rewrites", () => {
+	const VAGUE = issue("things", {
+		rule: "filler",
+		category: "weasel",
+		message: "“things” is vague.",
+		fixes: [],
+	});
+	const rewrites = {
+		draft: "These things exist.",
+		passage: "These things exist.",
+		from: 0,
+		texts: ["Desire exists.", "Both exist."],
+	};
+	const ask = vi.fn(
+		async (_: Issue): Promise<Rewrites | null> => structuredClone(rewrites),
+	);
+	const apply = vi.fn(() => true);
+	const turnOn = vi.fn();
+	const open = async (availability: RewriteSource["availability"]) => {
+		ask.mockClear();
+		await act(async () => {
+			publish([VAGUE, FIRST]);
+			root.render(panel({}, { availability, turnOn, ask, apply }));
+		});
+		await act(async () => pick(VAGUE));
+	};
+	const inCard = (name: string) =>
+		act(async () => {
+			const target = [...(card()?.querySelectorAll("button") ?? [])].find(
+				(candidate) => candidate.textContent === name,
+			);
+			if (!target) throw new Error(`No ${name} in the card`);
+			target.click();
+		});
+
+	const settle = () => act(() => vi.advanceTimersByTimeAsync(300));
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("shows them after a click, without taking the focus", async () => {
+		await open("ready");
+		const focused = document.activeElement;
+		await settle();
+		expect(ask).toHaveBeenCalledExactlyOnceWith(VAGUE, { isQuiet: true });
+		expect(card()?.textContent).toContain("Desire exists.");
+		expect(document.activeElement).toBe(focused);
+		await inCard("Both exist.");
+		expect(apply).toHaveBeenCalledWith(rewrites, "Both exist.");
+		expect(card()).toBeNull();
+	});
+
+	it("shows the words without their marks, and uses them with the marks", async () => {
+		const bold = {
+			draft: "**These things exist. They** do.",
+			passage: "**These things exist.",
+			from: 0,
+			texts: ["**Both exist.**"],
+		};
+		await open("ready");
+		ask.mockResolvedValueOnce(bold);
+		await settle();
+		await inCard("Both exist.");
+		expect(apply).toHaveBeenLastCalledWith(bold, "**Both exist.**");
+	});
+
+	it("sends nothing when the writer goes on typing at once", async () => {
+		await open("ready");
+		await act(async () => closeIssue());
+		await settle();
+		expect(ask).not.toHaveBeenCalled();
+	});
+
+	it("waits for a button when the card opened without a click", async () => {
+		await open("ready");
+		await act(async () => closeIssue());
+		await act(async () => pick(VAGUE, "hover"));
+		await settle();
+		expect(ask).not.toHaveBeenCalled();
+		await inCard("Suggest a rewrite");
+		await settle();
+		expect(ask).toHaveBeenCalledExactlyOnceWith(VAGUE, { isQuiet: false });
+		expect(document.activeElement?.textContent).toBe("Desire exists.");
+	});
+
+	it("asks for the next word when the first answer is in", async () => {
+		const OTHER = issue("stuff", { ...VAGUE, id: "stuff", text: "stuff" });
+		await open("ready");
+		let answer: (rewrites: Rewrites) => void = () => {};
+		ask.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+		);
+		await act(async () => publish([VAGUE, OTHER]));
+		await settle();
+		await act(async () => pick(OTHER));
+		await settle();
+		expect(ask).toHaveBeenCalledOnce();
+		await act(async () => answer({ ...rewrites, texts: ["Old answer."] }));
+		await settle();
+		expect(ask).toHaveBeenLastCalledWith(OTHER, { isQuiet: true });
+		expect(card()?.textContent).toContain("Desire exists.");
+	});
+
+	it("asks again when the sentence changed in the meantime", async () => {
+		await open("ready");
+		await settle();
+		apply.mockReturnValueOnce(false);
+		await inCard("Both exist.");
+		await settle();
+		expect(ask).toHaveBeenCalledTimes(2);
+		expect(card()?.textContent).toContain("Both exist.");
+	});
+
+	it("offers the button after a failure, and does not ask by itself", async () => {
+		await open("ready");
+		ask.mockResolvedValueOnce(null);
+		await settle();
+		await settle();
+		expect(ask).toHaveBeenCalledOnce();
+		await inCard("Suggest a rewrite");
+		await settle();
+		expect(card()?.textContent).toContain("Desire exists.");
+	});
+
+	it("says that Assist is off, and asks as soon as it is on", async () => {
+		await open("off");
+		await settle();
+		await inCard("Suggest a rewrite");
+		await settle();
+		expect(ask).not.toHaveBeenCalled();
+		await inCard("Turn on Assist");
+		expect(turnOn).toHaveBeenCalledOnce();
+		await act(async () =>
+			root.render(panel({}, { availability: "ready", turnOn, ask, apply })),
+		);
+		await settle();
+		expect(card()?.textContent).toContain("Desire exists.");
+	});
+
+	it("is not offered for a spelling mistake or on someone else's draft", async () => {
+		await open("not-owned");
+		expect(card()?.textContent).not.toContain("Suggest a rewrite");
+		await open("ready");
+		await act(async () => pick(FIRST));
+		await settle();
+		expect(card()?.textContent).not.toContain("Suggest a rewrite");
+		expect(ask).not.toHaveBeenCalled();
+	});
+
+	it("starts from the panel too", async () => {
+		await open("ready");
+		await act(async () => pick(FIRST));
+		await act(async () => {
+			[...document.querySelectorAll<HTMLElement>("[data-check-panel] button")]
+				.find(({ textContent }) => textContent === "Suggest a rewrite")
+				?.click();
+		});
+		await settle();
+		expect(card()?.textContent).toContain("Desire exists.");
 	});
 });
 

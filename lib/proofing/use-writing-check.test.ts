@@ -31,6 +31,7 @@ function surface() {
 		clear: vi.fn(),
 		replace,
 		reveal: () => true,
+		offsetOf: () => null,
 		rect: () => null,
 		element: () => null,
 		next: () => null,
@@ -133,4 +134,23 @@ it("checks again when another pane edits the document, and on focus", async () =
 	show("raw", true);
 	await pause();
 	expect(answers).toHaveLength(3);
+});
+
+it("offers no correction that the editor would refuse", async () => {
+	rich.checks.read = () => ({
+		markdown: "One teh here.",
+		show: rich.show,
+		canApply: (_issue, fix) => fix.text !== "the",
+	});
+	const other = { from: 4, to: 7, text: "ten" };
+	show("rich");
+	await pause();
+	act(() =>
+		answers[0]?.(
+			{ ...FOUND, issues: [{ ...ISSUE, fixes: [...ISSUE.fixes, other] }] },
+			true,
+		),
+	);
+	expect(active.check?.issues[0]?.fixes).toEqual([other]);
+	expect(rich.show).toHaveBeenCalledWith(active.check?.issues);
 });

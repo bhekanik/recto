@@ -19,7 +19,7 @@ import {
 	narrowReplacements,
 	type Replacement,
 } from "@/lib/markdown/safe-replacement";
-import type { Issue } from "@/lib/proofing/types";
+import type { Issue, IssueFix } from "@/lib/proofing/types";
 
 type Run = { at: number; pos: number; length: number };
 export type DocumentText = {
@@ -187,6 +187,28 @@ function styledReplacement(
 	);
 }
 
+function changeFor(
+	doc: PMNode,
+	from: number,
+	to: number,
+	text: string,
+): StyledReplacement | null {
+	if (from === to) return { from, to, text, marks: doc.resolve(from).marks() };
+	const original = slice(doc, from, to);
+	if (original.includes("\ufffc")) return null;
+	return styledReplacement(doc, from, original, text);
+}
+
+function rangeOf(
+	text: DocumentText,
+	range: { from: number; to: number },
+	fix: IssueFix,
+): { from: number; to: number } {
+	const start = fix.from === fix.to ? text.end(fix.from) : text.start(fix.from);
+	const from = start ?? range.from;
+	return { from, to: Math.max(from, text.end(fix.to) ?? range.to) };
+}
+
 function decorate(
 	doc: PMNode,
 	text: DocumentText,
@@ -197,15 +219,11 @@ function decorate(
 		const to = text.end(issue.to);
 		if (from === null || to === null || from >= to) return [];
 		const edits = issue.fixes.map((fix): Edit => {
-			const editFrom =
-				fix.from === fix.to ? text.end(fix.from) : text.start(fix.from);
-			const editTo = text.end(fix.to);
-			const start = editFrom ?? from;
-			const end = Math.max(start, editTo ?? to);
+			const edit = rangeOf(text, { from, to }, fix);
 			return {
-				from: start - from,
-				to: end - from,
-				original: slice(doc, start, end),
+				from: edit.from - from,
+				to: edit.to - from,
+				original: slice(doc, edit.from, edit.to),
 			};
 		});
 		const spec: MarkSpec = {
@@ -266,7 +284,10 @@ export function checksPlugin(): Plugin<DecorationSet> {
 	});
 }
 
-export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
+export function milkdownChecks(
+	getView: () => EditorView | null,
+	offsetAt: (at: number) => number | null = () => null,
+): CheckSurface {
 	const find = (view: EditorView, id: string) =>
 		marksIn(view).find((mark) => mark.issue.id === id);
 
@@ -278,6 +299,13 @@ export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
 			const text = readDocument(doc);
 			return {
 				markdown: text.markdown,
+				canApply(issue, fix) {
+					const from = text.start(issue.from);
+					const to = text.end(issue.to);
+					if (from === null || to === null || from >= to) return true;
+					const edit = rangeOf(text, { from, to }, fix);
+					return changeFor(doc, edit.from, edit.to, fix.text) !== null;
+				},
 				show(issues) {
 					if (getView() !== view || !view.state.doc.eq(doc)) return false;
 					view.dispatch(
@@ -303,7 +331,6 @@ export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
 			const to = mark.from + edit.to;
 			const { doc, tr } = view.state;
 			if (from < 0 || to > doc.content.size) return false;
-			if (edit.original.includes("\ufffc")) return false;
 			if (slice(doc, from, to) !== edit.original) return false;
 			if (
 				from === to &&
@@ -311,10 +338,7 @@ export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
 					nextCharacter(doc, mark.to) !== mark.after)
 			)
 				return false;
-			const change =
-				from === to
-					? { from, to, text: fix.text, marks: doc.resolve(from).marks() }
-					: styledReplacement(doc, from, edit.original, fix.text);
+			const change = changeFor(doc, from, to, fix.text);
 			if (!change) return false;
 			if (change.text)
 				tr.replaceWith(
@@ -349,6 +373,11 @@ export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
 			);
 			view.dispatch(tr.scrollIntoView());
 			return true;
+		},
+		offsetOf(id) {
+			const view = getView();
+			const mark = view && find(view, id);
+			return mark ? offsetAt(mark.from) : null;
 		},
 		rect(id) {
 			const view = getView();

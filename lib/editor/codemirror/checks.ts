@@ -85,6 +85,7 @@ export function checksExtension(): Extension {
 
 export function codeMirrorChecks(
 	getView: () => EditorView | null,
+	offsetIn: (view: EditorView, at: number) => number = (_, at) => at,
 ): CheckSurface {
 	const find = (view: EditorView, id: string) =>
 		marksIn(view).find((mark) => mark.issue.id === id);
@@ -161,6 +162,11 @@ export function codeMirrorChecks(
 				effects: EditorView.scrollIntoView(mark.from, { y: "center" }),
 			});
 			return true;
+		},
+		offsetOf(id) {
+			const view = getView();
+			const mark = view && find(view, id);
+			return view && mark ? offsetIn(view, mark.from) : null;
 		},
 		rect(id) {
 			const view = getView();

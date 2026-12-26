@@ -15,14 +15,22 @@ import { AiRequestOwner } from "@/lib/ai/request-owner";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
+import { normalizeMarkdown } from "@/lib/markdown";
 import { findFlags } from "@/lib/markdown/flags";
+import { keepsMarkup } from "@/lib/markdown/same-markup";
+import { passageIn } from "@/lib/markdown/splice";
+import { visibleText } from "@/lib/markdown/visible-text";
 import type { Mode } from "@/lib/modes/types";
+import type { Issue } from "@/lib/proofing/types";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
+import { replacing } from "./edits";
+import { followThroughBlocks, isSamePassage } from "./follow";
 import {
 	cutRanges,
 	cutting,
 	decideWalkingCut,
+	followCuts,
 	followReview,
 	type LabMarksDetail,
 	type LabProposal,
@@ -50,6 +58,7 @@ import {
 	startWalk,
 	stepBack,
 } from "./metaphors";
+import { placeOf, type Rewrites, sentencesAt } from "./rewrites";
 import {
 	emptyWritingState,
 	validateWritingState,
@@ -74,13 +83,19 @@ type Deps = {
 export type LabBusy =
 	| { kind: "trim"; target: TrimTarget }
 	| { kind: "review"; pass: ReviewPass }
-	| { kind: "suggest" };
+	| { kind: "suggest" }
+	| { kind: "rewrite" };
 
 const SWITCH_MODE =
 	"Preview is read-only. Switch to Rich text, Markdown or Vim to use Assist.";
+const NOT_SYNCED = "The draft has not finished syncing. Try again in a moment.";
 const BUSY = "Assist is already reading the draft.";
 /** How long a pass waits for this device's edits to reach the server. */
 const SYNC_WAIT_MS = 5_000;
+
+function isSameDraft(one: string, other: string): boolean {
+	return one === other || normalizeMarkdown(one) === normalizeMarkdown(other);
+}
 
 const sleep = (ms: number) =>
 	new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -104,6 +119,7 @@ export function useLab({
 	const runTrim = useAction(api.ai.lab.run);
 	const runReview = useAction(api.ai.lab.review);
 	const runAlternatives = useAction(api.ai.lab.alternatives);
+	const runRewrite = useAction(api.ai.lab.rewrite);
 	const acknowledgeRun = useMutation(api.ai.runs.acknowledge);
 	const convex = useConvex();
 	const ownerRef = useRef(new AiRequestOwner());
@@ -172,17 +188,47 @@ export function useLab({
 				const { handle, controller } = target;
 				const isSaving = () =>
 					controller.hasPendingWrites || controller.hasQueuedWrites();
+				const isOpen =
+					controller.getRecordedText() !== null &&
+					controller.getHeadNodeId() !== null &&
+					controller.getHeldText() === null;
 				// Text typed during the wait is a new node to wait for.
-				if (!isSaving()) controller.flush();
+				if (isOpen && !isSaving()) controller.flush({ typedOnly: true });
+				const markdown = controller.getRecordedText();
 				const sourceNodeId = controller.getHeadNodeId();
-				if (sourceNodeId && !isSaving())
-					return { sourceNodeId, markdown: handle.getCanonicalMarkdown() };
+				if (
+					isOpen &&
+					!isSaving() &&
+					sourceNodeId &&
+					markdown !== null &&
+					isSameDraft(markdown, handle.getCanonicalMarkdown())
+				)
+					return { sourceNodeId, markdown };
 				if (Date.now() >= deadline) break;
 				await sleep(100);
 			}
-			return {
-				error: "The draft has not finished syncing. Try again in a moment.",
-			};
+			return { error: NOT_SYNCED };
+		},
+		[resolve],
+	);
+
+	const savedSource = useCallback(
+		async (signal: AbortSignal): Promise<LabSource | { error: string }> => {
+			const deadline = Date.now() + SYNC_WAIT_MS;
+			while (!signal.aborted && Date.now() < deadline) {
+				const controller = resolve()?.controller;
+				if (!controller) break;
+				const isSaving =
+					controller.hasPendingDraft() ||
+					controller.hasPendingWrites ||
+					controller.hasQueuedWrites();
+				const sourceNodeId = controller.getHeadNodeId();
+				const markdown = controller.getRecordedText();
+				if (!isSaving && sourceNodeId && markdown !== null)
+					return { sourceNodeId, markdown };
+				await sleep(100);
+			}
+			return { error: NOT_SYNCED };
 		},
 		[resolve],
 	);
@@ -191,13 +237,14 @@ export function useLab({
 		<T>(
 			documentId: Id<"documents">,
 			call: (args: LabBaseArgs, source: LabSource) => Promise<T>,
+			read = source,
 		) =>
 			runLabRequest(
 				{
 					owner: ownerRef.current,
 					documentId,
 					currentDocumentId: () => documentRef.current,
-					source,
+					source: read,
 					latestRun: async () =>
 						await convex.query(api.ai.runs.latestRecoverable, {
 							documentId,
@@ -212,22 +259,33 @@ export function useLab({
 	);
 
 	/** Whether a pass may start now; says why not when it may not. */
-	const canStart = useCallback((): Id<"documents"> | null => {
-		if (!enabled || !activeDocId) return null;
-		if (!resolve()) {
-			toast(SWITCH_MODE, "info");
-			return null;
-		}
-		if (busyRef.current) {
-			toast(BUSY, "info");
-			return null;
-		}
-		return activeDocId;
-	}, [enabled, activeDocId, resolve]);
+	const canStart = useCallback(
+		(say = toast): Id<"documents"> | null => {
+			if (!enabled || !activeDocId) return null;
+			if (!resolve()) {
+				say(SWITCH_MODE, "info");
+				return null;
+			}
+			if (busyRef.current) {
+				say(BUSY, "info");
+				return null;
+			}
+			return activeDocId;
+		},
+		[enabled, activeDocId, resolve],
+	);
 
 	const live = useCallback(
 		() => resolve()?.handle.getCanonicalMarkdown() ?? null,
 		[resolve],
+	);
+
+	const shownAs = useCallback(
+		(markdown: string) => {
+			const shown = live();
+			return shown !== null && isSameDraft(shown, markdown) ? shown : markdown;
+		},
+		[live],
 	);
 
 	const trim = useCallback(
@@ -247,23 +305,35 @@ export function useLab({
 				toast(outcome.message, "error");
 				return;
 			}
-			if (live() !== outcome.source.markdown) {
+			const base = shownAs(outcome.source.markdown);
+			if (live() !== base) {
 				toast(
 					"The draft changed while Assist read it, so nothing is shown. Run it again.",
 					"info",
 				);
 				return;
 			}
+			const { cuts, dropped } = outcome.result;
+			const placed = followCuts(cuts, outcome.source.markdown, base);
 			const next = proposalFor(
 				target,
-				outcome.source.markdown,
-				outcome.result.cuts,
-				outcome.result.dropped,
+				base,
+				placed,
+				dropped + cuts.length - placed.length,
 			);
 			if (!next) toast("Nothing to cut. The draft is already tight.", "info");
 			setProposal(next);
 		},
-		[canStart, setBusy, setProposal, setReview, request, runTrim, live],
+		[
+			canStart,
+			setBusy,
+			setProposal,
+			setReview,
+			request,
+			runTrim,
+			live,
+			shownAs,
+		],
 	);
 
 	const reviewPass = useCallback(
@@ -342,14 +412,135 @@ export function useLab({
 				toast("No other wordings found for this passage.", "info");
 				return;
 			}
-			alternativesRef.current.addSuggested(
-				wordings,
-				scope,
-				place,
-				outcome.source.markdown,
-			);
+			const { markdown } = outcome.source;
+			const base = shownAs(markdown);
+			const shown =
+				base === markdown
+					? place
+					: followThroughBlocks(markdown, base).words(place);
+			if (!shown || !isSamePassage(markdown, place, base, shown)) {
+				toast("The passage changed. Select it again.", "info");
+				return;
+			}
+			alternativesRef.current.addSuggested(wordings, scope, shown, base);
 		},
-		[canStart, setBusy, request, runAlternatives],
+		[canStart, setBusy, request, runAlternatives, shownAs],
+	);
+
+	const rewriteIssue = useCallback(
+		async (
+			issue: Issue,
+			{ isQuiet }: { isQuiet: boolean },
+		): Promise<Rewrites | null> => {
+			const say: typeof toast = (...args) => {
+				if (!isQuiet) toast(...args);
+			};
+			const documentId = canStart(say);
+			if (!documentId) return null;
+			setBusy({ kind: "rewrite" });
+			if (!isQuiet) await alternativesRef.current.keep();
+			const handle = resolve()?.handle;
+			const at = handle?.checks?.offsetOf(issue.id) ?? null;
+			const length = issue.text.replaceAll("\\", "").length;
+			const markdown = live();
+			const range =
+				at === null || markdown === null
+					? null
+					: sentencesAt(markdown, at, length);
+			if (!range || markdown === null) {
+				setBusy(null);
+				say("This passage cannot be rewritten here. Edit it instead.", "info");
+				return null;
+			}
+			const passage = markdown.slice(range.from, range.to);
+			const clicked = { draft: markdown, from: range.from, passage };
+			const place = (text: string) => placeOf(text, clicked);
+			const saved = resolve()?.controller.getRecordedText() ?? "";
+			const outcome = await request(
+				documentId,
+				(args, read) => {
+					const at = place(read.markdown);
+					if (!at) throw new ConvexError({ code: "document_changed" });
+					return runRewrite({
+						...args,
+						passage,
+						passageFrom: at.from,
+						problem: `${issue.message} (${issue.text})`.slice(0, 1_000),
+					});
+				},
+				isQuiet || place(saved) ? savedSource : source,
+			);
+			if (outcome.status === "stale") return null;
+			setBusy(null);
+			if (outcome.status === "failed") {
+				say(outcome.message, "error");
+				return null;
+			}
+			const draft = outcome.source.markdown;
+			const read = place(draft);
+			const texts = outcome.result.rewrites.flatMap((text) => {
+				if (!read) return [];
+				const written = draft.slice(0, read.from) + text + draft.slice(read.to);
+				const closed = passageIn(written, {
+					from: read.from,
+					to: read.from + text.length,
+				});
+				const result = replacing(emptyWritingState(), draft, read, closed);
+				return result &&
+					visibleText(closed, 0, closed.length) &&
+					keepsMarkup(draft, result.markdown)
+					? [closed]
+					: [];
+			});
+			return { ...clicked, texts: [...new Set(texts)] };
+		},
+		[
+			canStart,
+			setBusy,
+			resolve,
+			live,
+			request,
+			runRewrite,
+			source,
+			savedSource,
+		],
+	);
+
+	const applyRewrite = useCallback(
+		(rewrites: Rewrites, text: string): boolean => {
+			const target = resolve();
+			if (!target) return false;
+			target.controller.flush();
+			const markdown = target.handle.getCanonicalMarkdown();
+			const range = placeOf(markdown, rewrites);
+			if (!range) {
+				toast("That sentence changed, so nothing was replaced.", "info");
+				return false;
+			}
+			const result = replacing(
+				writingStateFor(markdown, target.controller) ?? emptyWritingState(),
+				markdown,
+				range,
+				text,
+			);
+			if (!result) {
+				toast(
+					"That wording would break the formatting around it, so nothing was replaced.",
+					"error",
+				);
+				return false;
+			}
+			target.controller.commitWriting(
+				JSON.stringify(validateWritingState(result.state, result.markdown)),
+				result.markdown,
+			);
+			target.handle.importMarkdownCaret?.(
+				result.markdown,
+				result.markdown.length - (markdown.length - range.to),
+			);
+			return true;
+		},
+		[resolve],
 	);
 
 	/** Control-Shift-G: open the alternatives where the caret is and ask the AI. */
@@ -673,6 +864,8 @@ export function useLab({
 		startReview: reviewPass,
 		suggest,
 		suggestAtCaret,
+		rewriteIssue,
+		applyRewrite,
 		toggle,
 		walk,
 		decide,

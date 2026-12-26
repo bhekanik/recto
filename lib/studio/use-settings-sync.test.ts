@@ -524,6 +524,105 @@ describe("a second account on the same browser", () => {
 		expect(saveMock).not.toHaveBeenCalled();
 	});
 
+	const hearOtherTab = (settings: StudioSettings, unsent: string[]) => {
+		keep("writer-a", settings, unsent);
+		act(() => {
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: accountSettingsKey("writer-a") }),
+			);
+		});
+	};
+	const kept = () => {
+		const { json, unsent } = JSON.parse(
+			storageBacking.get(accountSettingsKey("writer-a")) ?? "{}",
+		);
+		return { ...JSON.parse(json), unsent };
+	};
+
+	it.each([
+		["before the server answered", undefined],
+		[
+			"after the server answered",
+			{ json: JSON.stringify({ theme: DEFAULTS.theme }), updatedAt: 5 },
+		],
+	])("keeps the unsent word of another tab, %s", (_when, remote) => {
+		keep("writer-a", DEFAULTS, ["theme"]);
+		state.remote = remote;
+		render(DEFAULTS);
+		hearOtherTab({ ...DEFAULTS, dictionary: ["Valkyrie"] }, ["dictionary"]);
+		act(() => setSettingsExternally?.({ ...latest, theme: "aurora" }));
+
+		expect(kept()).toMatchObject({
+			theme: "aurora",
+			dictionary: ["Valkyrie"],
+			unsent: ["theme", "dictionary"],
+		});
+	});
+
+	it("lets go of the other tab's change when that tab has sent it", () => {
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		hearOtherTab({ ...DEFAULTS, dictionary: ["Valkyrie"] }, ["dictionary"]);
+		hearOtherTab({ ...DEFAULTS, dictionary: ["Valkyrie"] }, []);
+		act(() => setSettingsExternally?.({ ...latest, theme: "aurora" }));
+
+		expect(kept()).toMatchObject({ theme: "aurora", unsent: ["theme"] });
+	});
+
+	it("does not bring back another tab's word that was deleted since", () => {
+		const words = { ...DEFAULTS, dictionary: ["Valkyrie"] };
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		hearOtherTab(words, ["dictionary"]);
+		state.remote = { json: serializeSynced(words), updatedAt: 6 };
+		render(DEFAULTS);
+		expect(kept()).toMatchObject({ dictionary: ["Valkyrie"], unsent: [] });
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 7 };
+		render(DEFAULTS);
+		expect(kept()).toMatchObject({ dictionary: [], unsent: [] });
+	});
+
+	it("writes its own unsent change again after another tab wrote over it", () => {
+		state.remote = undefined;
+		render(DEFAULTS);
+		act(() => setSettingsExternally?.({ ...latest, theme: "aurora" }));
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		act(() => setSettingsExternally?.({ ...latest, theme: "aurora" }));
+		expect(kept()).toMatchObject({ theme: "aurora", unsent: ["theme"] });
+		hearOtherTab({ ...DEFAULTS, theme: "twilight" }, []);
+		act(() => setSettingsExternally?.({ ...latest, appearance: "dark" }));
+		expect(kept()).toMatchObject({ theme: "aurora", unsent: ["theme"] });
+	});
+
+	it("forgets another tab's change when the storage was cleared", () => {
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		hearOtherTab({ ...DEFAULTS, dictionary: ["Valkyrie"] }, ["dictionary"]);
+		storageBacking.clear();
+		act(() => {
+			window.dispatchEvent(new StorageEvent("storage", { key: null }));
+		});
+		act(() => setSettingsExternally?.({ ...latest, theme: "aurora" }));
+		expect(kept()).toMatchObject({
+			theme: "aurora",
+			dictionary: [],
+			unsent: ["theme"],
+		});
+	});
+
+	it("keeps this tab's own value when both tabs changed the same setting", () => {
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		hearOtherTab({ ...DEFAULTS, theme: "dawn" }, ["theme"]);
+		act(() => setSettingsExternally?.({ ...latest, theme: "aurora" }));
+		hearOtherTab({ ...DEFAULTS, theme: "dawn" }, ["theme"]);
+		act(() => setSettingsExternally?.({ ...latest, dictionary: ["Odin"] }));
+
+		expect(kept()).toMatchObject({ theme: "aurora", dictionary: ["Odin"] });
+		expect(kept().unsent.toSorted()).toEqual(["dictionary", "theme"]);
+	});
+
 	it("ignores words left in the settings that all accounts share", () => {
 		storageBacking.set(
 			SETTINGS_DIRTY_STORAGE_KEY,

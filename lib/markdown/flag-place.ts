@@ -35,6 +35,14 @@ export function textBlockAt(markdown: string, range: Range): Range | undefined {
 	return lastBlockIn(textBlocksOf(markdown), range);
 }
 
+export function wordsAt(markdown: string, range: Range): Range | undefined {
+	const node = lastBlockIn(textBlocksOf(markdown), range)?.node;
+	if (!node || !("children" in node)) return undefined;
+	const from = node.children[0]?.position?.start.offset;
+	const to = node.children.at(-1)?.position?.end.offset;
+	return from === undefined || to === undefined ? undefined : { from, to };
+}
+
 export function lettersOfBlockAt(
 	markdown: string,
 	range: Range,

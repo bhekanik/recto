@@ -2,6 +2,7 @@ import type { Issue, IssueFix } from "@/lib/proofing/types";
 
 export type CheckSource = {
 	markdown: string;
+	canApply?: (issue: Issue, fix: IssueFix) => boolean;
 	show: (issues: readonly Issue[]) => boolean;
 };
 
@@ -13,17 +14,22 @@ export type CheckSurface = {
 	replace: (issue: Issue, fix: IssueFix) => boolean;
 	replaceAll?: (corrections: readonly Correction[]) => string[];
 	reveal: (id: string, select?: boolean) => boolean;
+	offsetOf: (id: string) => number | null;
 	rect: (id: string) => DOMRect | null;
 	element: () => HTMLElement | null;
 	next: (among: ReadonlySet<string>) => string | null;
 };
 
 export const CHECK_PICK_EVENT = "recto:check-pick";
-export type CheckPickDetail = { id: string; by: "click" | "hover" };
+export type CheckPickDetail = {
+	id: string;
+	by: "click" | "hover";
+	editor: HTMLElement | null;
+};
 
-export function pickCheck(id: string, by: CheckPickDetail["by"]): void {
+export function pickCheck(detail: CheckPickDetail): void {
 	window.dispatchEvent(
-		new CustomEvent<CheckPickDetail>(CHECK_PICK_EVENT, { detail: { id, by } }),
+		new CustomEvent<CheckPickDetail>(CHECK_PICK_EVENT, { detail }),
 	);
 }
 
@@ -69,7 +75,7 @@ function hasMetaphorMarks(target: EventTarget | null): boolean {
 const HOVER_MS = 300;
 const SENTENCE_HOVER_MS = 700;
 
-export function checkPicker<View>(
+export function checkPicker<View extends { dom: HTMLElement }>(
 	issueAt: (view: View, point: { x: number; y: number }) => Issue | null,
 	hasSelection: (view: View) => boolean,
 ) {
@@ -82,7 +88,7 @@ export function checkPicker<View>(
 			if (hasMetaphorMarks(event.target)) return;
 			const issue = issueAt(view, { x: event.clientX, y: event.clientY });
 			if (issue && issue.category !== "readability")
-				pickCheck(issue.id, "click");
+				pickCheck({ id: issue.id, by: "click", editor: view.dom });
 		},
 		mousemove(view: View, event: MouseEvent) {
 			cancel();
@@ -99,7 +105,7 @@ export function checkPicker<View>(
 						waited + delay < SENTENCE_HOVER_MS
 					)
 						pickAfter(waited + delay, SENTENCE_HOVER_MS - waited - delay);
-					else pickCheck(issue.id, "hover");
+					else pickCheck({ id: issue.id, by: "hover", editor: view.dom });
 				}, delay);
 			};
 			pickAfter(0, HOVER_MS);

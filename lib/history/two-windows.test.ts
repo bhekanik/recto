@@ -44,11 +44,20 @@ type TestWindow = {
 };
 
 const testWindows = new Map<string, TestWindow>();
+const ACKNOWLEDGE = "ai/runs:acknowledge";
+const acknowledge = async () => ({ acknowledged: true });
 const mutations = new Map<string, (args: Args) => Promise<unknown>>();
 
+const askAssist = vi.fn(
+	async (_: Args): Promise<Args> => ({ assessment: "", findings: [] }),
+);
+
 vi.mock("convex/react", () => ({
+	useAction: () => askAssist,
+	useConvex: () => ({ query: async () => null }),
 	useMutation: (ref: never) => {
 		const name = getFunctionName(ref);
+		if (name === ACKNOWLEDGE) return acknowledge;
 		const known = mutations.get(name);
 		if (known) return known;
 		const send = (args: Args) => {
@@ -67,6 +76,8 @@ vi.mock("./use-history-nodes", () => ({
 
 const { useDocumentHistory } = await import("./use-document-history");
 const { useDocumentSync } = await import("@/lib/sync/use-document-sync");
+
+const { useLab } = await import("@/lib/writing/use-lab");
 
 const COMMIT = getFunctionName(api.documents.commitEdit);
 const SAVE = getFunctionName(api.documents.updateMarkdown);
@@ -265,6 +276,8 @@ function openWindows<Opened extends Surface>(
 		const documentId = name as Id<"documents">;
 		let report: () => void = () => {};
 		let status = "";
+		let opened: DocumentHistory | null = null;
+		let save: () => Promise<unknown> = async () => {};
 
 		function Host({ server }: { server: ServerDoc }) {
 			const historyRef = useRef<DocumentHistory | null>(null);
@@ -338,6 +351,8 @@ function openWindows<Opened extends Surface>(
 				getIsBackedUp: sync.getIsBackedUp,
 			});
 			historyRef.current = history;
+			opened = history;
+			save = sync.flushSync;
 			status = sync.syncStatus;
 			report = () => {
 				sync.handleEditorChange();
@@ -379,6 +394,11 @@ function openWindows<Opened extends Surface>(
 			surface,
 			get status() {
 				return status;
+			},
+			save: () => save(),
+			get history() {
+				if (!opened) throw new Error("no history yet");
+				return opened;
 			},
 			close() {
 				act(() => root.unmount());
@@ -697,5 +717,88 @@ describe.each([
 		act(() => own.type("light1"));
 		const result = "One. Start\n\nLast. morning0 light1\n";
 		expect(await finish()).toEqual({ saved: result, texts: [result, result] });
+	});
+});
+
+describe("Assist reads a draft that two windows have open", () => {
+	const lagged = (_from: number, to: number) => (to === 900 ? 300 : 50);
+	type OpenedWindow = ReturnType<typeof openWindows>["windows"][number];
+
+	function openLab({ surface, history }: OpenedWindow) {
+		const lab: { current: ReturnType<typeof useLab> | null } = {
+			current: null,
+		};
+		const args = {
+			registry: { getPrimaryHandle: () => surface.handle },
+			activeDocId: "document",
+			activePaneId: "pane",
+			activeMode: "raw",
+			enabled: true,
+			headNodeId: null,
+			getController: () => history,
+			alternatives: { keep: async () => {}, targets: null },
+		} as unknown as Parameters<typeof useLab>[0];
+		const Harness = () => {
+			lab.current = useLab(args);
+			return null;
+		};
+		const root = createRoot(document.createElement("div"));
+		act(() => root.render(createElement(Harness)));
+		if (!lab.current) throw new Error("no Lab");
+		return lab.current;
+	}
+
+	async function settle({ windows }: ReturnType<typeof openWindows>) {
+		for (let quiet = 0; quiet < 12; quiet++) await wait(1_000);
+		return windows.map(({ surface }) => surface.handle.getCanonicalMarkdown());
+	}
+
+	beforeEach(() => askAssist.mockClear());
+
+	it("does not save the words the other window is still typing", async () => {
+		const session = openWindows("One.\n", lagged, openText);
+		await wait(1_000);
+		const [own, other] = session.windows;
+		if (!own || !other) throw new Error("two windows did not open");
+		const write = (text: string) => {
+			(other.surface.handle as ReturnType<typeof createHandle>).text = text;
+			other.surface.type("");
+		};
+		write("One. Draft\n");
+		void other.save();
+		for (let i = 0; i < 40 && own.history.getHeldText() === null; i++)
+			await wait(STEP_MS);
+		expect(own.history.getHeldText()).toBe("One. Draft\n");
+		const nodes = session.readable.length;
+		void openLab(own).startReview("clarity");
+		await wait(STEP_MS);
+		expect(own.history.getHeldText()).toBe("One. Draft\n");
+		expect(session.readable).toHaveLength(nodes);
+		write("One. Final.\n");
+		const texts = await settle(session);
+		expect([session.markdown, ...texts]).toEqual(
+			Array(3).fill("One. Final.\n"),
+		);
+	});
+
+	it("does not write over the other window's edit with a tidy form", async () => {
+		const base = "A *first* pillar.\n\n```\n&#x20;\n```\n";
+		const session = openWindows(base, lagged, openCode(false));
+		await wait(1_000);
+		const [own, other] = session.windows;
+		if (!own || !other) throw new Error("two windows did not open");
+		const nodes = session.readable.length;
+		const markdown = other.surface.handle.getCanonicalMarkdown();
+		const at = markdown.indexOf("first") + "first".length;
+		act(() => other.surface.handle.importMarkdownCaret?.(markdown, at));
+		act(() => other.surface.type("second"));
+		act(() => other.history.flush());
+		await wait(200);
+		void openLab(own).startReview("clarity");
+		const texts = await settle(session);
+		expect(askAssist).toHaveBeenCalledOnce();
+		expect(session.markdown).toContain("firstsecond");
+		expect(texts.every((text) => text.includes("firstsecond"))).toBe(true);
+		expect(session.readable).toHaveLength(nodes + 1);
 	});
 });
