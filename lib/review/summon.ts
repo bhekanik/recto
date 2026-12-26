@@ -2,10 +2,11 @@
  * Editor-agnostic "add a comment on the current selection" signal (plan 010 Phase
  * B), mirroring lib/ai/summon.ts. The rich-mode selection toolbar mounts outside
  * the React settings provider (via a Milkdown plugin view), so it fires this event
- * and reads a module-level mirror to decide whether to render its button; the
+ * and follows `commentingFlag` to decide whether to render its button; the
  * studio-shell listens, reads the live selection, and opens the comment composer.
  */
 
+import { createSharedFlag } from "@/lib/editor/shared-flag";
 import type { CommentHighlight } from "@/lib/review/comment-decorations-cm";
 import type { CommentMark } from "@/lib/review/comment-decorations-pm";
 
@@ -63,17 +64,8 @@ export function dispatchSetComments(detail: SetCommentsDetail): void {
 	window.dispatchEvent(new CustomEvent(SET_COMMENTS_EVENT, { detail }));
 }
 
-let commentingEnabledMirror = false;
-
-/** Sync the module mirror with whether commenting is available on the active doc. */
-export function setCommentingEnabledMirror(enabled: boolean): void {
-	commentingEnabledMirror = enabled;
-}
-
-/** Read the mirrored flag (for out-of-tree UI like the selection toolbar). */
-export function isCommentingEnabled(): boolean {
-	return commentingEnabledMirror;
-}
+/** Whether the active document takes comments, for the selection toolbar. */
+export const commentingFlag = createSharedFlag();
 
 /** Ask the active editor's host to add a comment over the current selection. */
 export function dispatchAddComment(): void {
