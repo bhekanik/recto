@@ -12,7 +12,7 @@ import { normalizeMarkdown } from "@/lib/markdown";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { applyTransform, type TransformRange } from "./apply-transform";
 import { requireConvexSiteUrl } from "./convex-http";
-import { wordsForAiCode } from "./explain-error";
+import { explainAiCode } from "./explain-error";
 import { AiRequestOwner, sha256Text } from "./request-owner";
 
 export type AiTransformStatus =
@@ -325,7 +325,7 @@ export async function readAiTransformError(response: Response): Promise<{
 		.then((value) => aiTransformErrorSchema.safeParse(value))
 		.catch(() => null);
 	return {
-		message: wordsForAiCode(body?.success ? body.data.code : undefined),
+		message: explainAiCode(body?.success ? body.data.code : undefined),
 		outcomeUnknown: Boolean(
 			body?.success && body.data.code === "request_outcome_unknown",
 		),

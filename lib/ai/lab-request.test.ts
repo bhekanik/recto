@@ -122,7 +122,7 @@ describe("a Lab request", () => {
 			"Too many requests. Wait a minute and try again.",
 		);
 		expect(explainAiError(refused("ai_credential_required"))).toBe(
-			"Add your OpenRouter key in the Assist panel, then try again.",
+			"Assist needs your OpenRouter key. Add it, then try again.",
 		);
 		expect(explainAiError(new Error("socket"))).toBe(
 			"Assist could not finish. Try again.",

@@ -54,7 +54,7 @@ describe("a related passages search that fails", () => {
 			}),
 		);
 		expect((await render()).textContent).toContain(
-			"Add your OpenRouter key in the Assist panel",
+			"Assist needs your OpenRouter key.",
 		);
 	});
 });

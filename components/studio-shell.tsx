@@ -49,7 +49,10 @@ import { FindingsPanel } from "@/components/writing/findings-panel";
 import { LabBar } from "@/components/writing/lab-bar";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { aiErrorCode } from "@/lib/ai/explain-error";
+import {
+	ASSIST_KEY_NEEDED_EVENT,
+	explainAiError,
+} from "@/lib/ai/explain-error";
 import { dispatchOpenSearch } from "@/lib/editor/codemirror";
 import {
 	EMAIL_FIELDS_EVENT,
@@ -287,12 +290,14 @@ function StudioWorkspace() {
 	const [assistKeyOpen, setAssistKeyOpen] = useState(false);
 	const resolveAssistKey = useAction(api.ai.credentials.source);
 	const askForAssistKey = useCallback(() => {
-		resolveAssistKey({}).catch((error) => {
-			if (aiErrorCode(error) === "ai_credential_required") {
-				setAssistKeyOpen(true);
-			}
-		});
+		resolveAssistKey({}).catch(explainAiError);
 	}, [resolveAssistKey]);
+	useEffect(() => {
+		const openKeyDialog = () => setAssistKeyOpen(true);
+		window.addEventListener(ASSIST_KEY_NEEDED_EVENT, openKeyDialog);
+		return () =>
+			window.removeEventListener(ASSIST_KEY_NEEDED_EVENT, openKeyDialog);
+	}, []);
 	const [aiConsentBusy, setAiConsentBusy] = useState(false);
 	const [aiConsentError, setAiConsentError] = useState<string | null>(null);
 	const activeDocShared = activeShareState?.shared ?? false;
@@ -1577,7 +1582,10 @@ function StudioWorkspace() {
 				<AssistKeyDialog
 					open={assistKeyOpen}
 					savedLast4={savedKeyLast4}
-					onOpenChange={setAssistKeyOpen}
+					onOpenChange={(open) => {
+						setAssistKeyOpen(open);
+						if (!open && !aiPopover.open) dispatchFocusEditor();
+					}}
 				/>
 			</div>
 		</StudioSettingsProvider>

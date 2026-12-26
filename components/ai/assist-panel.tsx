@@ -31,7 +31,7 @@ const UNAVAILABLE = {
 function Group({ title, children }: { title: string; children: ReactNode }) {
 	return (
 		<section className="flex flex-col gap-[var(--space-1)]">
-			<h3 className="font-medium text-[var(--color-ink-tertiary)]">{title}</h3>
+			<h2 className="font-medium text-[var(--color-ink-tertiary)]">{title}</h2>
 			{children}
 		</section>
 	);

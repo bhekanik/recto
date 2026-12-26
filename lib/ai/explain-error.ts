@@ -3,17 +3,21 @@ import { ConvexError } from "convex/values";
 export const ASSIST_STILL_RUNNING =
 	"Assist is still working on this document. If it never finishes, you can start again about half an hour after it began.";
 
+/** A request failed for want of a key: the Studio opens the key dialog. */
+export const ASSIST_KEY_NEEDED_EVENT = "recto:assist-key-needed";
+
 /**
  * The server's refusals, in words the writer can act on (the Mac's
  * `AIClient.explain`). The server's own message never shows: it names requests,
  * providers and nodes.
  */
-export function wordsForAiCode(code: unknown): string {
+export function explainAiCode(code: unknown): string {
 	switch (code) {
 		case "ai_consent_required":
 			return "Turn on Assist again, then try again.";
 		case "ai_credential_required":
-			return "Add your OpenRouter key in the Assist panel, then try again.";
+			window.dispatchEvent(new Event(ASSIST_KEY_NEEDED_EVENT));
+			return "Assist needs your OpenRouter key. Add it, then try again.";
 		case "ai_rate_limited":
 			return "Too many requests. Wait a minute and try again.";
 		case "document_changed":
@@ -40,5 +44,5 @@ export function aiErrorCode(error: unknown): unknown {
 }
 
 export function explainAiError(error: unknown): string {
-	return wordsForAiCode(aiErrorCode(error));
+	return explainAiCode(aiErrorCode(error));
 }
