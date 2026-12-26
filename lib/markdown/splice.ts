@@ -307,15 +307,15 @@ function spliceIn(
 }
 
 function definitionsIn(root: Readonly<Root>, markdown: string) {
-	const definitions: (Range & { label: string; source: string })[] = [];
+	const definitions: (Range & { identifier: string; source: string })[] = [];
 	const walk = (node: Nodes) => {
 		if (node.type === "definition" || node.type === "footnoteDefinition") {
-			const label = node.label ?? node.identifier;
+			const { identifier } = node;
 			const source =
 				node.type === "definition"
 					? markdown.slice(rangeOf(node).from, rangeOf(node).to)
-					: `[^${label}]: x`;
-			definitions.push({ ...rangeOf(node), label, source });
+					: `[^${identifier}]: x`;
+			definitions.push({ ...rangeOf(node), identifier, source });
 		}
 		if ("children" in node && !TEXT_BLOCKS.has(node.type))
 			for (const child of node.children) walk(child);
@@ -324,8 +324,13 @@ function definitionsIn(root: Readonly<Root>, markdown: string) {
 	return definitions;
 }
 
+/** `text` in the letters an `identifier` has, with no spaces or quote marks. */
 function labelled(text: string): string {
-	return text.toLowerCase().replace(/\s+/g, " ");
+	return text
+		.toLowerCase()
+		.toUpperCase()
+		.toLowerCase()
+		.replace(/[\s>]+/g, "");
 }
 
 function isApart(markdown: string, one: Range, other: Range): boolean {
@@ -387,7 +392,7 @@ function splice(
 		const slice = written.slice(from, to);
 		const known = labelled(slice + text);
 		const sources = definitions
-			.filter(({ label }) => known.includes(`${labelled(label)}]`))
+			.filter(({ identifier }) => known.includes(`${labelled(identifier)}]`))
 			.map(({ source }) => source)
 			.join("\n\n");
 		const lead = from === 0 ? "" : "x\n\n";

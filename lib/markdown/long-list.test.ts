@@ -60,3 +60,21 @@ it.each(
 	expect(caretInCanonical(canonical, caret, canonical)).toBe(caret);
 	expect(read.characters).toBeLessThan(typed.length / 4);
 });
+
+it.each([
+	["spaces in the label", "r", "[ r ]"],
+	["another case", "Straße", "[STRASSE]"],
+	["an escape in the label", "a\\[b", "[a\\[b]"],
+	["a line break in the label", "two words", "[two\n  words]"],
+])("keeps a link to a definition elsewhere with %s", (_, label, reference) => {
+	const definition = `[${label}]: https://a.example`;
+	const link = `[x]${reference}`;
+	for (const draft of [
+		`- one\n\n  ${definition}\n\n- two\n\n- three\n\n- see ${link}\n`,
+		`${definition}\n\none\n\ntwo\n\nsee ${link.replace("\n  ", "\n")}\n`,
+	]) {
+		const at = draft.indexOf("see ") + 4;
+		const spliced = spliceMarkdown(draft, { from: at, to: at + 1 }, "y");
+		expect(spliced?.markdown).toBe(`${draft.slice(0, at)}y${draft.slice(at)}`);
+	}
+});

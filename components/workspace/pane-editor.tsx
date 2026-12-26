@@ -236,9 +236,12 @@ export function PaneEditor({
 
 	// Milkdown reports frontmatter on every seed. While the writer is editing the
 	// header, IT is the source of truth — a seed's (possibly stale) metadata must
-	// not clobber the title/subtitle being typed.
+	// not clobber the title/subtitle being typed. Until the pane has its text,
+	// nobody can have typed there, so the header takes what arrives.
+	const paneSeededRef = useRef(false);
 	const handleEditorMeta = useCallback((meta: DocumentMeta) => {
-		if (document.activeElement?.closest("[data-doc-header]")) return;
+		const isInHeader = document.activeElement?.closest("[data-doc-header]");
+		if (paneSeededRef.current && isInHeader) return;
 		setHeaderMeta(meta);
 	}, []);
 
@@ -266,6 +269,12 @@ export function PaneEditor({
 			? sync.openingMarkdown
 			: null;
 	const isOpening = openingMarkdown !== null;
+	// `markdown === null` means the history hook has not decided what this
+	// document shows yet (ADR-19 V2). An editor that takes typing would then hold
+	// words the DAG has no place for, so the pane shows the opening text, read
+	// only, or no editor at all.
+	const loading =
+		!editorReady || !sync || (sync.markdown === null && !isOpening);
 
 	const modeRef = useRef(leaf.mode);
 	modeRef.current = leaf.mode;
@@ -273,20 +282,19 @@ export function PaneEditor({
 	const paneMarkdownRef = useRef(paneMarkdown);
 	paneMarkdownRef.current = paneMarkdown;
 
-	const paneSeededRef = useRef(false);
 	const settledProjectionRef = useRef("");
-	const openedModeRef = useRef<Mode | null>(null);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset on document rebind only
+	const seededModeRef = useRef<Mode | null>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another document, or an editor that goes or comes, starts a new opening
 	useEffect(() => {
 		paneSeededRef.current = false;
 		settledProjectionRef.current = "";
-		openedModeRef.current = null;
+		seededModeRef.current = null;
 		// The pane outlives the document it was showing, so anything captured
 		// from the previous one has to go: a snapshot of A's text seeded into B
 		// gets flushed under B's head, and A's caret offsets mean nothing here.
 		setPaneSnapshot(null);
 		setPendingCaret(null);
-	}, [documentId]);
+	}, [documentId, loading]);
 
 	const getEditorHandle = useCallback((): EditorHandle | null => {
 		if (isOpening) return null;
@@ -557,13 +565,14 @@ export function PaneEditor({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: loadedEditors seeds the editor that just mounted
 	useEffect(() => {
 		if (!editorReady || openingMarkdown === null) return;
+		paneSeededRef.current = false;
 		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 		if (!handle) return;
-		if (openedModeRef.current === leaf.mode) {
+		if (seededModeRef.current === leaf.mode) {
 			showInPlace(handle, openingMarkdown);
 			return;
 		}
-		openedModeRef.current = leaf.mode;
+		seededModeRef.current = leaf.mode;
 		handle.seed(openingMarkdown, { programmatic: true });
 		restoreView(handle);
 	}, [
@@ -616,18 +625,21 @@ export function PaneEditor({
 			return stop;
 		}
 
-		paneSeededRef.current = true;
 		settledProjectionRef.current = sync.projectionGeneration;
-		if (paneMarkdown !== null) return; // a local mode-switch owns this pane's content
-
-		const recorded = registry.isShared(documentId) ? recordEverything() : null;
-		const text = recorded ?? sync.markdown;
-		if (openedModeRef.current === leaf.mode) {
-			showInPlace(handle, text);
-			return;
+		// A local mode-switch owns the content of a pane that has a snapshot.
+		if (paneMarkdown === null) {
+			const recorded = registry.isShared(documentId)
+				? recordEverything()
+				: null;
+			const text = recorded ?? sync.markdown;
+			if (seededModeRef.current === leaf.mode) showInPlace(handle, text);
+			else {
+				seededModeRef.current = leaf.mode;
+				handle.seed(text, { programmatic: true });
+				restoreView(handle);
+			}
 		}
-		handle.seed(text, { programmatic: true });
-		restoreView(handle);
+		paneSeededRef.current = true;
 	}, [
 		editorReady,
 		loadedEditors,
@@ -684,8 +696,10 @@ export function PaneEditor({
 	const isSearchWaitingRef = useRef(false);
 
 	useEffect(() => {
-		if (!editorReady || !documentId || isOpening) return;
+		if (!documentId || loading || isOpening) return;
 
+		const isSeeded = seededModeRef.current === leaf.mode;
+		seededModeRef.current = null;
 		const previousMode = lastModeRef.current;
 		const isInitial = previousMode === null;
 		const isModeSwitch = previousMode !== null && previousMode !== leaf.mode;
@@ -704,7 +718,7 @@ export function PaneEditor({
 			if (isModeSwitch && handle === richRef.current && !handle.getPmView())
 				return false;
 
-			if (isModeSwitch) {
+			if (isModeSwitch && !isSeeded) {
 				handle.seed(markdown, { programmatic: true });
 				if (pendingCaret) {
 					const { place, markdown: from, offset } = pendingCaret;
@@ -738,8 +752,8 @@ export function PaneEditor({
 			window.clearInterval(interval);
 		};
 	}, [
-		editorReady,
 		documentId,
+		loading,
 		isOpening,
 		leaf.mode,
 		markdown,
@@ -933,12 +947,6 @@ export function PaneEditor({
 		);
 	}
 
-	// `markdown === null` means the history hook has not decided what this
-	// document shows yet (ADR-19 V2). An editor that takes typing would then hold
-	// words the DAG has no place for, so the pane shows the opening text, read
-	// only, or no editor at all.
-	const loading =
-		!editorReady || !sync || (sync.markdown === null && !isOpening);
 	const surfaceClass =
 		"recto-editor-body h-full min-h-0 overflow-auto bg-[var(--color-bg-surface)]";
 

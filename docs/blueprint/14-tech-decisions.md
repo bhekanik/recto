@@ -1505,6 +1505,8 @@ While a new range loads, the hook keeps returning the last whole history. It dro
 - **Nothing else sees the early text.** `DocumentSyncState.markdown` stays `null`, and the text is in `openingMarkdown`. The pane does not join the document registry. So autosave, history, undo, comments, Assist and the Lab see the same state as with the empty loading screen.
 - **The writer can see that a key does nothing yet.** The editors refuse every change that Recto did not make itself, and they show no caret. A notice says that the document is still opening. It shows after 0.4 seconds, or at once when the writer presses a key.
 - **No jump.** The same editor goes from read only to editable. If the text is still the same, Recto does not write it again, and the scroll position stays. The notice lies over the text and does not move it.
+- **Each opening starts from nothing.** What a pane remembers about the text it showed is for one opening of the document in one mounted editor. If the text goes away, or the editor does, the pane forgets it. So at the change to editable, the pane always shows the text of the history, and the first key press changes that text.
+- **The title and subtitle take what arrives.** The writer cannot reach these fields until the document takes typing, so a field can never keep an older title.
 - **Preview waits for the history.** Preview leaves out the text that the writer set aside. The list of that text comes from the history, so an early Preview could show words that the writer took out.
 - **A shared document** has no owner history to wait for, and does not change.
 

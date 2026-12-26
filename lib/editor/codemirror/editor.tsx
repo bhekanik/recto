@@ -566,7 +566,7 @@ export const CodeMirrorEditor = forwardRef<
 			EditorView.domEventHandlers({
 				paste(event, view) {
 					const data = event.clipboardData;
-					if (!data) return false; // let CM handle it
+					if (!data || view.state.readOnly) return false; // let CM handle it
 					// Image branch: an image item in the clipboard uploads + inserts a
 					// canonical `![alt](url)` reference. Runs before the text/html path.
 					const uploader = onUploadImageRef.current;
@@ -600,7 +600,7 @@ export const CodeMirrorEditor = forwardRef<
 					const file = [...(event.dataTransfer?.files ?? [])].find((f) =>
 						f.type.startsWith("image/"),
 					);
-					if (!file || !uploader) return false;
+					if (!file || !uploader || view.state.readOnly) return false;
 					event.preventDefault();
 					const pos =
 						view.posAtCoords({ x: event.clientX, y: event.clientY }) ??

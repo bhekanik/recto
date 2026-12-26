@@ -45,7 +45,7 @@ export function caretOffsetIn(
 	if (before === undefined || after === undefined) return null;
 	const plain = before + sentinel + after;
 	const place = { from: before.length, to: before.length };
-	const found = markdown.startsWith(before)
+	const found = markdown.startsWith(before + after.slice(0, 1))
 		? place
 		: rangeFinder(before + after, markdown)(place);
 	return afterCharacter(

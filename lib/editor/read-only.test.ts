@@ -2,7 +2,7 @@ import { EditorView } from "@codemirror/view";
 import { act, createElement, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-
+import { EMPTY_META } from "@/lib/markdown";
 import {
 	CodeMirrorEditor,
 	type CodeMirrorEditorHandle,
@@ -17,6 +17,7 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	act(() => root.unmount());
 	document.body.replaceChildren();
 });
@@ -44,8 +45,10 @@ it("Rich text shows a seed while it is read only, and takes no other change", as
 		});
 	act(() => ref.current?.seed(TEXT, { programmatic: true }));
 	type();
+	act(() => ref.current?.setMeta({ ...EMPTY_META, title: "New" }));
 	expect(ref.current?.getPmView()?.editable).toBe(false);
 	expect(ref.current?.getCanonicalMarkdown()).toBe(TEXT);
+	expect(onChange).not.toHaveBeenCalled();
 
 	render(false);
 	expect(ref.current?.getPmView()?.editable).toBe(true);
@@ -54,12 +57,19 @@ it("Rich text shows a seed while it is read only, and takes no other change", as
 });
 
 it("Raw shows a seed while it is read only, and takes no other change", () => {
+	vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue(0);
 	mount();
 	const ref = createRef<CodeMirrorEditorHandle>();
+	const onUploadImage = vi.fn(() => new Promise<never>(() => {}));
 	const render = (readOnly: boolean) =>
 		act(() =>
 			root.render(
-				createElement(CodeMirrorEditor, { ref, vimEnabled: false, readOnly }),
+				createElement(CodeMirrorEditor, {
+					ref,
+					vimEnabled: false,
+					onUploadImage,
+					readOnly,
+				}),
 			),
 		);
 	render(true);
@@ -71,8 +81,20 @@ it("Raw shows a seed while it is read only, and takes no other change", () => {
 	};
 	const type = () =>
 		act(() => view().dispatch({ changes: { from: 0, insert: "New " } }));
+	const file = new File(["x"], "x.png", { type: "image/png" });
+	const giveImage = () => {
+		const paste = new Event("paste", { bubbles: true, cancelable: true });
+		const drop = new Event("drop", { bubbles: true, cancelable: true });
+		const items = [{ type: file.type, getAsFile: () => file }];
+		Object.assign(paste, { clipboardData: { items, getData: () => "" } });
+		Object.assign(drop, { dataTransfer: { files: [file] } });
+		for (const event of [paste, drop])
+			act(() => view().contentDOM.dispatchEvent(event));
+	};
 	act(() => ref.current?.seed(TEXT, { programmatic: true }));
 	type();
+	giveImage();
+	expect(onUploadImage).not.toHaveBeenCalled();
 	expect(view().contentDOM.contentEditable).toBe("false");
 	expect(ref.current?.getCanonicalMarkdown()).toBe(TEXT);
 
@@ -80,4 +102,6 @@ it("Raw shows a seed while it is read only, and takes no other change", () => {
 	expect(view().contentDOM.contentEditable).toBe("true");
 	type();
 	expect(ref.current?.getCanonicalMarkdown()).toBe(`New ${TEXT}`);
+	giveImage();
+	expect(onUploadImage).toHaveBeenCalledTimes(2);
 });

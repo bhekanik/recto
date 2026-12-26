@@ -988,6 +988,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				return readDocumentRef.current();
 			},
 			setMeta(meta: DocumentMeta) {
+				if (readOnlyRef.current) return;
 				metaRef.current = meta;
 				unreportedEditRef.current ??= {};
 				reportLastEdit();

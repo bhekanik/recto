@@ -58,3 +58,23 @@ it.each([
 	expect(handle?.getMarkdownSelection?.()).toEqual({ from, to });
 	expect(read.characters).toBeLessThan(markdown.length / 4);
 });
+
+it("finds the caret behind extra spaces after a bullet", async () => {
+	const markdown = "-  one\n-  two\n-  three\n";
+	const ref = createRef<MilkdownEditorHandle>();
+	root = createRoot(document.body.appendChild(document.createElement("div")));
+	act(() => root?.render(createElement(MilkdownEditor, { ref })));
+	await vi.waitFor(() =>
+		act(async () => expect(ref.current?.getPmView()).toBeTruthy()),
+	);
+	act(() => ref.current?.seed(markdown, { programmatic: true }));
+	for (const word of ["one", "two", "three"]) {
+		const view = ref.current?.getPmView();
+		let at = 0;
+		view?.state.doc.descendants((node, pos) => {
+			if (node.text === word) at = pos;
+		});
+		act(() => ref.current?.importCaret({ offset: at, anchor: at, head: at }));
+		expect(ref.current?.getMarkdownCaret?.()).toBe(markdown.indexOf(word));
+	}
+});

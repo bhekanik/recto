@@ -65,9 +65,8 @@ export function OpeningNotice({
 	useEffect(() => {
 		if (!isActive) return;
 		const showOnKey = ({ key, target, ctrlKey, metaKey }: KeyboardEvent) => {
-			const field =
-				target instanceof Element ? target.closest("input, textarea") : null;
-			const isElsewhere = field !== null && !field.matches(":read-only");
+			const isElsewhere =
+				target instanceof Element && target.closest("input, textarea");
 			if (key.length === 1 && !ctrlKey && !metaKey && !isElsewhere)
 				setIsShown(true);
 		};
