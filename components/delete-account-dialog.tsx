@@ -78,13 +78,17 @@ export function DeleteAccountDialog({
 		setPending(true);
 		setFailed(false);
 		try {
-			const documents = await convex.query(api.documents.list, {});
 			if (userId) {
+				const documents = await convex.query(api.documents.list, {});
 				rememberOwnDocuments(
 					userId,
 					documents.map(({ _id }) => _id),
 				);
 			}
+		} catch (error) {
+			console.warn("Some drafts may stay on this device", error);
+		}
+		try {
 			await deleteEverything({});
 			onDeleted();
 		} catch {

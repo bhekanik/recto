@@ -81,6 +81,50 @@ describe("search indexing", () => {
 		expect(await begin()).toMatchObject({ replay: false });
 	});
 
+	it("clears every stored run of the indexed version, and no run of another one", async () => {
+		vi.useFakeTimers();
+		const t = limitedBackend();
+		const { documentId, nodeId } = await createDraft(t, "Draft");
+		await acceptAi(t);
+		await t.run(async (ctx) => {
+			for (const [index, sourceNodeId] of [
+				...Array.from({ length: 12 }, () => nodeId),
+				"another-version",
+			].entries()) {
+				await ctx.db.insert("aiRuns", {
+					userId: OWNER.subject,
+					requestId: `index-${index}`,
+					kind: "embed",
+					documentId,
+					sourceNodeId,
+					sourceHash: "a".repeat(64),
+					requestHash: "b".repeat(64),
+					model: "model",
+					status: "succeeded",
+					output: LARGE_TEXT + LARGE_TEXT,
+					createdAt: 1,
+					updatedAt: 1,
+				});
+			}
+		});
+
+		await t.withIdentity(OWNER).mutation(api.embeddings.replaceChunks, {
+			documentId,
+			embeddedNodeId: nodeId,
+			expectedMarkdown: "Draft",
+			chunks: [{ charStart: 0, charEnd: 5, text: "Draft", embedding: VECTOR }],
+		});
+		await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+		const kept = await t.run(async (ctx) => {
+			const sources: string[] = [];
+			for await (const run of ctx.db.query("aiRuns"))
+				if (run.output !== undefined) sources.push(run.sourceNodeId ?? "");
+			return sources;
+		});
+		expect(kept).toEqual(["another-version"]);
+	});
+
 	it("records each page, so the next sweep starts after it", async () => {
 		vi.stubEnv("OPENROUTER_API_KEY", "");
 		const t = limitedBackend();

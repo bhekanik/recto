@@ -422,6 +422,11 @@ async function runDeletion(
 	const access = await drain(() =>
 		ctx.runMutation(internal.accountPurge.endReviewerAccess, { userId }),
 	);
+	if (!access.done) {
+		throw new Error(
+			`Reviewer access did not end in ${MAX_PURGE_PASSES} passes. Run it again to continue.`,
+		);
+	}
 	let rowsDeleted = access.deleted;
 
 	if (startPhase === "blobs") {

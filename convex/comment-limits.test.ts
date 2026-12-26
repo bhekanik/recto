@@ -114,6 +114,39 @@ describe("the limits on comments", () => {
 		await expect(post(OWNER)).rejects.toMatchObject(refusal("comments_full"));
 	});
 
+	it("lists and refuses, and does not fail, on more small comments than one read allows", async () => {
+		const t = limitedBackend();
+		const { documentId } = await createDraft(t, "Draft");
+		for (let batch = 0; batch < 17; batch += 1) {
+			await t.run(async (ctx) => {
+				for (let index = 0; index < 1_900; index += 1) {
+					await ctx.db.insert("comments", {
+						documentId,
+						authorUserId: COMMENTER.subject,
+						authorName: "Reviewer",
+						anchor: comment(),
+						body: "ok",
+						resolved: false,
+						createdAt: index,
+					});
+				}
+			});
+		}
+		const owner = t.withIdentity(OWNER);
+		await owner.mutation(api.review.blockUser, { userId: COMMENTER.subject });
+
+		expect(await owner.query(api.review.listComments, { documentId })).toEqual(
+			[],
+		);
+		await expect(
+			owner.mutation(api.review.addComment, {
+				documentId,
+				anchor: comment(),
+				body: "A note",
+			}),
+		).rejects.toMatchObject(refusal("comments_full"));
+	});
+
 	it("deletes a thread whose replies exceed one transaction", async () => {
 		vi.useFakeTimers();
 		const { t, documentId, post } = await sharedDraft();

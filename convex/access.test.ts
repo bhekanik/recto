@@ -50,7 +50,7 @@ ai/runs.get                       refused    empty      empty      empty      re
 ai/runs.latestRecoverable         refused    refused    refused    refused    empty
 ai/runs.usageSummary              refused    ok         ok         ok         ok
 ai/transform.run                  refused    refused    refused    refused    stopped
-docNodes.append                   refused    refused    refused    refused    ok
+docNodes.append                   refused    refused    refused    refused    writes
 docNodes.ensureRoot               refused    refused    refused    refused    ok
 docNodes.listRange                refused    refused    refused    refused    reads
 docNodes.listSince                refused    refused    refused    refused    reads
@@ -62,20 +62,20 @@ documents.list                    refused    empty      empty      empty      ok
 documents.remove                  refused    refused    refused    refused    writes
 documents.rename                  refused    refused    refused    refused    writes
 documents.updateCurrentNodeId     refused    refused    refused    refused    writes
-documents.updateMarkdown          refused    refused    refused    refused    ok
+documents.updateMarkdown          refused    refused    refused    refused    writes
 embeddings.replaceChunks          refused    refused    refused    refused    stopped
 embeddings.searchByVector         refused    empty      empty      empty      stopped
-export.docx                       refused    refused    refused    refused    ok
+export.docx                       refused    refused    refused    refused    writes
 files.generateUploadUrl           refused    stopped    stopped    stopped    stopped
-files.getImageUrl                 refused    ok         ok         ok         ok
-files.registerUpload              refused    ok         ok         ok         ok
+files.getImageUrl                 refused    empty      empty      empty      ok
+files.registerUpload              refused    empty      empty      empty      ok
 overflow.get                      refused    refused    refused    refused    reads
 overflow.save                     refused    refused    refused    refused    writes
 review.acceptBranch               refused    refused    refused    refused    reads+writes
 review.acceptHunks                refused    refused    refused    refused    reads+writes
 review.addComment                 refused    refused    writes     writes     writes
 review.addShare                   refused    refused    refused    refused    writes
-review.aiSuggestBranch            refused    refused    refused    refused    ok
+review.aiSuggestBranch            refused    refused    refused    refused    writes
 review.blockUser                  refused    ok         ok         ok         ok
 review.documentShareState         empty      empty      ok         ok         ok
 review.getBranchDiff              refused    refused    refused    refused    reads
@@ -85,10 +85,10 @@ review.listOpenBranches           refused    refused    refused    refused    ok
 review.listSharedWithMe           refused    empty      ok         ok         empty
 review.listShares                 refused    refused    refused    refused    ok
 review.openBranchCount            refused    refused    refused    refused    ok
-review.rejectBranch               refused    refused    refused    refused    ok
+review.rejectBranch               refused    refused    refused    refused    writes
 review.removeComment              refused    refused    refused    refused    writes
-review.reportComment              refused    refused    ok         ok         stopped
-review.reviewerAppend             refused    refused    refused    ok         ok
+review.reportComment              refused    refused    writes     writes     stopped
+review.reviewerAppend             refused    refused    refused    writes     writes
 review.revokeShare                refused    refused    refused    refused    writes
 review.setCommentResolved         refused    refused    refused    refused    writes
 settings.get                      refused    empty      empty      empty      reads
@@ -100,10 +100,10 @@ versions.rename                   refused    refused    refused    refused    wr
 workspaces.get                    refused    empty      empty      empty      empty
 workspaces.getForDevice           refused    empty      empty      empty      reads
 workspaces.listForUser            refused    empty      empty      empty      ok
-workspaces.save                   refused    ok         ok         ok         ok
-workspaces.saveForDevice          refused    ok         ok         ok         ok
+workspaces.save                   refused    ok         ok         ok         writes
+workspaces.saveForDevice          refused    ok         ok         ok         writes
 writingStats.list                 refused    empty      empty      empty      empty
-writingStats.record               refused    ok         ok         ok         ok
+writingStats.record               refused    ok         ok         ok         writes
 `;
 
 type World = Awaited<ReturnType<typeof sharedDraft>>;
@@ -205,7 +205,7 @@ const ARGUMENTS: Record<string, (world: World) => Arguments> = {
 		...draft(world),
 		markdown: "x",
 		wordCount: 1,
-		expectedUpdatedAt: 1,
+		expectedUpdatedAt: world.updatedAt,
 	}),
 	"embeddings.replaceChunks": (world) => ({
 		...draft(world),
@@ -386,12 +386,23 @@ async function sharedDraft() {
 			embeddedNodeId: nodeId,
 			updatedAt: 1,
 		});
-		return await ctx.storage.store(new Blob(["image"]));
+		const storageId = await ctx.storage.store(new Blob(["image"]));
+		await ctx.db.insert("blobs", {
+			storageId,
+			ownerUserId: OWNER.subject,
+			kind: "upload",
+			createdAt: 1,
+		});
+		return storageId;
 	});
+	const updatedAt = await t.run(
+		async (ctx) => (await ctx.db.get(documentId))?.updatedAt ?? 0,
+	);
 	return {
 		t,
 		documentId,
 		nodeId,
+		updatedAt,
 		shareId,
 		branchId,
 		commentId,
@@ -407,8 +418,15 @@ async function ownerRows(t: Backend): Promise<string> {
 			ctx.db.query("settings").collect(),
 			ctx.db.query("aiRuns").collect(),
 			ctx.db.query("docChunks").collect(),
+			ctx.db.query("workspaces").collect(),
+			ctx.db.query("writingStats").collect(),
 		]);
 		const shares = await ctx.db.query("documentShares").collect();
+		const blobs = await ctx.db.query("blobs").collect();
+		const drafts = owned[0].filter(
+			({ userId, title }) => userId === OWNER.subject && title !== "Untitled",
+		);
+		const nodes = await ctx.db.query("docNodes").collect();
 		return JSON.stringify([
 			owned
 				.flat()
@@ -416,6 +434,12 @@ async function ownerRows(t: Backend): Promise<string> {
 				.filter((row) => !("title" in row) || row.title !== "Untitled"),
 			await ctx.db.query("comments").collect(),
 			await ctx.db.query("versions").collect(),
+			await ctx.db.query("reviewBranches").collect(),
+			await ctx.db.query("commentReports").collect(),
+			blobs.filter(({ ownerUserId }) => ownerUserId === OWNER.subject),
+			nodes.filter(({ documentId }) =>
+				drafts.some(({ _id }) => _id === documentId),
+			),
 			shares.map(({ granteeUserId: _claimed, ...share }) => share),
 		]);
 	});

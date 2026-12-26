@@ -6,7 +6,15 @@ import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 
-const FOLDERS = ["", "ai/", "_generated/"];
+const FOLDERS = [
+	"",
+	...readdirSync(import.meta.dirname, { recursive: true, withFileTypes: true })
+		.filter((entry) => entry.isDirectory())
+		.map(
+			({ parentPath, name }) =>
+				`${path.relative(import.meta.dirname, path.join(parentPath, name))}/`,
+		),
+];
 
 export const convexModules = Object.fromEntries(
 	FOLDERS.flatMap((folder) =>

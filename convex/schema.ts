@@ -387,7 +387,9 @@ export default defineSchema({
 		label: v.string(),
 		kind: v.union(v.literal("auto"), v.literal("manual")),
 		createdAt: v.number(),
-	}).index("by_document", ["documentId"]),
+	})
+		.index("by_document", ["documentId"])
+		.index("by_document_node", ["documentId", "nodeId"]),
 
 	// Invite-based per-document ACL (plan 010). Owner shares one document with an
 	// invited email; once that email signs in, granteeUserId is resolved & cached.

@@ -1,11 +1,10 @@
 import type { GenericMutationCtx } from "convex/server";
-import { getDocumentSize, v } from "convex/values";
+import { v } from "convex/values";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
 import {
 	hasBlobReferenceFrom,
 	hasForeignBlobReference,
-	MAX_BLOB_REFERENCES_PER_SOURCE,
 	removeBlobReferenceSource,
 	removeBlobReferences,
 } from "./blobReferences";
@@ -37,20 +36,6 @@ export const PURGE_BATCH = 256;
 
 /** Owned blobs deleted per `purgeBlobs` call; each one costs a storage delete. */
 export const STORAGE_BATCH = 64;
-
-/**
- * How far back up the parent chain the reviewer-node purge will walk before
- * giving up and keeping the nodes. Deep enough for any real document's history
- * and small enough that one pass stays well inside the 32k-document read limit;
- * a document past it keeps its reviewer nodes (de-attributed) rather than risk
- * breaking materialization.
- */
-const ANCESTOR_WALK_CAP = 4096;
-const ANCESTOR_BYTES_RESERVE = 2 * 1024 * 1024;
-const REVIEWER_NODE_PAGE_BYTES = 1024 * 1024;
-const REVIEWER_NODE_PAGE_ROWS = 4;
-const ANCESTOR_QUERY_RESERVE =
-	REVIEWER_NODE_PAGE_ROWS * MAX_BLOB_REFERENCES_PER_SOURCE + 64;
 
 async function loadTombstone(
 	ctx: MutationCtx,
@@ -194,43 +179,29 @@ export const purgeUnattributedBlobs = internalMutation({
 const DELETED_REVIEWER_ORIGIN = "review:deleted-user";
 
 /**
- * Every node between `headNodeId` and the root. A reviewer's node that the
- * owner has navigated onto (or edited from) is an ancestor of the owner's head,
- * and deleting it would break every materialization that walks through it —
- * so those are kept whatever the branch status says.
- *
- * Returns null when the chain is longer than the cap or is broken: "cannot
- * prove this is safe" must read as "do not delete".
+ * Whether the owner's history still needs this node: their document is on it,
+ * a tagged version names it, or another node was written from it.
  */
-async function collectAncestors(
+async function isHistoryBuiltOn(
 	ctx: MutationCtx,
-	documentId: Id<"documents">,
+	node: Doc<"docNodes">,
 	headNodeId: string,
-	pageBytes: number,
-): Promise<Set<string> | null> {
-	const seen = new Set<string>();
-	let cursor: string | null = headNodeId;
-	while (cursor !== null) {
-		if (seen.has(cursor)) break; // a cycle cannot happen, but never loop on one
-		if (seen.size >= ANCESTOR_WALK_CAP) return null;
-		const metrics = await ctx.meta.getTransactionMetrics();
-		if (
-			metrics.bytesRead.remaining < ANCESTOR_BYTES_RESERVE + pageBytes ||
-			metrics.databaseQueries.remaining < ANCESTOR_QUERY_RESERVE
-		) {
-			return null;
-		}
-		seen.add(cursor);
-		const node = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document_node", (q) =>
-				q.eq("documentId", documentId).eq("nodeId", cursor as string),
-			)
-			.unique();
-		if (!node) break; // dangling parent: stop, keep what we have
-		cursor = node.parentNodeId;
-	}
-	return seen;
+): Promise<boolean> {
+	if (node.nodeId === headNodeId) return true;
+	const version = await ctx.db
+		.query("versions")
+		.withIndex("by_document_node", (q) =>
+			q.eq("documentId", node.documentId).eq("nodeId", node.nodeId),
+		)
+		.first();
+	if (version) return true;
+	const child = await ctx.db
+		.query("docNodes")
+		.withIndex("by_document_parent", (q) =>
+			q.eq("documentId", node.documentId).eq("parentNodeId", node.nodeId),
+		)
+		.first();
+	return child !== null;
 }
 
 /**
@@ -239,83 +210,48 @@ async function collectAncestors(
  * These live in the document OWNER's `docNodes` rows, so nothing keyed to the
  * reviewer reaches them — hence `docNodes.authorUserId` and its index (ADR-21).
  *
- * What goes and what stays:
- *  - **Anything on the owner's current ancestor chain** stays. The
- *    owner may have navigated onto a suggestion in the history panel and typed
- *    from there, which makes the reviewer's node load-bearing.
- *  - Every other reviewer node is deleted. Full and partial acceptance both
- *    create a new owner-authored merge snapshot parented to the owner's prior
- *    head. The accepted text survives there; the suggestion branch itself is
- *    still reviewer content, and branch status cannot say which hunks won.
+ * A node the owner's history is built on stays. The owner may have navigated
+ * onto a suggestion in the history panel and typed or tagged a version there,
+ * and may have moved away again since. Every other reviewer node is deleted:
+ * accepting writes an owner-authored merge snapshot, so accepted text survives
+ * there, and branch status cannot say which hunks won.
  *
- * Every node this decides to KEEP is de-attributed on the spot. That is not
- * cosmetic: the branch rows recording "accepted" are themselves deleted by a
- * later pass of this same purge, so a kept node left attributed would be
- * reconsidered by the next pass with no branch to justify keeping it, and
- * deleted after all. De-attributing is what makes the decision stick — and it
- * takes the departing user's id out of a row that is staying.
+ * Nodes go newest first, so a branch nobody built on is removed from its tip
+ * down, and one that somebody did build on is kept from that point down.
  *
- * **One document per pass.** The authored-node page is byte-bounded and the
- * ancestor walk leaves room to read that page again, which is what deleting it
- * does. A stopped walk keeps and de-attributes the page, so the next pass still
- * makes progress. A pass that already deleted something leaves these nodes to
- * the next one: the walk needs the whole read limit.
+ * Every node this decides to KEEP is de-attributed on the spot. That makes the
+ * next pass move on, and it takes the departing user's id out of a row that is
+ * staying.
  */
 async function purgeReviewerNodes(
 	ctx: MutationCtx,
 	userId: string,
 	pass: PurgePass,
-	maxRows: number,
 ): Promise<void> {
-	if (pass.deleted > 0) return;
-
-	const first = await ctx.db
-		.query("docNodes")
-		.withIndex("by_author_document", (q) => q.eq("authorUserId", userId))
-		.first();
-	if (!first) return;
-
-	const documentId = first.documentId;
-	const nodes: Doc<"docNodes">[] = [];
-	let pageBytes = 0;
-	for await (const node of ctx.db
-		.query("docNodes")
-		.withIndex("by_author_document", (q) =>
-			q.eq("authorUserId", userId).eq("documentId", documentId),
-		)) {
-		nodes.push(node);
-		pageBytes += getDocumentSize(node);
-		if (
-			nodes.length >= Math.min(maxRows, REVIEWER_NODE_PAGE_ROWS) ||
-			pageBytes >= REVIEWER_NODE_PAGE_BYTES
-		) {
-			break;
-		}
-	}
-
-	const doc = await ctx.db.get(documentId);
-	// The owner's document is already gone, so its nodes went with it and the
-	// only thing left to do is drop the stale attribution.
-	const ancestors = doc
-		? await collectAncestors(ctx, documentId, doc.currentNodeId, pageBytes)
-		: new Set<string>();
-
-	for (const node of nodes) {
-		// `ancestors === null` means the chain was too long to walk, so nothing
-		// on this document can be shown safe to delete.
-		if (ancestors === null || ancestors.has(node.nodeId)) {
-			await ctx.db.patch(node._id, {
-				authorUserId: undefined,
-				branchId: undefined,
-				origin: DELETED_REVIEWER_ORIGIN,
-			});
-			pass.deleted += 1;
-			continue;
-		}
-		await removeBlobReferences(ctx, "node", node._id);
-		await ctx.db.delete(node._id);
-		pass.deleted += 1;
-	}
+	const heads = new Map<Id<"documents">, string | null>();
+	await pass.drain(
+		ctx.db
+			.query("docNodes")
+			.withIndex("by_author_document", (q) => q.eq("authorUserId", userId))
+			.order("desc"),
+		async (node) => {
+			let head = heads.get(node.documentId);
+			if (head === undefined) {
+				head = (await ctx.db.get(node.documentId))?.currentNodeId ?? null;
+				heads.set(node.documentId, head);
+			}
+			if (head !== null && (await isHistoryBuiltOn(ctx, node, head))) {
+				await ctx.db.patch(node._id, {
+					authorUserId: undefined,
+					branchId: undefined,
+					origin: DELETED_REVIEWER_ORIGIN,
+				});
+				return;
+			}
+			await removeBlobReferences(ctx, "node", node._id);
+			await ctx.db.delete(node._id);
+		},
+	);
 }
 
 // ---------------------------------------------------------------------------
@@ -396,7 +332,7 @@ export const purgeData = internalMutation({
 		}
 
 		// Suggestion nodes this user wrote inside other people's documents.
-		await purgeReviewerNodes(ctx, userId, pass, maxRows);
+		await purgeReviewerNodes(ctx, userId, pass);
 
 		// Rows this user left on OTHER people's documents. Only reachable by
 		// author/reviewer/grantee, which is why those indexes exist.
