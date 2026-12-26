@@ -136,7 +136,7 @@ struct ServerBodySeenTests {
 
   @Test("is not overwritten by a move right after the web's version was chosen",
     arguments: Second.allCases, [true, false])
-  func moveBeforeTheCheck(second: Second, throughHistory: Bool) async throws {
+  func moveBeforeTheCheck(second: Second, checkedBeforeSending: Bool) async throws {
     let context = try await open()
     let web = try await context.server.commitFromOtherClient(
       documentId: context.documentId, parentNodeId: context.two, markdown: "two web")
@@ -146,11 +146,7 @@ struct ServerBodySeenTests {
     try #require(
       try await context.mac.store.document(localId: context.localId)?.syncState == .diverged)
 
-    if throughHistory {
-      #expect(try await context.session.navigate(to: web))
-    } else {
-      try await context.session.resolveDivergenceKeepingRemote()
-    }
+    #expect(try await context.session.navigate(to: web))
     switch second {
     case .click: #expect(try await context.session.navigate(to: web))
     case .undo: #expect(try await context.session.undo())
@@ -158,6 +154,7 @@ struct ServerBodySeenTests {
       #expect(try await context.session.undo())
       #expect(try await context.session.navigate(to: web))
     }
+    if checkedBeforeSending { try await context.mac.sync.reconcileHead(localId: context.localId) }
     for _ in 0..<3 {
       await context.mac.sync.drainNow()
       try await context.mac.sync.reconcileHead(localId: context.localId)
