@@ -515,6 +515,7 @@ public actor DocumentSession {
       // Write-ahead: the text is on disk BEFORE any in-memory state moves. A
       // crash between here and the commit loses nothing.
       editorTitleLaneOwnsDraft = false
+      try await catchUpWithStore()
       if let document, document.holdsServerDraft,
         !Self.sameText(document.displayMarkdown, markdown)
       {

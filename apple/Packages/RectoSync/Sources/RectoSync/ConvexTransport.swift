@@ -86,7 +86,7 @@ public struct CommitEditRequest: Sendable, Equatable {
   }
 
   /// `docNodes.append` arguments: the node, flat, and nothing about the head.
-  var appendArgs: [String: ConvexEncodable?] {
+  package var appendArgs: [String: ConvexEncodable?] {
     var args: [String: ConvexEncodable?] = [
       "documentId": documentId,
       "nodeId": nodeId,
@@ -108,7 +108,7 @@ public struct CommitEditRequest: Sendable, Equatable {
   /// Every numeric field is a `Double`. `Int` encodes as Convex `$integer`
   /// (a BigInt) and `v.number()` rejects it outright — the N0a spike's sharpest
   /// trap, because the error surfaces as an opaque mutation failure.
-  var convexArgs: [String: ConvexEncodable?] {
+  package var convexArgs: [String: ConvexEncodable?] {
     var node: [String: ConvexEncodable?] = [
       "nodeId": nodeId,
       "parentNodeId": parentNodeId,
@@ -132,6 +132,7 @@ public struct CommitEditRequest: Sendable, Equatable {
       "clientMutationId": clientMutationId,
     ]
     if let title { args["title"] = title }
+    if let textSeenAt { args["textSeenAt"] = textSeenAt }
     return args
   }
 }
@@ -299,6 +300,23 @@ public actor ConvexTransport: RectoTransport {
     updatedAt: Double, expectedPointerRevision: Double?, title: String? = nil,
     clientMutationId: String? = nil, textSeenAt: Double? = nil
   ) async throws -> UpdateCurrentNodeResponse {
+    let args = Self.pointerMoveArgs(
+      documentId: documentId, currentNodeId: currentNodeId, markdown: markdown,
+      wordCount: wordCount, updatedAt: updatedAt,
+      expectedPointerRevision: expectedPointerRevision, title: title,
+      clientMutationId: clientMutationId, textSeenAt: textSeenAt)
+    do {
+      return try await client.mutation(ConvexFunction.documentsUpdateCurrentNodeId, with: args)
+    } catch {
+      throw Self.mapped(error)
+    }
+  }
+
+  package static func pointerMoveArgs(
+    documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
+    updatedAt: Double, expectedPointerRevision: Double?, title: String?,
+    clientMutationId: String?, textSeenAt: Double?
+  ) -> [String: ConvexEncodable?] {
     var args: [String: ConvexEncodable?] = [
       "documentId": documentId,
       "currentNodeId": currentNodeId,
@@ -312,17 +330,28 @@ public actor ConvexTransport: RectoTransport {
     if let title { args["title"] = title }
     if let clientMutationId { args["clientMutationId"] = clientMutationId }
     if let textSeenAt { args["textSeenAt"] = textSeenAt }
-    do {
-      return try await client.mutation(ConvexFunction.documentsUpdateCurrentNodeId, with: args)
-    } catch {
-      throw Self.mapped(error)
-    }
+    return args
   }
 
   public func updateMarkdown(
     documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
     expectedHeadNodeId: String?, title: String?, textSeenAt: Double? = nil
   ) async throws -> UpdateMarkdownResponse {
+    let args = Self.draftSaveArgs(
+      documentId: documentId, markdown: markdown, wordCount: wordCount,
+      expectedUpdatedAt: expectedUpdatedAt, expectedHeadNodeId: expectedHeadNodeId,
+      title: title, textSeenAt: textSeenAt)
+    do {
+      return try await client.mutation(ConvexFunction.documentsUpdateMarkdown, with: args)
+    } catch {
+      throw Self.mapped(error)
+    }
+  }
+
+  package static func draftSaveArgs(
+    documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
+    expectedHeadNodeId: String?, title: String?, textSeenAt: Double?
+  ) -> [String: ConvexEncodable?] {
     var args: [String: ConvexEncodable?] = [
       "documentId": documentId,
       "markdown": markdown,
@@ -335,11 +364,7 @@ public actor ConvexTransport: RectoTransport {
     if let expectedHeadNodeId { args["expectedHeadNodeId"] = expectedHeadNodeId }
     if let title { args["title"] = title }
     if let textSeenAt { args["textSeenAt"] = textSeenAt }
-    do {
-      return try await client.mutation(ConvexFunction.documentsUpdateMarkdown, with: args)
-    } catch {
-      throw Self.mapped(error)
-    }
+    return args
   }
 
   public func appendNode(documentId: String, node: CommitEditRequest) async throws {

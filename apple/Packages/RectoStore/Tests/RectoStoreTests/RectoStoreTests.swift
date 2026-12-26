@@ -1492,18 +1492,21 @@ struct Round6StoreTests {
     #expect(try await store?.document(localId: next.localId)?.displayMarkdown == typed)
   }
 
-  @Test("a purge needs no more pages than the database has, and does not make it grow")
-  func purgeWithoutSpace() async throws {
+  @Test("a purge needs no more pages than the database has, and does not make it grow",
+    arguments: [false, true])
+  func purgeWithoutSpace(isSmall: Bool) async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "recto-full-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appending(path: "recto.sqlite")
     let store = try RectoStore(url: url)
     let secret = "a private sentence"
-    let text = String(repeating: secret + " ", count: 2_000)
+    let text = String(repeating: secret + " ", count: isSmall ? 1 : 2_000)
     _ = try await seedDocument(store, markdown: text)
-    _ = try await seedDocument(store, localId: "deleted", markdown: text)
-    try await store.deleteDocumentRow(localId: "deleted")
-    #expect(try await store.freePageCount() > 0)
+    if !isSmall {
+      _ = try await seedDocument(store, localId: "deleted", markdown: text)
+      try await store.deleteDocumentRow(localId: "deleted")
+    }
+    #expect(try await (store.freePageCount() == 0) == isSmall)
     let pages = try await store.allowNoMorePages()
 
     for _ in 0..<3 {
@@ -1519,21 +1522,29 @@ struct Round6StoreTests {
     #expect(try Data(contentsOf: url).range(of: Data(secret.utf8)) == nil)
   }
 
+  enum ReplacedText: CaseIterable { case inHistory, onlyInCache, lost }
+
   @Test("a key returns to the text it was typed on, also when the history cannot rebuild that text",
-    arguments: [false, true])
-  func typedOnTextTheHistoryLost(isLost: Bool) async throws {
+    arguments: ReplacedText.allCases)
+  func typedOnTextTheHistoryLost(_ replaced: ReplacedText) async throws {
     let store = try makeStore()
     var document = try await seedDocument(store, markdown: "one")
-    if isLost {
-      document.localHeadNodeId = "lost"
+    if replaced != .inHistory {
+      document.localHeadNodeId = "head"
       try await store.save(document)
       try await store.mergeRemoteNodes(
         documentLocalId: "doc-1",
         nodes: [
           DocNodeRecord(
             documentLocalId: "doc-1", nodeId: "lost", parentNodeId: "gone",
-            patch: TextPatch(from: 0, to: 0, insert: "").encoded, origin: "web", createdAt: 1)
+            patch: TextPatch(from: 0, to: 0, insert: "").encoded, origin: "web", createdAt: 1),
+          DocNodeRecord(
+            documentLocalId: "doc-1", nodeId: "head", parentNodeId: "lost",
+            patch: TextPatch(from: 0, to: 0, insert: "").encoded, origin: "web", createdAt: 1),
         ])
+      if replaced == .onlyInCache {
+        try await store.setMaterialized("one", documentLocalId: "doc-1", nodeId: "lost")
+      }
     }
     try await store.mergeRemoteNodes(
       documentLocalId: "doc-1",
@@ -1547,6 +1558,7 @@ struct Round6StoreTests {
         documentLocalId: "doc-1", observedLocalHeadNodeId: document.localHeadNodeId,
         remoteHeadNodeId: "web", markdown: "one web", wordCount: 2, remoteUpdatedAt: 5,
         remotePointerRevision: 1))
+    try await store.setMaterialized(nil, documentLocalId: "doc-1", nodeId: "lost")
 
     _ = try store.saveEditorIngressSynchronously(
       documentLocalId: "doc-1", markdown: "one!", selection: nil, wordCount: 1,
@@ -1597,6 +1609,14 @@ extension RectoStore {
       let pages = try Int.fetchOne(db, sql: "PRAGMA page_count") ?? 0
       _ = try Int.fetchOne(db, sql: "PRAGMA max_page_count = \(pages)")
       return pages
+    }
+  }
+
+  fileprivate func setMaterialized(_ text: String?, documentLocalId: String, nodeId: String) throws {
+    try writer.write {
+      try $0.execute(
+        sql: "UPDATE doc_nodes SET materialized = ? WHERE documentLocalId = ? AND nodeId = ?",
+        arguments: [text, documentLocalId, nodeId])
     }
   }
 

@@ -84,6 +84,46 @@ struct WebTextRaceTests {
     #expect(await mac.session.currentState?.markdown == "one")
   }
 
+  @Test("a web draft written after a commit whose reply was lost is kept when the next commit replaces it")
+  func webDraftBehindALostReply() async throws {
+    let mac = try await EditorMac(markdown: "one")
+    await mac.server.inject([.dropAcknowledgement])
+    let landed = try await mac.type("one mac", structural: true).head
+    await mac.harness.sync.drainNow()
+    #expect(await mac.server.documents[mac.documentId]?.currentNodeId == landed)
+    try await mac.type("one mac 2", structural: true)
+
+    _ = try await mac.server.commitFromOtherClient(
+      documentId: mac.documentId, parentNodeId: landed, markdown: "one web")
+    try await mac.harness.sync.reconcileHead(localId: mac.localId)
+    #expect(try await mac.document().syncState == .diverged)
+    try await mac.webMoves(to: landed, "one mac")
+    try await mac.webTypes("one web draft")
+    try await mac.harness.sync.reconcileHead(localId: mac.localId)
+    #expect(try await mac.document().queueBlockedReason == nil)
+    try await mac.settle()
+
+    #expect(await mac.server.documents[mac.documentId]?.markdown == "one mac 2")
+    #expect(
+      try await mac.history().filter { $0.text == "one web draft" }.map(\.origin) == ["server"])
+  }
+
+  @Test("a change that the store has not saved keeps a web draft the session has not heard of")
+  func changeOverAnUnannouncedDraft() async throws {
+    let mac = try await EditorMac(markdown: "one")
+    try await mac.webTypes("one web")
+    let remote = try #require(await mac.server.getDocument(documentId: mac.documentId))
+    _ = try await mac.harness.store.recordServerCopy(
+      documentLocalId: mac.localId, headNodeId: remote.currentNodeId, body: remote.body,
+      pointerRevision: remote.pointerRevision)
+
+    try await mac.session.applyLocalChange(markdown: "one mac", selection: nil, structural: true)
+    try await mac.settle()
+
+    #expect(await mac.server.documents[mac.documentId]?.markdown == "one mac")
+    #expect(try await mac.history().contains { $0.text == "one web" })
+  }
+
   enum Interruption: CaseIterable { case crash, otherWindowNavigates }
 
   @Test("a web draft that was typed over survives a crash and another window's move",
@@ -123,6 +163,7 @@ struct WebTextRaceTests {
     let known = await mac.session.historyNodes().map(\.nodeId)
     var copy: DocNode?
     while copy == nil {
+      try Task.checkCancellation()
       await Task.yield()
       copy = await mac.session.historyNodes().first { !known.contains($0.nodeId) }
     }

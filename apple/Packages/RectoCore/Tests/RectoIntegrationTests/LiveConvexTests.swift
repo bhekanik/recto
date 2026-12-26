@@ -202,7 +202,7 @@ struct LiveConvexTests {
       firstResponse.outcome
         == .committed(
           headNodeId: first.nodeId, updatedAt: firstResponse.updatedAt ?? 0,
-          pointerRevision: firstResponse.pointerRevision))
+          pointerRevision: firstResponse.pointerRevision, isReplay: false))
     // The deployed backend carries a monotonic pointer revision (PR #1).
     #expect((firstResponse.pointerRevision ?? 0) > 0)
 
