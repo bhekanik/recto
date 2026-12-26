@@ -2,6 +2,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Id } from "@/convex/_generated/dataModel";
+import { asQueryResult } from "@/lib/live-query/fake-server";
 import { fakeLocks } from "@/lib/sync/fake-locks";
 import { createMemoryStorage } from "@/lib/sync/memory-storage";
 import type { OverflowNotes } from "./use-overflow-notes";
@@ -55,8 +56,12 @@ const save = (args: Save) => {
 };
 
 vi.mock("convex/react", () => ({
-	useQuery: (_: unknown, args: { documentId: string } | "skip") =>
-		args === "skip" ? undefined : server[args.documentId],
+	useConvex: () => null,
+	useQuery_experimental: ({
+		args,
+	}: {
+		args: { documentId: string } | "skip";
+	}) => asQueryResult(args === "skip" ? undefined : server[args.documentId]),
 	useMutation: () => save,
 }));
 
