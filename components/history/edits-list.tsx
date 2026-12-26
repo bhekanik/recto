@@ -37,6 +37,18 @@ export function centreIn(box: HTMLElement | null, selector: string): void {
 	box.scrollTop += at.top + at.height / 2 - (top + height / 2);
 }
 
+function keepRowInView(box: HTMLElement, heightBefore: number): void {
+	const row =
+		box.querySelector("li:focus-within") ??
+		box.querySelector("li:has([aria-pressed=true]:not([data-compare]))");
+	if (!row) return;
+	const boxTop = box.getBoundingClientRect().top;
+	const { top, bottom } = row.getBoundingClientRect();
+	const wasInView = top >= boxTop - 1 && bottom <= boxTop + heightBefore + 1;
+	const hidden = bottom - boxTop - box.clientHeight;
+	if (wasInView && hidden > 0) box.scrollTop += hidden;
+}
+
 type EditsListProps = {
 	history: HistoryController;
 	labelsByNode: ReadonlyMap<string, { label: string }[]>;
@@ -90,7 +102,12 @@ export function EditsList({
 			);
 		};
 		measure();
-		const resizes = new ResizeObserver(measure);
+		let boxHeight = box.clientHeight;
+		const resizes = new ResizeObserver(() => {
+			if (box.clientHeight < boxHeight) keepRowInView(box, boxHeight);
+			boxHeight = box.clientHeight;
+			measure();
+		});
 		resizes.observe(box);
 		resizes.observe(list);
 		box.addEventListener("scroll", measure, { passive: true });
