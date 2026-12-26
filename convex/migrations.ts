@@ -1,9 +1,16 @@
 import type { GenericMutationCtx } from "convex/server";
-import { v } from "convex/values";
+import { getDocumentSize, v } from "convex/values";
+import { z } from "zod";
+import { internal } from "./_generated/api";
 import type { DataModel } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
 import { claimBlob } from "./accountPurge";
 import { syncBlobReferences } from "./blobReferences";
+import {
+	removeDocumentSummary,
+	SUMMARY_BACKFILL,
+	syncDocumentSummary,
+} from "./documentSummaries";
 import { storageFileTokens } from "./storageTokens";
 import { markSweepIncomplete } from "./sweepRuns";
 
@@ -32,6 +39,9 @@ const REFERENCE_SCAN_BYTES = 4 * 1024 * 1024;
 // Convex's 16,000-document transaction ceiling even in the worst case.
 const REFERENCE_SCAN_ROWS = 4;
 const TITLE_MODE_BATCH = 64;
+const SUMMARY_BATCH = 64;
+const SUMMARY_SCAN_BYTES = 4 * 1024 * 1024;
+const SUMMARY_STALLED_MS = 10 * 60 * 1000;
 const WALK_BYTES_RESERVE = 1024 * 1024;
 const WALK_QUERY_RESERVE = 16;
 
@@ -354,4 +364,121 @@ export const backfillBlobOwners = internalMutation({
 export const cleanupBlobRefs = internalMutation({
 	args: {},
 	handler: async () => ({ deleted: 0, done: true }),
+});
+
+const summaryPassSchema = z.object({
+	run: z.string(),
+	phase: z.enum(["copy", "clean"]),
+	cursor: z.string().nullable(),
+});
+
+type SummaryPass = z.infer<typeof summaryPassSchema>;
+type SummaryStep = { scanned: number; cursor: string | null; isDone: boolean };
+
+async function readSummaryPass(ctx: MutationCtx) {
+	const row = await ctx.db
+		.query("migrationProgress")
+		.withIndex("by_name", (q) => q.eq("name", SUMMARY_BACKFILL))
+		.unique();
+	return (
+		row && {
+			pass: summaryPassSchema.parse(JSON.parse(String(row.cursor))),
+			done: row.done,
+			updatedAt: row.updatedAt,
+		}
+	);
+}
+
+async function copySummaries(
+	ctx: MutationCtx,
+	cursor: string | null,
+): Promise<SummaryStep> {
+	const result = await ctx.db.query("documents").paginate({
+		numItems: SUMMARY_BATCH,
+		cursor,
+		maximumRowsRead: SUMMARY_BATCH,
+		maximumBytesRead: SUMMARY_SCAN_BYTES,
+	});
+	for (const document of result.page) {
+		await syncDocumentSummary(ctx, document);
+	}
+	return {
+		scanned: result.page.length,
+		cursor: result.continueCursor,
+		isDone: result.isDone,
+	};
+}
+
+async function removeOrphanSummaries(
+	ctx: MutationCtx,
+	after: string | null,
+): Promise<SummaryStep> {
+	const start = after && ctx.db.normalizeId("documents", after);
+	const owners = ctx.db
+		.query("documentOwners")
+		.withIndex("by_document", (q) => (start ? q.gt("documentId", start) : q));
+	let scanned = 0;
+	let bytes = 0;
+	let cursor = after;
+	for await (const { documentId } of owners) {
+		if (scanned >= SUMMARY_BATCH || bytes >= SUMMARY_SCAN_BYTES) {
+			return { scanned, cursor, isDone: false };
+		}
+		const document = await ctx.db.get(documentId);
+		if (document) bytes += getDocumentSize(document);
+		else await removeDocumentSummary(ctx, documentId);
+		scanned += 1;
+		cursor = documentId;
+	}
+	return { scanned, cursor, isDone: true };
+}
+
+export const backfillDocumentSummaries = internalMutation({
+	args: { run: v.string() },
+	handler: async (ctx, args) => {
+		const progress = await readSummaryPass(ctx);
+		if (!progress || progress.done || progress.pass.run !== args.run) {
+			return { scanned: 0, done: false };
+		}
+		const { phase, cursor } = progress.pass;
+		const step =
+			phase === "copy"
+				? await copySummaries(ctx, cursor)
+				: await removeOrphanSummaries(ctx, cursor);
+		const done = phase === "clean" && step.isDone;
+		const next: SummaryPass =
+			phase === "copy" && step.isDone
+				? { run: args.run, phase: "clean", cursor: null }
+				: { run: args.run, phase, cursor: step.cursor };
+		await writeCursor(ctx, SUMMARY_BACKFILL, JSON.stringify(next), done);
+		if (!done) {
+			await ctx.scheduler.runAfter(
+				0,
+				internal.migrations.backfillDocumentSummaries,
+				{ run: args.run },
+			);
+		}
+		return { scanned: step.scanned, done };
+	},
+});
+
+export const resumeDocumentSummaries = internalMutation({
+	args: { restart: v.optional(v.boolean()) },
+	handler: async (ctx, args) => {
+		const progress = args.restart ? null : await readSummaryPass(ctx);
+		if (progress?.done) return;
+		if (progress && Date.now() - progress.updatedAt < SUMMARY_STALLED_MS) {
+			return;
+		}
+		const run = crypto.randomUUID();
+		const pass: SummaryPass = progress
+			? { ...progress.pass, run }
+			: { run, phase: "copy", cursor: null };
+		await writeCursor(ctx, SUMMARY_BACKFILL, JSON.stringify(pass), false);
+		await ctx.scheduler.runAfter(
+			0,
+			internal.migrations.backfillDocumentSummaries,
+			{ run },
+		);
+	},
 });

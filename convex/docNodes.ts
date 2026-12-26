@@ -1,13 +1,16 @@
-import { v } from "convex/values";
-import type { Doc } from "./_generated/dataModel";
+import type { GenericQueryCtx } from "convex/server";
+import { getDocumentSize, v } from "convex/values";
+import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import { mutation, query } from "./_generated/server";
 import { syncBlobReferences } from "./blobReferences";
+import { storedDocumentOwner } from "./documentSummaries";
 import {
 	canRebuildFrom,
 	refuse,
 	requireNodeFits,
 	requireOwnedDocument,
 	requirePatch,
+	requireUserId,
 	requireWritingFits,
 } from "./documents";
 import { indexNode } from "./nodeReferences";
@@ -98,6 +101,62 @@ export const listSince = query({
 		const filtered =
 			since !== undefined ? rows.filter((r) => r.createdAt > since) : rows;
 		return filtered.map(toClientNode);
+	},
+});
+
+const SETTLED_RANGE = { rows: 1_000, bytes: 2 * 1024 * 1024 };
+const OPEN_RANGE = { rows: 64, bytes: 32 * 1024 };
+
+async function requireHistoryAccess(
+	ctx: GenericQueryCtx<DataModel>,
+	documentId: Id<"documents">,
+): Promise<void> {
+	const userId = await requireUserId(ctx);
+	const owner = await storedDocumentOwner(ctx, documentId);
+	if (owner === null) await requireOwnedDocument(ctx, documentId);
+	else if (owner !== userId) refuse("not_found", "Document not found");
+}
+
+export const newestPosition = query({
+	args: { documentId: v.id("documents") },
+	handler: async (ctx, args) => {
+		await requireHistoryAccess(ctx, args.documentId);
+		const newest = await ctx.db
+			.query("docNodes")
+			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
+			.order("desc")
+			.first();
+		return newest?._creationTime ?? 0;
+	},
+});
+
+export const listRange = query({
+	args: {
+		documentId: v.id("documents"),
+		after: v.number(),
+		through: v.union(v.number(), v.null()),
+	},
+	handler: async (ctx, args) => {
+		await requireHistoryAccess(ctx, args.documentId);
+		const { through } = args;
+		const limit = through === null ? OPEN_RANGE : SETTLED_RANGE;
+		const rows = ctx.db.query("docNodes").withIndex("by_document", (q) => {
+			const start = q
+				.eq("documentId", args.documentId)
+				.gt("_creationTime", args.after);
+			return through === null ? start : start.lte("_creationTime", through);
+		});
+		const nodes: ReturnType<typeof toClientNode>[] = [];
+		let bytes = 0;
+		let end = args.after;
+		for await (const row of rows) {
+			const full = nodes.length >= limit.rows || bytes >= limit.bytes;
+			if (full && row._creationTime !== end) return { nodes, next: end };
+			nodes.push(toClientNode(row));
+			bytes += getDocumentSize(row);
+			end = row._creationTime;
+		}
+		return { nodes, next: null };
 	},
 });
 

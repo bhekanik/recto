@@ -1284,6 +1284,74 @@ Drafts are keyed by document and tab, not by account. Recovery starts only when 
 
 ---
 
+## ADR-44 — History loads in ranges the server orders; the list reads summaries
+
+**Status:** Accepted (2026-12-25). Supports **D8**, **D10** and **D11**. Extends [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree).
+
+### Context
+
+`docNodes.listSince` read a document's whole history in one query. It failed past 16 MiB, which a 200 KB document reaches at about 3,850 nodes, and past 8,192 nodes. `documents.list` read every body to return titles, and failed at 418 documents of 40 KB. Both queries ran again on each save: with 2,000 nodes and 100 documents, one save sent 2.5 MB back.
+
+### Decision
+
+**1. History is a set of ranges over `_creationTime`.** The server assigns that value, so an offline device's old clock cannot place a node in the past. `docNodes.listRange` returns one bounded page of `(after, through]`. The client (`lib/history/history-ranges.ts`) subscribes to ranges that together cover the whole history. The last range is open. When a page stops early, the client adds a range that starts where it stopped.
+
+**2. Every range stays subscribed.** Two transactions can commit in a different order from their `_creationTime`. A cursor that only moves forward would lose the later commit. Here that node lands inside a subscribed range, the range runs again, and the client adds a range for any gap this opens.
+
+**3. A save touches only the open range.** A full page does not read past its last node, so a later save does not run it again. Open pages are small (64 nodes or about 32 KiB) and settled pages are large (1,000 nodes or about 2 MiB). `docNodes.newestPosition` marks the border when a document opens.
+
+**4. The client decides only from a whole history.** `useHistoryNodes` returns `undefined` until every range has loaded and none has a gap:
+
+| Decision | What must be loaded |
+|---|---|
+| First hydration, draft recovery (ADR-41), kept drafts | every range |
+| Creating a missing root | every range, with no nodes in any |
+| Undo, redo, branches, versions | every range, plus this tab's own unsent nodes |
+| Adopting a head from another device | the last whole history; a head that is not in it yet waits in the queue |
+
+While a new range loads, the hook keeps returning the last whole history. It drops that history when the document leaves or the hook is paused. An old list can lack the server's head, and the next edit would then be stored against the wrong text.
+
+**5. `documentOwners` answers "whose document is this?".** The `documents` row changes on each save. A range that read it for the access check would run again on each save, and so would every other range. The owner row never changes. When it is missing, the query checks the `documents` row instead.
+
+**6. `documentSummaries` holds the list fields.** `documents.list` keeps its arguments and result. The row is written in the same transaction as the document. `syncBlobReferences` does this for every write of a body, including a review accept, because each of those writes already calls it. `create` and `rename` do it themselves.
+
+### Rollout
+
+The old queries stay, so the Mac app 0.1.8 and open web tabs keep working. `documents.list` reads the bodies until `migrationProgress` says that `backfillDocumentSummaries` is done. An hourly cron starts the backfill after the deploy, and resumes it if it makes no progress for 10 minutes.
+
+The backfill has two parts. The first copies the list fields of every document and corrects a wrong owner. The second reads `documentOwners` and removes both rows of each document that is gone. Every summary has an owner row, so this finds every leftover. Each step reads at most 64 documents or about 4 MiB, and a step that repeats changes nothing. No body is moved or deleted. Each chain of steps has its own id, and a chain stops when a newer one starts.
+
+**If this backend is rolled back, do this to deploy it again.** The older backend changes documents without changing their summaries, so the saved progress is no longer true, whether the backfill had finished or not.
+
+1. In the commit you deploy, give `SUMMARY_BACKFILL` in `convex/documentSummaries.ts` a new name, such as `backfillDocumentSummaries2`. The new backend then finds no saved progress, and `documents.list` reads the documents from its first request.
+2. Deploy.
+3. Immediately after the deploy, run `bunx convex run --prod migrations:resumeDocumentSummaries '{"restart":true}'`. If you do not, the hourly cron starts the same backfill.
+4. Run `bunx convex data migrationProgress --prod` until the row with the new name shows `done: true`. The list reads the summaries from then on.
+
+If you deployed without step 1, run step 3 at once. Until it runs, the list shows old titles and deleted documents, and it lacks the documents made during the rollback. The Mac app removes its copy of a document that is not in the list, unless that copy has unsent work, and downloads it again after step 3.
+
+### Alternatives rejected
+
+- **A `(documentId, createdAt)` index and a cursor.** Rejected: `createdAt` is the client's clock. A node from an offline device sorts before the cursor and never arrives.
+- **A sequence number per document.** Rejected: it needs a backfill of all history and a change to every path that inserts a node. `_creationTime` with subscribed ranges gives the same guarantee without either.
+- **Convex `usePaginatedQuery`.** Rejected: its last page keeps growing until it is split, and each save re-sends that page.
+- **Load only the path from the head to its snapshot.** Rejected for now: undo, branches and draft recovery would each have to handle nodes that are not loaded.
+- **Move bodies out of `documents`.** Rejected: every reader of a body would change. The list needs only a copy of six small fields.
+
+### Consequences
+
+- One save at 2,000 nodes and 100 documents sends about 65 KB back, most of it the document's own 50 KB body. The history part does not grow with the history.
+- Opening still downloads the whole history: 21 MB for 5,000 nodes of a 200 KB document, in 11 steps.
+- `documents.list` returns one array, so it fails past 8,192 documents. A larger library needs a paginated list in the switcher.
+- A new write path that changes a title, word count or `updatedAt` must update the summary. `convex/documentSummaries.test.ts` compares the list with the documents after each kind of write.
+- `documents.updatedAt` and the summary are equal after every write, so the Mac app still learns about remote edits from the list.
+
+### References
+
+- [`03-data-model.md`](./03-data-model.md) §1.1, §3.1, §3.2 · [`07-undo-tree.md`](./07-undo-tree.md) §7
+
+---
+
 ## ADR-46 — Typing costs one serialization per pause
 
 **Status:** Accepted (2026-12-25). Extends **ADR-19** (one edit is one transaction) and **ADR-41** (draft recovery).
