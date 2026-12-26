@@ -185,7 +185,12 @@ function press({ view, cm }: Editor, keys: string): string {
 			else dispatch(prompt, key, 13);
 			continue;
 		}
-		const name = { Escape: "Esc", Backspace: "BS", Enter: "CR" }[key];
+		const name = {
+			Escape: "Esc",
+			Backspace: "BS",
+			Delete: "Del",
+			Enter: "CR",
+		}[key];
 		const chord = mods & 1 ? `<C-${key}>` : key;
 		if (Vim.handleKey(cm, name ? `<${name}>` : chord, "user")) continue;
 		if (name === "BS") dispatch(view.contentDOM, key, 8);

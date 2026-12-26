@@ -213,8 +213,10 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 	for (const [keys, operator, args] of [
 		["d", "delete"],
 		["x", "delete"],
+		["<Del>", "delete"],
 		["D", "delete", { linewise: true }],
 		["c", "change"],
+		["s", "change"],
 		["C", "change", { linewise: true }],
 		["y", "yank"],
 		["Y", "yank", { linewise: true }],

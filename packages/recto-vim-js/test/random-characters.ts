@@ -122,7 +122,7 @@ const VISUAL_ROWS = [
 const MOTIONS = "h l 2l w 0 $ fa Fa Ta o lo ho".split(" ");
 const OBJECTS = "i( a( ib ip ap".split(" ");
 const WORDS = "* # iw aw is as 2iw 2aw iwaw awiw".split(" ");
-const OPERATORS = "d x cq<Esc> y$p yP r- p ~ u U >".split(" ");
+const OPERATORS = "d x <Del> cq<Esc> sq<Esc> y$p yP r- p ~ u U >".split(" ");
 /** The commands that give the same result as on plain text. */
 const VISUAL = [
 	{

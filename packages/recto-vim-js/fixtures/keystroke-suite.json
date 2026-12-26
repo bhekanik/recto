@@ -1481,6 +1481,34 @@
 			"cursor": [0, 2],
 			"keys": "<C-v>jod",
 			"expectText": "'acd\n👨‍👩‍👧‍👦) "
+		},
+		{
+			"name": "v s on an emoji keeps the next character",
+			"text": "🎩ab",
+			"cursor": [0, 0],
+			"keys": "vsQ<Esc>",
+			"expectText": "Qab"
+		},
+		{
+			"name": "v h s over an emoji",
+			"text": "a🎩b",
+			"cursor": [0, 1],
+			"keys": "vhsQ<Esc>",
+			"expectText": "Qb"
+		},
+		{
+			"name": "v s on an accented letter",
+			"text": "cafe\u0301 au",
+			"cursor": [0, 3],
+			"keys": "vsQ<Esc>",
+			"expectText": "cafQ au"
+		},
+		{
+			"name": "v Del on an emoji keeps the next character",
+			"text": "🎩ab",
+			"cursor": [0, 0],
+			"keys": "v<Del>",
+			"expectText": "ab"
 		}
 	]
 }
