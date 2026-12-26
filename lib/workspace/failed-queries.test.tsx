@@ -308,11 +308,8 @@ describe("a query that fails before it ever answered", () => {
 		expect(syncOf(ESSAY)?.markdown).toBe("Text of essay.\n");
 	});
 
-	it.each([
-		"documents:get",
-		"docNodes:listRange",
-	])("%s shows the error page when the only text cannot load", async (name) => {
-		server.answers[name] = TIMED_OUT;
+	it("shows the error page when the only text cannot load", async () => {
+		server.answers["documents:get"] = TIMED_OUT;
 		await start();
 		await wait(10_000);
 		expect(pageError).toBeNull();

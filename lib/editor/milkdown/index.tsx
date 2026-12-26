@@ -356,6 +356,8 @@ type InnerProps = {
 	smartPaste?: boolean;
 	/** Upload a pasted/dropped image and resolve to a servable URL + alt (plan 008). */
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
+	/** Show the text, but take no change except a seed (ADR-44). */
+	readOnly?: boolean;
 };
 
 const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
@@ -370,6 +372,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			focusBlur = false,
 			smartPaste = true,
 			onUploadImage,
+			readOnly = false,
 		},
 		ref,
 	) {
@@ -487,6 +490,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		// handlePaste/handleDrop read the uploader via a ref so the long-lived
 		// ProseMirror view never rebuilds when the (memoized) uploader changes.
 		const onUploadImageRef = useRef(onUploadImage);
+		const readOnlyRef = useRef(readOnly);
 		// Resolve the live ProseMirror view on demand (async image upload may finish
 		// after the handler returns); reads from editorRef so it survives the await.
 		const getViewRef = useRef((): PMEditorView | null => {
@@ -508,6 +512,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		focusBlurRef.current = focusBlur;
 		smartPasteRef.current = smartPaste;
 		onUploadImageRef.current = onUploadImage;
+		readOnlyRef.current = readOnly;
 
 		const reportLastEdit = useCallback(() => {
 			reportTimersRef.current.forEach(clearTimeout);
@@ -543,6 +548,14 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				reportLastEdit();
 				return false;
 			};
+			const isEdit = (tr: Transaction): boolean => {
+				const cause = tr.getMeta("appendedTransaction") ?? tr;
+				return (
+					tr.docChanged &&
+					!programmaticRef.current &&
+					cause.getMeta("addToHistory") !== false
+				);
+			};
 			const editor = Editor.make()
 				.config((ctx) => {
 					ctx.set(rootCtx, root);
@@ -562,6 +575,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					// "state">>, so handlePaste sits at the top level (it is an
 					// EditorProps hook), not under an `editorProps` key.
 					ctx.set(editorViewOptionsCtx, {
+						editable: () => !readOnlyRef.current,
 						transformPasted: (slice, view) =>
 							view.dragging ? slice : withoutUnsafeContent(slice),
 						handlePaste: (view, event, pasted) => {
@@ -770,17 +784,12 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 										blur: reportEdit,
 									},
 								},
+								filterTransaction: (tr) => !readOnlyRef.current || !isEdit(tr),
 								state: {
 									init: () => null,
 									apply: (tr) => {
+										if (!isEdit(tr)) return null;
 										const cause = tr.getMeta("appendedTransaction") ?? tr;
-										if (
-											!tr.docChanged ||
-											programmaticRef.current ||
-											cause.getMeta("addToHistory") === false
-										) {
-											return null;
-										}
 										bridgeSessionRef.current?.supersedeRawUpdates();
 										unreportedEditRef.current = {
 											structural:
@@ -825,6 +834,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				// editor still mounting — the plugin reads live refs on its first render
 			}
 		}, [typewriter, focusDim, focusDimScope, focusBlur]);
+
+		// biome-ignore lint/correctness/useExhaustiveDependencies: the view reads `readOnly` through its ref, and has to look again
+		useEffect(() => {
+			getViewRef.current()?.setProps({});
+		}, [readOnly]);
 
 		useLayoutEffect(() => {
 			window.addEventListener("pagehide", reportLastEdit);
@@ -1275,6 +1289,8 @@ type MilkdownEditorProps = {
 	smartPaste?: boolean;
 	/** Upload a pasted/dropped image and resolve to a servable URL + alt (plan 008). */
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
+	/** Show the text, but take no change except a seed (ADR-44). */
+	readOnly?: boolean;
 };
 
 export const MilkdownEditor = forwardRef<
@@ -1292,6 +1308,7 @@ export const MilkdownEditor = forwardRef<
 		focusBlur,
 		smartPaste,
 		onUploadImage,
+		readOnly,
 	},
 	ref,
 ) {
@@ -1309,6 +1326,7 @@ export const MilkdownEditor = forwardRef<
 					focusBlur={focusBlur}
 					smartPaste={smartPaste}
 					onUploadImage={onUploadImage}
+					readOnly={readOnly}
 				/>
 			</div>
 		</MilkdownProvider>

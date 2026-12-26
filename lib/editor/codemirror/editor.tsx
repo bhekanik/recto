@@ -98,6 +98,8 @@ type CodeMirrorEditorProps = {
 	focusBlur?: boolean;
 	/** Upload a pasted/dropped image and resolve to a servable URL + alt (plan 008). */
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
+	/** Show the text, but take no change except Recto's own (ADR-44). */
+	readOnly?: boolean;
 };
 
 const SEARCH_PHRASES = EditorState.phrases.of({
@@ -118,6 +120,16 @@ function spellcheckAttrs(enabled: boolean): Extension {
 		"aria-label": "Document text",
 		tabindex: "0",
 	});
+}
+
+/** Takes no change except the ones Recto makes itself (ADR-44). */
+function readOnlyWhen(isReadOnly: boolean): Extension {
+	if (!isReadOnly) return [];
+	return [
+		EditorState.readOnly.of(true),
+		EditorView.editable.of(false),
+		EditorState.changeFilter.of((tr) => Boolean(tr.annotation(bridgeOrigin))),
+	];
 }
 
 /** Decoration marking the active sentence/paragraph so CSS can keep it bright. */
@@ -463,6 +475,7 @@ export const CodeMirrorEditor = forwardRef<
 		focusDimScope = "sentence",
 		focusBlur = false,
 		onUploadImage,
+		readOnly = false,
 	},
 	ref,
 ) {
@@ -480,6 +493,9 @@ export const CodeMirrorEditor = forwardRef<
 	const vimCompartmentRef = useRef(new Compartment());
 	const spellcheckCompartmentRef = useRef(new Compartment());
 	const focusCompartmentRef = useRef(new Compartment());
+	const readOnlyCompartmentRef = useRef(new Compartment());
+	const readOnlyRef = useRef(readOnly);
+	readOnlyRef.current = readOnly;
 	const vimEnabledRef = useRef(vimEnabled);
 	vimEnabledRef.current = vimEnabled;
 	const spellcheckRef = useRef(spellcheck);
@@ -537,6 +553,7 @@ export const CodeMirrorEditor = forwardRef<
 					focusBlurRef.current,
 				),
 			),
+			readOnlyCompartmentRef.current.of(readOnlyWhen(readOnlyRef.current)),
 			drawSelection(),
 			markdown(),
 			flagHighlight(),
@@ -649,6 +666,14 @@ export const CodeMirrorEditor = forwardRef<
 			onVimModeChangeRef.current?.("normal");
 		}
 	}, [vimEnabled]);
+
+	useEffect(() => {
+		viewRef.current?.dispatch({
+			effects: readOnlyCompartmentRef.current.reconfigure(
+				readOnlyWhen(readOnly),
+			),
+		});
+	}, [readOnly]);
 
 	useEffect(() => {
 		const view = viewRef.current;

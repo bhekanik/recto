@@ -46,3 +46,58 @@ export function EditorLoading({ load }: { load: () => Promise<unknown> }) {
 	if (!hasFailed) return <EditorSkeleton />;
 	return <LoadFailed title="This view did not load" onRetry={start} />;
 }
+
+const NOTICE_DELAY_MS = 400;
+
+/** Floats over text that can be read but not changed yet (ADR-44). */
+export function OpeningNotice({
+	isActive,
+	onRetry,
+}: {
+	isActive: boolean;
+	onRetry: (() => void) | null;
+}) {
+	const [isShown, setIsShown] = useState(false);
+	useEffect(() => {
+		const timer = setTimeout(() => setIsShown(true), NOTICE_DELAY_MS);
+		return () => clearTimeout(timer);
+	}, []);
+	useEffect(() => {
+		if (!isActive) return;
+		const showOnKey = ({ key, target, ctrlKey, metaKey }: KeyboardEvent) => {
+			const field =
+				target instanceof Element ? target.closest("input, textarea") : null;
+			const isElsewhere = field !== null && !field.matches(":read-only");
+			if (key.length === 1 && !ctrlKey && !metaKey && !isElsewhere)
+				setIsShown(true);
+		};
+		window.addEventListener("keydown", showOnKey, true);
+		return () => window.removeEventListener("keydown", showOnKey, true);
+	}, [isActive]);
+
+	return (
+		<div
+			role="status"
+			className="pointer-events-none absolute inset-x-0 bottom-[var(--space-4)] z-20 flex justify-center px-[var(--space-4)]"
+		>
+			{(isShown || onRetry) && (
+				<Alert role="none" className="pointer-events-auto w-auto max-w-prose">
+					<AlertDescription>
+						{onRetry
+							? "This document did not open fully, so you can't type yet. Your text is safe. Check your connection, then try again."
+							: "Opening. You can read now, and type in a moment."}
+					</AlertDescription>
+					{onRetry && (
+						<Button
+							className="mt-2 justify-self-start"
+							size="sm"
+							onClick={onRetry}
+						>
+							Try again
+						</Button>
+					)}
+				</Alert>
+			)}
+		</div>
+	);
+}

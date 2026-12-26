@@ -13,6 +13,7 @@ type AutoFieldProps = {
 	ariaLabel: string;
 	className: string;
 	emailSubject?: boolean;
+	readOnly?: boolean;
 };
 
 /** Single-logical-line field that grows with wrapped content (no scrollbar). */
@@ -24,6 +25,7 @@ function AutoField({
 	ariaLabel,
 	className,
 	emailSubject,
+	readOnly,
 }: AutoFieldProps) {
 	const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -41,6 +43,7 @@ function AutoField({
 			rows={1}
 			data-email-subject={emailSubject || undefined}
 			value={value}
+			readOnly={readOnly}
 			placeholder={placeholder}
 			aria-label={ariaLabel}
 			onChange={(event) => onChange(event.target.value)}
@@ -61,6 +64,7 @@ type DocumentHeaderProps = {
 	onChange: (meta: DocumentMeta) => void;
 	/** Enter in title/subtitle moves the writer into the body. */
 	onEnterBody?: () => void;
+	readOnly?: boolean;
 };
 
 /**
@@ -71,6 +75,7 @@ export function DocumentHeader({
 	meta,
 	onChange,
 	onEnterBody,
+	readOnly,
 }: DocumentHeaderProps) {
 	const rootRef = useRef<HTMLDivElement>(null);
 	const [emailAsked, setEmailAsked] = useState(false);
@@ -96,6 +101,7 @@ export function DocumentHeader({
 				value={meta.title}
 				onChange={(title) => onChange({ ...meta, title })}
 				onEnter={onEnterBody}
+				readOnly={readOnly}
 				placeholder="Title"
 				ariaLabel="Document title"
 				className="recto-doc-title"
@@ -104,6 +110,7 @@ export function DocumentHeader({
 				value={meta.subtitle}
 				onChange={(subtitle) => onChange({ ...meta, subtitle })}
 				onEnter={onEnterBody}
+				readOnly={readOnly}
 				placeholder="Add a subtitle…"
 				ariaLabel="Document subtitle"
 				className="recto-doc-subtitle"
@@ -114,6 +121,7 @@ export function DocumentHeader({
 						value={meta.subject}
 						onChange={(subject) => onChange({ ...meta, subject })}
 						onEnter={onEnterBody}
+						readOnly={readOnly}
 						placeholder="Email subject"
 						ariaLabel="Email subject line"
 						emailSubject
@@ -123,6 +131,7 @@ export function DocumentHeader({
 						value={meta.preview}
 						onChange={(preview) => onChange({ ...meta, preview })}
 						onEnter={onEnterBody}
+						readOnly={readOnly}
 						placeholder="Text shown after the subject in an inbox"
 						ariaLabel="Email preview text"
 						className="recto-doc-meta-field"

@@ -1499,7 +1499,16 @@ While a new range loads, the hook keeps returning the last whole history. It dro
 
 **5. `documentOwners` answers "whose document is this?".** The `documents` row changes on each save. A range that read it for the access check would run again on each save, and so would every other range. The owner row never changes. When it is missing, the query checks the `documents` row instead.
 
-**6. `documentSummaries` holds the list fields.** `documents.list` keeps its arguments and result. The row is written in the same transaction as the document. `syncBlobReferences` does this for every write of a body, including a review accept, because each of those writes already calls it. `create` and `rename` do it themselves.
+**6. The text shows before the history.** (Added 2026-12-26.) The text of a document comes in one small answer. Its history can take many answers. Until the history is whole, the pane shows the server's text in the real editor, read only. The editor takes typing when the history is whole, as before.
+
+- **Which text.** `documents.markdown` shows early only when the server marks it as the text of the current head (`markdownHeadNodeId`, [ADR-19](#adr-19--one-writer-protocol-provenance-checked-drafts)) and this device holds no draft of its own. In that case hydration shows the same text. In every other case, the empty loading screen stays. If the mark is gone for a moment while another window writes, the last text stays on screen.
+- **Nothing else sees the early text.** `DocumentSyncState.markdown` stays `null`, and the text is in `openingMarkdown`. The pane does not join the document registry. So autosave, history, undo, comments, Assist and the Lab see the same state as with the empty loading screen.
+- **The writer can see that a key does nothing yet.** The editors refuse every change that Recto did not make itself, and they show no caret. A notice says that the document is still opening. It shows after 0.4 seconds, or at once when the writer presses a key.
+- **No jump.** The same editor goes from read only to editable. If the text is still the same, Recto does not write it again, and the scroll position stays. The notice lies over the text and does not move it.
+- **Preview waits for the history.** Preview leaves out the text that the writer set aside. The list of that text comes from the history, so an early Preview could show words that the writer took out.
+- **A shared document** has no owner history to wait for, and does not change.
+
+**7. `documentSummaries` holds the list fields.** `documents.list` keeps its arguments and result. The row is written in the same transaction as the document. `syncBlobReferences` does this for every write of a body, including a review accept, because each of those writes already calls it. `create` and `rename` do it themselves.
 
 ### Rollout
 
@@ -1522,12 +1531,15 @@ If you deployed without step 1, run step 3 at once. Until it runs, the list show
 - **A sequence number per document.** Rejected: it needs a backfill of all history and a change to every path that inserts a node. `_creationTime` with subscribed ranges gives the same guarantee without either.
 - **Convex `usePaginatedQuery`.** Rejected: its last page keeps growing until it is split, and each save re-sends that page.
 - **Load only the path from the head to its snapshot.** Rejected for now: undo, branches and draft recovery would each have to handle nodes that are not loaded.
+- **Let the writer type before the whole history is there.** Rejected: a head node and its snapshot are enough to show the text, but not to save to it. Where a held draft belongs (ADR-41), whether a lost reply was in fact stored, what undo goes back to, and what a second window did are all read from the whole tree. A decision from a part of the tree can put typed text on the wrong node.
+- **Hold the keys that are pressed early and type them later.** Rejected: the text can change until the history is whole, and the caret has no certain place in it.
+- **Show the early text as plain HTML.** Rejected: the lines break in other places than in the editor, so the text jumps when the editor takes over.
 - **Move bodies out of `documents`.** Rejected: every reader of a body would change. The list needs only a copy of six small fields.
 
 ### Consequences
 
 - One save at 2,000 nodes and 100 documents sends about 65 KB back, most of it the document's own 50 KB body. The history part does not grow with the history.
-- Opening on the web still downloads the whole history: 21 MB for 5,000 nodes of a 200 KB document, in 11 steps.
+- Opening on the web still downloads the whole history: 21 MB for 5,000 nodes of a 200 KB document, in 11 steps. The writer can read the text before that, but the time until the writer can type does not change. On a slow link (9 Mbit/s, 170 ms round trip) with 10,000 edits, the text shows after 1.3 seconds instead of 17.7, and the editor takes typing after 17.6 seconds.
 - `documents.list` returns one array, so it fails past 8,192 documents. A larger library needs a paginated list in the switcher.
 - A new write path that changes a title, word count or `updatedAt` must update the summary. `convex/documentSummaries.test.ts` compares the list with the documents after each kind of write.
 - `documents.updatedAt` and the summary are equal after every write, so the Mac app still learns about remote edits from the list.
@@ -2000,6 +2012,7 @@ A test on a local backend showed two more facts:
    - If the sharing state is unknown, the list of shared documents gives the role. If that list does not name the document, `documents.get` opens it, and it answers only for the owner. So a reviewer never gets the owner's way of saving.
    - If a list of documents is stuck, the stored panes open without a check. A lost document closes when the lists load.
    - If the text itself is stuck, the error page shows only if no other document was open since that document was opened. In all other cases, its pane shows the error.
+   - If the text loaded and its history is stuck, the text stays on screen, read only (ADR-44, rule 6), and a notice gives "Try again". After a refusal, the text goes.
 9. **If the stored layout is stuck, Recto opens one pane in its place, for the whole visit.** If the stored layout loads later, nothing on the screen changes. Recto saves nothing until the writer changes the panes, so the stored layout comes back at the next load. A document that Recto or a link opened, or a change of mode, is not a change of panes.
 
 ### Alternatives rejected
