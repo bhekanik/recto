@@ -17,8 +17,10 @@ import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { findFlags } from "@/lib/markdown/flags";
 import type { Mode } from "@/lib/modes/types";
+import type { Issue } from "@/lib/proofing/types";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
+import { replacing } from "./edits";
 import {
 	cutRanges,
 	cutting,
@@ -50,6 +52,7 @@ import {
 	startWalk,
 	stepBack,
 } from "./metaphors";
+import { fittingRewrites, type Rewrites, sentencesAt } from "./rewrites";
 import {
 	emptyWritingState,
 	validateWritingState,
@@ -74,10 +77,16 @@ type Deps = {
 export type LabBusy =
 	| { kind: "trim"; target: TrimTarget }
 	| { kind: "review"; pass: ReviewPass }
-	| { kind: "suggest" };
+	| { kind: "suggest" }
+	| { kind: "rewrite" };
 
 const SWITCH_MODE =
 	"Preview is read-only. Switch to Rich text, Markdown or Vim to use Assist.";
+const NOT_SYNCED = "The draft has not finished syncing. Try again in a moment.";
+const NEEDS_EDIT =
+	"Assist cannot read this draft until you edit it once. Change a word, then try again.";
+const DRAFT_CHANGED =
+	"The draft changed, so nothing was replaced. Ask for new suggestions.";
 const BUSY = "Assist is already reading the draft.";
 /** How long a pass waits for this device's edits to reach the server. */
 const SYNC_WAIT_MS = 5_000;
@@ -104,6 +113,7 @@ export function useLab({
 	const runTrim = useAction(api.ai.lab.run);
 	const runReview = useAction(api.ai.lab.review);
 	const runAlternatives = useAction(api.ai.lab.alternatives);
+	const runRewrite = useAction(api.ai.lab.rewrite);
 	const acknowledgeRun = useMutation(api.ai.runs.acknowledge);
 	const convex = useConvex();
 	const ownerRef = useRef(new AiRequestOwner());
@@ -180,9 +190,38 @@ export function useLab({
 				if (Date.now() >= deadline) break;
 				await sleep(100);
 			}
-			return {
-				error: "The draft has not finished syncing. Try again in a moment.",
-			};
+			return { error: NOT_SYNCED };
+		},
+		[resolve],
+	);
+
+	const savedAs = useCallback(
+		async (
+			shown: string,
+			{ signal, isQuiet }: { signal: AbortSignal; isQuiet: boolean },
+		): Promise<LabSource | { error: string }> => {
+			const deadline = Date.now() + SYNC_WAIT_MS;
+			while (!signal.aborted) {
+				const controller = resolve()?.controller;
+				if (!controller) break;
+				const isWriting = () =>
+					controller.hasPendingWrites || controller.hasQueuedWrites();
+				if (!isQuiet && !isWriting()) controller.flush({ typedOnly: true });
+				const sourceNodeId = controller.getHeadNodeId();
+				const markdown = controller.getRecordedText();
+				if (
+					sourceNodeId &&
+					markdown !== null &&
+					!isWriting() &&
+					!controller.hasPendingDraft()
+				)
+					return markdown === shown
+						? { sourceNodeId, markdown }
+						: { error: NEEDS_EDIT };
+				if (Date.now() >= deadline) break;
+				await sleep(100);
+			}
+			return { error: NOT_SYNCED };
 		},
 		[resolve],
 	);
@@ -191,13 +230,14 @@ export function useLab({
 		<T>(
 			documentId: Id<"documents">,
 			call: (args: LabBaseArgs, source: LabSource) => Promise<T>,
+			read: (signal: AbortSignal) => ReturnType<typeof source> = source,
 		) =>
 			runLabRequest(
 				{
 					owner: ownerRef.current,
 					documentId,
 					currentDocumentId: () => documentRef.current,
-					source,
+					source: read,
 					latestRun: async () =>
 						await convex.query(api.ai.runs.latestRecoverable, {
 							documentId,
@@ -212,18 +252,21 @@ export function useLab({
 	);
 
 	/** Whether a pass may start now; says why not when it may not. */
-	const canStart = useCallback((): Id<"documents"> | null => {
-		if (!enabled || !activeDocId) return null;
-		if (!resolve()) {
-			toast(SWITCH_MODE, "info");
-			return null;
-		}
-		if (busyRef.current) {
-			toast(BUSY, "info");
-			return null;
-		}
-		return activeDocId;
-	}, [enabled, activeDocId, resolve]);
+	const canStart = useCallback(
+		(say = toast): Id<"documents"> | null => {
+			if (!enabled || !activeDocId) return null;
+			if (!resolve()) {
+				say(SWITCH_MODE, "info");
+				return null;
+			}
+			if (busyRef.current) {
+				say(BUSY, "info");
+				return null;
+			}
+			return activeDocId;
+		},
+		[enabled, activeDocId, resolve],
+	);
 
 	const live = useCallback(
 		() => resolve()?.handle.getCanonicalMarkdown() ?? null,
@@ -350,6 +393,92 @@ export function useLab({
 			);
 		},
 		[canStart, setBusy, request, runAlternatives],
+	);
+
+	const rewriteIssue = useCallback(
+		async (
+			issue: Issue,
+			{ isQuiet }: { isQuiet: boolean },
+		): Promise<Rewrites | null> => {
+			const say: typeof toast = (...args) => {
+				if (!isQuiet) toast(...args);
+			};
+			const documentId = canStart(say);
+			if (!documentId) return null;
+			setBusy({ kind: "rewrite" });
+			if (!isQuiet) await alternativesRef.current.keep();
+			const draft = live() ?? "";
+			const marked = resolve()?.handle.checks?.rangeIn(issue.id, draft);
+			const range = marked && sentencesAt(draft, marked);
+			if (!range) {
+				setBusy(null);
+				say("This passage cannot be rewritten here. Edit it instead.", "info");
+				return null;
+			}
+			const passage = draft.slice(range.from, range.to);
+			const outcome = await request(
+				documentId,
+				(args) =>
+					runRewrite({
+						...args,
+						passage,
+						passageFrom: range.from,
+						problem: `${issue.message} (${issue.text})`.slice(0, 1_000),
+					}),
+				(signal) => savedAs(draft, { signal, isQuiet }),
+			);
+			if (outcome.status === "stale") return null;
+			setBusy(null);
+			if (outcome.status === "failed") {
+				say(outcome.message, outcome.message === NEEDS_EDIT ? "info" : "error");
+				return null;
+			}
+			if (live() !== draft) {
+				say(DRAFT_CHANGED, "info");
+				return null;
+			}
+			const texts = fittingRewrites(draft, range, outcome.result.rewrites);
+			return { documentId, draft, passage, from: range.from, texts };
+		},
+		[canStart, setBusy, resolve, live, request, runRewrite, savedAs],
+	);
+
+	const applyRewrite = useCallback(
+		({ documentId, draft, passage, from }: Rewrites, text: string): boolean => {
+			const target = resolve();
+			if (!target) return false;
+			if (
+				documentRef.current !== documentId ||
+				target.handle.getCanonicalMarkdown() !== draft
+			) {
+				toast(DRAFT_CHANGED, "info");
+				return false;
+			}
+			const to = from + passage.length;
+			const result = replacing(
+				writingStateFor(draft, target.controller) ?? emptyWritingState(),
+				draft,
+				{ from, to },
+				text,
+			);
+			if (!result) {
+				toast(
+					"That wording would break the formatting around it, so nothing was replaced.",
+					"error",
+				);
+				return false;
+			}
+			target.controller.commitWriting(
+				JSON.stringify(validateWritingState(result.state, result.markdown)),
+				result.markdown,
+			);
+			target.handle.importMarkdownCaret?.(
+				result.markdown,
+				result.markdown.length - (draft.length - to),
+			);
+			return true;
+		},
+		[resolve],
 	);
 
 	/** Control-Shift-G: open the alternatives where the caret is and ask the AI. */
@@ -673,6 +802,8 @@ export function useLab({
 		startReview: reviewPass,
 		suggest,
 		suggestAtCaret,
+		rewriteIssue,
+		applyRewrite,
 		toggle,
 		walk,
 		decide,

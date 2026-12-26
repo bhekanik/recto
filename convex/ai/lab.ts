@@ -177,6 +177,11 @@ type LabPass<T extends object> = {
 	parse: (replies: string[], source: string) => T;
 };
 
+const DIRECT_JSON: LabPass<object>["extra"] = {
+	reasoning: { enabled: false },
+	response_format: { type: "json_object" },
+};
+
 function validateBase(input: BaseInput): void {
 	validateRequestIdentity(input.requestId);
 	if (
@@ -549,6 +554,153 @@ export const alternatives = action({
 	},
 });
 
+// MARK: - Rewrites
+
+const MAX_REWRITES = 3;
+const MAX_REWRITE_PASSAGE = 2_000;
+const MAX_REWRITE_PROBLEM = 1_000;
+
+const REWRITE_PROMPT = `You rewrite one passage of a writer's draft in a Markdown writing app. A writing check marked a problem in it, and the writer wants to see how to fix it.
+Give up to three rewrites of the whole passage, best first. Each one must remove the problem you are given, not only move it. Make them different from each other: change as little as you can in the first, and be freer in the others.
+Each rewrite takes the place of the passage exactly, so it must follow from the sentence before and lead to the sentence after. Keep the meaning, the writer's voice and their spelling conventions. Prefer plain, short words. A hard sentence may become two or three sentences. Do not add facts, names, numbers or a metaphor that the passage does not have. Do not add a dash, or a contrast such as "not this, but that", that the passage does not have. Keep its Markdown: links, emphasis, code, comments and footnote marks.
+Reply with JSON only: {"alternatives":["rewrite one","rewrite two"]}`;
+
+const SENTENCE_BREAK = /[.!?…]["')\]]*(?:\s+|$)/g;
+const BLOCK_START =
+	/(?:^|\n)[ \t]*(?:>[ \t]*|(?:[-+*]|\d+[.)]|#{1,6}|\[[ xX]\])[ \t]+)+/g;
+const BLOCK_END = /\n[ \t]*\n|(?<!\\)\|/g;
+const NEIGHBOUR_LENGTH = 4_000;
+const LETTER = /[\p{L}\p{N}]/u;
+const NOT_WORDS =
+	/<[^>]*>|!\[[^\]]*\](?:\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])?|\[\^[^\]]+\]|\]\((?:[^()]|\([^()]*\))*\)|\]\[[^\]]*\]/g;
+
+function plainOf(text: string): string {
+	return text
+		.replace(/<!--[\s\S]*?-->|\[\^[^\]\s]+\]|[*_~`\\]/g, "")
+		.replace(/[‘’]/g, "'")
+		.replace(/[“”]/g, '"')
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+function linesOf(source: string): string {
+	return source
+		.replace(BLOCK_START, "\u2029")
+		.replace(BLOCK_END, "\u2029")
+		.split("\u2029")
+		.map(plainOf)
+		.filter((line) => LETTER.test(line))
+		.join("\n");
+}
+
+function startsIn(plain: string): number[] {
+	const ends = plain.matchAll(SENTENCE_BREAK);
+	return [0, ...[...ends].map(({ 0: end, index }) => index + end.length)];
+}
+
+function neighboursOf(source: string, from: number, to: number) {
+	const previous = linesOf(
+		source.slice(Math.max(0, from - NEIGHBOUR_LENGTH), from),
+	);
+	const next = linesOf(source.slice(to, to + NEIGHBOUR_LENGTH));
+	const [before, after] = [previous, next].map((text) =>
+		text.replaceAll("\n", " "),
+	) as [string, string];
+	const isPrevious = (plain: string) => {
+		const rest = previous.slice(0, previous.length - plain.length);
+		return (
+			before.endsWith(plain) &&
+			(/(?:^|\n)$/.test(rest) || startsIn(rest).at(-1) === rest.length)
+		);
+	};
+	const isNext = (plain: string) =>
+		after.startsWith(plain) &&
+		(/^(?:$|\n)/.test(next.slice(plain.length)) ||
+			(/[.!?…]["')\]]*$/.test(plain) &&
+				/^ [^\p{Ll}]/u.test(next.slice(plain.length))));
+	return (text: string) => {
+		const plain = plainOf(text);
+		const starts = startsIn(plain).filter((at) => at < plain.length);
+		return (
+			starts.some((at) => isNext(plain.slice(at))) ||
+			[...starts.slice(1), plain.length].some((at) =>
+				isPrevious(plain.slice(0, at).trimEnd()),
+			)
+		);
+	};
+}
+
+function hasWords(text: string): boolean {
+	return LETTER.test(text.replace(NOT_WORDS, ""));
+}
+
+export function parseRewrites(
+	reply: string,
+	passage: string,
+	source: string,
+	passageFrom: number,
+): { rewrites: string[] } {
+	const curly = source.includes("’") && !/\p{L}'\p{L}/u.test(source);
+	const { alternatives } = parseAlternatives(reply, passage, "paragraph");
+	const hasNeighbour = neighboursOf(
+		source,
+		passageFrom,
+		passageFrom + passage.length,
+	);
+	const rewrites = alternatives
+		.map((text) => text.replace(/\s*\n\s*/g, " "))
+		.map((text) => (curly ? text.replace(/(?<=\p{L})'(?=\p{L})/gu, "’") : text))
+		.filter(
+			(text) => hasWords(text) && text !== passage && !hasNeighbour(text),
+		);
+	return { rewrites: [...new Set(rewrites)].slice(0, MAX_REWRITES) };
+}
+
+export const rewrite = action({
+	args: {
+		...baseArgs,
+		passage: v.string(),
+		passageFrom: v.number(),
+		problem: v.string(),
+	},
+	handler: async (
+		ctx,
+		input,
+	): Promise<{ runId: Id<"aiRuns">; rewrites: string[] }> => {
+		validateBase(input);
+		const { passage, passageFrom, problem } = input;
+		if (
+			passage.trim().length === 0 ||
+			passage.length > MAX_REWRITE_PASSAGE ||
+			problem.trim().length === 0 ||
+			problem.length > MAX_REWRITE_PROBLEM ||
+			!Number.isSafeInteger(passageFrom) ||
+			passageFrom < 0
+		)
+			aiError("invalid_argument", "This passage is too long to rewrite.");
+		const passageTo = passageFrom + passage.length;
+		return await runPass(ctx, input, {
+			name: "rewrite",
+			identity: { passage, passageFrom: String(passageFrom), problem },
+			maxTokens: 2_048,
+			extra: DIRECT_JSON,
+			check: (source) => {
+				if (source.slice(passageFrom, passageTo) !== passage)
+					aiError("document_changed", "The passage is no longer where it was.");
+			},
+			messages: (source) => [
+				{ role: "system", content: REWRITE_PROMPT },
+				{
+					role: "user",
+					content: `Passage to rewrite:\n${passage}\n\nProblem: ${problem}\n\nDraft that the rewrite goes into, with ⟦…⟧ in its place:\n${source.slice(0, passageFrom)}⟦…⟧${source.slice(passageTo)}`,
+				},
+			],
+			parse: ([reply = ""], source) =>
+				parseRewrites(reply, passage, source, passageFrom),
+		});
+	},
+});
+
 // MARK: - Review passes
 
 export const REVIEW_PASSES = [
@@ -600,11 +752,6 @@ const METAPHOR_READINGS = 3;
 const MAX_METAPHORS_PER_GROUP = 20;
 const MAX_RUN_BYTES = 1_030_000;
 const MAX_METAPHOR_BYTES = 256_000;
-const METAPHOR_REQUEST: LabPass<ReviewResult>["extra"] = {
-	reasoning: { enabled: false },
-	response_format: { type: "json_object" },
-};
-
 const REVIEW_SHARED = `You are an editor reviewing a writer's draft in a Markdown writing app. The writer decides; you point and explain.
 Keep facts, quotations, citations, names, numbers, personal experience and the writer's voice, including useful roughness and British spelling where the draft uses it. Never invent material, and never suggest a metaphor the writer did not use: say the thing plainly instead. When a fix needs something only the writer knows, say so as a question in the reason and leave the suggestion out.
 Quote passages exactly as they appear in the draft. Read patterns in context; a pattern is a hypothesis, not a rule. Stop when the useful points are made.`;
@@ -1057,7 +1204,7 @@ export const review = action({
 			identity: {},
 			maxTokens: MAX_REVIEW_TOKENS[pass] ?? MAX_LAB_TOKENS,
 			...(pass === "metaphors"
-				? { extra: METAPHOR_REQUEST, readings: METAPHOR_READINGS }
+				? { extra: DIRECT_JSON, readings: METAPHOR_READINGS }
 				: {}),
 			messages: (source) => [
 				{ role: "system", content: REVIEW_PROMPTS[pass] },
