@@ -27,6 +27,7 @@ import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { CARET_SENTINEL, caretOffsetIn } from "@/lib/editor/markdown-caret";
+import { scrollerOf } from "@/lib/editor/scroller";
 import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
 import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
@@ -200,27 +201,9 @@ function focusBlurLines(view: EditorView): DecorationSet {
 /** Glide the editor's scroller so the caret line sits in the middle. */
 function glideToCaret(view: EditorView): void {
 	const coords = view.coordsAtPos(view.state.selection.main.head);
-	const scroller = scrollerFor(view.scrollDOM);
+	const scroller = scrollerOf(view.scrollDOM);
 	if (!coords || !scroller) return;
 	glideCaretToCentre(scroller, coords.top, coords.bottom);
-}
-
-/** The element that actually scrolls: CodeMirror's own, or the pane around it. */
-function scrollerFor(el: HTMLElement): HTMLElement | null {
-	let node: HTMLElement | null = el;
-	while (node) {
-		const overflowY = window.getComputedStyle(node).overflowY;
-		if (
-			(overflowY === "auto" ||
-				overflowY === "scroll" ||
-				overflowY === "overlay") &&
-			node.scrollHeight > node.clientHeight
-		) {
-			return node;
-		}
-		node = node.parentElement;
-	}
-	return null;
 }
 
 function mapVimMode(mode: string): VimSubMode {
@@ -449,6 +432,7 @@ export const CodeMirrorEditor = forwardRef<
 	const onVimModeChangeRef = useRef(onVimModeChange);
 	const bridgeSessionRef = useRef(bridgeSession);
 	const programmaticRef = useRef(false);
+	const isEditedRef = useRef(false);
 	const vimCompartmentRef = useRef(new Compartment());
 	const spellcheckCompartmentRef = useRef(new Compartment());
 	const focusCompartmentRef = useRef(new Compartment());
@@ -485,6 +469,7 @@ export const CodeMirrorEditor = forwardRef<
 				tr.annotation(bridgeOrigin),
 			);
 			if (programmatic || programmaticRef.current) return;
+			isEditedRef.current = true;
 			try {
 				bridgeSessionRef.current?.handleRawUpdate(
 					update.state.doc.toString(),
@@ -660,6 +645,8 @@ export const CodeMirrorEditor = forwardRef<
 		seed(markdownText: string, opts?: { programmatic?: boolean }) {
 			const view = viewRef.current;
 			if (!view) return;
+			bridgeSessionRef.current?.setMarkdown(markdownText);
+			isEditedRef.current = false;
 			const normalized = normalizeMarkdown(markdownText);
 			const current = view.state.doc.toString();
 			if (current === normalized) return;
@@ -681,6 +668,7 @@ export const CodeMirrorEditor = forwardRef<
 			return takeSnapshot().toCanonical();
 		},
 		getTextSnapshot: takeSnapshot,
+		isEdited: () => isEditedRef.current,
 		exportCaret() {
 			const view = viewRef.current;
 			if (!view) return { offset: 0, anchor: 0, head: 0 };

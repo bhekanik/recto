@@ -1,9 +1,6 @@
 import { dump, load } from "js-yaml";
-import type { Root } from "mdast";
 
-import { normalizeMarkdown } from "./normalize";
 import { parseMarkdown } from "./parse";
-import { stringifyMdast } from "./serialize";
 
 /** The header/metadata fields Recto surfaces from YAML frontmatter. */
 export type DocumentMeta = {
@@ -15,9 +12,9 @@ export type DocumentMeta = {
 
 export type SplitDocument = {
 	meta: DocumentMeta;
-	/** Frontmatter keys beyond title/subtitle/subject/preview — preserved on recompose. */
-	extra: Record<string, unknown>;
-	/** Canonical Markdown body with the frontmatter block removed. */
+	/** Everything before the body, byte for byte: the `---` block and the blank lines around it. */
+	frontmatter: string;
+	/** The rest of the document, byte for byte. */
 	body: string;
 };
 
@@ -44,78 +41,124 @@ function toStringField(
 			activeArrays.delete(value);
 		}
 	}
-	return String(value);
+	return typeof value === "object"
+		? Object.prototype.toString.call(value)
+		: String(value);
 }
 
-function parseYaml(value: string): Record<string, unknown> {
+const META_KEYS = ["title", "subtitle", "subject", "preview"] as const;
+
+const BLOCK = /^(\uFEFF?---[^\S\r\n]*(?:\r\n?|\n))([\s\S]*[\r\n])?(---\s*)$/;
+
+type YamlMap = Record<string, unknown>;
+
+function parseYaml(value: string): YamlMap | null {
 	try {
-		const parsed = load(value);
-		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-			return parsed as Record<string, unknown>;
-		}
+		const parsed = load(value) ?? {};
+		return typeof parsed === "object" && !Array.isArray(parsed)
+			? (parsed as YamlMap)
+			: null;
 	} catch {
-		// Malformed YAML — treat as no usable frontmatter.
+		return null;
 	}
-	return {};
+}
+
+function metaFrom(values: YamlMap): DocumentMeta {
+	return {
+		title: toStringField(values.title),
+		subtitle: toStringField(values.subtitle),
+		subject: toStringField(values.subject),
+		preview: toStringField(values.preview),
+	};
 }
 
 /**
- * Split canonical Markdown into its title/subtitle frontmatter and body.
- * Any frontmatter keys beyond title/subtitle are returned in `extra` so a later
- * compose() preserves them. Body is re-stringified canonically (sans block).
+ * Split Markdown into its header fields, its frontmatter and its body.
+ * `frontmatter + body` is always the input. A `---` block that isn't a YAML
+ * mapping (a scene between two rules, a header with a syntax error) is part of
+ * the body, so an editor shows it instead of hiding text it can't read.
  */
 export function splitFrontmatter(markdown: string): SplitDocument {
-	const root = parseMarkdown(markdown);
-	const [first, ...restNodes] = root.children;
-
-	if (first?.type !== "yaml") {
-		return { meta: { ...EMPTY_META }, extra: {}, body: markdown.trimStart() };
-	}
-
-	const parsed = parseYaml(first.value);
-	const { title, subtitle, subject, preview, ...extra } = parsed;
-	const meta: DocumentMeta = {
-		title: toStringField(title),
-		subtitle: toStringField(subtitle),
-		subject: toStringField(subject),
-		preview: toStringField(preview),
+	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
+	const first = markdown.startsWith("---", bom)
+		? parseMarkdown(markdown.slice(bom)).children[0]
+		: undefined;
+	const values = first?.type === "yaml" ? parseYaml(first.value) : null;
+	const end = values ? bom + (first?.position?.end.offset ?? 0) : 0;
+	const blankLines = /^(?:[^\S\r\n]*(?:\r\n?|\n))*/.exec(markdown.slice(end));
+	const bodyStart = end + (blankLines?.[0].length ?? 0);
+	return {
+		meta: metaFrom(values ?? {}),
+		frontmatter: markdown.slice(0, bodyStart),
+		body: markdown.slice(bodyStart),
 	};
+}
 
-	const bodyRoot: Root = { type: "root", children: restNodes };
-	const body = restNodes.length ? stringifyMdast(bodyRoot).trim() : "";
+function setYamlKey(
+	yaml: string,
+	key: string,
+	value: string,
+	values: YamlMap,
+	eol: string,
+): string {
+	const entry = value.trim()
+		? dump({ [key]: value }, { lineWidth: -1 }).replaceAll("\n", eol)
+		: "";
+	const lines = yaml.match(/[^\r\n]*(?:\r\n?|\n)/g) ?? [];
+	const isKey = new RegExp(`^(['"]?)${key}\\1\\s*:`);
+	const start = lines.findIndex((line) => isKey.test(line));
+	if (start < 0) return key === "title" ? entry + yaml : yaml + entry;
+	const field = { [key]: values[key] };
+	let end = start + 1;
+	for (let last = end; last <= lines.length; last++) {
+		if (sameYaml(parseYaml(lines.slice(start, last).join("")), field)) {
+			end = last;
+			break;
+		}
+		if (!/^[\s-]/.test(lines[last] ?? "")) break;
+	}
+	return [...lines.slice(0, start), entry, ...lines.slice(end)].join("");
+}
 
-	return { meta, extra, body };
+function sameYaml(a: YamlMap | null, b: YamlMap): boolean {
+	const text = (map: YamlMap) => dump(map, { sortKeys: true });
+	return a !== null && text(a) === text(b);
 }
 
 /**
- * Recompose canonical Markdown from header meta + body. Emits no frontmatter
- * block at all when title/subtitle/subject/preview and extra are all empty (so
- * docs aren't littered with empty `---`). `extra` round-trips unknown keys.
+ * Put `meta` and `body` back together over the `frontmatter` that
+ * `splitFrontmatter` returned. With no field changed the block is kept byte for
+ * byte. Otherwise only the changed fields' lines are rewritten, so comments,
+ * key order and unknown keys survive. No keys at all means no block.
  */
 export function composeFrontmatter(
 	meta: DocumentMeta,
 	body: string,
-	extra: Record<string, unknown> = {},
+	frontmatter = "",
 ): string {
-	const ordered: Record<string, unknown> = {};
-	if (meta.title.trim()) ordered.title = meta.title;
-	if (meta.subtitle.trim()) ordered.subtitle = meta.subtitle;
-	if (meta.subject.trim()) ordered.subject = meta.subject;
-	if (meta.preview.trim()) ordered.preview = meta.preview;
-	for (const [key, value] of Object.entries(extra)) {
-		if (!["title", "subtitle", "subject", "preview"].includes(key))
-			ordered[key] = value;
+	const eol = /\r\n?|\n/.exec(frontmatter || body)?.[0] ?? "\n";
+	const [, open = `---${eol}`, yaml = "", close = `---${eol}${eol}`] =
+		BLOCK.exec(frontmatter) ?? [];
+	const values = parseYaml(yaml) ?? {};
+	const before = metaFrom(values);
+	const changed = META_KEYS.filter((key) => meta[key] !== before[key]);
+
+	const isClosed =
+		/^([\r\n]\s*)?$/.test(body) || /(^|[\r\n])$/.test(frontmatter);
+	const beforeBody = isClosed ? "" : eol + eol;
+
+	if (changed.length === 0) return `${frontmatter}${beforeBody}${body}`;
+
+	const wanted = { ...values };
+	let next = yaml;
+	for (const key of changed) {
+		next = setYamlKey(next, key, meta[key], values, eol);
+		if (meta[key].trim()) wanted[key] = meta[key];
+		else delete wanted[key];
 	}
-
-	const trimmedBody = body.trim();
-
-	if (Object.keys(ordered).length === 0) {
-		return trimmedBody ? `${trimmedBody}\n` : "";
+	if (!sameYaml(parseYaml(next), wanted)) {
+		next = dump(wanted, { lineWidth: -1 }).replaceAll("\n", eol);
 	}
-
-	const yaml = dump(ordered, { lineWidth: -1, noRefs: true }).trimEnd();
-	const block = `---\n${yaml}\n---\n`;
-	const composed = trimmedBody ? `${block}\n${trimmedBody}\n` : block;
-	// Run through the canonical pipeline so the result matches everything else.
-	return normalizeMarkdown(composed);
+	if (!next.trim() || next.trim() === "{}") return body;
+	return `${open}${next}${body ? close + beforeBody : `---${eol}`}${body}`;
 }

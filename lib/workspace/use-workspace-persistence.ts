@@ -159,6 +159,7 @@ export function useWorkspacePersistence({
 			if (kind === "viewState") {
 				debouncedViewStatePersist(state);
 			} else {
+				debouncedViewStatePersist.cancel();
 				debouncedPersist(state);
 			}
 		},

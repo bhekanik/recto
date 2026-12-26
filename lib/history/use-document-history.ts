@@ -79,6 +79,8 @@ export type HistoryController = {
 	 * which would send the autosave CAS the previous head.
 	 */
 	getHeadNodeId: () => string | null;
+	/** The text of the last node. After `flush()` that is every reported edit. */
+	getRecordedText: () => string | null;
 	/**
 	 * Writes this device has produced that the server has not confirmed — queued,
 	 * or sent and still outstanding. A manual version tag creates no pending
@@ -1397,7 +1399,7 @@ export function useDocumentHistory(args: {
 		(nodeId: string) => {
 			if (!documentId) return;
 			const controller = controllerRef.current;
-			const map = nodesById;
+			const map = nodesByIdRef.current;
 			if (!map.has(nodeId)) return;
 			// Commit any pending draft so we branch from a real node, not mid-edit.
 			flush();
@@ -1440,15 +1442,7 @@ export function useDocumentHistory(args: {
 				markdown,
 			});
 		},
-		[
-			documentId,
-			enqueue,
-			flush,
-			nodesById,
-			publishProjection,
-			setPointer,
-			startLocalMove,
-		],
+		[documentId, enqueue, flush, publishProjection, setPointer, startLocalMove],
 	);
 
 	const undo = useCallback(() => {
@@ -1580,6 +1574,10 @@ export function useDocumentHistory(args: {
 	 */
 	const getHeadNodeId = useCallback(
 		() => (pendingRemotePointerRef.current ? null : headNodeIdRef.current),
+		[],
+	);
+	const getRecordedText = useCallback(
+		() => controllerRef.current?.currentMarkdown ?? null,
 		[],
 	);
 	const getDraftLineage = useCallback((): DraftLineage | null => {
@@ -1742,17 +1740,15 @@ export function useDocumentHistory(args: {
 		settleLocalMove,
 	]);
 
-	const materializeAt = useCallback(
-		(nodeId: string) => {
-			if (!nodesById.has(nodeId)) return null;
-			try {
-				return materialize(nodeId, nodesById);
-			} catch {
-				return null;
-			}
-		},
-		[nodesById],
-	);
+	const materializeAt = useCallback((nodeId: string) => {
+		const map = nodesByIdRef.current;
+		if (!map.has(nodeId)) return null;
+		try {
+			return materialize(nodeId, map);
+		} catch {
+			return null;
+		}
+	}, []);
 
 	const canUndo = useMemo(() => {
 		const node = currentNodeId ? nodesById.get(currentNodeId) : null;
@@ -2069,6 +2065,7 @@ export function useDocumentHistory(args: {
 		tagVersion,
 		materializeAt,
 		getHeadNodeId,
+		getRecordedText,
 		getDraftLineage,
 		isCommitted,
 		hasPendingWrites: pendingWriteCount + restoringCount > 0,

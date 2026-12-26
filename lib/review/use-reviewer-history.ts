@@ -284,6 +284,10 @@ export function useReviewerHistory(args: {
 	// reconcile against. Reporting "nothing pending, nothing to project" keeps
 	// the sync hook on its own seeding path for this surface.
 	const getHeadNodeId = useCallback(() => currentNodeIdRef.current, []);
+	const getRecordedText = useCallback(
+		() => controllerRef.current?.currentMarkdown ?? null,
+		[],
+	);
 	const noPendingDraft = useCallback(() => false, []);
 	const noRemoteToReconcile = useCallback(() => true, []);
 	const noopResolveBlocked = useCallback(() => {}, []);
@@ -305,6 +309,7 @@ export function useReviewerHistory(args: {
 		tagVersion: noopTag,
 		materializeAt,
 		getHeadNodeId,
+		getRecordedText,
 		// The reviewer surface writes through review.reviewerAppend, which has no
 		// outbox — there is nothing here to be queued or refused.
 		hasPendingWrites: false,

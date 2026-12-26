@@ -31,10 +31,7 @@ export function propagateRawToRich(
 	});
 	const live = state.tr;
 
-	for (const step of tr.steps) {
-		const mapped = step.map(live.mapping);
-		if (mapped) live.step(mapped);
-	}
+	for (const step of tr.steps) live.step(step);
 
 	live.setSelection(state.selection.map(live.doc, live.mapping));
 	live.setMeta(BRIDGE_META, bridge.nextVersion());

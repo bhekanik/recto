@@ -37,6 +37,7 @@
 | [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed) | Accepting suggestions is a three-way merge of what the owner reviewed | plan 010 |
 | [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
 | [ADR-42](#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence) | Nightly sweeps run in bounded steps and delete only on complete evidence | — |
+| [ADR-43](#adr-43--rich-mode-keeps-the-text-it-was-given) | Rich mode keeps the text it was given | D1, D2, D11 |
 | [ADR-46](#adr-46--typing-costs-one-serialization-per-pause) | Typing costs one serialization per pause | D8, D11, D15 |
 | [ADR-50](#adr-50--one-side-panel-and-three-menus) | One side panel and three menus | P2, P3 |
 | [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
@@ -636,6 +637,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
 | ADR-41 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-42 | — | [`03-data-model.md`](./03-data-model.md), [`07-undo-tree.md`](./07-undo-tree.md) |
+| ADR-43 | D1, D2, D11 | [`06-markdown-dialect.md`](./06-markdown-dialect.md), [`10-sync-persistence.md`](./10-sync-persistence.md) |
 | ADR-46 | D8, D11, D15 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 
 ---
@@ -1352,6 +1354,53 @@ If you deployed without step 1, run step 3 at once. Until it runs, the list show
 
 ---
 
+## ADR-43 — Rich mode keeps the text it was given
+
+**Status:** Accepted (2026-12-25). Supports **D1** (Markdown is canonical), **D2** (no convert on every mode switch) and **D11** (the editor owns live text).
+
+### Context
+
+Rich mode read a document back in Milkdown's own form. A tight `-` list came back as a loose `*` list. `<br>`, unused link definitions and the words after a fence's language were dropped. An opening `---` block was parsed and written again, or deleted when it was not YAML. So opening a document changed it, saved it and added a history node.
+
+The pane also decided that a seed had landed by comparing text. Those texts never matched, so it seeded the same document every 30 ms for six seconds, over anything typed in that time.
+
+### Decision
+
+1. **Rich keeps the seeded text for every top-level block the writer did not edit.** This is Milkdown's `preserveSourceCtx` (7.25). An edited block is written with `CANONICAL_STRINGIFY`. `remarkMarker` is left out of the preset, because it would write typed emphasis as `*` instead of the canonical `_`.
+2. **A document that arrives canonical stays canonical. One that does not keeps its own form.** Earlier versions saved `*` lists. Opening one of those writes nothing, and an edit changes only the block it is in. Raw mode shows the canonical form, but a view switch without an edit gives back the saved text.
+3. **`splitFrontmatter` returns the frontmatter bytes and the body bytes, and the two together are the input.** A header edit rewrites only the lines of that field. A `---` block that is not a YAML mapping is body text, so Rich shows it.
+4. **The editor holds a seed until it can show it. The pane seeds a document once.** After that, one pane is the document's primary pane: the active pane, or the first open pane when the active pane shows something else. While that pane is active, only `useDocumentSync` and the history hook replace its text. A second pane takes a new projection only while the primary pane shows that same text, so an older commit never lands. A projection that was skipped is tried again when the typing stops. When a pane becomes active, or becomes primary because another pane closed, opened another document or went to Preview, the last words are recorded first and that pane then shows them.
+5. **Rich reports its own edits.** A plugin reports an edit after 200 ms, or before anything reads or replaces the text. It replaces Milkdown's listener, which could deliver old text after a seed and missed text typed again after an undo. A programmatic seed carries `addToHistory: false` and is not reported. An edit in Rich also cancels a Raw update that is still on its way to Rich, at once and not when the edit is reported. An editor that a view switch hid reports nothing and is not connected to the other pane.
+6. **A paste or a drop from outside is reported at once, as its own undo step.** The typing before it is a separate step. An uploaded image goes in only when its editor still holds the live text. If the writer changed the view, the document or the pane of the same document, the image is left out and a message says so.
+7. **What the page hides stays, even when every block was edited.** Link definitions that no block used, and Windows line ends, are written back.
+8. **The writer's Raw text wins.** A switch from Raw gives back the saved text only when nothing was typed in Raw. A header edited in Raw also reaches the Rich pane beside it.
+9. **An image loads only from a safe address:** `http`, `https`, a relative address, a `blob:` of the app or a raster `data:` URL. Others stay in the Markdown of a saved document, but the page gets no `src`. Pasted and dropped content loses them.
+
+### Alternatives rejected
+
+- **Normalise Milkdown's output on every read.** It fixes the list form, but it cannot bring back what the parser dropped, and it rewrites documents that were saved in another form.
+- **Migrate the saved `*` lists.** It would write to every affected document for no gain to the writer.
+- **Hide an unreadable `---` block and keep its bytes.** The writer would not see text that is in the document.
+
+### Consequences
+
+- **A reference link in an edited paragraph becomes an inline link.** Its definition goes when no other block uses it. The words and the target are kept. Reference links in other paragraphs do not change.
+- A definition that was in use goes with its last reference. A definition that was never in use stays.
+- Inside an edited block, layout becomes canonical: table padding, two-space line breaks and character references such as `&copy;`.
+- Editing one item of a `*` list rewrites that whole list with `-`, because a list is one block.
+- Preview and the exports still leave out an opening `---` block that is not a YAML mapping, although Rich shows it.
+- With smart paste off, ProseMirror inserts a pasted block itself. A block pasted into the middle of a sentence can then leave `&#x20;` before the rest of the sentence.
+- The first read after an edit also normalises the document. A document with Windows line ends or an unused definition is written one more time on that read. The result is cached, so later reads of the same text cost nothing.
+- An uploaded image that is left out stays in storage. The writer adds it again.
+
+### References
+
+- [`06-markdown-dialect.md`](./06-markdown-dialect.md) §4.3, §5 · [`10-sync-persistence.md`](./10-sync-persistence.md) §3
+- `lib/editor/milkdown/fidelity.test.ts` · `lib/editor/two-panes.test.ts` · `components/workspace/pane-editor.test.tsx` · `components/workspace/live-panes.test.tsx` · `lib/markdown/frontmatter.test.ts`
+- [Milkdown releases](https://github.com/Milkdown/milkdown/releases)
+
+---
+
 ## ADR-46 — Typing costs one serialization per pause
 
 **Status:** Accepted (2026-12-25). Extends **ADR-19** (one edit is one transaction) and **ADR-41** (draft recovery).
@@ -1382,7 +1431,7 @@ In Raw and Vim, each key turned the whole document into canonical Markdown twice
 
 - The word count changes at a pause, or about every 5 s of unbroken typing. It no longer changes on every key.
 - A node leaves out its snapshot when the patch and the snapshot together would not fit in one row. A later node takes the snapshot. A single patch over the limit is still refused, as before: the text stays in the crash copy and the document shows as not synced.
-- Rich mode still serializes when Milkdown reports a change. Sync and history now share that result.
+- Rich mode still serializes when it reports a change. Sync and history now share that result.
 - `updateMarkdown` can still send text beside a commit in one case: an edit that changes nothing in the canonical text, such as a space at the end of a line, arrives while a commit is in flight. That save is safe, because the server refuses one that names a head it does not have.
 - The outline, the flags list and the hidden preview still parse the whole document after each commit. A key that lands on that work can wait for it.
 

@@ -3068,6 +3068,28 @@ describe("studio sync + history contract", () => {
 		s.unmount();
 	});
 
+	it("still gives the recorded text while a remote head is queued", async () => {
+		const handle = fakeHandle();
+		dagRows = [rootNode()];
+		const s = mountStudio(handle);
+		s.render(AT_ROOT);
+		s.render({
+			currentNodeId: REMOTE,
+			markdown: REMOTE_TEXT,
+			updatedAt: 2_000,
+			pointerRevision: 2,
+		});
+		await settle();
+		s.run(() => {
+			handle.text = "Typed.";
+			s.history.recordChange();
+			s.history.flush();
+		});
+		expect(s.history.getHeadNodeId()).toBeNull();
+		expect(s.history.getRecordedText()).toBe("Typed.");
+		s.unmount();
+	});
+
 	it("X4: a newer observation of our own head clears a stale queued pointer", async () => {
 		const handle = fakeHandle();
 		dagRows = [rootNode()];
@@ -3860,6 +3882,21 @@ describe("unsaved text survives (ADR-41)", () => {
 		expect(s.history.materializeAt(s.history.currentNodeId ?? "")).toBe(
 			"New direction.",
 		);
+		s.unmount();
+	});
+
+	it("takes back only the paste when undo follows it at once", () => {
+		const handle = fakeHandle();
+		const s = mountStudio(handle);
+		s.render(AT_ROOT);
+		s.run(() => {
+			handle.text = "Typed.";
+			s.history.recordChange();
+			handle.text = "Typed. Pasted.";
+			s.history.recordChange({ structural: true });
+			s.history.undo();
+		});
+		expect(handle.text).toBe("Typed.");
 		s.unmount();
 	});
 

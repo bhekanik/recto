@@ -16,7 +16,7 @@ import {
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { BridgeSession } from "@/lib/bridge/coordinator";
-import type { EditorHandle } from "@/lib/editor/handle";
+import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
 import { snapshotText } from "@/lib/editor/text-snapshot";
 import type { DraftConflict } from "@/lib/history/draft-lineage";
 import { getDeviceOrigin } from "@/lib/history/origin";
@@ -42,7 +42,7 @@ import {
 	type WorkspaceActions,
 } from "./use-workspace-persistence";
 
-type PaneChange = { handle?: EditorHandle | null };
+type PaneChange = EditorChange & { handle?: EditorHandle | null };
 
 export type DocumentSyncState = {
 	wordCount: number;
@@ -334,7 +334,7 @@ function OwnerSyncHost({
 			if (!handle) return;
 			const text = snapshotText(handle);
 			syncChange(text);
-			recordHistory({ text });
+			recordHistory({ text, structural: change?.structural });
 		},
 		[getEditorHandle, syncChange, recordHistory],
 	);
