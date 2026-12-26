@@ -169,6 +169,18 @@ it("finds the caret after a private-use character that the draft holds", async (
 });
 
 it.each([
+	"One &amp; target.\n",
+	"Before &#xE000; and target.\n",
+	"* One &copy; __two__\n* target.\n",
+])("finds the caret after text that is written another way in %j", async (markdown) => {
+	const { handle, show, placeOf } = await open();
+	show(markdown);
+	const offset = placeOf("target");
+	act(() => handle.importCaret({ offset, anchor: offset, head: offset }));
+	expect(handle.getMarkdownCaret?.()).toBe(markdown.indexOf("target"));
+});
+
+it.each([
 	["a whole code block", "```js\nconst a = 1;\n```\n\nEnd.\n", "const a = 1;"],
 	["the whole draft", "# Heading\n\nBody text.\n", null],
 ])("takes out %s", async (_, markdown, words) => {
