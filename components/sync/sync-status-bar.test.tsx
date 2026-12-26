@@ -55,6 +55,7 @@ const STUMBLED: BlockedWrite = {
 };
 
 function mount(sync: {
+	markdown?: string | null;
 	syncStatus: "idle" | "saving" | "saved" | "unsynced" | "unresolved";
 	hasPendingWrites: boolean;
 	blockedWrite: BlockedWrite | null;
@@ -68,7 +69,9 @@ function mount(sync: {
 		root = createRoot(container);
 	});
 	act(() => {
-		root.render(<SyncStatusBar sync={sync} {...CHROME} />);
+		root.render(
+			<SyncStatusBar sync={{ markdown: "A draft.", ...sync }} {...CHROME} />,
+		);
 	});
 	return {
 		container,
@@ -110,6 +113,19 @@ describe("SyncStatusBar", () => {
 		});
 		expect(s.text()).toContain("Saved");
 		expect(s.findButton("Saved")).toBeUndefined();
+		s.unmount();
+	});
+
+	it("says nothing about a document that did not open", () => {
+		const s = mount({
+			markdown: null,
+			syncStatus: "saved",
+			hasPendingWrites: false,
+			blockedWrite: null,
+			retryBlockedWrite: () => {},
+			resolveBlockedWrite: () => {},
+		});
+		expect(s.text()).not.toMatch(/words|Saved/);
 		s.unmount();
 	});
 

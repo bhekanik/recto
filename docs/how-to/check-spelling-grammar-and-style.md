@@ -5,7 +5,7 @@ The writing check works on the web when you write in rich text, Markdown or Vim.
 - Press `⌘;` (`Ctrl+;` on Windows and Linux) to turn spelling and grammar on or off.
 - Press `⇧⌘;` (`Ctrl+Shift+;`) to open the Writing check tab in the side panel. Choose `Check this draft` to turn on both checks, or turn on `Style` alone.
 
-When you turn on a check, the Writing check tab opens in the side panel with every suggestion: mistakes first, then style.
+When you turn on a check, the Writing check tab opens in the side panel with every issue: mistakes first, then style.
 
 The first check downloads about 8 MB. After that, the browser keeps it. Your text stays in the browser: the writing check does not send it to a server.
 
@@ -13,7 +13,7 @@ The first check downloads about 8 MB. After that, the browser keeps it. Your tex
 
 Point at a marked word or sentence. A card explains the problem and shows the possible corrections. Choose one to replace the word. Undo brings the old word back. If there is no automatic correction, `Edit it` selects the words for you. On a touch screen, tap an underlined word, or use the list in the panel.
 
-To work through the draft, choose `Fix them one by one` in the panel. The arrows in the card go to the next and the previous suggestion.
+To work through the draft, choose `Fix them one by one` in the panel. The arrows in the card go to the next and the previous issue.
 
 The panel shows a repeated mistake once, with the number of copies. `Change all` corrects every copy. For a repeated style note, `Show them` goes to each place, because the best change depends on the sentence.
 
@@ -36,7 +36,7 @@ A card has these other choices. `Undo` appears for a few seconds after you dismi
 | Yellow background | A sentence that is hard to read |
 | Darker yellow background | A sentence that is very hard to read |
 
-The status bar shows how many suggestions there are, or says that the check failed. Click it to open the panel.
+The status bar shows how many issues there are, or says that the check failed. Click it to open the panel.
 
 The panel also shows the reading grade, how many sentences are hard to read, and the number of paragraphs and characters. The grade is the Automated Readability Index: the number of years of school a reader needs. Lower is easier.
 
@@ -49,7 +49,7 @@ Open the panel and choose `Check settings`.
 - The style switches turn off passive voice, hard sentences, adverbs, or wordy and vague phrases.
 - Your dictionary and the checks you turned off are listed here. You can remove a word, or turn a check back on.
 
-To bring back the issues you dismissed, choose `Show again` under the suggestions.
+To bring back the issues you dismissed, choose `Show again` under the issues.
 
 ## Know the limits
 

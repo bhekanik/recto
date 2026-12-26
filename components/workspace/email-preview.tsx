@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 
 import { emailInboxModel } from "@/lib/export/email";
+import { cn } from "@/lib/utils";
 
 type EmailPreviewProps = {
 	markdown: string;
@@ -28,7 +29,12 @@ export function EmailPreview({
 	);
 
 	return (
-		<article className={className}>
+		<article
+			aria-label="Preview"
+			// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs keyboard focus
+			tabIndex={0}
+			className={cn("focus-visible:-outline-offset-2", className)}
+		>
 			<div className="mx-auto max-w-[42rem]">
 				<div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-line)] bg-[var(--color-bg-raised)]">
 					{/* Inbox row chrome — placeholder sender, subject, preheader snippet. */}

@@ -45,8 +45,8 @@ export function dismissWithUndo(
 	dismissIssues(listKey, keys);
 	toast(
 		issues.length === 1
-			? "Suggestion dismissed."
-			: `${issues.length} suggestions dismissed.`,
+			? "Issue dismissed."
+			: `${issues.length} issues dismissed.`,
 		"info",
 		{
 			tag: UNDO_TAG,
