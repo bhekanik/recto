@@ -23,8 +23,18 @@ public enum StoreError: Error, Equatable, Sendable {
 
 extension StoreError: LocalizedError {
   public var errorDescription: String? {
-    guard case .resolutionRaced = self else { return nil }
-    return "This document changed while you were choosing. Compare the versions and choose again."
+    switch self {
+    case .documentNotFound: "This document is no longer on this Mac."
+    case .nodeNotFound: "Recto can’t find this version on this Mac."
+    case .headMoved, .parentMismatch, .staleGeneration:
+      "This document changed at the same moment. Try again."
+    case .rootSnapshotMismatch:
+      "The history of this document on this Mac doesn’t match the history on the web. Your text is safe on this Mac."
+    case .resolutionRaced:
+      "This document changed while you were choosing. Compare the versions and choose again."
+    case .hasLocalWork: "This document has changes that are only on this Mac."
+    case .localMutationsFrozen: "Recto can’t save changes while it signs you in or out. Try again in a moment."
+    }
   }
 }
 
@@ -1610,6 +1620,17 @@ public actor RectoStore {
         .filter(Column("nextAttemptAt") >= Self.parkedForever)
         .order(Column("id"))
         .fetchAll(db)
+    }
+  }
+
+  /// Why this document's queue can't move, or nil when nothing in it is parked.
+  public func parkedReason(documentLocalId: String) throws -> String? {
+    try writer.read { db in
+      try OutboxJob
+        .filter(Column("documentLocalId") == documentLocalId)
+        .filter(Column("nextAttemptAt") >= Self.parkedForever)
+        .order(Column("id"))
+        .fetchOne(db)?.lastError
     }
   }
 

@@ -18,10 +18,31 @@ public struct DocumentState: Sendable, Equatable {
   public var wordCount: Int
   public var syncState: SyncState
   public var divergence: Divergence?
+  public var syncBlock: SyncBlock?
   public var canUndo: Bool
   public var canRedo: Bool
   /// Alternatives for `markdown`, in its UTF-16 offsets.
   public var writing: WritingState = WritingState()
+}
+
+/// A queued change the server will never take as it is, so nothing in this
+/// document syncs. Nil in ``DocumentState`` while the queue only waits for a retry.
+public enum SyncBlock: Sendable, Equatable {
+  /// Shorter text clears it: the next commit replaces the refused one.
+  case tooLarge
+  /// The document was deleted on another device.
+  case documentDeleted
+  case unsendable
+
+  init(parkedReason: String) {
+    let code = parkedReason.split(separator: ":").first.map(String.init)
+    self =
+      switch code.flatMap(ServerRefusal.Code.init(rawValue:)) {
+      case .tooLarge: .tooLarge
+      case .notFound: .documentDeleted
+      default: .unsendable
+      }
+  }
 }
 
 /// Two heads that neither reaches the other. Both stay in the DAG; the UI's
@@ -38,7 +59,7 @@ public enum WritingError: Error, LocalizedError, Equatable, Sendable {
   public var errorDescription: String? { "Alternatives for this draft exceed 64 KiB. Remove some before adding more." }
 }
 
-public enum SessionError: Error, Equatable, Sendable {
+public enum SessionError: LocalizedError, Equatable, Sendable {
   case notOpen
   case editableHolderExists(String)
   /// The session is frozen while sign-out decides what to do with unsent work.
@@ -47,6 +68,20 @@ public enum SessionError: Error, Equatable, Sendable {
   /// Ask the registry for a new session; this one will never work again.
   case invalidated
   case documentMissing(String)
+  /// The conflict names a remote head whose nodes have not been mirrored yet.
+  case otherVersionMissing
+
+  public var errorDescription: String? {
+    switch self {
+    case .notOpen: "This document is closed. Open it again to make changes."
+    case .editableHolderExists: "This document is already open for editing in another window."
+    case .frozen: "Recto can’t save changes while it signs you in or out. Try again in a moment."
+    case .invalidated: "You signed out since this document was opened. Open it again."
+    case .documentMissing: "This document is no longer on this Mac."
+    case .otherVersionMissing:
+      "The other version hasn’t reached this Mac yet. Check that you’re online, then choose again."
+    }
+  }
 }
 
 /// Word counting is injected: the canonical counter parses Markdown (it counts
@@ -85,6 +120,7 @@ public actor DocumentSession {
   private var controller: GroupingController?
   private var document: DocumentRecord?
   private var nodesById: [String: DocNode] = [:]
+  private var syncBlock: SyncBlock?
   /// Writing state for the text the editor shows, followed keystroke by
   /// keystroke so a node that groups several edits can still record exactly
   /// what the writer saw, rather than what its one combined patch implies.
@@ -301,6 +337,7 @@ public actor DocumentSession {
           baseNodeId: ConflictResolver.commonAncestor(
             document.localHeadNodeId, $0, in: nodesById))
       },
+      syncBlock: syncBlock,
       canUndo: undoTarget(from: document.localHeadNodeId) != nil || controller?.hasPendingDraft == true
         || document.holdsServerDraft,
       canRedo: redoTarget(from: document.localHeadNodeId) != nil,
@@ -509,7 +546,7 @@ public actor DocumentSession {
       // Rebuild from what is actually on disk. Keeping the staged controller
       // would name a parent the store does not have.
       logger.error(
-        "commit failed for \(self.documentLocalId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+        "commit failed for \(self.documentLocalId, privacy: .public): \(String(describing: error), privacy: .public)"
       )
       try? await rebuildControllerFromStore()
       publish()
@@ -587,7 +624,7 @@ public actor DocumentSession {
         controller = staged
       } catch {
         logger.error(
-          "idle commit failed for \(self.documentLocalId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+          "idle commit failed for \(self.documentLocalId, privacy: .public): \(String(describing: error), privacy: .public)"
         )
         try? await rebuildControllerFromStore()
         return
@@ -1099,7 +1136,7 @@ public actor DocumentSession {
       try requireWritable()
       isRepositioning = true
       defer { isRepositioning = false }
-      try await performResolve(keepingLocal: true)
+      try await resolve(keepingLocal: true)
     }
   }
 
@@ -1111,11 +1148,15 @@ public actor DocumentSession {
       try requireWritable()
       isRepositioning = true
       defer { isRepositioning = false }
-      try await performResolve(keepingLocal: false)
+      try await resolve(keepingLocal: false)
     }
   }
 
-  @discardableResult
+  private func resolve(keepingLocal: Bool) async throws {
+    guard try await !performResolve(keepingLocal: keepingLocal) else { return }
+    if document?.divergedRemoteHeadNodeId != nil { throw SessionError.otherVersionMissing }
+  }
+
   private func performResolve(keepingLocal: Bool, navigatingTo target: String? = nil) async throws
     -> Bool
   {
@@ -1246,7 +1287,7 @@ public actor DocumentSession {
       try await followStore()
     } catch {
       logger.error(
-        "reload after a sync event failed: \(error.localizedDescription, privacy: .public)")
+        "reload after a sync event failed: \(String(describing: error), privacy: .public)")
       return
     }
     publish()
@@ -1271,6 +1312,8 @@ public actor DocumentSession {
   private func reload() async throws {
     document = try await store.document(localId: documentLocalId)
     nodesById = indexNodes(try await store.nodes(documentLocalId: documentLocalId).map(\.docNode))
+    syncBlock = try await store.parkedReason(documentLocalId: documentLocalId)
+      .map(SyncBlock.init(parkedReason:))
   }
 
   private func derivedTitle(for markdown: String) -> String? {
@@ -1389,7 +1432,7 @@ public actor DocumentSession {
       // The draft row is the crash-recovery guarantee; losing it silently is the
       // one failure the user would never be warned about.
       logger.error(
-        "draft save failed for \(self.documentLocalId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+        "draft save failed for \(self.documentLocalId, privacy: .public): \(String(describing: error), privacy: .public)"
       )
     }
     publish()

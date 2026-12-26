@@ -92,7 +92,7 @@ public struct RectoEditorView: View {
         caretCarrier.prepare(for: styler.presentation, in: storage.textView)
         return NativeTextViewWrapper(
             text: Binding(
-                get: { storage.markdown },
+                get: { storage.editorText },
                 // The engine writes the binding back after each edit; the
                 // storage takes it as already-applied. The edit descriptors
                 // the undo tree and the sync outbox want come separately,

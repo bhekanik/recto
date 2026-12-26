@@ -47,4 +47,14 @@ struct ConvexAPITests {
     #expect(error?.message == "Accept first.")
     #expect(RemoteCallError(convexErrorData: #""plain string""#)?.message == "plain string")
   }
+
+  @Test("only words meant for the writer reach the screen")
+  func writerWords() {
+    let fallback = "Try again."
+    #expect(writerMessage(RemoteCallError(code: "a", message: "Accept first."), otherwise: fallback) == "Accept first.")
+    #expect(writerMessage(RemoteCallError(code: nil, message: "Server Error"), otherwise: fallback) == fallback)
+    #expect(writerMessage(ClientError.ServerError(msg: "[Request ID: 1]"), otherwise: fallback) == fallback)
+    let refusal = writerMessage(ServerRefusal(code: .tooLarge, message: "1048576 bytes"), otherwise: fallback)
+    #expect(refusal.contains("too large") && !refusal.contains("1048576"))
+  }
 }
