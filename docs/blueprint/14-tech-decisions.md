@@ -49,6 +49,7 @@
 | [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
 | [ADR-53](#adr-53--deletion-is-limited-by-bytes-and-ends-reviewers-access-first) | Deletion is limited by bytes and ends reviewers' access first | — |
 | [ADR-54](#adr-54--a-reviewers-unsent-text-stays-on-the-device-and-the-head-never-moves-to-a-suggestion) | A reviewer's unsent text stays on the device, and the head never moves to a suggestion | P1 |
+| [ADR-55](#adr-55--a-failed-live-query-never-takes-the-editor-away) | A failed live query never takes the editor away | — |
 
 ---
 
@@ -1605,7 +1606,7 @@ A review of the first fix found the same mistake in more places. The Mac read a 
 
 ### Decision
 
-1. **A draft records where it came from.** `documents.draftFromServer` marks the server's text. Newer server text replaces it. Close, flush and timers do not commit it. Sign-out does not count it. The first local edit makes the draft local, and the server never replaces a local draft.
+1. **A draft records where it came from.** `documents.draftFromServer` marks the server's text. Newer server text replaces it. Close, flush and timers do not commit it. Sign-out does not count it. The first local edit makes the draft local, and the server never replaces a local draft. A draft with the same text as the head holds nothing new, so it is not local. A save names the text it was typed on: a key typed before the editor shows a newer web version goes on the old head, and the conflict rules apply.
 2. **Undo, a jump and a conflict choice commit a server draft first.** These actions replace the text on the screen, so the text becomes a node in the history before it goes. Undo, redo and a jump read the store first, so they see a server draft that arrived a moment before. If the writer types while the move is prepared, the move stops and the text stays. A move that is cancelled, or that something else overtakes five times, stops too.
 3. **Migration v12 marks an existing draft as the server's only with proof.** The row must have no editor write mark, no stored caret, no queued job, no held queue and no conflict, and the server's stamp must name the local head. Every released build writes the mark with each typed draft. Migration v5, which adds the mark, sets it on each draft that is older than the mark. Any other row stays local, because a wrong guess there costs a needless conflict and a wrong guess the other way costs text. A marked row also forgets its last read time, so the next library read fetches the body again. The mark that v5 sets does not reach a database that passed v5 before the first release, and that is accepted because only development builds made such a database.
 4. **Only the document's own query proves a removal.** A list that lacks a document makes the Mac ask for that document. It deletes the row only when the server answers that there is no document. A read that ends without an answer, or that was cancelled, is a failed read.
@@ -1618,6 +1619,8 @@ A review of the first fix found the same mistake in more places. The Mac read a 
 11. **The transaction that writes a decision checks it again.** Reconciliation compares the local head, the pointer revision, the conflict and the hold with the values it read. When one changed, it reads again and decides again. A late reply never closes a conflict and never takes the server's position back. A conflict reply that names no head is a failed call, so the commit stays in the queue.
 12. **The engine has one set of sockets, one drain and one login.** A second `start()` only asks for a drain. The engine does not talk to Convex while the sign-in to Convex is replaced. Work asked for in that time runs after it, and a stopped engine writes nothing. That sign-in refuses a session other than the one whose work is in the queue. `stop()` also waits for the tasks of documents that were just closed. A document created on the Mac gets its subscription when the server gives it an id.
 13. **A document says `synced` only when the server has its text.** An empty queue settles a document that failed before, and a remote head that waited is adopted. A refused job, a held queue or typed text that the server does not have prevents it.
+14. **The server keeps web text that the Mac replaces.** A commit, an undo and a retried draft can overwrite a web draft that the Mac never showed. The Mac sends the server time of the last text it has seen, and the server keeps newer text in the history in the same transaction as the write ([ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) item 9). The Mac read the document before each write in an earlier version. That left a gap between the read and the write, and cost one read for each commit and each move. A web draft that the writer saw and typed over becomes a step in the Mac's history in the same transaction as the key.
+15. **Text typed over a draft that changes is merged line by line, and the typed text wins.** The Mac holds typed text while it keeps a wording or applies a rewrite, and while an input method has a composition open. Then it compares each side with the text that the writer saw. The comparison is by line, and a line without words belongs to the line before it. Changed lines next to each other are one change, without the start and end that both texts share, cut only between words. Above 500 changed lines, the whole stretch is one change. Changes that do not overlap all go in, whole. At the same place, the other text goes first. One space goes between two words that would touch because of both changes. A change that joins two words on its own stays as its writer made it. Where changes overlap, only the typed text goes in, and the other text stays in the history: a kept wording and a rewrite are their own steps, and web text is a step or becomes one in the transaction that saves the typed text (item 14). An earlier version merged single words. It lost, doubled or moved words in three reviews, because no rule can know which copy of a repeated word belongs to which change. A selection moves only when no change touches it. It is lost when a change touches it, or when repeated text makes its place uncertain.
 
 ### Alternatives rejected
 
@@ -1967,6 +1970,51 @@ Three faults broke the promise that suggestions are saved and stay apart from th
 - Suggestions from two open tabs still replace each other: [`../issues/reviewer-suggestions-in-two-tabs.md`](../issues/reviewer-suggestions-in-two-tabs.md).
 - On the Mac, a click on a suggestion in History still sends the move that the server refuses: [`../issues/mac-history-click-on-a-suggestion.md`](../issues/mac-history-click-on-a-suggestion.md).
 - Nodes stored before this change with an origin such as `ai:review:grammar` still read as suggestions.
+
+## ADR-55 — A failed live query never takes the editor away
+
+**Status:** Accepted (2026-12-26).
+
+### Context
+
+Convex `useQuery` throws when a query fails. One timeout in any live query on the page, such as the list of comments, replaced the editor with the error page.
+
+A test on a local backend showed two more facts:
+
+- The server does not run a failed query again by itself. The query stayed failed for the 12 seconds of the test after its cause was gone. A new subscription got the answer at once.
+- Convex shares one subscription between all readers of the same query. A new subscription starts only after every reader lets go.
+
+### Decision
+
+1. **Every live query in the app goes through `useLiveQuery`** (`lib/live-query/`). It returns the last answer and the error as values. `use-history-nodes.ts` reads many ranges at once with `useQueries`, and follows the same rules.
+2. **Recto asks again** 1, 3, 7, 11, 19 and 34 seconds after the first failure, then at longer intervals, up to one minute. "Try again" does this at once. For each query, one small state machine (`reask.ts`) owns the timer and the new question:
+   - `waiting`: the query failed, and a timer runs until the next question.
+   - `asking`: all readers of the query let go. The state machine holds the new subscription and waits for its answer. The Convex client keeps the old failure until then, so a reader that subscribes too early gets the old failure again.
+   - `answered`: the readers subscribe again and get the new answer. A good answer ends the state. A new failure starts the next wait.
+3. **A failure is "stuck" when a question asked 10 seconds or more after the first failure fails too.** With the times above, that is after about 11 seconds. A shorter outage never takes the document off the screen.
+4. **The last answer stays only for the same query and the same arguments.** It is in the memory of the component. Another document, sign-out or a closed panel removes it.
+5. **A coded refusal is not a failure.** If the server says that this person may not read the data, the last answer goes at once and Recto does not ask again by itself. The refusal stays in force until the server gives a good answer. "Try again", or a new question that fails in another way, never brings the old answer back. Every live query refuses with a code (`convex/access.test.ts` checks this). An older backend can send a refusal without a code. Recto treats that as a failure: it keeps the last answer and asks again.
+6. **An unknown answer is never "empty", "not shared" or "allowed".** The part of the page that needs the answer shows a short error with "Try again". Comments and Assist stay off until the person's access is known. Assist also needs the consent.
+7. **Recto does not write over a stored value that it has not read.** Settings and the words of a writing session wait in the browser until the stored ones load. After a refusal, Overflow notes leave the screen and Recto does not send them. Notes that were not sent stay in memory. They come back with access, and Recto then sends them.
+8. **A document opens if its own text loads.**
+   - If the sharing state is unknown, the list of shared documents gives the role. If that list does not name the document, `documents.get` opens it, and it answers only for the owner. So a reviewer never gets the owner's way of saving.
+   - If a list of documents is stuck, the stored panes open without a check. A lost document closes when the lists load.
+   - If the text itself is stuck, the error page shows only if no other document was open since that document was opened. In all other cases, its pane shows the error.
+9. **If the stored layout is stuck, Recto opens one pane in its place, for the whole visit.** If the stored layout loads later, nothing on the screen changes. Recto saves nothing until the writer changes the panes, so the stored layout comes back at the next load. A document that Recto or a link opened, or a change of mode, is not a change of panes.
+
+### Alternatives rejected
+
+- **An error boundary around each panel.** Rejected: the queries that broke the page are in the shell and the document host, above the editor.
+- **Keep the last answers in a store for the whole app.** Rejected: it could show data after access was removed.
+- **Let the readers subscribe again after a fixed time.** Rejected: the Convex client gives the old failure to a new reader until the server answers, and that time is not known.
+- **Put the stored layout on the screen when it loads later.** Rejected: the pane gets a new editor, and words typed in the last seconds were lost.
+
+### Consequences
+
+- A new live query must use `useLiveQuery`, not `useQuery`, and must refuse with a code.
+- Words typed while the stored count is unread are lost from the count if the tab closes. The text is not affected.
+- After rule 9, a writer who opens another document or splits the pane saves these panes over the stored layout.
+- Queries that run once, such as the start of a review, already handle their own errors and do not change.
 
 ## ADR-22 — Writing check: Harper in a worker, with our own style rules
 

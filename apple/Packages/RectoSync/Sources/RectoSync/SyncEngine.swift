@@ -66,6 +66,7 @@ public actor SyncEngine: SyncControlling {
   private var directCalls = 0
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var exclusiveQueues: Set<String> = []
+  private var settleRequests: Set<String> = []
   /// Documents with a request open right now.
   private var sending: Set<String> = []
 
@@ -681,10 +682,14 @@ public actor SyncEngine: SyncControlling {
     var hasPulledNodes = false
     while isCurrent(generation) {
       guard let document = try await store.document(localId: localId),
-        let convexId = document.convexId,
-        let remote = try await transport.getDocument(documentId: convexId),
-        isCurrent(generation)
+        let convexId = document.convexId
       else { return }
+      let found = try await transport.getDocument(documentId: convexId)
+      guard isCurrent(generation) else { return }
+      guard let remote = found else {
+        if try await store.releaseProvisionalBarrier(documentLocalId: localId) { requestDrain() }
+        return
+      }
 
       let hasPendingWork =
         try await !store.pendingJobs(documentLocalId: localId).isEmpty
@@ -907,11 +912,12 @@ public actor SyncEngine: SyncControlling {
   /// otherwise keep the loop inside one document and starve every document behind
   /// it. FIFO is preserved within a document because only its head is ever sent.
   private func drainPass() async {
-    // Documents touched this pass. Their sync state is settled at the end: the
-    // loop stops as soon as the queue is empty, so a document whose LAST job
-    // just succeeded would otherwise never be re-examined and would sit on
-    // `syncing` forever.
-    var touched: Set<String> = []
+    // Documents touched this pass, and those that asked to settle. Their sync
+    // state is settled at the end: the loop stops as soon as the queue is empty,
+    // so a document whose LAST job just succeeded would otherwise never be
+    // re-examined and would sit on `syncing` forever.
+    var touched = settleRequests
+    settleRequests = []
     while true {
       if Task.isCancelled { return }
       let documents: [String]
@@ -1301,6 +1307,7 @@ public actor SyncEngine: SyncControlling {
 
   public func endExclusiveQueue(localId: String) async {
     exclusiveQueues.remove(localId)
+    settleRequests.insert(localId)
     do {
       _ = try await store.restoreAbandonedResolutions(except: exclusiveQueues)
     } catch {
@@ -1327,6 +1334,7 @@ public actor SyncEngine: SyncControlling {
     } catch {
       storeFailed(error, while: "settling the sync state for \(localId)")
       guard isCurrent(generation) else { return }
+      settleRequests.insert(localId)
       sweepBarriers(failures: 1)
     }
   }
@@ -1357,20 +1365,18 @@ public actor SyncEngine: SyncControlling {
     case .commitEdit:
       guard let convexId = document.convexId else { return .stop }
       let request = commitRequest(convexId: convexId, job: job, payload: payload, document: document)
-
       let outcome = try await transport.commitEdit(request).outcome
       try requireCurrent(generation)
       switch outcome {
-      case .committed(let headNodeId, let updatedAt, let pointerRevision):
+      case .committed(let headNodeId, let updatedAt, let pointerRevision, let isReplay):
         try await store.markNodesSynced(
           documentLocalId: document.localId, nodeIds: [request.nodeId])
         // A commit the server already had is answered with the server's current
         // time, and the text there can be newer than ours by then.
-        let landedNow = pointerRevision == (document.remotePointerRevision ?? 0) + 1
         try await store.setSyncState(
           documentLocalId: document.localId, .syncing, remoteHeadNodeId: headNodeId,
           remoteUpdatedAt: updatedAt, remotePointerRevision: pointerRevision,
-          divergedRemoteHeadNodeId: .some(nil), serverHoldsOurText: landedNow)
+          divergedRemoteHeadNodeId: .some(nil), hasSeenServerText: !isReplay)
         return .completed
 
       case .diverged(let remoteHeadNodeId, let remotePointerRevision):
@@ -1442,7 +1448,8 @@ public actor SyncEngine: SyncControlling {
         title: payload.title,
         // An earlier send can land and lose its reply. The server knows the move
         // by this id and gives the same answer again.
-        clientMutationId: job.clientMutationId)
+        clientMutationId: job.clientMutationId,
+        textSeenAt: document.serverBodySeenAt ?? 0)
       try requireCurrent(generation)
       guard response.applied else {
         // Deliberately do NOT record the response's revision here. `reconcileHead`
@@ -1459,17 +1466,29 @@ public actor SyncEngine: SyncControlling {
       try await store.setSyncState(
         documentLocalId: document.localId, nil,
         remoteHeadNodeId: response.currentNodeId, remoteUpdatedAt: response.updatedAt,
-        remotePointerRevision: response.pointerRevision, serverHoldsOurText: true)
+        remotePointerRevision: response.pointerRevision, hasSeenServerText: true)
       return .completed
 
     case .draftSave:
       guard let convexId = document.convexId else { return .stop }
+      let markdown = payload.markdown ?? document.displayMarkdown
+      let isOnHead = job.baseHeadNodeId == document.localHeadNodeId
+      let hasHeadText = isOnHead && (markdown as NSString).isEqual(to: document.markdown)
+      let repeatsHead =
+        hasHeadText && document.unconfirmedDraftHeadNodeId != document.localHeadNodeId
+      if !hasHeadText, document.unconfirmedDraftHeadNodeId != job.baseHeadNodeId {
+        try await store.noteDraftSent(
+          documentLocalId: document.localId, onHeadNodeId: job.baseHeadNodeId)
+        try requireCurrent(generation)
+      }
       let response = try await transport.updateMarkdown(
-        documentId: convexId, markdown: payload.markdown ?? document.displayMarkdown,
+        documentId: convexId, markdown: markdown,
         wordCount: payload.wordCount ?? document.wordCount,
-        expectedUpdatedAt: document.remoteUpdatedAt ?? document.updatedAt,
+        expectedUpdatedAt: repeatsHead
+          ? document.serverBodySeenAt ?? 0 : document.remoteUpdatedAt ?? document.updatedAt,
         expectedHeadNodeId: job.baseHeadNodeId,
-        title: payload.title)
+        title: payload.title,
+        textSeenAt: document.serverBodySeenAt ?? 0)
       try requireCurrent(generation)
       guard !response.headMoved else {
         // This draft belongs to a branch that is no longer the head. Writing it
@@ -1478,11 +1497,25 @@ public actor SyncEngine: SyncControlling {
         // lost: the draft row stays local and the next commit carries it.
         return .completedAndBlock(reason: .draftHeadMoved, reconcile: true)
       }
+      if response.stale, repeatsHead {
+        let remote = try await transport.getDocument(documentId: convexId)
+        try requireCurrent(generation)
+        guard let remote, remote.currentNodeId == job.baseHeadNodeId,
+          remote.markdownHeadNodeId != remote.currentNodeId
+            || (remote.markdown as NSString).isEqual(to: markdown)
+        else {
+          return .completedAndBlock(reason: .draftHeadMoved, reconcile: true)
+        }
+        try await store.setSyncState(
+          documentLocalId: document.localId, nil,
+          remoteUpdatedAt: remote.updatedAt, hasSeenServerText: true)
+        return .retryAfterBackoff(reason: "the server's text was not looked at yet")
+      }
       // The refreshed baseline goes in either way — it is what the next CAS
       // uses — but on a stale answer it does not acknowledge the text.
       try await store.setSyncState(
         documentLocalId: document.localId, nil,
-        remoteUpdatedAt: response.updatedAt, serverHoldsOurText: !response.stale)
+        remoteUpdatedAt: response.updatedAt, hasSeenServerText: !response.stale)
       guard !response.stale else {
         // `stale` with the head unmoved means the server wrote NOTHING: some
         // other write bumped `updatedAt` and this CAS lost. Deleting the job
@@ -1490,10 +1523,13 @@ public actor SyncEngine: SyncControlling {
         // settle to `synced` with the final draft existing only in SQLite.
         return .retryAfterBackoff(reason: "draft CAS lost; baseline refreshed")
       }
-      try await store.acknowledgeEditorIngress(
+      if try await store.acknowledgeEditorIngress(
         documentLocalId: document.localId,
-        markdown: payload.markdown ?? document.displayMarkdown,
+        markdown: markdown,
         title: payload.title)
+      {
+        emit(.documentChanged(localId: document.localId))
+      }
       return .completed
 
     case .rename:
@@ -1541,7 +1577,8 @@ public actor SyncEngine: SyncControlling {
       // is a commit onto the wrong parent.
       expectedHeadNodeId: job.baseHeadNodeId ?? "",
       clientMutationId: job.clientMutationId,
-      writing: payload.writing)
+      writing: payload.writing,
+      textSeenAt: document.serverBodySeenAt ?? 0)
   }
 
   /// Everything an accepted `documents.create` implies, in one store

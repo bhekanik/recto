@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 
 import { loadBundle, parseKeys, type RectoVimApi, TestHost } from "./harness";
 
@@ -74,4 +74,88 @@ test("marks are per session, registers are per context", () => {
 	const state = JSON.parse(api.saveState());
 	expect(state.marks).toEqual({});
 	expect(state.registers.z.text).toBe("one\n");
+});
+
+test("clearing leaves nothing to paste, repeat, search for, jump to or save", () => {
+	const text = "secret one\nsecret two\n";
+	const host = new TestHost(api);
+	api.init(text, host);
+	api.setCursor(0, 0);
+	press('"ayymaxqqxq/secret<CR>', host);
+	expect(api.saveState()).toContain("secret");
+
+	api.clearState();
+	expect(JSON.parse(api.saveState())).toEqual({ registers: {}, marks: {} });
+	expect(JSON.parse(api.getState()).search).toBeNull();
+
+	const before = api.getText();
+	for (const keys of [".", "p", '"ap', '"1p', '"-p', '"/p', '".p', "@q", "n"]) {
+		press(`${keys}<Esc>`, host);
+	}
+	api.setCursor(1, 0);
+	const { selections } = JSON.parse(api.getState());
+	press("`a", host);
+	expect(JSON.parse(api.getState()).selections).toEqual(selections);
+	expect(api.getText()).toBe(before);
+
+	api.setCursor(0, 0);
+	press("yyp", host);
+	expect(api.getText().split("\n")).toHaveLength(4);
+});
+
+test.each([
+	["a search prompt", "/secret"],
+	["an ex prompt", ":s/secret/LEAK/"],
+	["insert mode", "i"],
+	["a counted insert", "3ix"],
+	["replace mode", "R"],
+	["visual mode", "vll"],
+	["a waiting operator", '"a2d'],
+	["a failed search's message", "/absent<CR>"],
+	["a replace that asks first", ":%s/secret/LEAK/gc<CR>"],
+])("clearing ends %s", (_, keys) => {
+	const host = new TestHost(api);
+	api.init("secret one\nsecret two\n", host);
+	api.setCursor(0, 0);
+	press(keys, host);
+	const before = api.getText();
+
+	const cleared = JSON.parse(api.clearState());
+	expect(cleared.mode).toBe("normal");
+	const state = JSON.parse(api.getState());
+	expect(state.mode).toBe("normal");
+	expect(state.prompt).toBeNull();
+	expect(state.selections[0].anchor).toBe(state.selections[0].head);
+	expect(cleared.status ?? "").toBe("");
+	expect(cleared.notification ?? null).toBeNull();
+
+	press("<CR><Esc>", host);
+	expect(api.getText()).toBe(before);
+	expect(JSON.parse(api.saveState())).toEqual({ registers: {}, marks: {} });
+	press("ix<Esc>", host);
+	expect(api.getText()).toHaveLength(before.length + 1);
+});
+
+test("a search that was still being typed does not come back after clearing", () => {
+	jest.useFakeTimers();
+	const host = new TestHost(api);
+	api.init("secret one\nsecret two\n", host);
+	press("/secret<CR>", host);
+	api.clearState();
+	jest.advanceTimersByTime(60);
+	jest.useRealTimers();
+	expect(JSON.parse(api.handleKey("j", 0)).search ?? null).toBeNull();
+});
+
+test("clearing leaves no selection for gv and no last insert for gi", () => {
+	const host = new TestHost(api);
+	api.init("secret one\nsecret two\n", host);
+	api.setCursor(1, 2);
+	press("ix<Esc>vll<Esc>", host);
+	api.clearState();
+	api.setCursor(0, 3);
+	press("gv", host);
+	expect(JSON.parse(api.getState()).mode).toBe("normal");
+	press("gi", host);
+	expect(JSON.parse(api.getState()).selections[0].head).toBe(0);
 });

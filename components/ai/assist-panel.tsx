@@ -2,16 +2,24 @@
 
 import type { ReactNode } from "react";
 
+import { QueryFailed } from "@/components/query-failed";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import type { ActionId } from "@/lib/keyboard/actions";
 import { REVIEW_PASSES, TRIM_PRESETS } from "@/lib/writing/lab";
 
 export type AssistView = "menu" | "review" | "related";
-export type AssistAvailability = "ready" | "off" | "shared" | "not-owned";
+export type AssistAvailability =
+	| "ready"
+	| "off"
+	| "shared"
+	| "not-owned"
+	| "unknown";
 
 type AssistPanelProps = {
 	availability: AssistAvailability;
+	/** Set when the check that decides `availability` failed. */
+	onCheckAgain: (() => void) | null;
 	busy: boolean;
 	reviewFirst: boolean;
 	result: ReactNode | null;
@@ -37,6 +45,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 
 export function AssistPanel({
 	availability,
+	onCheckAgain,
 	busy,
 	reviewFirst,
 	result,
@@ -45,6 +54,22 @@ export function AssistPanel({
 	onRun,
 }: AssistPanelProps) {
 	const body = "flex flex-col gap-[var(--space-5)] p-[var(--space-4)]";
+	if (availability === "unknown") {
+		return (
+			<div className={body}>
+				{onCheckAgain ? (
+					<QueryFailed onRetry={onCheckAgain}>
+						Recto could not check if Assist can be used here. It stays off until
+						the check works.
+					</QueryFailed>
+				) : (
+					<p className="text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]">
+						Loading…
+					</p>
+				)}
+			</div>
+		);
+	}
 	if (availability === "shared" || availability === "not-owned") {
 		return (
 			<div className={body}>

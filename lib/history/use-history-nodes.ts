@@ -1,10 +1,18 @@
 "use client";
 
-import { type RequestForQueries, useQueries } from "convex/react";
+import { type RequestForQueries, useConvex, useQueries } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import {
+	askAgain,
+	isRefusal,
+	reportAnswer,
+	reportFailure,
+	stopAsking,
+	useAsking,
+} from "@/lib/live-query/reask";
 import {
 	coverHistory,
 	type HistoryRange,
@@ -22,9 +30,21 @@ type Loading = {
 
 const NEWEST = "newest";
 
-function settled<Value>(result: Value | Error | undefined): Value | undefined {
-	if (result instanceof Error) throw result;
-	return result;
+function answered<Value>(result: Value | Error | undefined): Value | undefined {
+	return result instanceof Error ? undefined : result;
+}
+
+const historyKey = (documentId: Id<"documents">) => `history:${documentId}`;
+
+export function useHistoryFailure(documentId: Id<"documents">) {
+	const key = historyKey(documentId);
+	const asking = useAsking(key);
+	const retry = useCallback(() => askAgain(key), [key]);
+	return {
+		error: asking?.error ?? null,
+		isStuck: asking?.isStuck ?? false,
+		retry,
+	};
 }
 
 export function useHistoryNodes(
@@ -40,6 +60,11 @@ export function useHistoryNodes(
 			? stored
 			: { documentId, ranges: OPENING_RANGES, opened: false };
 	const { ranges, opened } = loading;
+	const key = documentId === null ? null : historyKey(documentId);
+	const client = useConvex();
+	const asking = useAsking(key);
+	const askingStatus = asking?.status;
+	const askedAgain = askingStatus === "asking" ? asking?.requests : undefined;
 
 	const queries = useMemo(() => {
 		const requests: RequestForQueries = {};
@@ -56,15 +81,24 @@ export function useHistoryNodes(
 				args: { documentId, ...range },
 			};
 		}
+		for (const id of Object.keys(askedAgain ?? {})) delete requests[id];
 		return requests;
-	}, [documentId, opened, ranges]);
-	const results = useQueries(queries);
+	}, [documentId, opened, ranges, askedAgain]);
+	const results: Record<string, Page | number | Error | undefined> =
+		useQueries(queries);
+
+	const failures = Object.entries(results).flatMap(([id, result]) =>
+		result instanceof Error ? [{ id, error: result }] : [],
+	);
+	const refused = failures.find(({ error }) => isRefusal(error));
+	if (refused) throw refused.error;
+	const [failure] = failures;
 
 	const covered = useMemo(() => {
 		const { nodes, ranges: next } = coverHistory(
 			ranges,
-			(range) => settled<Page>(results[rangeKey(range)]),
-			opened ? 0 : settled<number>(results[NEWEST]),
+			(range) => answered(results[rangeKey(range)] as Page | Error | undefined),
+			opened ? 0 : answered(results[NEWEST] as number | Error | undefined),
 		);
 		return {
 			ranges: next,
@@ -79,6 +113,32 @@ export function useHistoryNodes(
 	if (documentId !== null && covered.nodes) {
 		lastComplete.current = covered.nodes;
 	}
+
+	const failedRef = useRef({ client, queries, failures });
+	failedRef.current = { client, queries, failures };
+	const hasFailed = failure !== undefined;
+	const isRecovered = Object.keys(asking?.requests ?? {}).every(
+		(id) => !(id in queries) || results[id] !== undefined,
+	);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new answer can fail the same way as the last one
+	useEffect(() => {
+		if (key === null) return;
+		const { client, queries, failures } = failedRef.current;
+		const [first] = failures;
+		if (first) {
+			const requests = Object.fromEntries(
+				failures.flatMap(({ id }) => {
+					const request = queries[id];
+					return request ? [[id, request]] : [];
+				}),
+			);
+			reportFailure(key, { client, requests, error: first.error });
+		} else if (isRecovered) reportAnswer(key);
+	}, [key, askingStatus, hasFailed, isRecovered]);
+
+	useEffect(() => {
+		if (key !== null) return () => stopAsking(key);
+	}, [key]);
 
 	const nextOpened = opened || (documentId !== null && covered.nodes !== null);
 	if (
