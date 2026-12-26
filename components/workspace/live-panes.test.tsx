@@ -535,3 +535,219 @@ describe("the caret when the mode changes", () => {
 		);
 	});
 });
+
+describe("a document whose history is still loading", () => {
+	const SAVED = "---\ntitle: Essay\n---\n\nFirst.\n\nLast.\n";
+	const paneOf = (paneId: string) =>
+		document.querySelector<HTMLElement>(`[data-pane-id="${paneId}"]`);
+	const noticeIn = (paneId: string) =>
+		paneOf(paneId)?.querySelector("[data-slot=alert]")?.textContent ?? null;
+	const richIn = (paneId: string) =>
+		paneOf(paneId)?.querySelector<HTMLElement>(".ProseMirror") ?? null;
+	const codeIn = (paneId: string) =>
+		paneOf(paneId)?.querySelector<HTMLElement>(".cm-content") ?? null;
+	const surfaceIn = (paneId: string, mode: Mode) =>
+		mode === "rich" ? richIn(paneId) : codeIn(paneId);
+
+	function addOpening(id: string, text: string, retryOpen?: () => void) {
+		const doc = addDocument(id, text);
+		const ready = doc.sync;
+		const showOpening = (openingMarkdown: string) => {
+			doc.sync = {
+				...ready,
+				markdown: null,
+				openingMarkdown,
+				projectionGeneration: `${id}:0`,
+				retryOpen: retryOpen ?? null,
+			};
+		};
+		showOpening(text);
+		return {
+			doc,
+			showOpening,
+			finish: (now: Partial<typeof ready> = {}) => {
+				doc.sync = { ...ready, ...now };
+				show(...panes);
+			},
+		};
+	}
+
+	const takesTyping = (paneId: string, mode: Mode = "rich") =>
+		vi.waitFor(() => {
+			expect(surfaceIn(paneId, mode)?.isContentEditable).toBe(true);
+			expect(registrations.has(paneId)).toBe(true);
+		});
+
+	async function showOpen(...opened: Pane[]) {
+		show(...opened);
+		await vi.waitFor(() => {
+			for (const { paneId, mode } of opened)
+				expect(surfaceIn(paneId, mode)?.textContent).toContain("First.");
+		});
+		await wait(40);
+	}
+
+	function pressKeys(surface: HTMLElement | null) {
+		if (!surface) throw new Error("no editor");
+		surface.focus();
+		for (const type of ["keydown", "keypress", "keyup"])
+			surface.dispatchEvent(
+				new KeyboardEvent(type, { key: "x", bubbles: true, cancelable: true }),
+			);
+	}
+
+	it.each([
+		"rich",
+		"raw",
+		"vim",
+	] as const)("can be read in %s, and takes no change until it is there", async (mode) => {
+		const { doc, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1", mode));
+		const surface = surfaceIn("1", mode);
+		const text = surface?.textContent;
+		expect(surface?.getAttribute("contenteditable")).toBe("false");
+		expect(registrations.size).toBe(0);
+		expect(noticeIn("1")).toBeNull();
+
+		pressKeys(surface);
+		await vi.waitFor(() => expect(noticeIn("1")).toContain("type in a moment"));
+		window.dispatchEvent(
+			new CustomEvent("recto:format", { detail: { command: "heading1" } }),
+		);
+		expect(surface?.textContent).toBe(text);
+		expect(paneOf("1")?.querySelector("textarea")?.readOnly).toBe(true);
+
+		finish();
+		await takesTyping("1", mode);
+		expect(surfaceIn("1", mode)).toBe(surface);
+		expect(surface?.getAttribute("contenteditable")).toBe("true");
+		expect(paneOf("1")?.querySelector("textarea")?.readOnly).toBe(false);
+		expect(noticeIn("1")).toBeNull();
+		expect(textIn("1")).toBe(SAVED);
+		type("1", "First.", " More.");
+		await vi.waitFor(() =>
+			expect(doc.saved).toBe(SAVED.replace("First.", "First. More.")),
+		);
+	});
+
+	it.each([
+		"rich",
+		"raw",
+	] as const)("writes nothing again in %s when the editor takes over", async (mode) => {
+		const long = `First.\n\n${Array.from({ length: 80 }, (_, line) => `Line ${line}.`).join("\n\n")}\n`;
+		const { finish } = addOpening("a", long);
+		await showOpen(pane("1", mode));
+		const surface = surfaceIn("1", mode);
+		if (!surface) throw new Error("no editor");
+		const seeds = vi.fn();
+		const observer = new MutationObserver(seeds);
+		observer.observe(surface, { childList: true });
+		finish();
+		await takesTyping("1", mode);
+		await wait(50);
+		observer.disconnect();
+		expect(seeds).not.toHaveBeenCalled();
+	});
+
+	it("shows newer text from another window, before and after the history is there", async () => {
+		const { showOpening, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1"));
+		showOpening(SAVED.replace("First", "Second"));
+		show(...panes);
+		await vi.waitFor(() =>
+			expect(richIn("1")?.textContent).toContain("Second."),
+		);
+		finish({ markdown: SAVED.replace("First", "Third") });
+		await takesTyping("1");
+		await vi.waitFor(() =>
+			expect(textIn("1")).toBe(SAVED.replace("First", "Third")),
+		);
+	});
+
+	it("goes to another way to write, and to Preview, without a save", async () => {
+		const { doc, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1"));
+		switchModeTo("raw");
+		await vi.waitFor(() => expect(codeIn("1")?.textContent).toContain("Last."));
+		switchModeTo("preview");
+		await vi.waitFor(() =>
+			expect(paneOf("1")?.textContent).not.toContain("Last."),
+		);
+		switchModeTo("rich");
+		await vi.waitFor(() => expect(richIn("1")?.textContent).toContain("Last."));
+		finish();
+		await takesTyping("1");
+		expect(textIn("1")).toBe(SAVED);
+		expect(doc.saved).toBe(SAVED);
+	});
+
+	it("never shows one document's text in another", async () => {
+		const first = addOpening("a", SAVED);
+		const second = addOpening("b", SAVED.replace("First", "Other"));
+		await showOpen(pane("1"));
+		show(pane("1", "rich", "b"));
+		await vi.waitFor(() =>
+			expect(richIn("1")?.textContent).toContain("Other."),
+		);
+		first.finish();
+		await wait(150);
+		expect(richIn("1")?.textContent).toContain("Other.");
+		expect(richIn("1")?.getAttribute("contenteditable")).toBe("false");
+		second.finish();
+		await takesTyping("1");
+		expect(textIn("1")).toBe(SAVED.replace("First", "Other"));
+	});
+
+	it("opens in two panes that then share what is typed", async () => {
+		const { doc, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1"), pane("2", "raw"));
+		finish();
+		await takesTyping("1");
+		await takesTyping("2", "raw");
+		await wait(100);
+		type("1", "First.", " More.");
+		const typed = SAVED.replace("First.", "First. More.");
+		await vi.waitFor(
+			() =>
+				expect([textIn("1"), textIn("2"), doc.saved]).toEqual([
+					typed,
+					typed,
+					typed,
+				]),
+			{ timeout: 3_000 },
+		);
+	});
+
+	it("keeps the last words when the document has to open again", async () => {
+		const { doc, showOpening, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1"));
+		finish();
+		await takesTyping("1");
+		type("1", "First.", " More.");
+		doc.sync = { ...doc.sync, markdown: null, openingMarkdown: null };
+		show(...panes);
+		const typed = SAVED.replace("First.", "First. More.");
+		await vi.waitFor(() => expect(richIn("1")).toBeNull());
+		expect(doc.saved).toBe(typed);
+
+		showOpening(typed);
+		show(...panes);
+		await vi.waitFor(() => expect(richIn("1")?.textContent).toContain("More."));
+		expect(richIn("1")?.isContentEditable).toBe(false);
+		finish({ markdown: typed, projectionGeneration: "a:again" });
+		await takesTyping("1");
+		expect(textIn("1")).toBe(typed);
+	});
+
+	it("keeps the text and gives another try when the history cannot load", async () => {
+		const retry = vi.fn();
+		addOpening("a", SAVED, retry);
+		await showOpen(pane("1"));
+		expect(noticeIn("1")).toContain("Your text is safe.");
+		paneOf("1")
+			?.querySelector<HTMLButtonElement>("[data-slot=alert] button")
+			?.click();
+		expect(retry).toHaveBeenCalledOnce();
+		expect(richIn("1")?.textContent).toContain("Last.");
+	});
+});

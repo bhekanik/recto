@@ -1,7 +1,17 @@
+import type { Nodes } from "mdast";
+
+import { rangeOf } from "@/lib/markdown/cut-marks";
 import { bodyOf } from "@/lib/markdown/frontmatter";
 import { readTree } from "@/lib/markdown/parse";
 import { rangeFinder } from "@/lib/markdown/same-range";
-import { readVisible, type VisibleText } from "@/lib/markdown/visible-text";
+import {
+	isBareLink,
+	readVisible,
+	unitsOf,
+	type VisibleText,
+} from "@/lib/markdown/visible-text";
+
+type Range = { from: number; to: number };
 
 function partsAt(text: string, sentinel: string): string[] | null {
 	const code = sentinel.charCodeAt(0).toString(16).toUpperCase();
@@ -34,19 +44,57 @@ export function caretOffsetIn(
 	const [before, after] = partsAt(marked, sentinel) ?? [];
 	if (before === undefined || after === undefined) return null;
 	const plain = before + sentinel + after;
-	const target = visibleIn(markdown);
 	const place = { from: before.length, to: before.length };
 	const found = markdown.startsWith(before)
 		? place
 		: rangeFinder(before + after, markdown)(place);
-	const offset =
+	return afterCharacter(
+		markdown,
 		found?.from ??
-		endOfCharacterBefore(visibleIn(plain).text, sentinel, target) ??
-		placeByCount(before, markdown);
-	const split = target.places.find(
+			endOfCharacterBefore(
+				visibleIn(plain).text,
+				sentinel,
+				visibleIn(markdown),
+			) ??
+			placeByCount(before, markdown),
+	);
+}
+
+type Written = Range & { units: () => ReturnType<typeof unitsOf> };
+
+/** The pieces of text of `markdown` that hold `offset` or end at it. */
+function textAt(markdown: string, offset: number): Written[] {
+	const walk = (node: Nodes, isInBareLink: boolean): Written[] => {
+		const { from, to } = rangeOf(node);
+		if (offset < from || to < offset) return [];
+		if (node.type === "break")
+			return [
+				{ from, to, units: () => [{ text: " ", from: 0, to: to - from }] },
+			];
+		if (["text", "inlineCode", "code"].includes(node.type) && "value" in node) {
+			const source = markdown.slice(from, to);
+			return [{ from, to, units: () => unitsOf(node, source, isInBareLink) }];
+		}
+		if (!("children" in node)) return [];
+		const isBare = isBareLink(node, markdown.slice(from, from + 1));
+		return node.children.flatMap((child) => walk(child, isBare));
+	};
+	const { children } = bodyOf(readTree(markdown), markdown);
+	return children.flatMap((child) => walk(child, false));
+}
+
+/** `offset`, moved to the end of the entity or escape of `markdown` it is in. */
+function afterCharacter(markdown: string, offset: number): number {
+	const inside = textAt(markdown, offset).find(
 		({ from, to }) => from < offset && offset < to,
 	);
-	return split?.to ?? offset;
+	const split = inside
+		?.units()
+		.find(
+			(unit) =>
+				inside.from + unit.from < offset && offset < inside.from + unit.to,
+		);
+	return inside && split ? inside.from + split.to : offset;
 }
 
 function visibleIn(markdown: string): VisibleText {
@@ -86,7 +134,20 @@ function placeByCount(before: string, markdown: string): number {
 	return offset;
 }
 
-type Range = { from: number; to: number };
+/**
+ * The caret at `offset` of `typed` as an offset into its canonical Markdown.
+ * Null when it is not at a character, or has no certain twin.
+ */
+export function caretInCanonical(
+	typed: string,
+	offset: number,
+	canonical: string,
+): number | null {
+	if (textAt(typed, offset).length === 0) return null;
+	const place = { from: offset, to: offset };
+	const found = rangeFinder(typed, canonical)(place);
+	return found && afterCharacter(canonical, found.from);
+}
 
 export function sentinelsFor(markdown: string): [string, string] | null {
 	const free: string[] = [];
