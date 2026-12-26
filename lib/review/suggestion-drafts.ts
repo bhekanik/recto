@@ -6,6 +6,7 @@ import {
 	newProjectionId,
 	type RecoverableDraft,
 	releaseKeptDraft,
+	type SuggestionBase,
 	saveDraft,
 	takeRecoverableDrafts,
 } from "@/lib/sync/draft-buffer";
@@ -13,8 +14,6 @@ import { canDetectLiveTabs, releaseItem } from "@/lib/sync/tab-identity";
 import { toast } from "@/lib/ui/toast";
 
 import { mergeBranch } from "./merge";
-
-export type SuggestionBase = NonNullable<DraftRecord["suggestedOn"]>;
 
 export type ServerText = {
 	markdown: string;

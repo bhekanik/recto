@@ -6,6 +6,7 @@ import {
 	SNAPSHOT_EVERY_N,
 } from "@/lib/history/patch";
 import { ulid } from "@/lib/history/ulid";
+import type { SuggestionBase } from "@/lib/sync/draft-buffer";
 import { classifyRefusal, type Refusal } from "@/lib/sync/refusal";
 
 export type SuggestionNode = {
@@ -61,7 +62,7 @@ export class SuggestionSaver {
 		);
 	}
 
-	get base(): { nodeId: string; markdown: string; sentMarkdown?: string } {
+	get base(): SuggestionBase {
 		return {
 			nodeId: this.parentNodeId,
 			markdown: this.parentMarkdown,
