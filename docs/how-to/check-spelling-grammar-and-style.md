@@ -55,4 +55,4 @@ To bring back the issues you dismissed, choose `Show again` under the suggestion
 
 The check uses rules, so it misses some errors that depend on meaning. For a deeper read, choose `Proofread with Assist` in the panel. That sends the draft to the AI service. Assist must be on.
 
-The check works for English only. If a draft is in another language, Recto uses the spelling check in your browser. Title and subtitle fields always use the spelling check in your browser.
+The check works for English only. If a draft is in another language, Recto uses the spelling check in your browser. Title and subtitle fields use the spelling check in your browser when spelling and grammar is on.
