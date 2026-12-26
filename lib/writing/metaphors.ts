@@ -1,3 +1,4 @@
+import { cleanFlagNote, type Flag } from "@/lib/markdown/flags";
 import type { LabFinding, LabReview } from "./lab";
 import type { WritingMark } from "./marks";
 import { type Range, sentenceAt } from "./targets";
@@ -90,6 +91,31 @@ export function keepWalkOnAStop(review: LabReview): LabReview {
 
 export function reworkNote(review: LabReview, stop: MetaphorStop): string {
 	return `Rework the metaphor: ${phrases(review, stop).join(", ")}`;
+}
+
+export function flagOfStop(
+	review: LabReview,
+	stop: MetaphorStop,
+	flags: readonly Flag[],
+): number {
+	const noteOf = (other: MetaphorStop) =>
+		cleanFlagNote(reworkNote(review, other));
+	const startOf = (other: MetaphorStop) =>
+		Math.min(...other.findings.map(({ from }) => from));
+	const note = noteOf(stop);
+	const start = startOf(stop);
+	const nextAlike = Math.min(
+		...metaphorStops(review)
+			.filter((other) => startOf(other) > start && noteOf(other) === note)
+			.map(startOf),
+	);
+	return flags.findIndex(
+		(flag) =>
+			flag.note === note &&
+			flag.from > start &&
+			flag.from < nextAlike &&
+			!review.text.slice(start, flag.from).includes("\n\n"),
+	);
 }
 
 const LINE_START = /^(?:\s|[-*+>#]|\d{1,9}[.)]\s)+/;

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import { findFlags, flagToken } from "@/lib/markdown/flags";
 import { followReview, type LabReview, labMarksFor } from "./lab";
 import {
 	currentStop,
 	decideStop,
+	flagOfStop,
 	metaphorStops,
 	NEW_WALK,
 	phrases,
@@ -115,5 +117,40 @@ describe("the metaphor walkthrough", () => {
 		expect(stop && reworkNote(review, stop)).toBe(
 			"Rework the metaphor: toolkits, buy, point",
 		);
+	});
+});
+
+describe("the flag of a stop", () => {
+	const draft = "One pillar stands. Another pillar falls.\n\nA pillar waits.";
+	const alike: LabReview = {
+		...review,
+		text: draft,
+		findings: [...draft.matchAll(/pillar/g)].map(({ index }, group) => ({
+			from: index,
+			to: index + 6,
+			reason: "",
+			group,
+		})),
+	};
+	const flagAfter = (shown: LabReview, group: number) => {
+		const stop = metaphorStops(shown)[group];
+		const at = stop?.findings[0]?.to ?? 0;
+		const token = stop ? flagToken(reworkNote(shown, stop)) : "";
+		return followReview(
+			shown,
+			shown.text.slice(0, at) + token + shown.text.slice(at),
+		);
+	};
+	const flags = (shown: LabReview) =>
+		metaphorStops(shown).map((stop) =>
+			flagOfStop(shown, stop, findFlags(shown.text)),
+		);
+
+	it("belongs to one stop when several have the same words", () => {
+		expect(flags(alike)).toEqual([-1, -1, -1]);
+		expect(flags(flagAfter(alike, 0))).toEqual([0, -1, -1]);
+		expect(flags(flagAfter(alike, 1))).toEqual([-1, 0, -1]);
+		expect(flags(flagAfter(flagAfter(alike, 0), 1))).toEqual([0, 1, -1]);
+		expect(flags(flagAfter(flagAfter(alike, 2), 0))).toEqual([0, -1, 1]);
 	});
 });

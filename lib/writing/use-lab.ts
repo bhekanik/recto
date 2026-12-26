@@ -14,7 +14,7 @@ import { AiRequestOwner } from "@/lib/ai/request-owner";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
-import { cleanFlagNote, findFlags } from "@/lib/markdown/flags";
+import { findFlags } from "@/lib/markdown/flags";
 import type { Mode } from "@/lib/modes/types";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
@@ -37,6 +37,7 @@ import {
 import {
 	currentStop,
 	decideStop,
+	flagOfStop,
 	type MetaphorChoice,
 	NEW_WALK,
 	reworkNote,
@@ -539,9 +540,7 @@ export function useLab({
 			const stop = currentStop(current);
 			if (!stop) return;
 			const note = reworkNote(current, stop);
-			const flagged = findFlags(current.text).findIndex(
-				(flag) => flag.note === cleanFlagNote(note),
-			);
+			const flagged = flagOfStop(current, stop, findFlags(current.text));
 			if (choice === "keep" && flagged !== -1) handle.flags?.remove(flagged);
 			if (choice === "rework" && flagged === -1) {
 				const at = handle.metaphor?.end() ?? null;
