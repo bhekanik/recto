@@ -75,10 +75,112 @@ struct AlternativesTests {
             with: " Web sentence.", writing: model.state.writing))
         #expect(await Self.until { model.state.markdown == changed })
 
-        if keep { await model.keepAlternative() } else { model.restoreAlternative() }
-        #expect(model.storage.markdown == changed)
-        #expect(mirror.markdown == changed)
+        var expected = changed
+        if keep {
+            model.startKeeping()
+            mirror.markdown += " Typed."
+            model.accept(RectoEditorEdit(markdown: mirror.markdown, structural: false), from: mirror)
+            await model.keepAlternative()
+            expected = changed + " Typed."
+        } else {
+            model.restoreAlternative()
+        }
+        #expect(model.storage.markdown == expected)
+        #expect(mirror.markdown == expected)
         await registry.release(model.localId)
+        await model.close()
+    }
+
+    @Test("text typed while a wording is being kept lands on the kept draft, in both panes, as its own undo step",
+          arguments: ["tiny", "immense"], [0, 1, 3, 8, 20, 60])
+    func typeWhileKeeping(wording: String, yields: Int) async throws {
+        for composes in [false, true] {
+            let store = try RectoStore.inMemory()
+            let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
+            let model = try await open(registry: registry, store: store)
+            let source = "A small plan here."
+            model.storage.markdown = source
+            model.accept(RectoEditorEdit(markdown: source, structural: true))
+            await model.save()
+            let mirror = model.makeMirror()
+            let (window, view) = try await Self.mount(model, mirror)
+            defer { window.close() }
+            await model.addAlternative(wording, at: (source as NSString).range(of: "small"), scope: .word)
+            let group = try #require(model.writing.alternatives.first)
+            model.showAlternative(group.candidates[1].id, in: group.id)
+            await Self.settle(window)
+
+            model.startKeeping()
+            for _ in 0..<yields { await Task.yield() }
+            view.setSelectedRange(NSRange(location: NSMaxRange((view.string as NSString).range(of: "plan")), length: 0))
+            if composes {
+                view.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+                await model.keepAlternative()
+                await Self.settle(window)
+                view.insertText("日", replacementRange: view.markedRange())
+            } else {
+                view.insertText("日", replacementRange: view.selectedRange())
+            }
+            await model.save()
+
+            let kept = wording == "tiny" ? "A tiny plan here." : "An immense plan here."
+            let typed = kept.replacingOccurrences(of: "plan", with: "plan日")
+            #expect(model.state.markdown == typed)
+            #expect(model.storage.markdown == typed)
+            #expect(mirror.markdown == typed)
+            #expect(view.string == typed)
+            #expect(view.selectedRange() == NSRange(location: NSMaxRange((typed as NSString).range(of: "日")), length: 0))
+            #expect(model.editError == nil)
+            let saved = try #require(model.writing.alternatives.first)
+            #expect(saved.candidates.map(\.text) == ["small", wording])
+            #expect((typed as NSString).substring(with: saved.range) == wording)
+            await model.undo()
+            #expect(model.storage.markdown == kept)
+            await model.undo()
+            #expect(model.storage.markdown == source)
+            await model.close()
+        }
+    }
+
+    @Test("text typed while a wording is being kept is saved when the app quits then")
+    func quitWhileKeeping() async throws {
+        let store = try RectoStore.inMemory()
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
+        let model = try await open(registry: registry, store: store)
+        await model.addAlternative("pressure", at: (draft as NSString).range(of: "tension"), scope: .word)
+        let group = try #require(model.writing.alternatives.first)
+        model.showAlternative(group.candidates[1].id, in: group.id)
+        model.startKeeping()
+        model.storage.markdown += " Typed."
+        model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false), from: model.storage)
+        await registry.flushAll()
+        #expect(try await store.document(localId: model.localId)?.markdown == "Much of the pressure in design. Typed.")
+        await model.close()
+    }
+
+    @Test("restoring or undoing with a wording on show keeps the wording first, and every pane shows the result", arguments: [true, false])
+    func moveDuringPreview(restores: Bool) async throws {
+        let model = try await open()
+        let version = model.state.head
+        let mirror = model.makeMirror()
+        let longer = draft + " More."
+        model.storage.markdown = longer
+        model.accept(RectoEditorEdit(markdown: longer, structural: true))
+        await model.addAlternative("pressure", at: (draft as NSString).range(of: "tension"), scope: .word)
+        let group = try #require(model.writing.alternatives.first)
+        model.showAlternative(group.candidates[1].id, in: group.id)
+
+        if restores { await model.restore(version) } else { await model.undo() }
+        let expected = restores ? draft : longer
+        #expect(model.preview == nil)
+        #expect(model.state.markdown == expected)
+        #expect(model.storage.markdown == expected)
+        #expect(mirror.markdown == expected)
+        #expect(model.editError == nil)
+        if restores {
+            await model.undo()
+            #expect(model.storage.markdown == "Much of the pressure in design. More.", "the wording is a version of its own")
+        }
         await model.close()
     }
 
@@ -184,6 +286,29 @@ struct AlternativesTests {
         await model.close()
     }
 
+    private static func mount(_ model: CloudDocumentModel, _ mirror: RectoTextStorage) async throws -> (NSWindow, NSTextView) {
+        let styler = MarkdownStyler(presentation: .rich, theme: .twilight, undo: .external)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: HStack {
+            RectoEditorView(storage: model.storage, styler: styler, onEdit: { model.accept($0, from: model.storage) })
+            RectoEditorView(storage: mirror, styler: styler, onEdit: { model.accept($0, from: mirror) })
+        })
+        window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(await until { mirror.textView.nsTextView != nil })
+        let view = try #require(model.storage.textView.nsTextView)
+        #expect(window.makeFirstResponder(view))
+        return (window, view)
+    }
+
+    private static func settle(_ window: NSWindow) async {
+        for _ in 0..<2 {
+            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+    }
+
     private static func until(_ condition: () -> Bool) async -> Bool {
         for _ in 0..<60 {
             if condition() { return true }
@@ -236,6 +361,24 @@ struct GhostTests {
         #expect(model.writing.ghosts.map(\.range) == [cut])
         await model.undo()
         #expect(model.writing.ghosts.isEmpty)
+        await model.close()
+    }
+
+    @Test("a ghost asked for with a wording on show takes the words selected, after a/an is corrected")
+    func ghostDuringPreview() async throws {
+        let store = try RectoStore.inMemory()
+        let document = try await DocumentLibrary(store: store, sync: nil, origin: "ghost-test").createDocument(title: "Ghost")
+        let model = try await CloudDocumentModel.open(
+            localId: document.localId, registry: DocumentSessionRegistry(store: store, sync: nil, origin: "ghost-test"))
+        let draft = "Like a thumbtack, for example."
+        model.storage.markdown = draft
+        model.accept(RectoEditorEdit(markdown: draft, structural: true))
+        await model.addAlternative("eraser", at: (draft as NSString).range(of: "thumbtack"), scope: .word)
+        let group = try #require(model.writing.alternatives.first)
+        model.showAlternative(group.candidates[1].id, in: group.id)
+        await model.toggleGhost((model.storage.markdown as NSString).range(of: "for example"))
+        #expect(model.state.markdown == "Like an eraser, for example.")
+        #expect(model.writing.ghosts.map { (model.state.markdown as NSString).substring(with: $0.range) } == ["for example"])
         await model.close()
     }
 }

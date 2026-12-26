@@ -19,7 +19,7 @@ struct CloudDocumentView: View {
     @State private var storage: RectoTextStorage?
     @State private var openingError: String?
     @State private var chrome: EditorHostController
-    @State private var vim = VimHostState()
+    @State private var vim = VimHostState(isAccountText: true)
     @State private var zen = ZenMode()
     @State private var wordCount = DocumentWordCount()
     @State private var lint = ProseLint()
@@ -286,7 +286,7 @@ struct CloudDocumentView: View {
         let activate = panes?.activate ?? {}
         chrome.onFocus = { [model, chrome] in
             // Back in the text: the wording on show is the one the writer chose.
-            if model.preview != nil { Task { await model.keepAlternative() } }
+            model.startKeeping()
             // A click in a faded cut keeps those words.
             if ai?.lab != nil, let caret = chrome.seam?.selectedRange,
                caret.length == 0, NSApp.currentEvent?.type == .leftMouseUp || NSApp.currentEvent?.type == .leftMouseDown {

@@ -77,6 +77,7 @@ public final class VimEngine {
         let exitInsertMode: JSValue
         let saveState: JSValue
         let restoreState: JSValue
+        let clearState: JSValue
     }
 
     public init(bundleURL: URL? = nil, host: VimHost) throws {
@@ -145,7 +146,8 @@ public final class VimEngine {
             getOption: try member("getOption"),
             exitInsertMode: try member("exitInsertMode"),
             saveState: try member("saveState"),
-            restoreState: try member("restoreState"))
+            restoreState: try member("restoreState"),
+            clearState: try member("clearState"))
 
         guard let versionValue = api.objectForKeyedSubscript("version"), versionValue.isString,
             let version = versionValue.toString()
@@ -343,6 +345,10 @@ public final class VimEngine {
 
     public func restoreState(_ json: String) {
         functions.restoreState.call(withArguments: [json])
+    }
+
+    public func clearState() {
+        functions.clearState.call(withArguments: [])
     }
 
     // MARK: - Bridge

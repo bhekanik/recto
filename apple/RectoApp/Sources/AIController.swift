@@ -54,11 +54,14 @@ final class AIController {
     enum TransformState: Equatable {
         case picking
         case running
+        case unchanged
         /// Applied; in pending mode Keep or Reject decides.
         case done(output: String, warnings: [String], awaitingDecision: Bool)
     }
 
-    var sheet: Sheet?
+    var sheet: Sheet? {
+        didSet { if sheet != .transform, transformState == .running { stopTransform() } }
+    }
     private(set) var selection: Selection?
 
     /// The Lab's trim proposal: cuts shown faded over `base`, none applied
@@ -133,6 +136,9 @@ final class AIController {
     /// Why the key sheet is open or still open, when the server refused a key.
     private(set) var keyNotice: String?
 
+    @ObservationIgnored private var transformRun: UUID?
+    @ObservationIgnored private var opening: Task<Void, Never>?
+    @ObservationIgnored private var rewriteVersion: String?
     @ObservationIgnored private var afterConsent: (() -> Void)?
     @ObservationIgnored private let settings: StudioSettings
     @ObservationIgnored private let chrome: EditorHostController
@@ -295,20 +301,10 @@ final class AIController {
     static func follow(_ review: inout LabReview, to markdown: String) {
         guard !(review.text as NSString).isEqual(to: markdown) else { return }
         let patch = computePatch(review.text, markdown)
-        let delta = patch.insert.count - (patch.to - patch.from)
-        func shift(_ range: NSRange) -> NSRange? {
-            let start = range.location, end = NSMaxRange(range)
-            if patch.to <= start { return NSRange(location: start + delta, length: range.length) }
-            if patch.from >= end { return range }
-            if patch.from >= start, patch.to <= end, range.length + delta > 0 {
-                return NSRange(location: start, length: range.length + delta)
-            }
-            return nil
-        }
         review.findings = review.findings.compactMap { finding in
-            shift(finding.range).map { var moved = finding; moved.range = $0; return moved }
+            finding.range.shifted(through: patch).map { var moved = finding; moved.range = $0; return moved }
         }
-        review.opening = review.opening.flatMap(shift)
+        review.opening = review.opening.flatMap { $0.shifted(through: patch) }
         review.text = markdown
     }
 
@@ -316,10 +312,11 @@ final class AIController {
 
     /// Ask for other wordings of `range`; they join its alternatives marked as AI's.
     func suggestAlternatives(for range: NSRange, scope: AlternativeGroup.Scope) {
-        withConsent { [weak self] in Task { await self?.runSuggestions(for: range, scope: scope) } }
+        let asked = storage().markdown
+        withConsent { [weak self] in Task { await self?.runSuggestions(for: range, of: asked, scope: scope) } }
     }
 
-    private func runSuggestions(for range: NSRange, scope: AlternativeGroup.Scope) async {
+    private func runSuggestions(for range: NSRange, of asked: String, scope: AlternativeGroup.Scope) async {
         guard let client, suggesting == nil else { return }
         await model.keepAlternative()
         suggesting = range
@@ -327,6 +324,9 @@ final class AIController {
         do {
             let source = try await source(client)
             let text = source.markdown as NSString
+            guard let range = range.carried(from: asked, to: source.markdown) else {
+                throw AIClient.Failure.message("The draft changed while Assist was suggesting. Try again.")
+            }
             guard NSMaxRange(range) <= text.length, range.length > 0 else { return }
             let passage = text.substring(with: range)
             let wordings = try await client.alternatives(
@@ -441,59 +441,108 @@ final class AIController {
     }
 
     func beginTransform(on range: NSRange) {
-        let storage = storage()
-        guard range.length > 0 else {
+        stopTransform()
+        guard model.preview != nil else { return openTransform(on: range) }
+        let shown = storage().markdown
+        opening = Task {
+            await model.keepAlternative()
+            guard let range = range.carried(from: shown, to: storage().markdown) else {
+                errorMessage = "The document changed after you selected the text. Select it again."
+                return
+            }
+            openTransform(on: range)
+        }
+    }
+
+    private func openTransform(on range: NSRange) {
+        let markdown = storage().markdown
+        guard range.length > 0, NSMaxRange(range) <= (markdown as NSString).length else {
             errorMessage = "Select the text to rewrite."
             return
         }
-        let text = (storage.markdown as NSString).substring(with: range)
-        selection = Selection(range: range, text: text, markdown: storage.markdown)
-        transformState = .picking
+        selection = Selection(range: range, text: (markdown as NSString).substring(with: range), markdown: markdown)
         withConsent { [weak self] in self?.sheet = .transform }
     }
 
+    private func stopTransform() {
+        opening = nil
+        selection = nil
+        transformRun = nil
+        rewriteVersion = nil
+        transformState = .picking
+    }
+
     func runTransform(instruction: String, presetId: String?) async {
-        guard let client, let selection else { return }
+        await opening?.value
+        guard let client, let selection, transformState == .picking else { return }
         let label = TransformPreset.label(presetId: presetId, freeText: instruction)
+        let run = UUID()
+        transformRun = run
         transformState = .running
         do {
             let source = try await source(client)
-            guard source.markdown == selection.markdown else {
+            guard transformRun == run else { return }
+            guard Self.isSame(source.markdown, selection.markdown) else {
                 throw AIClient.Failure.message("The document changed after you selected the text. Select it again.")
             }
-            let output = try await client.transform(source, instruction: instruction, selection: selection.text)
-            let storage = storage()
-            guard storage.markdown == selection.markdown else {
-                throw AIClient.Failure.message("The document changed during the rewrite. Nothing was applied.")
-            }
+            let output = try await client.transform(
+                source, instruction: instruction, selection: selection.text, isWanted: { transformRun == run })
             let replaced = (selection.markdown as NSString).replacingCharacters(in: selection.range, with: output)
             let next = (try? await SharedRectoCore.core().normalize(replaced)) ?? replaced
-            storage.markdown = next
-            model.accept(RectoEditorEdit(markdown: next, structural: true), from: storage, origin: "ai:\(label)")
-            await model.save()
             let warnings = (try? await SharedRectoCore.core().transformWarnings(
                 original: selection.text, rewritten: output, presetId: presetId)) ?? []
+            let known = Set(await model.historyNodes().map(\.nodeId))
+            guard transformRun == run else { return }
+            guard !Self.isSame(replaced, selection.markdown), !Self.isSame(next, selection.markdown) else {
+                transformState = .unchanged
+                return
+            }
+            let storage = storage()
+            guard model.preview == nil, Self.isSame(storage.markdown, selection.markdown) else {
+                throw AIClient.Failure.message("The document changed during the rewrite. Nothing was applied.")
+            }
+            storage.markdown = next
+            guard model.accept(RectoEditorEdit(markdown: next, structural: true), from: storage, origin: "ai:\(label)") else {
+                throw AIClient.Failure.message("Recto couldn’t put the rewrite in the draft. Your text hasn’t changed.")
+            }
+            await model.save()
+            let version = await model.historyNodes()
+                .last { !known.contains($0.nodeId) && $0.origin == "ai:\(label)" }?.nodeId
+            guard transformRun == run else { return await takeBack(version) }
+            rewriteVersion = version
             let pending = settings.aiTransformMode == .pending
             transformState = .done(output: output, warnings: warnings, awaitingDecision: pending)
             if !pending { sheet = nil }
         } catch {
-            transformState = .picking
+            guard transformRun == run else { return }
+            stopTransform()
             sheet = nil
             fail(error)
         }
     }
 
+    private static func isSame(_ lhs: String, _ rhs: String) -> Bool { (lhs as NSString).isEqual(to: rhs) }
+
     /// Keep: the edit already landed; close.
     func keep() {
         sheet = nil
-        transformState = .picking
+        stopTransform()
     }
 
     /// Reject: the AI edit is its own node, so undo takes it back.
     func reject() async {
-        sheet = nil
-        transformState = .picking
-        await model.undo()
+        let version = rewriteVersion
+        let applied = if case .done = transformState { true } else { false }
+        keep()
+        if applied { await takeBack(version) }
+    }
+
+    private func takeBack(_ version: String?) async {
+        var undone: Bool? = false
+        if let version { undone = await model.takeBack(version) }
+        if undone == false {
+            errorMessage = "The draft changed after the rewrite, so Recto didn’t undo it. The earlier text is in History."
+        }
     }
 
     // MARK: - Review, related, re-index

@@ -940,10 +940,13 @@ public actor DocumentSession {
   /// Move to the parent node, past any suggestion. Returns false at the root, and
   /// when new text arrived while the move was prepared: the text stays.
   @discardableResult
-  public func undo() async throws -> Bool {
+  public func undo(only nodeId: String? = nil) async throws -> Bool {
     try await moving {
-      try await performFlush(claimingServerDraft: true)
+      try await performFlush(claimingServerDraft: nodeId == nil)
       guard let document, let target = undoTarget(from: document.localHeadNodeId) else {
+        return false
+      }
+      if let nodeId, document.localHeadNodeId != nodeId || document.holdsServerDraft {
         return false
       }
       try await performNavigate(to: target)
