@@ -349,7 +349,9 @@ Decision:
 - **HTML is sanitized only at preview render time**, never in the stored document. The preview path (**D5**) is MDAST → `remark-rehype` (with `allowDangerousHtml` so the raw HTML reaches rehype) → **`rehype-sanitize`** → `rehype-stringify`. Sanitization happens on the HAST, so dangerous tags/attributes (`<script>`, `on*=`, `javascript:` URLs, etc.) are removed **from the rendered view only**. The Markdown source keeps the author's bytes.
 - **Rationale:** stripping HTML at the source would be lossy (violates D7's contract); sanitizing at the source would also be lossy and surprising (the author's text would change under them). Sanitizing only at render keeps the document honest *and* the preview safe. This matches the stack table in blueprint `README.md` §6 (`remark-rehype`, `rehype-sanitize`, `rehype-stringify`).
 - **The one exception that is content, not HTML structure:** `<br>` inside a table cell (§4.1) is the sanctioned in-cell break representation and is allowed through sanitization.
-- **The rich editor does not author arbitrary HTML** (§7). Raw HTML enters only via the raw/Vim editors or paste; it is preserved and only ever sanitized at preview.
+- **The rich editor does not author arbitrary HTML** (§7). Raw HTML enters only via the raw/Vim editors, where it is preserved and only ever sanitized at preview. HTML pasted or dropped into Rich mode brings in no `html` nodes and no unsafe link or image (`lib/export/sanitize.ts`), whether smart paste is on or off. Text dragged inside the editor moves unchanged.
+- **Rich mode shows an unsafe link without its `href`.** It uses the same protocol list as the exports. The link stays in the Markdown.
+- **Rich mode shows an unsafe image without its `src`.** Only `http`, `https`, relative, same-origin `blob:` and raster `data:` addresses load. A saved image stays in the Markdown; pasted and dropped content loses it.
 
 ### 4.7 Blockquotes (nesting)
 
@@ -384,7 +386,7 @@ What the contract guarantees, in product terms (blueprint `README.md` §4, princ
 - Hand-edit raw Markdown, then open it in **rich** → no content is lost or reshaped beyond normalization.
 - Re-saving an unedited document does **not** churn `documents.markdown` (no spurious diff, no undo-tree noise, no sync write — see [`05-lossless-bridge.md`](./05-lossless-bridge.md) and `10-sync-persistence.md`).
 
-What it does **not** promise: that *cosmetic* input (a `*` bullet, a Setext heading, ragged table spacing, trailing-space hard breaks) survives **verbatim**. Those are normalized to the canonical form (§3). The contract is **byte-stability of the canonical form**, which is what "lossless within the supported dialect" means. The one place we promise *verbatim* survival is **YAML frontmatter body** (§4.3) — and we achieve it by never touching the YAML internals.
+What it does **not** promise: that *cosmetic* input (a `*` bullet, a Setext heading, ragged table spacing, trailing-space hard breaks) survives **verbatim**. Those are normalized to the canonical form (§3) in the block the writer edits; rich mode leaves every other block as it was saved ([ADR-43](./14-tech-decisions.md#adr-43--rich-mode-keeps-the-text-it-was-given)). The contract is **byte-stability of the canonical form**, which is what "lossless within the supported dialect" means. The one place we promise *verbatim* survival through an edit is **YAML frontmatter body** (§4.3): changing a header field rewrites only that field's lines.
 
 Anything that would violate the contract is, by definition, **out of dialect** and is the rich editor's responsibility not to produce (§7) and the parser's responsibility to degrade gracefully (preserve as text, never crash).
 

@@ -185,7 +185,7 @@ A single keystroke flows as follows. Steps in `[brackets]` are conditional. This
         origin-guarded + throttled + cursor-preserving        → (./05-lossless-bridge.md)
         │
         ▼
- (4) word count + undo-node candidate recomputed locally (D15, D8)
+ (4) undo-node candidate grouped locally (D8); word count at the next pause (D15)
         │
         ▼   (debounced — NOT every keystroke; off the hot path; D11)
  (5) debounced Convex mutation fires:
@@ -233,6 +233,8 @@ A canonical model is destroyed (its editor instances torn down and the in-memory
 - The document is removed from the workspace's `openDocumentIds`.
 
 Before destruction, the standard guarantee holds: a final debounced flush is forced so no pending edits are lost (§8). Reference-count the model by the number of panes bound to it; tear down at zero.
+
+The workspace also drops its copy of the document's text and undo tree, but only when nothing depends on it. It keeps a closed document while it has words that are neither saved nor in the draft buffer, a write the server refused, or a conflict the writer has not seen. It checks again each time the open documents change.
 
 ---
 
@@ -307,7 +309,7 @@ Why editors live in refs and not in React state: binding an editor's value to a 
 The non-negotiable promise is **never lose a word** (Product principle 2; Plan Definition of Done item 3). The architecture backs it with layered safety, ordered from most-local to most-durable:
 
 1. **Local-owns-live (first line).** Because the canonical model lives in memory and is authoritative (D11), input is never blocked or lost waiting on the network. A slow or failed mutation cannot cost the user a keystroke.
-2. **Local draft buffer.** Pending, not-yet-flushed canonical content is retained locally (so an in-flight debounce window, a tab close, or a crash does not drop the most recent edits). On reload the local buffer is reconciled against the hydrated `documents.markdown`; the freshest content wins, and the version-history safety net (below) covers the rare conflict. Exact buffering/flush mechanics are specified in [`./10-sync-persistence.md`](./10-sync-persistence.md).
+2. **Local draft buffer.** Pending, not-yet-flushed canonical content is retained locally (so an in-flight debounce window, a tab close, or a crash does not drop the most recent edits). On reload the buffer is placed in the undo tree by the node it was typed on, not by its timestamp: it resumes, or it becomes a branch if the document moved on. Exact buffering/flush mechanics are specified in [`./10-sync-persistence.md`](./10-sync-persistence.md).
 3. **Forced flush on teardown.** When a model is destroyed (§6.3) or the page is unloading, a final debounced mutation is forced before release.
 4. **Append-only history as a backstop.** The `docNodes` DAG is append-only and immutable (D8); even if a `documents.markdown` snapshot is overwritten by a last-write-wins race, prior states remain reachable through the undo tree and tagged versions (D8, D9; [`./07-undo-tree.md`](./07-undo-tree.md)). History is the durable undo-of-last-resort.
 5. **Graceful offline.** With no network, editing continues entirely on the local model and draft buffer; mutations queue and flush on reconnect. Reactive hydration simply pauses. The offline contract — queueing, reconnect flush, and the stale-version guard for the "two devices within the debounce window" case — is specified in [`./10-sync-persistence.md`](./10-sync-persistence.md).

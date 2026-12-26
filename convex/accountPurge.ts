@@ -10,6 +10,7 @@ import {
 	removeBlobReferences,
 } from "./blobReferences";
 import { cleanupDocumentBatch } from "./documentCleanup";
+import { removeDocumentSummary } from "./documentSummaries";
 import { storageFileTokens } from "./storageTokens";
 
 type MutationCtx = GenericMutationCtx<DataModel>;
@@ -352,7 +353,7 @@ async function purgeReviewerNodes(
  * progress anywhere: there is no cursor to resume from, only "what is still
  * there".
  *
- * `granteeEmail` is the caller's email from the verified JWT, needed for the
+ * `granteeEmail` is the caller's email, unless it is not verified, needed for the
  * invites other people addressed to them by email but which were never claimed
  * (`documentShares.granteeUserId` is only filled in on first access).
  */
@@ -461,6 +462,7 @@ export const purgeData = internalMutation({
 			// Nothing was deleted for this document, so every dependent table is
 			// empty and the document row itself can go.
 			if (state.deleted === before && state.budget > 0) {
+				await removeDocumentSummary(ctx, doc._id);
 				await ctx.db.delete(doc._id);
 				state.deleted += 1;
 				state.budget -= 1;
@@ -506,10 +508,21 @@ export const purgeData = internalMutation({
 									.withIndex("by_grantee_email", (q) =>
 										q.eq("granteeEmail", email),
 									)
+									.filter((q) => q.eq(q.field("granteeUserId"), undefined))
 									.take(n),
 						]
 					: []),
 				// Rows keyed straight to the user.
+				(n) =>
+					ctx.db
+						.query("documentSummaries")
+						.withIndex("by_user_updated", (q) => q.eq("userId", args.userId))
+						.take(n),
+				(n) =>
+					ctx.db
+						.query("documentOwners")
+						.withIndex("by_user", (q) => q.eq("userId", args.userId))
+						.take(n),
 				(n) =>
 					ctx.db
 						.query("writingStats")

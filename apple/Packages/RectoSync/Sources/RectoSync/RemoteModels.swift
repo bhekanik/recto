@@ -174,6 +174,12 @@ public struct RemoteDocument: Decodable, Sendable, Equatable {
   public let createdAt: Double
   public let updatedAt: Double
 
+  var body: RectoStore.ServerBody {
+    RectoStore.ServerBody(
+      markdown: markdown, wordCount: Int(wordCount), title: title,
+      headNodeId: markdownHeadNodeId, updatedAt: updatedAt)
+  }
+
   private enum CodingKeys: String, CodingKey {
     case id = "_id"
     case title, titleMode, markdown, wordCount, currentNodeId, markdownHeadNodeId, pointerRevision

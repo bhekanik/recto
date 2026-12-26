@@ -15,18 +15,27 @@ import {
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { BridgeSession } from "@/lib/bridge/coordinator";
+import type { BridgeSession } from "@/lib/bridge/coordinator";
+import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
+import { liveBridge } from "@/lib/editor/load";
+import { snapshotText } from "@/lib/editor/text-snapshot";
+import type { DraftConflict } from "@/lib/history/draft-lineage";
 import { getDeviceOrigin } from "@/lib/history/origin";
 import {
 	type BlockedWrite,
+	type DocumentHistory,
 	type HistoryController,
 	useDocumentHistory,
 } from "@/lib/history/use-document-history";
-import { deriveTitleFromMarkdown } from "@/lib/markdown";
+import { useLazyModule } from "@/lib/loading/lazy-module";
+import { useAccessQuery } from "@/lib/review/use-access-query";
 import { useReviewerHistory } from "@/lib/review/use-reviewer-history";
-import type { ProjectionKind } from "@/lib/sync/draft-buffer";
+import { newProjectionId, type ProjectionKind } from "@/lib/sync/draft-buffer";
+import { readTextFacts } from "@/lib/sync/text-facts";
 import { type SyncStatus, useDocumentSync } from "@/lib/sync/use-document-sync";
+import { toast } from "@/lib/ui/toast";
 import { DocumentModelRegistry } from "./document-registry";
+import { withoutLostDocuments } from "./operations";
 import { openDocumentIdsFromTree } from "./queries";
 import type { WorkspaceState } from "./types";
 import {
@@ -36,10 +45,15 @@ import {
 	type WorkspaceActions,
 } from "./use-workspace-persistence";
 
+type GranteeRole = "commenter" | "suggester";
+type PaneChange = EditorChange & { handle?: EditorHandle | null };
+
 export type DocumentSyncState = {
 	wordCount: number;
 	syncStatus: SyncStatus;
-	pendingConflict: boolean;
+	/** Unsent text that the server had passed, until the writer dismisses it. */
+	draftConflict: DraftConflict | null;
+	dismissDraftConflict: () => void;
 	/** Null until the history hook has decided what this document shows. */
 	markdown: string | null;
 	/**
@@ -55,10 +69,15 @@ export type DocumentSyncState = {
 	retryBlockedWrite: () => void;
 	/** Discard the stuck write and everything behind it, keeping the text. */
 	resolveBlockedWrite: () => void;
-	handleEditorChange: () => void;
-	flushMarkdown: (markdown: string) => Promise<void>;
+	handleEditorChange: (change?: PaneChange) => void;
+	flushMarkdown: () => Promise<void>;
 	recordHistory: (opts?: { structural?: boolean }) => void;
 	flushHistory: () => void;
+	hasUnstoredWork: () => boolean;
+	/** Set when the document could not be opened, until the writer tries again. */
+	retryOpen: (() => void) | null;
+	/** Someone else's document whose text is on screen; null for the writer's own. */
+	share: { title: string; hasEnded: boolean } | null;
 };
 
 type WorkspaceContextValue = {
@@ -117,28 +136,40 @@ type SyncHostProps = {
  * dropped, not appended.
  *
  * The branch decision keys on `review.documentShareState`: a non-null `role`
- * other than "owner" means the caller opened a shared-with-me doc.
+ * other than "owner" means the caller opened a shared-with-me doc. It stays that
+ * way when the share ends, so the reviewer's text stays on screen.
  */
 function DocumentSyncHost(props: SyncHostProps) {
 	const shareState = useQuery(api.review.documentShareState, {
 		documentId: props.documentId,
 	});
 
-	// Loading: render nothing rather than briefly mounting the owner path for a
-	// doc that may turn out to be shared-with-me (which would risk an owner write).
-	if (shareState === undefined) return null;
+	const [grantedRole, setGrantedRole] = useState<GranteeRole | null>(null);
+	const [openedAs, setOpenedAs] = useState<GranteeRole | null>(null);
+	const role = shareState?.role;
+	if (role && role !== "owner") {
+		if (role !== grantedRole) setGrantedRole(role);
+		if (role !== openedAs && openedAs !== "suggester") setOpenedAs(role);
+	}
 
-	const isGrantee = shareState !== null && shareState.role !== "owner";
-
-	if (isGrantee) {
+	if (grantedRole) {
 		return (
 			<ReviewerSyncHost
+				key={openedAs}
 				{...props}
-				canSuggest={shareState.role === "suggester"}
+				canSuggest={grantedRole === "suggester"}
+				hasEnded={shareState === null}
 			/>
 		);
 	}
+	// Loading: render nothing rather than briefly mounting the owner path for a
+	// doc that may turn out to be shared-with-me (which would risk an owner write).
+	if (shareState === undefined) return null;
 	return <OwnerSyncHost {...props} />;
+}
+
+function deriveTitle(markdown: string): string {
+	return readTextFacts(markdown).title;
 }
 
 function OwnerSyncHost({
@@ -164,13 +195,21 @@ function OwnerSyncHost({
 	// this render keeps current. Every getter reads a ref INSIDE the history hook
 	// that advances synchronously on commit/navigate, so a mode switch that
 	// flushes history and markdown in one tick sees the new head (R5).
-	const historyApiRef = useRef<HistoryController | null>(null);
+	const historyApiRef = useRef<DocumentHistory | null>(null);
 	const getCurrentHeadNodeId = useCallback(
 		() => historyApiRef.current?.getHeadNodeId() ?? null,
 		[],
 	);
+	const getDraftLineage = useCallback(
+		() => historyApiRef.current?.getDraftLineage() ?? null,
+		[],
+	);
 	const getHasPendingDraft = useCallback(
 		() => historyApiRef.current?.hasPendingDraft() ?? false,
+		[],
+	);
+	const getIsCommitted = useCallback(
+		(markdown: string) => historyApiRef.current?.isCommitted(markdown) ?? false,
 		[],
 	);
 	const reconcileRemote = useCallback(
@@ -183,12 +222,13 @@ function OwnerSyncHost({
 		getEditorHandle,
 		serverMarkdown: document?.markdown,
 		serverUpdatedAt: document?.updatedAt,
-		serverCurrentNodeId: document?.currentNodeId,
 		enabled,
-		deriveTitle: deriveTitleFromMarkdown,
+		deriveTitle,
 		isManualTitle: document?.titleMode !== "derived",
 		getCurrentHeadNodeId,
+		getDraftLineage,
 		getHasPendingDraft,
+		getIsCommitted,
 		reconcileRemote,
 	});
 
@@ -243,7 +283,10 @@ function OwnerSyncHost({
 					projection.resolvedProjectionId,
 				);
 			} else if (projection.source === "recovered-draft") {
-				adoptRecoveredDraft(projection.markdown, projection.kind);
+				adoptRecoveredDraft(
+					projection.markdown,
+					projection.projectionId ?? newProjectionId(),
+				);
 			} else {
 				// A programmatic seed (AI accept, version restore) never reaches
 				// handleEditorChange, and a pointer move changes no text at all, so
@@ -276,10 +319,17 @@ function OwnerSyncHost({
 		getBaselineUpdatedAt: sync.getBaselineUpdatedAt,
 		enabled,
 		origin: getDeviceOrigin(),
+		deriveTitle,
 		onProjection,
 		onProjectionSettled: settleLocalProjection,
 		getPendingProjectionId: sync.getPendingProjectionId,
+		getIsBackedUp: sync.getIsBackedUp,
+		recoveryReady: sync.recoveryReady,
 		getRecoveredDraft: sync.getRecoveredDraft,
+		getKeptDrafts: sync.getKeptDrafts,
+		keepRecoveredDraft: sync.keepRecoveredDraft,
+		onKeptDraftSettled: sync.settleKeptDraft,
+		onDraftConflict: sync.reportDraftConflict,
 	});
 	historyApiRef.current = history;
 
@@ -295,10 +345,16 @@ function OwnerSyncHost({
 	// One change handler feeds both the autosave and the undo-tree grouping.
 	const syncChange = sync.handleEditorChange;
 	const recordHistory = history.recordChange;
-	const handleEditorChange = useCallback(() => {
-		syncChange();
-		recordHistory();
-	}, [syncChange, recordHistory]);
+	const handleEditorChange = useCallback(
+		(change?: PaneChange) => {
+			const handle = change?.handle ?? getEditorHandle();
+			if (!handle) return;
+			const text = snapshotText(handle);
+			syncChange(text);
+			recordHistory({ text, structural: change?.structural });
+		},
+		[getEditorHandle, syncChange, recordHistory],
+	);
 
 	useEffect(() => {
 		if (document) {
@@ -314,7 +370,8 @@ function OwnerSyncHost({
 	stateRef.current = {
 		wordCount: sync.wordCount,
 		syncStatus: sync.syncStatus,
-		pendingConflict: sync.pendingConflict,
+		draftConflict: sync.draftConflict,
+		dismissDraftConflict: sync.dismissDraftConflict,
 		markdown: projectedMarkdown,
 		projectionGeneration,
 		hasPendingWrites: history.hasPendingWrites,
@@ -325,6 +382,9 @@ function OwnerSyncHost({
 		flushMarkdown: sync.flushMarkdown,
 		recordHistory: history.recordChange,
 		flushHistory: history.flush,
+		hasUnstoredWork: sync.hasUnstoredWork,
+		retryOpen: history.retryOpen,
+		share: null,
 	};
 
 	const historyRef = useRef<HistoryController>(history);
@@ -339,9 +399,10 @@ function OwnerSyncHost({
 		documentId,
 		sync.wordCount,
 		sync.syncStatus,
-		sync.pendingConflict,
+		sync.draftConflict,
 		history.hasPendingWrites,
 		history.blockedWrite,
+		history.retryOpen,
 		// The PROJECTION, not documents.markdown: a change that only moves what
 		// the panes should render — an undo, a branch switch, a remote projection
 		// at the same word count — never touched the raw field, so it never
@@ -366,20 +427,27 @@ function OwnerSyncHost({
 	return null;
 }
 
+type OpenedText = {
+	title: string;
+	markdown: string;
+	baseNodeId: string;
+	baseMarkdown: string;
+};
+
 /**
  * Reviewer-mode sync/history host (plan 010 Phase C). Mounted INSTEAD of
  * `OwnerSyncHost` for a doc shared-with-me (any non-owner grantee). It
  * deliberately does NOT run `useDocumentSync` (the owner autosave) nor the owner
  * `useDocumentHistory` (which advances the owner pointer). Instead it seeds the
- * editor once from `review.getReviewerDocument` and — for a `suggester` only —
+ * editor once from `review.getReviewerDocument` (for a `suggester`, that includes
+ * their own open suggestions) and — for a `suggester` only —
  * routes edits to the reviewer's shadow branch via `useReviewerHistory` →
  * `review.reviewerAppend`. A `commenter` gets the same read-only seed (so
  * comments anchor against the live text) but its edits are dropped.
  *
  * This is the UI-side isolation boundary: the owner's `documents` row is never
- * written by a grantee's keystrokes. The `DocumentSyncState` it publishes has a
- * neutral "synced" status (reviewer suggestions are append-only and don't carry
- * the owner's save lifecycle) and a no-op `flushMarkdown`/conflict surface.
+ * written by a grantee's keystrokes. The `DocumentSyncState` it publishes carries
+ * the save state of the suggestions and a no-op `flushMarkdown`/conflict surface.
  */
 function ReviewerSyncHost({
 	documentId,
@@ -388,9 +456,28 @@ function ReviewerSyncHost({
 	onSyncUpdate,
 	onHistoryUpdate,
 	canSuggest,
-}: SyncHostProps & { canSuggest: boolean }) {
+	hasEnded,
+}: SyncHostProps & { canSuggest: boolean; hasEnded: boolean }) {
 	const { userId } = useAuth();
-	const shared = useQuery(api.review.getReviewerDocument, { documentId });
+	const [opened, setOpened] = useState<OpenedText | null>(null);
+	const [isRetrying, setIsRetrying] = useState(false);
+	const live = useAccessQuery(
+		api.review.getReviewerDocument,
+		opened || isRetrying ? "skip" : { documentId },
+	);
+	useEffect(() => {
+		if (isRetrying) setIsRetrying(false);
+	}, [isRetrying]);
+	const hasFailed = !opened && (isRetrying || live instanceof Error);
+	const retryOpen = useCallback(() => setIsRetrying(true), []);
+	const [hostId] = useState(newProjectionId);
+	if (!opened && live && !(live instanceof Error)) {
+		const { title, markdown, baseNodeId, suggestions } = live;
+		setOpened({
+			title,
+			...(suggestions ?? { markdown, baseNodeId, baseMarkdown: markdown }),
+		});
+	}
 	const [editorReady, setEditorReady] = useState(false);
 	const seededRef = useRef(false);
 
@@ -399,33 +486,31 @@ function ReviewerSyncHost({
 		[registry, documentId, activePaneId],
 	);
 
-	const enabled = editorReady && shared !== undefined;
-	const wordCount = shared
-		? shared.markdown.trim()
-			? shared.markdown.trim().split(/\s+/).length
-			: 0
-		: 0;
+	const enabled = editorReady && opened !== null;
 
 	const history = useReviewerHistory({
 		documentId,
 		reviewerUserId: userId ?? "",
 		getEditorHandle,
-		seedMarkdown: shared?.markdown,
-		baseNodeId: shared?.baseNodeId,
+		seedMarkdown: opened?.markdown,
+		baseNodeId: opened?.baseNodeId,
+		baseMarkdown: opened?.baseMarkdown,
 		enabled,
 	});
+	const markdown = history.markdown ?? opened?.markdown ?? "";
+	const title = opened?.title ?? null;
+	const wordCount = markdown.trim() ? markdown.trim().split(/\s+/).length : 0;
 
-	// Seed the reviewer editor ONCE from the owner's current materialized markdown.
+	// Seed the reviewer editor ONCE from the text the document opened with.
 	// The editor then owns live state — it is NEVER re-bound to this reactive query
 	// (re-seeding would clobber the reviewer's in-progress branch). Retry until the
 	// editor handle is mounted.
 	useEffect(() => {
-		if (!enabled || seededRef.current || shared === undefined || !shared)
-			return;
+		if (!enabled || seededRef.current || !opened) return;
 		const trySeed = (): boolean => {
 			const handle = getEditorHandle();
 			if (!handle) return false;
-			handle.seed(shared.markdown, { programmatic: true });
+			handle.seed(opened.markdown, { programmatic: true });
 			seededRef.current = true;
 			return true;
 		};
@@ -434,53 +519,70 @@ function ReviewerSyncHost({
 			if (trySeed()) window.clearInterval(interval);
 		}, 50);
 		return () => window.clearInterval(interval);
-	}, [enabled, getEditorHandle, shared]);
+	}, [enabled, getEditorHandle, opened]);
 
 	useEffect(() => {
-		if (shared) {
+		if (opened) {
 			const t = setTimeout(() => setEditorReady(true), 50);
 			return () => clearTimeout(t);
 		}
 		setEditorReady(false);
-	}, [shared]);
+	}, [opened]);
 
 	// Only a `suggester` records edits onto a branch; a `commenter` is read-only
 	// (its keystrokes are dropped, never appended — the editor stays a viewer).
 	const recordHistory = history.recordChange;
-	const handleEditorChange = useCallback(() => {
-		if (canSuggest) recordHistory();
-	}, [canSuggest, recordHistory]);
+	const handleEditorChange = useCallback(
+		(change?: PaneChange) => {
+			if (canSuggest) recordHistory(change);
+		},
+		[canSuggest, recordHistory],
+	);
 	const noopRecord = useCallback(() => {}, []);
 	const noopFlush = useCallback(() => {}, []);
-	const noopResolveBlocked = useCallback(() => {}, []);
+	const noopDismiss = useCallback(() => {}, []);
 
 	const stateRef = useRef<DocumentSyncState | null>(null);
 	stateRef.current = {
 		wordCount,
-		// Reviewer suggestions are append-only; there is no owner-save lifecycle to
-		// surface, so show a settled status rather than the autosave states.
 		syncStatus: "saved",
-		pendingConflict: false,
-		markdown: shared?.markdown ?? "",
-		projectionGeneration: "reviewer",
-		hasPendingWrites: false,
-		blockedWrite: null,
-		retryBlockedWrite: noopResolveBlocked,
-		resolveBlockedWrite: noopResolveBlocked,
+		draftConflict: null,
+		dismissDraftConflict: noopDismiss,
+		markdown: hasFailed ? null : markdown,
+		projectionGeneration: `${hostId}:${history.replacements}`,
+		hasPendingWrites: history.hasPendingWrites,
+		blockedWrite: history.blockedWrite,
+		retryBlockedWrite: history.retryBlockedWrite,
+		resolveBlockedWrite: history.resolveBlockedWrite,
 		handleEditorChange,
 		// No owner write path for a grantee — flushing markdown is a no-op.
 		flushMarkdown: async () => {},
 		recordHistory: canSuggest ? history.recordChange : noopRecord,
 		flushHistory: canSuggest ? history.flush : noopFlush,
+		hasUnstoredWork: () => false,
+		retryOpen: hasFailed ? retryOpen : null,
+		share: title === null ? null : { title, hasEnded },
 	};
 
 	const historyRef = useRef<HistoryController>(history);
 	historyRef.current = history;
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: word count + seed availability are the display-relevant triggers; body reads live stateRef
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the text and the save state are the display-relevant triggers; body reads live stateRef
 	useEffect(() => {
 		if (stateRef.current) onSyncUpdate(documentId, stateRef.current);
-	}, [documentId, wordCount, shared?.markdown, onSyncUpdate]);
+	}, [
+		documentId,
+		wordCount,
+		markdown,
+		history.replacements,
+		history.hasPendingWrites,
+		history.blockedWrite,
+		title,
+		canSuggest,
+		hasEnded,
+		hasFailed,
+		onSyncUpdate,
+	]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: pointer + node count are the display-relevant triggers
 	useEffect(() => {
@@ -503,6 +605,10 @@ export function WorkspaceProvider({
 	children: ReactNode;
 }) {
 	const documents = useQuery(api.documents.list, enabled ? {} : "skip");
+	const sharedWithMe = useQuery(
+		api.review.listSharedWithMe,
+		enabled ? {} : "skip",
+	);
 	const registryRef = useRef(new DocumentModelRegistry());
 	const registry = registryRef.current;
 	const syncStoreRef = useRef(new Map<Id<"documents">, DocumentSyncState>());
@@ -511,16 +617,59 @@ export function WorkspaceProvider({
 	const [historyVersion, setHistoryVersion] = useState(0);
 
 	const validDocumentIds = useMemo(
-		() => new Set(documents?.map((d) => d._id) ?? []),
-		[documents],
+		() =>
+			documents && sharedWithMe
+				? new Set([...documents, ...sharedWithMe].map((d) => d._id))
+				: null,
+		[documents, sharedWithMe],
 	);
 
 	const {
-		workspace,
+		workspace: storedWorkspace,
 		setWorkspace,
 		scheduleSave,
 		loading: workspaceLoading,
 	} = useWorkspacePersistence({ enabled, validDocumentIds });
+
+	const sharedTitlesRef = useRef(new Map<string, string>());
+	const knownDocumentIdsRef = useRef(new Set<string>());
+	const workspace = useMemo(() => {
+		if (!storedWorkspace || !validDocumentIds) return storedWorkspace;
+		const keepable = new Set<string>(validDocumentIds);
+		for (const [id, { share }] of syncStoreRef.current) {
+			if (share) keepable.add(id);
+		}
+		return withoutLostDocuments(
+			storedWorkspace,
+			knownDocumentIdsRef.current,
+			keepable,
+		);
+	}, [storedWorkspace, validDocumentIds]);
+	useEffect(() => {
+		for (const id of validDocumentIds ?? []) {
+			knownDocumentIdsRef.current.add(id);
+		}
+		for (const { _id, title } of sharedWithMe ?? []) {
+			sharedTitlesRef.current.set(_id, title);
+		}
+		if (!workspace || !storedWorkspace || workspace === storedWorkspace) return;
+		setWorkspace(workspace);
+		scheduleSave(workspace);
+		const open = new Set(openDocumentIdsFromTree(workspace.paneTree));
+		for (const id of openDocumentIdsFromTree(storedWorkspace.paneTree)) {
+			const title = sharedTitlesRef.current.get(id);
+			if (title && !open.has(id)) {
+				toast(`"${title}" is no longer shared with you.`, "info");
+			}
+		}
+	}, [
+		workspace,
+		storedWorkspace,
+		validDocumentIds,
+		sharedWithMe,
+		setWorkspace,
+		scheduleSave,
+	]);
 
 	const [documentSwitcherOpen, setDocumentSwitcherOpen] = useState(false);
 
@@ -539,18 +688,21 @@ export function WorkspaceProvider({
 			const prev = syncStoreRef.current.get(documentId);
 			syncStoreRef.current.set(documentId, state);
 			// Re-render consumers only when display-relevant values change; the
-			// function refs in `state` are read lazily via getDocumentSync.
+			// other function refs in `state` are read lazily via getDocumentSync.
 			if (
 				!prev ||
 				prev.wordCount !== state.wordCount ||
 				prev.syncStatus !== state.syncStatus ||
-				prev.pendingConflict !== state.pendingConflict ||
+				prev.draftConflict !== state.draftConflict ||
 				prev.markdown !== state.markdown ||
 				// An undo can republish identical text; without this the panes never
 				// learn that their mode snapshot has been superseded.
 				prev.projectionGeneration !== state.projectionGeneration ||
 				prev.hasPendingWrites !== state.hasPendingWrites ||
-				prev.blockedWrite !== state.blockedWrite
+				prev.blockedWrite !== state.blockedWrite ||
+				prev.retryOpen !== state.retryOpen ||
+				prev.handleEditorChange !== state.handleEditorChange ||
+				prev.share?.hasEnded !== state.share?.hasEnded
 			) {
 				setSyncVersion((v) => v + 1);
 			}
@@ -586,6 +738,19 @@ export function WorkspaceProvider({
 			historyStoreRef.current.get(documentId) ?? null,
 		[historyVersion],
 	);
+
+	useEffect(() => {
+		const open = new Set(openDocumentIds);
+		for (const [documentId, state] of syncStoreRef.current) {
+			const isNeeded =
+				state.blockedWrite !== null ||
+				state.draftConflict !== null ||
+				state.hasUnstoredWork();
+			if (open.has(documentId) || isNeeded) continue;
+			syncStoreRef.current.delete(documentId);
+			historyStoreRef.current.delete(documentId);
+		}
+	}, [openDocumentIds]);
 
 	const contextValue = useMemo(
 		() => ({
@@ -632,12 +797,13 @@ export function useBridgeSession(
 	markdown: string,
 ): BridgeSession | null {
 	const { registry } = useWorkspace();
+	const bridge = useLazyModule(liveBridge);
 
 	useEffect(() => {
-		if (!documentId) return;
+		if (!documentId || !bridge) return;
 		let session = registry.getBridge(documentId);
 		if (!session) {
-			session = new BridgeSession(markdown);
+			session = new bridge.BridgeSession(markdown);
 			registry.setBridge(documentId, session);
 		} else if (!session.isActive()) {
 			// Race guard: only re-seed the bridge's in-memory mdast from the reactive
@@ -650,7 +816,7 @@ export function useBridgeSession(
 			// handleRichUpdate/handleRawUpdate (version/isApplying-guarded) instead.
 			session.setMarkdown(markdown);
 		}
-	}, [documentId, markdown, registry]);
+	}, [bridge, documentId, markdown, registry]);
 
 	return documentId ? registry.getBridge(documentId) : null;
 }

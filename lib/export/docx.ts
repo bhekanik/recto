@@ -36,6 +36,9 @@ export async function exportDocxFile(source: ExportSource): Promise<void> {
 		triggerDownload(blob, `${safeFilename(source.title)}.docx`);
 		toast("Exported Word document", "success");
 	} catch {
-		toast("Couldn't export .docx", "error");
+		toast(
+			"Couldn't export .docx. Check your connection, then try again. If that doesn't work, reload the page.",
+			"error",
+		);
 	}
 }

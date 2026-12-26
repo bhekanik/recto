@@ -2,12 +2,8 @@ import { ConvexError } from "convex/values";
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
 import { api } from "./_generated/api";
-import {
-	MARKDOWN_TOO_LARGE_MESSAGE,
-	MAX_MARKDOWN_LENGTH,
-	type RefusalCode,
-	TERMINAL_REFUSAL_CODES,
-} from "./documents";
+import { MARKDOWN_TOO_LARGE_MESSAGE, MAX_MARKDOWN_LENGTH } from "./documents";
+import { type RefusalCode, TERMINAL_REFUSAL_CODES } from "./refusalCodes";
 import schema from "./schema";
 
 // Explicit module map for convex-test (mirrors convex/writingStats.test.ts).
@@ -199,6 +195,26 @@ describe("documents.commitEdit", () => {
 		// The branch is preserved — the writer's text is reachable in the tree.
 		const nodes = await owner.query(api.docNodes.listSince, { documentId });
 		expect(nodes.map((n) => n.nodeId)).toContain("node-b");
+	});
+
+	it("stores the full text of an offline edit whose parent was cleaned up", async () => {
+		const t = convexTest(schema, modules);
+		const { owner, documentId } = await newDocument(t);
+		const node = nodeFor("offline", "cleaned-up", "Old", "Old and new");
+
+		await owner.mutation(api.documents.commitEdit, {
+			documentId,
+			node,
+			markdown: "Old and new",
+			wordCount: 3,
+			expectedHeadNodeId: "cleaned-up",
+			clientMutationId: "commit-offline",
+		});
+
+		const nodes = await owner.query(api.docNodes.listSince, { documentId });
+		expect(nodes.find(({ nodeId }) => nodeId === "offline")?.snapshot).toBe(
+			"Old and new",
+		);
 	});
 
 	it("replays a retried clientMutationId instead of re-committing", async () => {
@@ -600,6 +616,52 @@ describe("documents.commitEdit", () => {
 		).toBe("node-1");
 	});
 
+	it("a repeated pointer move gets its first answer and moves nothing", async () => {
+		const t = convexTest(schema, modules);
+		const { owner, documentId, rootNodeId } = await newDocument(t);
+		const committed = await owner.mutation(api.documents.commitEdit, {
+			documentId,
+			node: nodeFor("node-1", rootNodeId, "", "one"),
+			markdown: "one",
+			wordCount: 1,
+			expectedHeadNodeId: rootNodeId,
+			clientMutationId: "commit-1",
+		});
+		if (!committed.committed) throw new Error("commit failed");
+		const undo = {
+			documentId,
+			currentNodeId: rootNodeId,
+			markdown: "",
+			wordCount: 0,
+			updatedAt: 0,
+			expectedPointerRevision: committed.pointerRevision,
+			clientMutationId: "undo-1",
+		};
+		const first = await owner.mutation(api.documents.updateCurrentNodeId, undo);
+		expect(first.applied).toBe(true);
+		await owner.mutation(api.documents.updateCurrentNodeId, {
+			...undo,
+			currentNodeId: "node-1",
+			markdown: "one",
+			expectedPointerRevision: first.pointerRevision,
+			clientMutationId: undefined,
+		});
+
+		expect(
+			await owner.mutation(api.documents.updateCurrentNodeId, undo),
+		).toEqual(first);
+		expect(
+			await owner.mutation(api.documents.updateCurrentNodeId, {
+				...undo,
+				clientMutationId: "undo-2",
+			}),
+		).toMatchObject({ applied: false, currentNodeId: "node-1" });
+		expect(await owner.query(api.documents.get, { documentId })).toMatchObject({
+			currentNodeId: "node-1",
+			markdown: "one",
+		});
+	});
+
 	it("a review accept bumps the pointer revision, so a pre-accept CAS move is rejected", async () => {
 		const t = convexTest(schema, modules);
 		const { owner, documentId, rootNodeId } = await newDocument(t);
@@ -699,6 +761,38 @@ describe("documents.commitEdit", () => {
 					owner.mutation(api.documents.commitEdit, {
 						...validCommit,
 						node: { ...validCommit.node, nodeId: "" },
+					}),
+			},
+			{
+				label: "commitEdit malformed patch",
+				code: "invalid_argument",
+				message: "Malformed patch",
+				run: () =>
+					owner.mutation(api.documents.commitEdit, {
+						...validCommit,
+						node: { ...validCommit.node, patch: "not json" },
+					}),
+			},
+			{
+				label: "append malformed patch",
+				code: "invalid_argument",
+				message: "Malformed patch",
+				run: () =>
+					owner.mutation(api.docNodes.append, {
+						documentId,
+						...validCommit.node,
+						patch: JSON.stringify({ from: 2, to: 1, insert: "" }),
+					}),
+			},
+			{
+				label: "append without a patch or a snapshot",
+				code: "invalid_argument",
+				message: "Malformed patch",
+				run: () =>
+					owner.mutation(api.docNodes.append, {
+						documentId,
+						...validCommit.node,
+						patch: "",
 					}),
 			},
 			{

@@ -1,4 +1,4 @@
-import { analyze } from "@/lib/lint/analyze";
+import { proseAnalysis } from "@/lib/lint/load";
 import type { AlternativeGroup } from "./state";
 
 export type Scope = AlternativeGroup["scope"];
@@ -91,7 +91,7 @@ export function alternativeTargets(
 /**
  * The a/an to use before `wording` where the passage at `from` follows one, as
  * the prose linter's indefinite-article rule judges it. Null when nothing
- * changes.
+ * changes, or when the linter cannot load.
  */
 export async function articleFix(
 	text: string,
@@ -104,7 +104,9 @@ export async function articleFix(
 	const article = match?.[1];
 	if (!match || article === undefined) return null;
 	const at = from - (match[2]?.length ?? 0) - article.length;
-	const issues = await analyze(`${article} ${wording}`, {
+	const analysis = await proseAnalysis.load().catch(() => null);
+	if (!analysis) return null;
+	const issues = await analysis.analyze(`${article} ${wording}`, {
 		passive: false,
 		readability: true,
 		adverb: false,

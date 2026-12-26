@@ -54,7 +54,7 @@ enum ExportFile {
     h1,h2,h3,h4,h5,h6 { line-height: 1.25; margin: 1.6em 0 0.5em; font-weight: 600; }
     h1 { font-size: 1.8rem; } h2 { font-size: 1.5rem; } h3 { font-size: 1.3rem; }
     p, ul, ol, blockquote, pre, table { margin: 0 0 1em; }
-    a { color: #0b5; text-decoration: underline; }
+    a { color: #007a38; text-decoration: underline; }
     code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.9em;
       background: #f3f3f3; padding: 0.1em 0.35em; border-radius: 3px; }
     pre { background: #f6f6f6; padding: 1rem; border-radius: 6px; overflow-x: auto; }

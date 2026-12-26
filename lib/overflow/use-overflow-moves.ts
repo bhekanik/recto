@@ -43,7 +43,10 @@ export function useOverflowMoves({
 }: Deps) {
 	const editable = useCallback(() => {
 		if (!activeDocId || activeMode === "preview") {
-			toast("Switch to Rich, Raw or Vim to move text.", "info");
+			toast(
+				"Preview is read-only. Switch to Rich text, Markdown or Vim to move text.",
+				"info",
+			);
 			return null;
 		}
 		const handle = registry.getPrimaryHandle(activeDocId, activePaneId);

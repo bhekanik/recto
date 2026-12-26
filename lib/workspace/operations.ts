@@ -17,6 +17,7 @@ import type {
 	PaneSplit,
 	PaneTree,
 	PaneViewState,
+	WorkspaceState,
 } from "./types";
 import { DEFAULT_VIEW_STATE, MAX_OPEN_PANES } from "./types";
 
@@ -206,17 +207,17 @@ export function closePane(
 	return { tree: newTree, activePaneId: nextActive };
 }
 
-/** Rebind a leaf's document; reset viewState. */
+/** Rebind a leaf's document; reset viewState unless it already shows it. */
 export function setPaneDocument(
 	tree: PaneTree,
 	paneId: string,
 	documentId: Id<"documents"> | null,
 ): PaneTree {
-	return updateLeaf(tree, paneId, (leaf) => ({
-		...leaf,
-		documentId,
-		viewState: { ...DEFAULT_VIEW_STATE },
-	}));
+	return updateLeaf(tree, paneId, (leaf) =>
+		leaf.documentId === documentId
+			? leaf
+			: { ...leaf, documentId, viewState: { ...DEFAULT_VIEW_STATE } },
+	);
 }
 
 /** Record a leaf's mode. */
@@ -284,6 +285,25 @@ export function reconcileDanglingDocs(
 			viewState: { ...DEFAULT_VIEW_STATE },
 		};
 	}) as PaneTree;
+}
+
+/**
+ * Empty the panes whose document the writer has seen and can no longer open: it
+ * was deleted elsewhere, or its share was revoked. An id never seen stays, because
+ * it may only be on its way. Returns the same workspace when nothing was lost.
+ */
+export function withoutLostDocuments(
+	workspace: WorkspaceState,
+	known: ReadonlySet<string>,
+	valid: ReadonlySet<string>,
+): WorkspaceState {
+	const open = openDocumentIdsFromTree(workspace.paneTree);
+	const kept = open.filter((id) => valid.has(id) || !known.has(id));
+	if (kept.length === open.length) return workspace;
+	return {
+		...workspace,
+		paneTree: reconcileDanglingDocs(workspace.paneTree, new Set(kept)),
+	};
 }
 
 /** Parse persisted paneTree JSON safely. */

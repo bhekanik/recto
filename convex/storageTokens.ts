@@ -1,3 +1,5 @@
+import { characterEntities } from "character-entities";
+
 /**
  * Finding the stored files a piece of Markdown points at.
  *
@@ -23,6 +25,9 @@
  */
 const SERVED_URL = /\/api\/storage\/([^\s)"'<>\]]+)/g;
 
+/** The part of a capture before trailing punctuation or an escape. */
+const TOKEN_HEAD = /^[A-Za-z0-9+/=_%-]+/;
+
 /**
  * A bare Convex document id: 32 characters of the id alphabet, not touching a
  * word character on either side. Deliberately narrow — a looser pattern would
@@ -30,14 +35,59 @@ const SERVED_URL = /\/api\/storage\/([^\s)"'<>\]]+)/g;
  */
 const BARE_ID = /(?<![A-Za-z0-9_-])([a-z][a-z0-9]{31})(?![A-Za-z0-9_-])/g;
 
+const ESCAPE =
+	/\\(?:u([0-9a-fA-F]{4})|([\s\S]))|&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));|%([0-7][0-9a-fA-F])/g;
+const MAX_ESCAPE_DEPTH = 4;
+const MAX_CODE_POINT = 0x10ffff;
+const LONE_SURROGATE = /\p{Surrogate}/gu;
+
+function unescapeOnce(text: string): string {
+	return text.replace(
+		ESCAPE,
+		(
+			written: string,
+			unit?: string,
+			char?: string,
+			decimal?: string,
+			hex?: string,
+			name?: string,
+			percent?: string,
+		) => {
+			const code = unit ?? percent;
+			if (code) return String.fromCharCode(Number.parseInt(code, 16));
+			if (char) return "bfnrt".includes(char) ? " " : char;
+			if (name) {
+				return Object.hasOwn(characterEntities, name)
+					? (characterEntities[name] ?? written)
+					: written;
+			}
+			const point = decimal
+				? Number.parseInt(decimal, 10)
+				: Number.parseInt(hex ?? "", 16);
+			return point > MAX_CODE_POINT ? "\ufffd" : String.fromCodePoint(point);
+		},
+	);
+}
+
 /** Every storage token this text could be referring to. */
 export function extractStorageTokens(text: string): string[] {
 	const tokens = new Set<string>();
-	for (const match of text.matchAll(SERVED_URL)) {
-		if (match[1]) tokens.add(match[1]);
-	}
-	for (const match of text.matchAll(BARE_ID)) {
-		if (match[1]) tokens.add(match[1]);
+	let form = text.replace(LONE_SURROGATE, "\ufffd");
+	for (let depth = 0; depth <= MAX_ESCAPE_DEPTH; depth += 1) {
+		for (const match of form.matchAll(SERVED_URL)) {
+			if (!match[1]) continue;
+			tokens.add(match[1]);
+			const head = match[1].match(TOKEN_HEAD)?.[0];
+			if (!head) continue;
+			tokens.add(head);
+			tokens.add(head.replace(/(?<=.)_+$/, ""));
+		}
+		for (const match of form.matchAll(BARE_ID)) {
+			if (match[1]) tokens.add(match[1]);
+		}
+		const next = unescapeOnce(form).replace(LONE_SURROGATE, "\ufffd");
+		if (next === form) break;
+		form = next;
 	}
 	return [...tokens];
 }

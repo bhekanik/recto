@@ -4,37 +4,57 @@ import { useAuth } from "@clerk/nextjs";
 import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { Skeleton } from "@/components/ui/skeleton";
+import { DraftConflictNotice } from "@/components/sync/draft-conflict-notice";
+import { ShareEndedNotice } from "@/components/sync/share-ended-notice";
 import { DocumentHeader } from "@/components/workspace/document-header";
+import {
+	EditorLoading,
+	EditorSkeleton,
+	LoadFailed,
+} from "@/components/workspace/editor-loading";
 import { EmptyPaneBound } from "@/components/workspace/empty-pane";
 import { PaneShell } from "@/components/workspace/pane-shell";
 import { api } from "@/convex/_generated/api";
+import type { Id } from "@/convex/_generated/dataModel";
 import {
-	CodeMirrorEditor,
 	type CodeMirrorEditorHandle,
 	SEARCH_EVENT,
 } from "@/lib/editor/codemirror";
 import { FORMAT_EVENT, type FormatEventDetail } from "@/lib/editor/format";
-import { createPreviewHandle, type EditorHandle } from "@/lib/editor/handle";
+import {
+	createPreviewHandle,
+	type EditorChange,
+	type EditorHandle,
+} from "@/lib/editor/handle";
 import { uploadImage } from "@/lib/editor/image-upload";
 import {
-	MilkdownEditor,
-	type MilkdownEditorHandle,
-} from "@/lib/editor/milkdown";
-import { PreviewPane } from "@/lib/editor/preview";
+	codeEditor,
+	editorForMode,
+	loadEditors,
+	previewPane,
+	richEditor,
+} from "@/lib/editor/load";
+import type { MilkdownEditorHandle } from "@/lib/editor/milkdown";
+import { scrollerOf } from "@/lib/editor/scroller";
 import {
 	EDITOR_CHANGE_EVENT,
 	FOCUS_EDITOR_EVENT,
 	FOCUS_PANE_EVENT,
 	LAB_MARKS_EVENT,
 	LINT_COUNT_EVENT,
+	type LintCountDetail,
 	SWITCH_MODE_EVENT,
 } from "@/lib/events";
+import { exportHtml } from "@/lib/export/load";
+import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
+import { proseAnalysis } from "@/lib/lint/load";
 import { useProseLint } from "@/lib/lint/use-prose-lint";
+import { useLazyModule } from "@/lib/loading/lazy-module";
+import { whenIdle } from "@/lib/loading/when-idle";
 import {
 	type DocumentMeta,
 	EMPTY_META,
-	splitFrontmatter,
+	normalizeMarkdown,
 } from "@/lib/markdown";
 import type { CaretPosition, Mode, VimSubMode } from "@/lib/modes/types";
 import {
@@ -43,6 +63,7 @@ import {
 } from "@/lib/review/summon";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { useIsMobile } from "@/lib/studio/use-is-mobile";
+import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import {
 	activePaneSnapshot,
@@ -73,12 +94,20 @@ const CONVEX_SITE_URL = (
 	)
 ).replace(/\/$/, "");
 
+const CATCH_UP_DELAY_MS = 100;
+
+export type CompareDraft = (
+	documentId: Id<"documents">,
+	nodeId: string,
+) => void;
+
 type PaneEditorProps = {
 	leaf: PaneLeaf;
 	isActive: boolean;
 	onFocus: () => void;
 	onOpenSwitcher: () => void;
 	onCreate: () => void;
+	onCompareDraft: CompareDraft;
 	/** Whether this pane can be closed (more than one pane open). */
 	canClose: boolean;
 	onClose: () => void;
@@ -89,6 +118,11 @@ function focusEditor(handle: EditorHandle): void {
 	requestAnimationFrame(() => handle.focus());
 }
 
+function isShowing(handle: EditorHandle, markdown: string): boolean {
+	const live = handle.getCanonicalMarkdown();
+	return live === markdown || live === normalizeMarkdown(markdown);
+}
+
 /** Per-leaf editor surface; parent keys by paneId for stable mount. */
 export function PaneEditor({
 	leaf,
@@ -96,10 +130,12 @@ export function PaneEditor({
 	onFocus,
 	onOpenSwitcher,
 	onCreate,
+	onCompareDraft,
 	canClose,
 	onClose,
 }: PaneEditorProps) {
-	const { actions, registry, getDocumentHistory } = useWorkspace();
+	const { actions, registry, workspace, getDocumentHistory } = useWorkspace();
+	const activePaneId = workspace?.activePaneId ?? null;
 	const {
 		spellcheck,
 		smartPaste,
@@ -119,12 +155,21 @@ export function PaneEditor({
 	const cmRef = useRef<CodeMirrorEditorHandle>(null);
 	const [vimSubMode, setVimSubMode] = useState<VimSubMode>("normal");
 	const [editorReady, setEditorReady] = useState(false);
+	const CodeMirrorEditor = useLazyModule(codeEditor)?.CodeMirrorEditor;
+	const MilkdownEditor = useLazyModule(richEditor)?.MilkdownEditor;
+	const PreviewPane = useLazyModule(previewPane)?.PreviewPane;
+	const shownPreviewRef = useRef({ documentId: leaf.documentId, markdown: "" });
+	const loadedEditors = `${Boolean(MilkdownEditor)}:${Boolean(CodeMirrorEditor)}`;
 	// A mode switch snapshots the outgoing lens's text so the incoming one has
 	// something to seed from. It is only valid while the published projection is
 	// unchanged: pinning the pane to it indefinitely hid every remote projection
 	// and let a switch back flush the stale snapshot under the adopted node.
 	const [paneSnapshot, setPaneSnapshot] = useState<PaneSnapshot>(null);
-	const [pendingCaret, setPendingCaret] = useState<CaretPosition | null>(null);
+	const [pendingCaret, setPendingCaret] = useState<{
+		place: CaretPosition;
+		markdown: string;
+		offset: number;
+	} | null>(null);
 	// Title/subtitle frontmatter surfaced as the rich-mode header. Milkdown reports
 	// it via onMeta (on seed); the header writes back via richRef.setMeta.
 	const [headerMeta, setHeaderMeta] = useState<DocumentMeta>({ ...EMPTY_META });
@@ -134,6 +179,7 @@ export function PaneEditor({
 		richRef.current?.setMeta(meta);
 	}, []);
 
+	const documentId = leaf.documentId;
 	// Image paste/drop (plan 008) — upload to Convex storage, then the editor's
 	// paste/drop handler (CodeMirror or Milkdown) inserts a canonical image. The
 	// URL resolve happens inside an event handler, so use the imperative client
@@ -142,14 +188,49 @@ export function PaneEditor({
 	// owns them before answering. Splitting those two steps across the network
 	// is what left files unattributed (ADR-21).
 	const { getToken } = useAuth();
-	const handleUploadImage = useCallback(
-		(file: File | Blob) =>
-			uploadImage({
+	const showRecordedRef = useRef(() => {});
+	const activePaneIdRef = useRef(activePaneId);
+	activePaneIdRef.current = activePaneId;
+	const onFocusRef = useRef(onFocus);
+	onFocusRef.current = onFocus;
+	const uploadInto = useCallback(
+		async (editor: { current: EditorHandle | null }, file: File | Blob) => {
+			const surface = editor.current?.getRootElement();
+			if (activePaneIdRef.current !== leaf.paneId) onFocusRef.current();
+			const image = await uploadImage({
 				file,
 				siteUrl: CONVEX_SITE_URL,
 				getToken: () => getToken({ template: "convex" }),
-			}),
-		[getToken],
+			});
+			const shown = modeRef.current === "rich" ? richRef : cmRef;
+			const isShown =
+				modeRef.current !== "preview" &&
+				shown === editor &&
+				surface &&
+				editor.current?.getRootElement() === surface;
+			const activeId = activePaneIdRef.current;
+			const isWritingElsewhere =
+				activeId !== leaf.paneId &&
+				documentId !== null &&
+				registry.isEditing(documentId, activeId);
+			if (!isShown || isWritingElsewhere) {
+				const message =
+					"Image not added because you moved to another view. Add it again.";
+				toast(message, "error");
+				throw new Error(message);
+			}
+			showRecordedRef.current();
+			return image;
+		},
+		[documentId, getToken, leaf.paneId, registry],
+	);
+	const handleRichImage = useCallback(
+		(file: File | Blob) => uploadInto(richRef, file),
+		[uploadInto],
+	);
+	const handleCodeImage = useCallback(
+		(file: File | Blob) => uploadInto(cmRef, file),
+		[uploadInto],
 	);
 
 	// Milkdown reports frontmatter on every seed. While the writer is editing the
@@ -160,11 +241,15 @@ export function PaneEditor({
 		setHeaderMeta(meta);
 	}, []);
 
-	const documentId = leaf.documentId;
 	const sync = useDocumentSyncFor(documentId);
 	const documents = useQuery(api.documents.list, documentId ? {} : "skip");
-	const meta = documents?.find((d) => d._id === documentId);
-	const title = meta?.title ?? "Untitled";
+	const sharedWithMe = useQuery(api.review.listSharedWithMe, {});
+	const title =
+		[...(documents ?? []), ...(sharedWithMe ?? [])].find(
+			(d) => d._id === documentId,
+		)?.title ??
+		sync?.share?.title ??
+		"Untitled";
 
 	const paneMarkdown = activePaneSnapshot(
 		paneSnapshot,
@@ -180,11 +265,11 @@ export function PaneEditor({
 	paneMarkdownRef.current = paneMarkdown;
 
 	const paneSeededRef = useRef(false);
-	const freshSeedDoneRef = useRef(false);
+	const settledProjectionRef = useRef("");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset on document rebind only
 	useEffect(() => {
 		paneSeededRef.current = false;
-		freshSeedDoneRef.current = false;
+		settledProjectionRef.current = "";
 		// The pane outlives the document it was showing, so anything captured
 		// from the previous one has to go: a snapshot of A's text seeded into B
 		// gets flushed under B's head, and A's caret offsets mean nothing here.
@@ -200,19 +285,31 @@ export function PaneEditor({
 		return createPreviewHandle(() => paneMarkdownRef.current ?? markdown);
 	}, [markdown]);
 
-	// Prose linter (plan 004). A per-keystroke tick (incremented from the editors'
-	// onChange) is the linter's only re-analyze signal — it reads live editor text,
-	// never a reactive query, so the editor keeps owning live state. The hook
-	// debounces + runs off the typing hot path (worker, idle fallback).
+	// Prose linter (plan 004). It re-analyzes on a per-keystroke tick (incremented
+	// from the editors' onChange) and when the document is opened or replaced, which
+	// onChange doesn't report. It reads live editor text, never a reactive query, so
+	// the editor keeps owning live state. The hook debounces + runs off the typing
+	// hot path (worker, idle fallback).
 	const [changeTick, setChangeTick] = useState(0);
-	const handleEditorChange = useCallback(() => {
-		sync?.handleEditorChange();
-		setChangeTick((t) => t + 1);
-		// The Lab drops a trim proposal and moves its findings on any edit.
-		window.dispatchEvent(
-			new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
-		);
-	}, [sync, documentId]);
+	const handleEditorChange = useCallback(
+		(handle: EditorHandle | null, change?: EditorChange) => {
+			sync?.handleEditorChange({ ...change, handle });
+			setChangeTick((t) => t + 1);
+			// The Lab drops a trim proposal and moves its findings on any edit.
+			window.dispatchEvent(
+				new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
+			);
+		},
+		[sync, documentId],
+	);
+	const handleRichChange = useCallback(
+		(change: EditorChange) => handleEditorChange(richRef.current, change),
+		[handleEditorChange],
+	);
+	const handleCodeChange = useCallback(
+		() => handleEditorChange(cmRef.current),
+		[handleEditorChange],
+	);
 
 	const {
 		docIssues,
@@ -222,17 +319,17 @@ export function PaneEditor({
 		() => getEditorHandle()?.getCanonicalMarkdown() ?? "",
 		lintCategories,
 		lint,
-		changeTick,
+		`${changeTick}:${editorReady}:${loadedEditors}:${sync?.projectionGeneration}`,
 	);
 
 	// Push fresh issues into whichever surfaces are mounted: CM takes full-doc
 	// offsets, Milkdown takes body-relative issues (it re-searches by text). Also
 	// re-pushes on a mode switch so a freshly mounted editor shows current marks.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: leaf.mode re-pushes current issues into the editor that just became active on a mode switch
+	// biome-ignore lint/correctness/useExhaustiveDependencies: leaf.mode and loadedEditors re-push current issues into the editor that just became active or mounted
 	useEffect(() => {
 		cmRef.current?.setLintIssues(docIssues);
 		richRef.current?.setLintIssues(bodyIssues);
-	}, [docIssues, bodyIssues, leaf.mode]);
+	}, [docIssues, bodyIssues, leaf.mode, loadedEditors]);
 
 	// Surface the active pane's issue count to the status bar via a window event
 	// (avoids prop-drilling through the recursive pane renderer).
@@ -240,7 +337,7 @@ export function PaneEditor({
 		if (!isActive) return;
 		window.dispatchEvent(
 			new CustomEvent(LINT_COUNT_EVENT, {
-				detail: { count: lint ? lintCount : 0 },
+				detail: { count: lint ? lintCount : 0 } satisfies LintCountDetail,
 			}),
 		);
 	}, [isActive, lint, lintCount]);
@@ -268,6 +365,7 @@ export function PaneEditor({
 
 	// Ghosts and alternatives (plan 026), derived from this document's history
 	// once the text settles and drawn by both editors. Display only.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: loadedEditors re-applies the marks into an editor that just mounted
 	useEffect(() => {
 		if (!documentId || markdown === null || leaf.mode === "preview") return;
 		const timer = setTimeout(() => {
@@ -278,7 +376,7 @@ export function PaneEditor({
 			richRef.current?.setWritingMarks(marks);
 		}, 200);
 		return () => clearTimeout(timer);
-	}, [documentId, markdown, leaf.mode, getDocumentHistory]);
+	}, [documentId, markdown, leaf.mode, loadedEditors, getDocumentHistory]);
 
 	// The Lab's cuts and findings (plan 026): studio-shell owns them and pushes
 	// them here for the ACTIVE pane only, as it does comment highlights. A ref
@@ -300,6 +398,7 @@ export function PaneEditor({
 			richRef.current?.setLabMarks([]);
 		};
 	}, [isActive, documentId]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: loadedEditors re-applies the marks into an editor that just mounted
 	useEffect(() => {
 		if (leaf.mode === "preview") return;
 		// The incoming editor mounts after this commit; wait for it, as the
@@ -309,15 +408,15 @@ export function PaneEditor({
 			richRef.current?.setLabMarks(lastLabMarksRef.current);
 		}, 200);
 		return () => clearTimeout(timer);
-	}, [leaf.mode]);
+	}, [leaf.mode, loadedEditors]);
 
 	// Re-apply the latest comment marks into the editor that just became active on a
 	// mode switch (mirrors the lint re-push on leaf.mode change).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: leaf.mode re-applies current marks into the freshly mounted editor
+	// biome-ignore lint/correctness/useExhaustiveDependencies: leaf.mode and loadedEditors re-apply current marks into the freshly mounted editor
 	useEffect(() => {
 		cmRef.current?.setCommentHighlights(lastCommentsRef.current.cm);
 		richRef.current?.setCommentHighlights(lastCommentsRef.current.pm);
-	}, [leaf.mode]);
+	}, [leaf.mode, loadedEditors]);
 
 	useEffect(() => {
 		if (!documentId) return;
@@ -325,6 +424,7 @@ export function PaneEditor({
 		return () => registry.release(documentId);
 	}, [documentId, registry]);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: loadedEditors starts the bounded wiring retry again once a view can exist
 	useEffect(() => {
 		if (!documentId) return;
 		registry.registerPane(documentId, {
@@ -359,7 +459,14 @@ export function PaneEditor({
 			// remaining complementary pair reconnects.
 			registry.wireBridge(documentId);
 		};
-	}, [bridgeSession, documentId, leaf.mode, leaf.paneId, registry]);
+	}, [
+		bridgeSession,
+		documentId,
+		leaf.mode,
+		leaf.paneId,
+		loadedEditors,
+		registry,
+	]);
 
 	useEffect(() => {
 		if (documentId && sync) {
@@ -369,128 +476,167 @@ export function PaneEditor({
 		setEditorReady(false);
 	}, [documentId, sync]);
 
-	// Per-pane idle hydration. The active/focused pane owns its live state and is
-	// seeded + idle-rehydrated by useDocumentSync (D11); here we keep any OTHER
-	// pane bound to the same document (a D6 second pane) showing the canonical
-	// markdown, and restore its persisted cursor/scroll on first seed. We never
-	// seed a focused editor — that would clobber the writer's caret.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: sync?.markdown drives re-hydration; leaf.viewState read once on first seed
+	const recordEverything = useCallback((): string | null => {
+		if (!documentId) return null;
+		getEditorHandle()?.reportLastEdit?.();
+		sync?.flushHistory();
+		return getDocumentHistory(documentId)?.getRecordedText() ?? null;
+	}, [documentId, sync, getDocumentHistory, getEditorHandle]);
+
+	showRecordedRef.current = () => {
+		if (!paneSeededRef.current || leaf.mode === "preview") return;
+		const handle = getEditorHandle();
+		const recorded = recordEverything();
+		if (!handle || recorded === null || isShowing(handle, recorded)) return;
+		const caret = handle.exportCaret();
+		handle.seed(recorded, { programmatic: true });
+		handle.importCaret(caret);
+	};
+
+	const followProjectionRef = useRef((): boolean => true);
+	followProjectionRef.current = () => {
+		if (!documentId || !sync || sync.markdown === null) return true;
+		const handle = getEditorHandle();
+		const isSettled =
+			settledProjectionRef.current === sync.projectionGeneration;
+		if (!isSettled && handle && paneMarkdown === null) {
+			const primary = registry.getPrimaryHandle(documentId, activePaneId);
+			if (primary === handle) {
+				if (!isActive && !isShowing(handle, sync.markdown)) {
+					showRecordedRef.current();
+				}
+			} else {
+				if (primary && !isShowing(primary, sync.markdown)) return false;
+				// The writer may be in this pane's body or its title/subtitle header.
+				const pane = handle.getRootElement()?.closest("[data-pane-id]");
+				if (pane?.contains(document.activeElement)) return false;
+				if (!isShowing(handle, sync.markdown)) {
+					const caret = handle.exportCaret();
+					handle.seed(sync.markdown, { programmatic: true });
+					handle.importCaret(caret);
+				}
+			}
+		}
+		settledProjectionRef.current = sync.projectionGeneration;
+		return true;
+	};
+
+	const restoreFrameRef = useRef(0);
+	const viewStateRef = useRef(leaf.viewState);
+	viewStateRef.current = leaf.viewState;
+	const restoreView = useCallback((handle: EditorHandle) => {
+		const { selection, scrollTop } = viewStateRef.current;
+		const { anchor, head } = selection ?? { anchor: 0, head: 0 };
+		const restoreWhenShown = () => {
+			if (!richRef.current?.getPmView() && !cmRef.current?.getCmView()) {
+				restoreFrameRef.current = requestAnimationFrame(restoreWhenShown);
+				return;
+			}
+			handle.importCaret({ offset: head, anchor, head });
+			const scroller = scrollerOf(handle.getRootElement());
+			if (scroller && scrollTop > 0) {
+				scroller.scrollTop =
+					scrollTop * (scroller.scrollHeight - scroller.clientHeight);
+			}
+		};
+		restoreFrameRef.current = requestAnimationFrame(restoreWhenShown);
+	}, []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another document or mode brings another editor
+	useEffect(
+		() => () => cancelAnimationFrame(restoreFrameRef.current),
+		[documentId, leaf.mode],
+	);
+
+	// A pane is seeded once, when it first shows a document. Whether that landed
+	// is the editor's business: it holds the seed until it can show it. From then
+	// on the active pane owns the live text, and only useDocumentSync and the
+	// history hook replace it (D11). Any OTHER pane bound to the same document
+	// follows the projection, but only while the primary pane shows that same
+	// text: an older one never lands, and a skipped one is tried again.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: loadedEditors seeds the editor that just mounted
 	useEffect(() => {
-		if (!editorReady || !documentId || !sync) return;
 		// Null means the history hook has not decided what this document shows yet
 		// (ADR-19 V2). Seeding raw documents.markdown here is exactly how an
 		// unstamped legacy body used to reach the editor.
-		if (sync.markdown === null) return;
+		if (!editorReady || !documentId || !sync || sync.markdown === null) return;
 		if (leaf.mode === "preview") return;
-		if (paneMarkdown !== null) return; // a local mode-switch owns this pane's content
 		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-		if (!handle || handle.isFocused()) return;
-		// The writer may be editing the title/subtitle (ProseMirror reports itself
-		// as unfocused then) — re-seeding would clobber the header mid-type.
-		if (document.activeElement?.closest("[data-doc-header]")) return;
+		if (!handle) return;
 
-		handle.seed(sync.markdown, { programmatic: true });
-
-		if (!paneSeededRef.current) {
-			paneSeededRef.current = true;
-			const sel = leaf.viewState.selection;
-			const scrollFraction = leaf.viewState.scrollTop;
-			requestAnimationFrame(() => {
-				if (sel) {
-					handle.importCaret({
-						offset: sel.head,
-						anchor: sel.anchor,
-						head: sel.head,
-					});
-				}
-				const root = handle.getRootElement();
-				if (root && scrollFraction > 0) {
-					const max = Math.max(0, root.scrollHeight - root.clientHeight);
-					root.scrollTop = scrollFraction * max;
-				}
-			});
+		if (paneSeededRef.current) {
+			if (followProjectionRef.current()) return;
+			let timer: ReturnType<typeof setTimeout>;
+			const stop = () => {
+				clearTimeout(timer);
+				window.removeEventListener(EDITOR_CHANGE_EVENT, followAfterEdit);
+				window.removeEventListener("focusout", followSoon);
+			};
+			const followSoon = () => {
+				clearTimeout(timer);
+				timer = setTimeout(() => {
+					if (followProjectionRef.current()) stop();
+				}, CATCH_UP_DELAY_MS);
+			};
+			const followAfterEdit = (event: Event) => {
+				if (!(event instanceof CustomEvent)) return;
+				if (event.detail.documentId === documentId) followSoon();
+			};
+			window.addEventListener(EDITOR_CHANGE_EVENT, followAfterEdit);
+			window.addEventListener("focusout", followSoon);
+			followSoon();
+			return stop;
 		}
-	}, [editorReady, documentId, sync, sync?.markdown, leaf.mode, paneMarkdown]);
 
-	// Fresh-pane seed: a new split clones an empty editor that is immediately
-	// focused, so the idle hydration above skips it (focus guard) and the central
-	// sync has already seeded the *previous* active pane. Seed this pane once,
-	// retrying until Milkdown's async ProseMirror view is live. Guarded so it
-	// never re-seeds a pane the writer has since edited or cleared.
+		paneSeededRef.current = true;
+		settledProjectionRef.current = sync.projectionGeneration;
+		if (paneMarkdown !== null) return; // a local mode-switch owns this pane's content
+
+		const recorded = registry.isShared(documentId) ? recordEverything() : null;
+		handle.seed(recorded ?? sync.markdown, { programmatic: true });
+
+		restoreView(handle);
+	}, [
+		editorReady,
+		loadedEditors,
+		documentId,
+		sync,
+		leaf.mode,
+		paneMarkdown,
+		registry,
+		recordEverything,
+		restoreView,
+	]);
+
 	useEffect(() => {
-		if (freshSeedDoneRef.current) return;
-		if (!editorReady || !documentId || leaf.mode === "preview") return;
-		if (paneMarkdown !== null) {
-			freshSeedDoneRef.current = true;
-			return;
-		}
-		const expected = sync?.markdown ?? "";
-		if (!expected.trim()) return; // nothing to seed yet — wait for content
-		// Compare the BODY, not the full canonical: an early frontmatter-only seed
-		// (metaRef set before Milkdown's view was ready) leaves a non-empty
-		// canonical (the `---` block) with an empty body — that still needs seeding.
-		const expectedBody = splitFrontmatter(expected).body.trim();
-
-		let cancelled = false;
-		let attempts = 0;
-		const trySeed = (): boolean => {
-			if (cancelled) return true;
-			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-			if (!handle) return false;
-			const currentBody = splitFrontmatter(
-				handle.getCanonicalMarkdown(),
-			).body.trim();
-			// Body already matches (incl. both empty) — nothing to do.
-			if (currentBody === expectedBody) {
-				freshSeedDoneRef.current = true;
-				return true;
-			}
-			handle.seed(expected, { programmatic: true });
-			// A no-op seed means the inner editor isn't ready yet — retry.
-			const afterBody = splitFrontmatter(
-				handle.getCanonicalMarkdown(),
-			).body.trim();
-			if (afterBody === expectedBody) {
-				freshSeedDoneRef.current = true;
-				return true;
-			}
-			return false;
-		};
-
-		if (trySeed()) return;
-		const interval = window.setInterval(() => {
-			attempts += 1;
-			if (trySeed() || attempts > 200) window.clearInterval(interval);
-		}, 30);
-		return () => {
-			cancelled = true;
-			window.clearInterval(interval);
-		};
-	}, [editorReady, documentId, leaf.mode, sync?.markdown, paneMarkdown]);
+		if (!isActive) return;
+		showRecordedRef.current();
+		return () => richRef.current?.reportLastEdit?.();
+	}, [isActive]);
 
 	// Capture this pane's cursor/scroll when it loses focus so cross-device resume
 	// can restore a recent caret position (blueprint 09 §4.2 — recent is enough).
-	useEffect(() => {
-		if (!documentId || leaf.mode === "preview") return;
-		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-		const root = handle?.getRootElement() ?? null;
-		if (!root) return;
-		const capture = () => {
-			const live = leaf.mode === "rich" ? richRef.current : cmRef.current;
-			if (!live) return;
-			const caret = live.exportCaret();
-			const scrollMax = Math.max(0, root.scrollHeight - root.clientHeight);
-			const scrollTop = scrollMax > 0 ? root.scrollTop / scrollMax : 0;
-			actions.setPaneViewState(leaf.paneId, {
-				selection: { anchor: caret.anchor, head: caret.head },
-				scrollTop: Math.min(1, Math.max(0, scrollTop)),
-			});
-		};
-		root.addEventListener("focusout", capture);
-		return () => root.removeEventListener("focusout", capture);
-	}, [documentId, leaf.mode, leaf.paneId, actions]);
+	const savePlace = () => {
+		if (leaf.mode === "preview") return;
+		const isRich = leaf.mode === "rich";
+		const isShown = isRich
+			? richRef.current?.getPmView()
+			: cmRef.current?.getCmView();
+		const handle = isRich ? richRef.current : cmRef.current;
+		if (!isShown || !handle) return;
+		const { anchor, head } = handle.exportCaret();
+		const scroller = scrollerOf(handle.getRootElement());
+		const scrollTop = scroller
+			? scroller.scrollTop / (scroller.scrollHeight - scroller.clientHeight)
+			: 0;
+		actions.setPaneViewState(leaf.paneId, {
+			selection: { anchor, head },
+			scrollTop: Math.min(1, Math.max(0, scrollTop)),
+		});
+	};
 
 	const lastModeRef = useRef<Mode | null>(null);
+	const waitingModeRef = useRef<Mode | null>(null);
+	const isSearchWaitingRef = useRef(false);
 
 	useEffect(() => {
 		if (!editorReady || !documentId) return;
@@ -510,17 +656,29 @@ export function PaneEditor({
 			if (cancelled) return true;
 			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 			if (!handle) return false;
+			if (isModeSwitch && handle === richRef.current && !handle.getPmView())
+				return false;
 
 			if (isModeSwitch) {
 				handle.seed(markdown, { programmatic: true });
 				if (pendingCaret) {
-					handle.importCaret(pendingCaret);
+					const { place, markdown: from, offset } = pendingCaret;
+					const isSameEditor =
+						previousMode !== "rich" &&
+						previousMode !== "preview" &&
+						leaf.mode !== "rich";
+					if (isSameEditor) handle.importCaret(place);
+					else handle.importMarkdownCaret?.(from, offset);
 					setPendingCaret(null);
 				}
 			}
 
 			if (isActive) focusEditor(handle);
 			lastModeRef.current = leaf.mode;
+			if (isSearchWaitingRef.current && leaf.mode !== "rich") {
+				isSearchWaitingRef.current = false;
+				requestAnimationFrame(() => cmRef.current?.openSearch());
+			}
 			return true;
 		};
 
@@ -534,24 +692,87 @@ export function PaneEditor({
 		};
 	}, [editorReady, documentId, leaf.mode, markdown, pendingCaret, isActive]);
 
+	const switchModeRef = useRef((_to: Mode) => {});
 	const switchMode = useCallback(
 		(to: Mode) => {
+			waitingModeRef.current = null;
+			isSearchWaitingRef.current = false;
 			if (to === leaf.mode) return;
+			const incoming = editorForMode(to);
+			if (!incoming.get()) {
+				waitingModeRef.current = to;
+				incoming.load().then(
+					() => {
+						if (waitingModeRef.current !== to) return;
+						const isSearchWaiting = isSearchWaitingRef.current;
+						switchModeRef.current(to);
+						isSearchWaitingRef.current = isSearchWaiting;
+					},
+					() => {
+						if (waitingModeRef.current !== to) return;
+						waitingModeRef.current = null;
+						isSearchWaitingRef.current = false;
+						toast(
+							"That view did not load. Check your connection, then try again. If that doesn't work, reload the page.",
+							"error",
+						);
+					},
+				);
+				return;
+			}
 			const outgoing = getEditorHandle();
-			const liveMarkdown = outgoing?.getCanonicalMarkdown() ?? markdown;
-			const caret = outgoing?.exportCaret() ?? null;
+			if (!outgoing) {
+				actions.setPaneMode(leaf.paneId, to);
+				return;
+			}
+			// Mode switch is a structural boundary — commit the pending undo node.
+			const saved = recordEverything() ?? markdown;
+			const live = outgoing.getCanonicalMarkdown();
+			const isUntouched =
+				outgoing.isEdited?.() === false && isShowing(outgoing, saved);
+			const liveMarkdown = outgoing.readOnly || isUntouched ? saved : live;
 			setPaneSnapshot({
 				markdown: liveMarkdown,
 				basisGeneration: sync?.projectionGeneration ?? "",
 			});
-			setPendingCaret(caret);
+			if (leaf.mode !== "preview") {
+				const place = outgoing.exportCaret();
+				setPendingCaret({
+					place,
+					markdown: live,
+					offset: outgoing.getMarkdownCaret?.() ?? place.head,
+				});
+			}
 			actions.setPaneMode(leaf.paneId, to);
-			// Mode switch is a structural boundary — commit the pending undo node.
-			sync?.flushHistory();
-			void sync?.flushMarkdown(liveMarkdown);
+			if (!outgoing.readOnly) void sync?.flushMarkdown();
 		},
-		[actions, getEditorHandle, leaf.mode, leaf.paneId, markdown, sync],
+		[
+			actions,
+			getEditorHandle,
+			leaf.mode,
+			leaf.paneId,
+			markdown,
+			recordEverything,
+			sync,
+		],
 	);
+
+	switchModeRef.current = switchMode;
+	useEffect(
+		() => () => {
+			waitingModeRef.current = null;
+		},
+		[],
+	);
+
+	const isWaitingForEditor = !editorForMode(leaf.mode).get();
+	useEffect(() => {
+		if (!documentId || isWaitingForEditor) return;
+		return whenIdle(() => {
+			void loadEditors();
+			void Promise.allSettled([proseAnalysis.load(), exportHtml.load()]);
+		});
+	}, [documentId, isWaitingForEditor]);
 
 	useEffect(() => {
 		if (!isActive) return;
@@ -571,8 +792,10 @@ export function PaneEditor({
 	useEffect(() => {
 		if (!isActive) return;
 		const onSearch = () => {
-			if (leaf.mode !== "raw" && leaf.mode !== "vim") return;
-			cmRef.current?.openSearch();
+			const mode = waitingModeRef.current ?? leaf.mode;
+			if (mode !== "raw" && mode !== "vim") return;
+			if (mode === leaf.mode && cmRef.current) cmRef.current.openSearch();
+			else isSearchWaitingRef.current = true;
 		};
 		window.addEventListener(SEARCH_EVENT, onSearch as EventListener);
 		return () =>
@@ -657,6 +880,20 @@ export function PaneEditor({
 		);
 
 	const isCode = leaf.mode === "raw" || leaf.mode === "vim";
+	const isPreview = leaf.mode === "preview";
+	if (isPreview) {
+		shownPreviewRef.current = {
+			documentId,
+			markdown: readerMarkdown(
+				markdown,
+				ghostRangesFor(markdown, getDocumentHistory(documentId)),
+			),
+		};
+	}
+	const hasPreview =
+		isPreview ||
+		(shownPreviewRef.current.markdown !== "" &&
+			shownPreviewRef.current.documentId === documentId);
 
 	return (
 		<PaneShell
@@ -668,69 +905,98 @@ export function PaneEditor({
 			onFocus={onFocus}
 			canClose={canClose}
 			onClose={onClose}
+			notice={
+				<>
+					<ShareEndedNotice hasEnded={sync?.share?.hasEnded ?? false} />
+					<DraftConflictNotice
+						conflict={sync?.draftConflict ?? null}
+						onCompare={(nodeId) => {
+							if (!documentId) return;
+							onFocus();
+							onCompareDraft(documentId, nodeId);
+						}}
+						onDismiss={() => {
+							sync?.dismissDraftConflict();
+							onFocus();
+							dispatchFocusEditor();
+						}}
+					/>
+				</>
+			}
 		>
-			{loading ? (
-				<Skeleton className="m-[var(--space-4)] min-h-[30vh] rounded-[var(--radius-lg)]" />
+			{loading && sync?.retryOpen ? (
+				<LoadFailed
+					title="This document did not open"
+					onRetry={sync.retryOpen}
+				/>
+			) : loading ? (
+				<EditorSkeleton />
 			) : (
-				<div className="relative h-full min-h-[30vh]">
+				// biome-ignore lint/a11y/noStaticElementInteractions: only listens for focus leaving the editor
+				<div className="relative h-full min-h-[30vh]" onBlur={savePlace}>
 					<div
 						className={paneClass(leaf.mode === "rich")}
 						inert={leaf.mode !== "rich"}
 					>
-						<div className="recto-editor-body recto-rich-pane h-full min-h-0 overflow-auto bg-[var(--color-bg-surface)]">
-							<DocumentHeader
-								meta={headerMeta}
-								onChange={handleMetaChange}
-								onEnterBody={() => richRef.current?.focus()}
-							/>
-							<MilkdownEditor
-								ref={richRef}
-								bridgeSession={bridgeSession}
-								onChange={handleEditorChange}
-								onMeta={handleEditorMeta}
+						{MilkdownEditor ? (
+							<div className="recto-editor-body recto-rich-pane h-full min-h-0 overflow-auto bg-[var(--color-bg-surface)]">
+								<DocumentHeader
+									meta={headerMeta}
+									onChange={handleMetaChange}
+									onEnterBody={() => richRef.current?.focus()}
+								/>
+								<MilkdownEditor
+									key={documentId}
+									ref={richRef}
+									bridgeSession={leaf.mode === "rich" ? bridgeSession : null}
+									onChange={leaf.mode === "rich" ? handleRichChange : undefined}
+									onMeta={handleEditorMeta}
+									typewriter={typewriterEffective}
+									focusDim={focusDim}
+									focusDimScope={focusDimScope}
+									focusBlur={focusBlur}
+									smartPaste={smartPaste}
+									onUploadImage={handleRichImage}
+									className="milkdown"
+								/>
+							</div>
+						) : (
+							leaf.mode === "rich" && <EditorLoading load={richEditor.load} />
+						)}
+					</div>
+					<div className={paneClass(isCode)} inert={!isCode}>
+						{CodeMirrorEditor ? (
+							<CodeMirrorEditor
+								key={documentId}
+								ref={cmRef}
+								vimEnabled={leaf.mode === "vim"}
+								bridgeSession={isCode ? bridgeSession : null}
+								onChange={isCode ? handleCodeChange : undefined}
+								onVimModeChange={setVimSubMode}
+								spellcheck={spellcheck}
+								smartPaste={smartPaste}
 								typewriter={typewriterEffective}
 								focusDim={focusDim}
 								focusDimScope={focusDimScope}
 								focusBlur={focusBlur}
-								smartPaste={smartPaste}
-								onUploadImage={handleUploadImage}
-								className="milkdown"
+								onUploadImage={handleCodeImage}
+								className={`codemirror ${surfaceClass} font-[family-name:var(--font-mono)] text-[length:var(--text-body)]`}
 							/>
-						</div>
+						) : (
+							isCode && <EditorLoading load={codeEditor.load} />
+						)}
 					</div>
-					<div className={paneClass(isCode)} inert={!isCode}>
-						<CodeMirrorEditor
-							ref={cmRef}
-							vimEnabled={leaf.mode === "vim"}
-							bridgeSession={bridgeSession}
-							onChange={handleEditorChange}
-							onVimModeChange={setVimSubMode}
-							spellcheck={spellcheck}
-							smartPaste={smartPaste}
-							typewriter={typewriterEffective}
-							focusDim={focusDim}
-							focusDimScope={focusDimScope}
-							focusBlur={focusBlur}
-							onUploadImage={handleUploadImage}
-							className={`codemirror ${surfaceClass} font-[family-name:var(--font-mono)] text-[length:var(--text-body)]`}
-						/>
-					</div>
-					<div
-						className={paneClass(leaf.mode === "preview")}
-						inert={leaf.mode !== "preview"}
-					>
-						<PreviewPane
-							markdown={
-								leaf.mode === "preview" && documentId
-									? readerMarkdown(
-											markdown,
-											ghostRangesFor(markdown, getDocumentHistory(documentId)),
-										)
-									: markdown
-							}
-							fallbackTitle={title}
-							className={`recto-preview ${surfaceClass} text-[length:var(--text-body)] leading-[var(--leading-body)] text-[var(--color-ink-primary)]`}
-						/>
+					<div className={paneClass(isPreview)} inert={!isPreview}>
+						{hasPreview && PreviewPane && (
+							<PreviewPane
+								markdown={shownPreviewRef.current.markdown}
+								fallbackTitle={title}
+								className={`recto-preview ${surfaceClass} text-[length:var(--text-body)] leading-[var(--leading-body)] text-[var(--color-ink-primary)]`}
+							/>
+						)}
+						{isPreview && !PreviewPane && (
+							<EditorLoading load={previewPane.load} />
+						)}
 					</div>
 				</div>
 			)}

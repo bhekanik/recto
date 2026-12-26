@@ -55,7 +55,8 @@ export const VIEW_STATE_DEBOUNCE_MS = 2000;
 
 type UseWorkspacePersistenceArgs = {
 	enabled: boolean;
-	validDocumentIds: Set<string>;
+	/** Own and shared documents; null until both lists have loaded. */
+	validDocumentIds: Set<string> | null;
 };
 
 /** The stored layout, whichever row it came from. */
@@ -158,6 +159,7 @@ export function useWorkspacePersistence({
 			if (kind === "viewState") {
 				debouncedViewStatePersist(state);
 			} else {
+				debouncedViewStatePersist.cancel();
 				debouncedPersist(state);
 			}
 		},
@@ -172,7 +174,7 @@ export function useWorkspacePersistence({
 	}, [debouncedPersist, debouncedViewStatePersist, persist]);
 
 	useEffect(() => {
-		if (!enabled || deviceWorkspace === undefined) return;
+		if (!enabled || deviceWorkspace === undefined || !validDocumentIds) return;
 		// Still waiting on the legacy row this device would migrate from.
 		if (deviceWorkspace === null && legacyWorkspace === undefined) return;
 		if (hydratedRef.current) return;

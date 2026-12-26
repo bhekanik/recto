@@ -19,19 +19,8 @@ import { api } from "@/convex/_generated/api";
 /** What the writer has to type. Not "yes" — it must be hard to type by reflex. */
 const CONFIRMATION_PHRASE = "delete my account";
 
-/**
- * Convex wraps a thrown server error in transport noise —
- * `[CONVEX A(account:deleteEverything)] [Request ID: …] Server Error Uncaught
- * Error: <the message> at handler (…)`. The action's messages are written to
- * be read by the person deleting their account, so dig the real one out.
- */
-function readableError(caught: unknown): string {
-	const fallback = "Deleting the account failed. Try again.";
-	if (!(caught instanceof Error)) return fallback;
-	const afterPrefix = caught.message.split("Uncaught Error: ").pop();
-	const message = (afterPrefix ?? caught.message).split("\n")[0]?.trim();
-	return message || fallback;
-}
+const UNFINISHED_MESSAGE =
+	"Your account was not fully deleted. If deletion had already started, it can't be stopped and will continue in the background. Try again to finish it now.";
 
 type DeleteAccountDialogProps = {
 	open: boolean;
@@ -59,7 +48,7 @@ export function DeleteAccountDialog({
 
 	const [phrase, setPhrase] = useState("");
 	const [pending, setPending] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [failed, setFailed] = useState(false);
 
 	const handleOpenChange = useCallback(
 		(nextOpen: boolean) => {
@@ -74,7 +63,7 @@ export function DeleteAccountDialog({
 	useEffect(() => {
 		if (open) {
 			setPhrase("");
-			setError(null);
+			setFailed(false);
 		}
 	}, [open]);
 
@@ -83,14 +72,12 @@ export function DeleteAccountDialog({
 	const handleDelete = useCallback(async () => {
 		if (!confirmed || pending) return;
 		setPending(true);
-		setError(null);
+		setFailed(false);
 		try {
 			await deleteEverything({});
 			onDeleted();
-		} catch (caught) {
-			// The action is idempotent, so its messages say what to do next rather
-			// than leaving the writer wondering how much was deleted.
-			setError(readableError(caught));
+		} catch {
+			setFailed(true);
 			setPending(false);
 		}
 	}, [confirmed, pending, deleteEverything, onDeleted]);
@@ -104,8 +91,8 @@ export function DeleteAccountDialog({
 					<AlertDialogDescription>
 						This deletes every document and its full edit history, your
 						versions, comments and suggestions, uploaded images, writing stats,
-						settings and saved layouts — then deletes your sign-in itself. It
-						cannot be undone and there is no export step afterwards.
+						settings and saved layouts, then your sign-in. It cannot be undone.
+						Export anything you want to keep first.
 					</AlertDialogDescription>
 				</AlertDialogHeader>
 
@@ -126,25 +113,25 @@ export function DeleteAccountDialog({
 					className="mt-[var(--space-2)]"
 				/>
 
-				{error && (
+				{failed && (
 					<p
 						role="alert"
 						className="mt-[var(--space-3)] text-[length:var(--text-ui-sm)] text-[var(--color-danger)]"
 					>
-						{error}
+						{UNFINISHED_MESSAGE}
 					</p>
 				)}
 
 				<AlertDialogFooter>
 					<AlertDialogCancel variant="ghost" disabled={pending}>
-						Cancel
+						{failed ? "Close" : "Cancel"}
 					</AlertDialogCancel>
 					<AlertDialogAction
 						variant="destructive"
 						disabled={!confirmed || pending}
 						onClick={() => void handleDelete()}
 					>
-						{pending ? "Deleting…" : "Delete everything"}
+						{pending ? "Deleting…" : failed ? "Try again" : "Delete everything"}
 					</AlertDialogAction>
 				</AlertDialogFooter>
 			</AlertDialogContent>

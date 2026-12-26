@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	applySuggestions,
 	locateQuote,
@@ -112,6 +112,7 @@ describe("AI review comment categories", () => {
 				category: "Clarity",
 			}),
 			text: "my draft",
+			authorize: async () => {},
 			settle: async () => {},
 		});
 		expect(result.comments).toEqual([
@@ -127,6 +128,7 @@ describe("AI review comment categories", () => {
 				category: "Vibes",
 			}),
 			text: "my draft",
+			authorize: async () => {},
 			settle: async () => {},
 		});
 		expect(result.comments).toEqual([{ quote: "draft", body: "note" }]);
@@ -134,6 +136,42 @@ describe("AI review comment categories", () => {
 });
 
 describe("AI review provider settlement", () => {
+	it("refuses a reply the provider cut off, after its usage is recorded", async () => {
+		const settle = vi.fn(async () => {});
+		const cutOff: string = "error";
+		const client: ReviewCompletionClient = {
+			chat: {
+				completions: {
+					create: async () => ({
+						usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+						choices: [
+							{
+								// SAFETY: the provider sends "error", which the OpenAI type does not list.
+								finish_reason: cutOff as "stop",
+								index: 0,
+								logprobs: null,
+								message: {
+									role: "assistant",
+									content: "The dr",
+									refusal: null,
+								},
+							},
+						],
+					}),
+				},
+			},
+		};
+		await expect(
+			reviewWithTools({
+				client,
+				text: "my draft",
+				authorize: async () => {},
+				settle,
+			}),
+		).rejects.toThrow("The provider stopped before the review was complete.");
+		expect(settle).toHaveBeenCalledTimes(1);
+	});
+
 	it("keeps a completed call outcome unknown when usage persistence fails", async () => {
 		const client: ReviewCompletionClient = {
 			chat: {
@@ -164,6 +202,7 @@ describe("AI review provider settlement", () => {
 		const request = reviewWithTools({
 			client,
 			text: "draft",
+			authorize: async () => {},
 			settle: async () => {
 				throw new Error("request_conflict");
 			},
@@ -229,6 +268,7 @@ describe("AI review provider settlement", () => {
 			reviewWithTools({
 				client,
 				text: "draft",
+				authorize: async () => {},
 				settle: async ({ callIndex }) => {
 					settled.push(callIndex);
 				},

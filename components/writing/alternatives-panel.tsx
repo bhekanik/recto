@@ -1,6 +1,6 @@
 "use client";
 
-import { Circle, LoaderCircle, Minus, Sparkle, X } from "lucide-react";
+import { Circle, Lightbulb, LoaderCircle, Minus } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -27,7 +27,7 @@ export function AlternativesPanel({
 	suggesting = false,
 }: {
 	alternatives: AlternativesController;
-	/** Ask the AI for wordings of a passage; absent while AI is off. */
+	/** Suggest wordings of a passage; absent while Assist is off. */
 	suggest?: (range: Range, scope: Scope) => void;
 	suggesting?: boolean;
 }) {
@@ -59,29 +59,7 @@ export function AlternativesPanel({
 	};
 
 	return (
-		<aside
-			className="recto-panel fixed inset-y-0 left-0 z-[80] flex w-[min(18rem,100vw)] flex-col rounded-none border-y-0 border-l-0 border-r"
-			aria-labelledby="recto-alternatives-title"
-		>
-			<header className="flex shrink-0 items-center justify-between gap-[var(--space-2)] border-b border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-3)]">
-				<h2
-					id="recto-alternatives-title"
-					className="text-[length:var(--text-ui-sm)] font-medium text-[var(--color-ink-secondary)]"
-				>
-					Alternatives
-				</h2>
-				<Button
-					variant="ghost"
-					size="icon-sm"
-					onClick={() => {
-						alternatives.restore();
-						alternatives.close();
-					}}
-					aria-label="Close alternatives"
-				>
-					<X aria-hidden />
-				</Button>
-			</header>
+		<div className="flex h-full flex-col">
 			<fieldset
 				className="m-0 flex gap-[var(--space-1)] border-0 px-[var(--space-4)] pt-[var(--space-3)]"
 				aria-label="Scope"
@@ -90,7 +68,12 @@ export function AlternativesPanel({
 					<Button
 						key={option.scope}
 						size="sm"
-						variant={option.scope === current ? "secondary" : "ghost"}
+						variant="ghost"
+						className={
+							option.scope === current
+								? "bg-[var(--color-accent-wash)] text-[var(--color-ink-primary)] hover:bg-[var(--color-accent-wash)] dark:hover:bg-[var(--color-accent-wash)]"
+								: "text-[var(--color-ink-tertiary)]"
+						}
 						disabled={
 							!targets.ranges[option.scope] ||
 							alternatives.previewShownId !== null
@@ -115,17 +98,16 @@ export function AlternativesPanel({
 									: "text-[var(--color-ink-secondary)]",
 							)}
 						>
-							{candidate.author === "ai" ? (
-								<Sparkle
-									aria-label="Suggested by AI"
-									className="size-3 shrink-0"
-								/>
-							) : (
-								<Circle
-									aria-label="Your wording"
-									className="size-2 shrink-0 fill-current"
-								/>
-							)}
+							<Circle
+								aria-label={
+									candidate.author === "ai" ? "Suggested" : "Your wording"
+								}
+								strokeWidth={4}
+								className={cn(
+									"size-2 shrink-0",
+									candidate.author !== "ai" && "fill-current",
+								)}
+							/>
 							<button
 								type="button"
 								className="min-w-0 flex-1 text-left"
@@ -162,7 +144,7 @@ export function AlternativesPanel({
 							aria-hidden
 							className="size-3 animate-spin motion-reduce:animate-none"
 						/>
-						Asking the AI…
+						Finding other wordings…
 					</li>
 				)}
 				{!group && !suggesting && (
@@ -227,14 +209,14 @@ export function AlternativesPanel({
 							);
 						}}
 					>
-						<Sparkle aria-hidden />
-						Suggest with AI
+						<Lightbulb aria-hidden />
+						Suggest wordings
 					</Button>
 				)}
-				<p className="text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+				<p className="recto-key-hint text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 					↑↓ compare in place · return adds or keeps · esc restores
 				</p>
 			</div>
-		</aside>
+		</div>
 	);
 }

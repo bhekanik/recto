@@ -41,11 +41,11 @@ struct AlternativesPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Alternatives").font(.system(size: 13, weight: .medium))
+                Text("Other wordings").font(.system(size: 13, weight: .medium))
                 Spacer()
                 Button { finish(keeping: false) } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain).focusable(false)
-                    .help("Close alternatives").accessibilityLabel("Close alternatives")
+                    .help("Close other wordings").accessibilityLabel("Close other wordings")
             }
             .foregroundStyle(Color(nsColor: theme.ink2))
             .padding(.horizontal, 12).frame(height: 36)
@@ -69,7 +69,7 @@ struct AlternativesPanel: View {
                     if isSuggesting {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.mini)
-                            Text("Asking the AI…").font(.system(size: 12))
+                            Text("Finding other wordings…").font(.system(size: 12))
                         }
                         .foregroundStyle(Color(nsColor: theme.ink3))
                         .padding(.vertical, 4).padding(.horizontal, 6)
@@ -99,7 +99,7 @@ struct AlternativesPanel: View {
                 Button {
                     suggest(group?.range ?? range, currentScope)
                 } label: {
-                    Label("Suggest with AI", systemImage: "sparkle")
+                    Label("Suggest wordings", systemImage: "text.badge.plus")
                 }
                 .disabled(isSuggesting || targets.ranges[currentScope] == nil || model.preview != nil)
                 .padding(.horizontal, 12).padding(.top, 8)
@@ -123,12 +123,12 @@ struct AlternativesPanel: View {
     private func row(_ candidate: AlternativeCandidate, isOriginal: Bool, in group: AlternativeGroup) -> some View {
         let isShown = candidate.id == shownId
         return HStack(spacing: 8) {
-            // A filled dot for the writer's own wordings, a sparkle for the AI's.
-            Image(systemName: candidate.author == .ai ? "sparkle" : "circle.fill")
-                .font(.system(size: candidate.author == .ai ? 9 : 5))
+            // A filled dot for the writer's own wordings, a ring for suggested ones.
+            Image(systemName: candidate.author == .ai ? "circle" : "circle.fill")
+                .font(.system(size: candidate.author == .ai ? 7 : 5))
                 .foregroundStyle(Color(nsColor: isShown ? theme.accent : theme.ink3))
                 .frame(width: 12)
-                .accessibilityLabel(candidate.author == .ai ? "Suggested by AI" : "Your wording")
+                .accessibilityLabel(candidate.author == .ai ? "Suggested wording" : "Your wording")
             Text(candidate.text)
                 .font(.system(size: 13, weight: isShown ? .medium : .regular))
                 .foregroundStyle(Color(nsColor: isShown ? theme.ink : theme.ink2))

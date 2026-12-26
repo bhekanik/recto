@@ -8,11 +8,11 @@ import { resolveCredential } from "./credentials";
 import { aiError, errorCode } from "./errors";
 import {
 	AI_CHAT_MODEL,
-	completedProviderOutcomeIsUnknown,
 	createProvider,
 	flushProvider,
 	ProviderUsageSettlementError,
 	parseProviderUsage,
+	providerOutcomeIsUnknown,
 } from "./provider";
 import {
 	requestHash,
@@ -242,6 +242,8 @@ async function runPass<T extends object>(
 			documentId: input.documentId,
 			platform: input.platform,
 			traceContent: input.traceContent,
+			traceAllowed: async () =>
+				await ctx.runQuery(internal.ai.runs.traceAllowed, { runId, userId }),
 		});
 		const started = await ctx.runMutation(
 			internal.ai.runs.markProviderStarted,
@@ -315,7 +317,7 @@ async function runPass<T extends object>(
 			runId,
 			userId,
 			errorCode: errorCode(failure),
-			outcomeUnknown: completedProviderOutcomeIsUnknown(failure),
+			outcomeUnknown: providerOutcomeIsUnknown(failure),
 		});
 		throw error;
 	} finally {

@@ -1,6 +1,11 @@
 import type { FlagEditing } from "@/lib/editor/flags";
 import type { FormatCommand } from "@/lib/editor/format";
+import type { TextSnapshot } from "@/lib/editor/text-snapshot";
 import type { CaretPosition } from "@/lib/modes/types";
+
+export type EditorChange = {
+	structural?: boolean;
+};
 
 /** Shared editor surface API for sync and mode switching. */
 export type EditorHandle = {
@@ -10,8 +15,11 @@ export type EditorHandle = {
 	 * reconciliation) must defer rather than believe they seeded it.
 	 */
 	readOnly?: boolean;
+	reportLastEdit?: () => void;
+	isEdited?: () => boolean;
 	seed: (markdown: string, opts?: { programmatic?: boolean }) => void;
 	getCanonicalMarkdown: () => string;
+	getTextSnapshot?: () => TextSnapshot;
 	exportCaret: () => CaretPosition;
 	/**
 	 * The caret as a UTF-16 offset into `getCanonicalMarkdown()`, for handing
@@ -19,6 +27,8 @@ export type EditorHandle = {
 	 */
 	getMarkdownCaret?: () => number | null;
 	importCaret: (caret: CaretPosition) => void;
+	/** Put the caret where `offset` falls in `markdown`, another form of the text shown here. */
+	importMarkdownCaret?: (markdown: string, offset: number) => void;
 	focus: () => void;
 	isFocused: () => boolean;
 	getRootElement: () => HTMLElement | null;

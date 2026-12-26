@@ -3,7 +3,10 @@
 import { Fragment, useCallback } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 
-import { PaneEditor } from "@/components/workspace/pane-editor";
+import {
+	type CompareDraft,
+	PaneEditor,
+} from "@/components/workspace/pane-editor";
 import { cn } from "@/lib/utils";
 import { MIN_PANE_PERCENT, type PaneNode, paneKey } from "@/lib/workspace";
 import { countPanes } from "@/lib/workspace/queries";
@@ -14,16 +17,19 @@ type RenderPaneNodeProps = {
 	node: PaneNode;
 	onOpenSwitcher: () => void;
 	onCreate: () => void;
+	onCompareDraft: CompareDraft;
 };
 
 function PaneSplitView({
 	node,
 	onOpenSwitcher,
 	onCreate,
+	onCompareDraft,
 }: {
 	node: PaneSplit;
 	onOpenSwitcher: () => void;
 	onCreate: () => void;
+	onCompareDraft: CompareDraft;
 }) {
 	const { actions } = useWorkspace();
 
@@ -68,6 +74,7 @@ function PaneSplitView({
 							node={child}
 							onOpenSwitcher={onOpenSwitcher}
 							onCreate={onCreate}
+							onCompareDraft={onCompareDraft}
 						/>
 					</Panel>
 				</Fragment>
@@ -81,6 +88,7 @@ export function RenderPaneNode({
 	node,
 	onOpenSwitcher,
 	onCreate,
+	onCompareDraft,
 }: RenderPaneNodeProps) {
 	const { workspace, actions } = useWorkspace();
 	const activePaneId = workspace?.activePaneId ?? "";
@@ -95,6 +103,7 @@ export function RenderPaneNode({
 				onFocus={() => actions.setActivePane(node.paneId)}
 				onOpenSwitcher={onOpenSwitcher}
 				onCreate={onCreate}
+				onCompareDraft={onCompareDraft}
 				canClose={canClose}
 				onClose={() => actions.closePane(node.paneId)}
 			/>
@@ -106,6 +115,7 @@ export function RenderPaneNode({
 			node={node}
 			onOpenSwitcher={onOpenSwitcher}
 			onCreate={onCreate}
+			onCompareDraft={onCompareDraft}
 		/>
 	);
 }

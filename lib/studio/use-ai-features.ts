@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import type { AiTransformRequest } from "@/components/ai/ai-transform-popover";
+import type { AssistView } from "@/components/ai/assist-panel";
 import type { Id } from "@/convex/_generated/dataModel";
 import { AI_TRANSFORM_SUMMON_EVENT, setAiEnabledMirror } from "@/lib/ai/summon";
 import { useAiReview } from "@/lib/ai/use-ai-review";
@@ -49,10 +50,8 @@ export type UseAiFeaturesResult = {
 	aiPopover: AiPopoverState;
 	setAiPopover: React.Dispatch<React.SetStateAction<AiPopoverState>>;
 	aiReview: ReturnType<typeof useAiReview>;
-	aiReviewOpen: boolean;
-	setAiReviewOpen: React.Dispatch<React.SetStateAction<boolean>>;
-	relatedOpen: boolean;
-	setRelatedOpen: React.Dispatch<React.SetStateAction<boolean>>;
+	assistView: AssistView;
+	setAssistView: React.Dispatch<React.SetStateAction<AssistView>>;
 	summonAiTransform: () => void;
 	runAiTransform: (req: AiTransformRequest) => void;
 	handleReindex: () => Promise<void>;
@@ -120,13 +119,14 @@ export function useAiFeatures({
 		getDocMarkdown: getActiveMarkdown,
 		getSourceNodeId: () => getController()?.currentNodeId ?? null,
 	});
-	const [aiReviewOpen, setAiReviewOpen] = useState(false);
-	const [relatedOpen, setRelatedOpen] = useState(false);
+	const [assistView, setAssistView] = useState<AssistView>("menu");
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another document starts from the menu
+	useEffect(() => setAssistView("menu"), [activeDocId]);
 
 	// The feature gate owns review shutdown because it removes the panel while the
 	// review hook remains mounted. Record sent uncertainty before a later remount.
 	useAiReviewGate(effectiveAiEnabled, aiReview.reset, () =>
-		setAiReviewOpen(false),
+		setAssistView("menu"),
 	);
 
 	const { reindexDocument } = useRag();
@@ -140,7 +140,7 @@ export function useAiFeatures({
 		const mode = activeMode;
 		if (mode === "preview") {
 			toast(
-				"AI transform needs an editable selection. Switch to Rich, Raw, or Vim, select text, and try again.",
+				"Preview is read-only. Switch to Rich text, Markdown or Vim, select some text, and try again.",
 				"info",
 			);
 			return;
@@ -162,7 +162,7 @@ export function useAiFeatures({
 			// transaction at commit time), so carry a placeholder range.
 			const captured = handle.captureAiSelection?.() ?? null;
 			if (!captured) {
-				toast("Select some text first, then summon the AI transform.", "info");
+				toast("Select some text first, then choose Rewrite.", "info");
 				return;
 			}
 			aiTransform.reset();
@@ -183,7 +183,7 @@ export function useAiFeatures({
 		const from = Math.min(caret.anchor, caret.head);
 		const to = Math.max(caret.anchor, caret.head);
 		if (from === to) {
-			toast("Select some text first, then summon the AI transform.", "info");
+			toast("Select some text first, then choose Rewrite.", "info");
 			return;
 		}
 		const text = sourceMarkdown.slice(from, to);
@@ -239,14 +239,14 @@ export function useAiFeatures({
 		if (!currentNodeId) return;
 		const markdown = getActiveMarkdown();
 		try {
-			const count = await reindexDocument({
+			await reindexDocument({
 				documentId: activeDocId,
 				currentNodeId,
 				markdown,
 			});
-			toast(`Indexed ${count} passage${count === 1 ? "" : "s"}.`, "success");
+			toast("Added. Other drafts can now find this one.", "success");
 		} catch (err) {
-			toast(`Re-index failed: ${(err as Error).message}`, "error");
+			toast(`This draft was not added: ${(err as Error).message}`, "error");
 		}
 	}, [
 		effectiveAiEnabled,
@@ -262,7 +262,6 @@ export function useAiFeatures({
 		(documentId: Id<"documents">, charStart: number) => {
 			if (!workspace?.activePaneId) return;
 			setPaneDocument(workspace.activePaneId, documentId);
-			setRelatedOpen(false);
 			// Defer the caret jump until the editor for the new doc is mounted.
 			let tries = 0;
 			const tryJump = () => {
@@ -288,10 +287,8 @@ export function useAiFeatures({
 		aiPopover,
 		setAiPopover,
 		aiReview,
-		aiReviewOpen,
-		setAiReviewOpen,
-		relatedOpen,
-		setRelatedOpen,
+		assistView,
+		setAssistView,
 		summonAiTransform,
 		runAiTransform,
 		handleReindex,

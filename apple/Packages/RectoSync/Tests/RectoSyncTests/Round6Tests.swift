@@ -76,8 +76,7 @@ struct Round6SyncTests {
       OutboxJob(
         documentLocalId: localId, kind: .rename, clientMutationId: ulid(),
         payload: OutboxPayload(title: "held").encoded, createdAt: 0))
-    try await store.setQueueBlocked(
-      documentLocalId: localId, reason: QueueBlockReason.diverged.rawValue)
+    try await store.setSyncState(documentLocalId: localId, .diverged)
 
     await engine.start()
     await engine.drainNow()

@@ -1,6 +1,5 @@
 "use client";
 
-import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDebouncedCallback } from "use-debounce";
 
@@ -22,6 +21,7 @@ import {
 	setCommentingEnabledMirror,
 	subscribeOpenComment,
 } from "@/lib/review/summon";
+import { useAccessQuery } from "@/lib/review/use-access-query";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import type { WorkspaceState } from "@/lib/workspace/types";
@@ -37,11 +37,10 @@ type UseCommentHighlightsArgs = {
 	getActiveMarkdown: () => string;
 	/** Synced markdown — the change SIGNAL that re-derives highlights on edits. */
 	syncedMarkdown: string;
+	openComments: () => void;
 };
 
 export type UseCommentHighlightsResult = {
-	commentsOpen: boolean;
-	setCommentsOpen: React.Dispatch<React.SetStateAction<boolean>>;
 	commentDraft: CommentDraft | null;
 	setCommentDraft: React.Dispatch<React.SetStateAction<CommentDraft | null>>;
 	focusedCommentId: string | null;
@@ -65,8 +64,8 @@ export function useCommentHighlights({
 	canComment,
 	getActiveMarkdown,
 	syncedMarkdown,
+	openComments,
 }: UseCommentHighlightsArgs): UseCommentHighlightsResult {
-	const [commentsOpen, setCommentsOpen] = useState(false);
 	const [commentDraft, setCommentDraft] = useState<CommentDraft | null>(null);
 	// A comment to scroll into view + flash in the panel, set when its editor
 	// highlight is clicked (editor→panel). The panel clears it after the flash.
@@ -79,10 +78,11 @@ export function useCommentHighlights({
 		setCommentingEnabledMirror(canComment);
 	}, [canComment]);
 
-	const activeComments = useQuery(
+	const activeComments = useAccessQuery(
 		api.review.listComments,
 		activeDocId && canComment ? { documentId: activeDocId } : "skip",
 	);
+	if (activeComments instanceof Error) throw activeComments;
 	const activeCommentsRef = useRef(activeComments);
 	activeCommentsRef.current = activeComments;
 
@@ -159,9 +159,9 @@ export function useCommentHighlights({
 		if (!canComment || !activeDocId || !workspace) return;
 		const mode = activeMode;
 		if (mode === "preview") {
-			setCommentsOpen(true);
+			openComments();
 			toast(
-				"To anchor a comment, select text in Rich, Raw, or Vim. (Switch lens, select, then add a comment.)",
+				"Preview is read-only. Switch to Rich text, Markdown or Vim, select some text, then add a comment.",
 				"info",
 			);
 			return;
@@ -197,13 +197,13 @@ export function useCommentHighlights({
 		}
 
 		if (!anchor?.quote.trim()) {
-			setCommentsOpen(true);
+			openComments();
 			toast("Select some text first, then add a comment.", "info");
 			return;
 		}
 		setCommentDraft({ anchor });
-		setCommentsOpen(true);
-	}, [canComment, activeDocId, workspace, activeMode, registry]);
+		openComments();
+	}, [canComment, activeDocId, workspace, activeMode, registry, openComments]);
 
 	useEffect(() => {
 		const onSummon = () => summonAddComment();
@@ -218,14 +218,12 @@ export function useCommentHighlights({
 	useEffect(() => {
 		if (!canComment) return;
 		return subscribeOpenComment((commentId) => {
-			setCommentsOpen(true);
+			openComments();
 			setFocusedCommentId(commentId);
 		});
-	}, [canComment]);
+	}, [canComment, openComments]);
 
 	return {
-		commentsOpen,
-		setCommentsOpen,
 		commentDraft,
 		setCommentDraft,
 		focusedCommentId,

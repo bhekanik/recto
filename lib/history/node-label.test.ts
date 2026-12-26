@@ -50,7 +50,7 @@ describe("nodeLabel", () => {
 			"Restored a version",
 		);
 		expect(nodeLabel(patch(0, 0, "x"), "root", "ai:Tighten")).toBe(
-			"AI: Tighten",
+			"Assist: Tighten",
 		);
 	});
 });

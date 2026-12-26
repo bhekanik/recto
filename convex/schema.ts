@@ -46,6 +46,17 @@ export default defineSchema({
 				pointerRevision: v.optional(v.number()),
 			}),
 		),
+		// The most recent pointer move that carried a clientMutationId, for the
+		// same reason: a move that landed and lost its answer must not look like
+		// another device's move.
+		lastPointerMove: v.optional(
+			v.object({
+				clientMutationId: v.string(),
+				currentNodeId: v.string(),
+				updatedAt: v.number(),
+				pointerRevision: v.number(),
+			}),
+		),
 		// Client-chosen idempotency key for creation. An offline client mints the
 		// document locally and only later reaches `documents.create`; without a key
 		// a retried create makes a second document holding the same text. Optional:
@@ -61,6 +72,25 @@ export default defineSchema({
 		.index("by_user", ["userId"])
 		.index("by_user_updated", ["userId", "updatedAt"])
 		.index("by_user_uuid", ["userId", "documentUuid"]),
+
+	documentSummaries: defineTable({
+		documentId: v.id("documents"),
+		userId: v.string(),
+		title: v.string(),
+		titleMode: v.union(v.literal("derived"), v.literal("manual")),
+		wordCount: v.number(),
+		updatedAt: v.number(),
+		documentUuid: v.optional(v.string()),
+	})
+		.index("by_document", ["documentId"])
+		.index("by_user_updated", ["userId", "updatedAt"]),
+
+	documentOwners: defineTable({
+		documentId: v.id("documents"),
+		userId: v.string(),
+	})
+		.index("by_document", ["documentId"])
+		.index("by_user", ["userId"]),
 
 	/**
 	 * Pane layout, per user AND per device (plan 023 §4.1(3)). A Mac's four-way
@@ -339,9 +369,14 @@ export default defineSchema({
 		// account deletion does not use branch status because partial acceptance
 		// cannot prove which suggestion content became the owner's.
 		branchId: v.optional(v.id("reviewBranches")),
+		// Stored without becoming the document's current text: a recovered draft, a
+		// diverged save, or unsaved text that accepting suggestions replaced (ADR-30).
+		offHead: v.optional(v.literal(true)),
 	})
 		.index("by_document", ["documentId"])
 		.index("by_document_node", ["documentId", "nodeId"])
+		.index("by_document_parent", ["documentId", "parentNodeId"])
+		.index("by_document_writing", ["documentId", "writing"])
 		.index("by_author_document", ["authorUserId", "documentId"]),
 
 	// Tagged versions — named references into docNodes (blueprint 03 §2, 08).
@@ -362,6 +397,8 @@ export default defineSchema({
 		granteeUserId: v.optional(v.string()), // resolved on first access by that user
 		role: v.union(v.literal("commenter"), v.literal("suggester")),
 		createdAt: v.number(),
+		// The owner's version when the share was made. Absent on older shares.
+		headNodeId: v.optional(v.string()),
 	})
 		.index("by_document", ["documentId"])
 		.index("by_grantee_email", ["granteeEmail"])
@@ -376,6 +413,13 @@ export default defineSchema({
 		reviewerUserId: v.string(),
 		baseNodeId: v.string(), // owner's currentNodeId when the branch opened
 		headNodeId: v.string(), // latest reviewer node on this branch
+		// The owner's version under the head, and what the branch holds (ADR-49).
+		// Absent on rows from before these fields; the next suggestion fills them.
+		forkNodeId: v.optional(v.string()),
+		nodeCount: v.optional(v.number()),
+		byteCount: v.optional(v.number()),
+		// The owner's version this branch last started from while it was current.
+		shownNodeId: v.optional(v.string()),
 		status: v.union(
 			v.literal("open"),
 			v.literal("accepted"),

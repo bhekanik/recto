@@ -76,8 +76,8 @@ const flush = useDebouncedCallback(async () => {
 
 Two distinct rhythms write to the backend (see [`03-data-model.md`](./03-data-model.md) §3):
 
-- **`documents.updateMarkdown`** — the autosave of the live text, on every debounced idle. This is the "never lose a word" guarantee.
-- **`docNodes.append`** — appends an immutable undo-tree node only for meaningful edit *groups* (not every debounce). The history cadence is coarser than the autosave cadence; see [`07-undo-tree.md`](./07-undo-tree.md).
+- **`documents.commitEdit`** — saves a finished edit *group*: the undo-tree node, the head and the live text in one transaction ([ADR-19](./14-tech-decisions.md#adr-19--one-edit-is-one-transaction-documentscommitedit)). A pause of 500 ms closes a group, and so does 5 s of unbroken typing. See [`07-undo-tree.md`](./07-undo-tree.md).
+- **`documents.updateMarkdown`** — saves text that no commit carries: when the document closes, on reconnect, or when history is not available. It waits while a group is open, so one pause uploads the text once ([ADR-46](./14-tech-decisions.md#adr-46--typing-costs-one-serialization-per-pause)).
 
 `workspace.save` follows the same debounced posture for layout/pane changes — never on a hot path (see [`09-documents-workspace-split.md`](./09-documents-workspace-split.md)).
 
@@ -89,7 +89,7 @@ Convex queries are reactive, so an **idle** pane on another device (or another t
 
 The guard has two parts:
 
-1. **Idle-only re-seed.** Only a pane that is **not focused** re-hydrates from a fresh query result. The focused pane is authoritative; it ignores query echoes entirely. A pane re-seeds when it regains focus only if it was flagged stale while idle.
+1. **Idle-only re-seed.** Only a pane that is **not focused** re-hydrates from a fresh query result. The focused pane is authoritative; it ignores query echoes entirely. A pane re-seeds when it regains focus only if it was flagged stale while idle. In one window, a pane is seeded once when it opens a document; after that, a second pane takes a new projection only while the primary pane shows the same text, and a pane that becomes active shows the recorded text first ([ADR-43](./14-tech-decisions.md#adr-43--rich-mode-keeps-the-text-it-was-given)).
 2. **Last-writer guard.** Each write carries an `origin` (the device/client id, persisted on `docNodes.origin`). When a query result arrives, a pane ignores updates whose newest change originated from *itself within its own debounce window* — that is the round-trip of its own save, not a remote change. Remote-origin updates (different `origin`, or newer `updatedAt` than this pane last wrote) are the ones that trigger an idle re-hydrate.
 
 ```
@@ -169,9 +169,9 @@ The combination — OCC serialization, the stale guard, idle re-hydration, and t
 
 `@convex-dev/prosemirror-sync` has **no offline support today** — it is roadmap-only as of **v0.2.4** (<https://github.com/get-convex/prosemirror-sync>). Recto does not depend on it for sync anyway (§7), so offline is handled in the app layer:
 
-- **Local draft buffer.** A focused editor mirrors its canonical Markdown to a small local buffer (`localStorage`, or IndexedDB for larger docs), keyed by `documentId`, on the same debounce tick as the network flush. This is purely a crash/offline safety copy — it is **not** the live editor state (§1).
-- **Flush on reconnect.** When connectivity returns, the buffered Markdown is pushed via `updateMarkdown` (subject to the §5 stale guard). If the document moved on while offline, the stale guard prevents a blind overwrite and the buffered text is offered as a restore rather than auto-applied.
-- **Warn on unsynced close.** If there are buffered changes not yet acknowledged by Convex, a `beforeunload` warning fires so a tab/window isn't closed with unsynced text.
+- **Local draft buffer.** Each edit is copied to `localStorage` at once, keyed by `documentId` and tab, with the undo-tree nodes it was typed on ([ADR-41](./14-tech-decisions.md#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree)). Raw and Vim store the text as typed; recovery turns it into canonical Markdown ([ADR-46](./14-tech-decisions.md#adr-46--typing-costs-one-serialization-per-pause)). This is purely a crash/offline safety copy — it is **not** the live editor state (§1). It goes only when a node the server confirmed holds the text; a save to `documents.markdown` alone does not remove it. If the browser refuses the write, saving and history carry on.
+- **Flush on reconnect.** When connectivity returns, the buffered Markdown is pushed via `updateMarkdown` (subject to the §5 stale guard). If the document moved on while offline, the stale guard prevents a blind overwrite. When the document is next opened, the buffered text becomes a branch in history and the writer is told.
+- **Warn on unsynced close.** If there are buffered changes not yet acknowledged by Convex, a `beforeunload` warning fires so a tab/window isn't closed with unsynced text. The Rich editor reports its last edit first, so the warning covers words typed just before the close.
 
 Offline is a *resilience* feature (don't lose words during a blip), not a collaboration feature. There is no offline conflict-merge engine; reconnection reconciles via last-write-wins plus the stale guard plus the append-only history net.
 

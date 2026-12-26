@@ -30,6 +30,8 @@ The keymap below is the complete set of global Recto actions and their bindings.
 
 Notation: `Ctrl+Shift+R` means hold Ctrl and Shift, press R. `Cmd/Ctrl+K` means `Cmd+K` on mac, `Ctrl+K` on win/linux. A `·` in a context column separates qualifiers.
 
+The tables use the architecture's terms. The names a writer reads in the app are plain ones, set in `lib/keyboard/actions.ts` ([ADR-51](./14-tech-decisions.md#adr-51--commands-are-named-for-what-the-writer-gets)): "Write in Markdown" for Raw Markdown, "Open side by side" for a vertical split, "Save a version…" for a checkpoint.
+
 ### 2.1 Modes (per-pane projection switches)
 
 These act on the active pane and only change which projection of the canonical model is mounted — instant and lossless ([`./04-editor-modes.md`](./04-editor-modes.md) §6). The chords live in the reserved `Ctrl+Shift+*` namespace specifically so a bare `r`/`m`/`v`/`p` stays free for Vim (§7; [`./04-editor-modes.md`](./04-editor-modes.md) §8).
@@ -63,7 +65,7 @@ The split layout is a recursive **pane tree** (README glossary; full mechanics i
 |--------|-----|-------------|---------|
 | **Split pane — vertical** (new pane to the right) | `Cmd+\` | `Ctrl+\` | Active pane |
 | **Split pane — horizontal** (new pane below) | `Cmd+Shift+\` | `Ctrl+Shift+\` | Active pane |
-| **Close pane** | `Cmd+Shift+W` | `Ctrl+Shift+W` | Active pane; does not close the document if another pane still binds it ([`./04-editor-modes.md`](./04-editor-modes.md) / [`./02-architecture.md`](./02-architecture.md) §6.3) |
+| **Close pane** | `Ctrl+Shift+W` | `Ctrl+Shift+W` | Active pane; does not close the document if another pane still binds it ([`./04-editor-modes.md`](./04-editor-modes.md) / [`./02-architecture.md`](./02-architecture.md) §6.3) |
 | **Focus next pane** | `Cmd+K` then `→` *(see note)* | `Ctrl+K` then `→` | Any pane; cycles focus forward through the pane tree |
 | **Focus previous pane** | `Cmd+K` then `←` | `Ctrl+K` then `←` | Any pane; cycles focus backward |
 
@@ -119,7 +121,7 @@ Full mechanics in [`./11-clipboard-export.md`](./11-clipboard-export.md). "Copy 
 | Quick-open / switch document | `Cmd+P` | `Ctrl+P` |
 | Split vertical | `Cmd+\` | `Ctrl+\` |
 | Split horizontal | `Cmd+Shift+\` | `Ctrl+Shift+\` |
-| Close pane | `Cmd+Shift+W` | `Ctrl+Shift+W` |
+| Close pane | `Ctrl+Shift+W` | `Ctrl+Shift+W` |
 | Focus next / prev pane | `Ctrl+Shift+→` / `Ctrl+Shift+←` | `Ctrl+Shift+→` / `Ctrl+Shift+←` |
 | Undo / Redo | `Cmd+Z` / `Cmd+Shift+Z` | `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`) |
 | Create version / tag (checkpoint) | `Cmd+S` | `Ctrl+S` |
@@ -152,8 +154,8 @@ The command palette is Recto's discoverability and command surface. It is built 
 
 ### 4.1 Behavior
 
-- **Fuzzy search over everything.** A single query box fuzzy-matches across *all actions* (every row in the §2 keymap and more) **and all documents** (by title). Typing `prev`, `prview`, or `pv` all surface "Switch to Preview"; typing a document title surfaces that document.
-- **Sectioned results.** Matches are grouped into stable sections (§4.2) so the list is scannable even before filtering. With an empty query the palette shows recent/likely actions and recent documents; as the query narrows, empty sections collapse.
+- **Search by what you want.** One box matches every action, document title and heading. A term matches the start of a word in the label first, then the plain-word aliases in `lib/keyboard/actions.ts`, then the section name. Every term must match. "shorten", "word count" and "dark" all find their command without knowing its name.
+- **Sectioned while browsing, ranked while searching.** With an empty query the rows sit in stable sections (§4.2). Once a query is typed the sections go away and the best match is first, so `Enter` runs it.
 - **Every row shows its shortcut.** Each action row renders its keyboard shortcut on the right (the same chord from §2, platform-correct). This is how the palette teaches the keymap (philosophy rule 2, §1): you find the action by name, you see and learn the chord, you eventually skip the palette.
 - **Selecting runs the real action.** Choosing a palette row invokes the *same* handler the chord would — there is exactly one implementation per action, registered once (§7.3), surfaced two ways.
 
@@ -161,14 +163,19 @@ The command palette is Recto's discoverability and command surface. It is built 
 
 | Section | Contents |
 |---------|----------|
-| **Documents** | Open / quick-open documents by title; **New document**. (This is the section `Cmd/Ctrl+P` opens pre-scoped to, §2.2.) |
-| **Modes** | Switch active pane to Rich text / Raw Markdown / Vim / Preview; Cycle mode next / previous ([`./04-editor-modes.md`](./04-editor-modes.md) §6) |
-| **Panes** | Split vertical; Split horizontal; Close pane; Focus next pane; Focus previous pane ([`./09-documents-workspace-split.md`](./09-documents-workspace-split.md)) |
-| **History** | Create version / tag (checkpoint); Open undo-tree visualizer; Open version history; (and undo/redo, which also have native chords) ([`./07-undo-tree.md`](./07-undo-tree.md), [`./08-version-control.md`](./08-version-control.md)) |
-| **Copy/Export** | Copy as rich text; Copy as Markdown; Export `.md`; Export `.html` ([`./11-clipboard-export.md`](./11-clipboard-export.md)) |
-| **View** | Toggle word count / status; Toggle focus mode |
+| **Documents** | New, open, rename and delete a document; the Mac app. `Cmd/Ctrl+P` opens the document list itself (§2.2) |
+| **Writing view** | Write in rich text, Markdown or Vim; Preview; next and previous view ([`./04-editor-modes.md`](./04-editor-modes.md) §6) |
+| **Format** | Headings, lists, quotes and marks for the rich text view |
+| **Side by side** | Open side by side; Open one above the other; Close this side; Go to the next or previous side ([`./09-documents-workspace-split.md`](./09-documents-workspace-split.md)) |
+| **Find your way** | Go to heading; Outline |
+| **History** | Save a version; Show all edits; Show version history; Undo; Redo ([`./07-undo-tree.md`](./07-undo-tree.md), [`./08-version-control.md`](./08-version-control.md)) |
+| **Notes and review** | Share document; Review suggestions; Comments; Notes; Overflow; leave text out; try other wordings |
+| **Assist** | Review, shorten, rewrite, suggest wordings, find related passages |
+| **Copy and export** | Copy as rich text or Markdown; export Markdown, web page or Word ([`./11-clipboard-export.md`](./11-clipboard-export.md)) |
+| **Display** | Find and replace, focus settings, checks, text size, bars, goals, email preview |
+| **Colours** | Appearance and palette |
 
-The section order above is the canonical display order: **Documents, Modes, Panes, History, Copy/Export, View**.
+`SECTION_ORDER` in `lib/keyboard/actions.ts` is the display order. An action that turns a setting on or off shows its current state.
 
 ### 4.3 Keyboard navigation
 

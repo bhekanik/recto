@@ -31,6 +31,7 @@ export function BlockedWriteDialog({
 }: BlockedWriteDialogProps) {
 	if (!blocked) return null;
 
+	const tooLarge = blocked.code === "too_large";
 	const discards = describeDiscards(blocked.discards);
 	const retrySeconds = blocked.retryAfterMs
 		? Math.ceil(blocked.retryAfterMs / 1000)
@@ -42,35 +43,39 @@ export function BlockedWriteDialog({
 				<AlertDialogHeader>
 					<AlertDialogTitle>
 						{blocked.terminal
-							? "The server refused this change"
-							: "Couldn't save this change"}
+							? "This change can't be saved"
+							: "This change is not saved yet"}
 					</AlertDialogTitle>
 					<AlertDialogDescription>
 						{blocked.terminal
-							? "Sending it again will get the same answer. Your text is safe on screen and in local recovery."
-							: "Retrying may work. Your text is safe on screen and in local recovery."}
+							? "Trying again won't help. Your text is still on screen. Keep a copy of it before you close this page."
+							: "Trying again may work. Your text is still on screen."}
 					</AlertDialogDescription>
 				</AlertDialogHeader>
 
-				<p
-					data-testid="blocked-write-message"
-					className="rounded-[var(--radius-sm)] bg-[var(--color-bg-hover)] p-[var(--space-3)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
-				>
-					{blocked.message}
-				</p>
+				{(tooLarge || blocked.isExplained) && (
+					<p
+						data-testid="blocked-write-message"
+						className="rounded-[var(--radius-sm)] bg-[var(--color-bg-hover)] p-[var(--space-3)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
+					>
+						{blocked.message}
+					</p>
+				)}
 
 				{discards.length > 0 && (
 					<p
 						data-testid="blocked-write-discards"
 						className="text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
 					>
-						Discarding gives up {discards.join(", ")}. The words on screen stay.
-						Your next edit saves them as a new change.
+						Discarding gives up {discards.join(", ")}. The words on screen stay.{" "}
+						{tooLarge
+							? "Make the document shorter and your next edit saves them."
+							: "Your next edit saves them as a new change."}
 					</p>
 				)}
 
 				<AlertDialogFooter>
-					<AlertDialogCancel>Keep waiting</AlertDialogCancel>
+					<AlertDialogCancel>Close</AlertDialogCancel>
 					{!blocked.terminal && (
 						<AlertDialogAction
 							onClick={() => {

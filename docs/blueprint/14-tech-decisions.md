@@ -34,6 +34,18 @@
 | [ADR-18](#adr-18--shadcn-ui-is-the-component-system-compose-dont-reinvent) | shadcn/ui is the component system; compose, don't reinvent | D13, P3 |
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
+| [ADR-30](#adr-30--a-reviewer-continues-from-their-own-open-suggestions) | A reviewer continues from their own open suggestions | plan 010 |
+| [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed) | Accepting suggestions is a three-way merge of what the owner reviewed | plan 010 |
+| [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
+| [ADR-42](#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence) | Nightly sweeps run in bounded steps and delete only on complete evidence | — |
+| [ADR-43](#adr-43--rich-mode-keeps-the-text-it-was-given) | Rich mode keeps the text it was given | D1, D2, D11 |
+| [ADR-45](#adr-45--the-mac-tells-its-own-text-from-the-servers) | The Mac tells its own text from the server's | D8, D10, D11 |
+| [ADR-46](#adr-46--typing-costs-one-serialization-per-pause) | Typing costs one serialization per pause | D8, D11, D15 |
+| [ADR-47](#adr-47--the-editors-load-after-the-studio) | The editors load after the studio | D3, D4, D5, D11 |
+| [ADR-48](#adr-48--a-request-that-never-settles-frees-its-text-after-31-minutes) | A request that never settles frees its text after 31 minutes | — |
+| [ADR-49](#adr-49--a-review-reads-only-the-versions-it-needs-and-one-open-review-has-a-limit) | A review reads only the versions it needs, and one open review has a limit | plan 010 |
+| [ADR-50](#adr-50--one-side-panel-and-three-menus) | One side panel and three menus | P2, P3 |
+| [ADR-51](#adr-51--commands-are-named-for-what-the-writer-gets) | Commands are named for what the writer gets | P2 |
 
 ---
 
@@ -576,6 +588,36 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 
 ---
 
+## ADR-42 — The nightly sweeps run in bounded steps and delete only on complete evidence
+
+**Status:** accepted (2026-12-25).
+
+### Context
+
+`retention.sweep` and `files.orphanSweep` read whole tables in one transaction, so both failed once the deployment held 32,000 history nodes. The orphan sweep also searched only draft text and history, so it deleted images used only in Overflow. A history patch trims the shared prefix and suffix, so a node's image URL can appear whole in no stored row.
+
+### Decision
+
+- Each sweep is a chain of scheduled steps with its state in `migrationProgress`. A second start is refused while a run is active; a stalled run is resumed, for the orphan sweep within about two hours by an hourly job. A state row that cannot be read is logged and replaced by a fresh run.
+- The orphan sweep first re-indexes every draft, Overflow note and history node into `blobRefs`, indexing each node's rebuilt text around its change. Only then does it delete files with no index row. If anything could not be indexed, the run deletes nothing.
+- Every write path updates the index in the same transaction, so a reference added during the run protects its file. A mutation that writes a history node indexes the node's own text around the change (`nodeReferences.indexNode`, which shares `nodeTokens` with the sweep). It uses the text the caller sent when that text holds the patch's insertion at its position. A deletion inserts nothing, so the text cannot be checked that way; the node is then replayed from the nearest snapshot, as is any node whose text does not agree. If it cannot, or if the node is the late parent of nodes already stored, it marks an open orphan sweep incomplete.
+- Token extraction reads the text as written and again with JSON and Markdown backslash escapes, HTML character references and percent codes decoded, up to four times. An extra token keeps a file; a missed one deletes it.
+- The memory the orphan sweep holds for history text does not depend on the shape of the history. It keeps at most 8 MiB of recent node texts and rebuilds any other parent from its nearest snapshot. Tokens are copied out of the text they came from, because V8 keeps a whole string alive for a slice of it.
+- An action that runs out of memory or time cannot record that it failed, so each attempt at a document is counted before it starts. After two attempts that never finished, the document is logged and skipped, the run is marked incomplete, and the rest of the deployment is still indexed.
+- Every client write of a history node is refused with `invalid_argument` if its patch cannot be parsed. An empty patch is accepted by `docNodes.append` only with a snapshot. A stored node with a snapshot never needs its patch, so a bad one there does not stop the sweep.
+- A client that was offline can write a node whose parent retention has already deleted. Without its own text such a node could never be rebuilt, and it would stop file deletion for everybody. `documents.commitEdit` receives the full text, so it stores that text as the node's snapshot. `docNodes.append` does not, so it refuses the node with `unknown_node`, and the client keeps its copy.
+- Retention deletes deepest-first. Each batch re-reads the head, versions and open branches, and stops at a node that has gained a child (`docNodes.by_document_parent`). A batch ends when the transaction's remaining read bytes are needed for the deletes, because a delete reads its row again.
+
+### Consequences
+
+- The orphan sweep does not trust that the backfill migrations have run; it rebuilds what it relies on each day, at the cost of reading the corpus daily, as before.
+- Comment bodies are plain text in every view and are not indexed. A stored-file URL that exists only in a comment does not keep the file.
+- A file is kept, not deleted, whenever a source cannot be indexed, so one unreadable row stops file deletion until it is fixed (the log names its document). This includes a node that was stored without a snapshot before missing parents were handled, and one whose chain to the nearest snapshot is longer than 10,000 nodes.
+- Rebuilding is slow for one shape of history. In a draft of about 940 KB with five or more branches written in turn, the 8 MiB cache misses on almost every node, and with up to 20,000 nodes the document may use up both of its attempts. The run then deletes nothing. A depth-first walk would avoid this and was not worth its complexity.
+- A `commitEdit` costs two more index queries. A `commitEdit` that only deletes, and a `docNodes.append` without a snapshot, also read back to the nearest snapshot, at most 50 nodes at the normal cadence.
+
+---
+
 ## Cross-reference map
 
 | This ADR | Locks / supports | Primary sibling files |
@@ -598,6 +640,15 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-16 | D8 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`../plan/phase-0-spikes.md`](../plan/phase-0-spikes.md) |
 | ADR-19 | D8, D10 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`03-data-model.md`](./03-data-model.md) |
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
+| ADR-30 | — | [`03-data-model.md`](./03-data-model.md) |
+| ADR-41 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
+| ADR-42 | — | [`03-data-model.md`](./03-data-model.md), [`07-undo-tree.md`](./07-undo-tree.md) |
+| ADR-43 | D1, D2, D11 | [`06-markdown-dialect.md`](./06-markdown-dialect.md), [`10-sync-persistence.md`](./10-sync-persistence.md) |
+| ADR-45 | D8, D10, D11 | [`../../apple/Packages/NATIVE_CORE.md`](../../apple/Packages/NATIVE_CORE.md), [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md) |
+| ADR-46 | D8, D11, D15 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
+| ADR-47 | D3, D4, D5, D11 | [`02-architecture.md`](./02-architecture.md), [`04-editor-modes.md`](./04-editor-modes.md) |
+| ADR-48 | — | [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md), [`../../plans/026-writing-alternatives-and-lab.md`](../../plans/026-writing-alternatives-and-lab.md) |
+| ADR-49 | — | [`03-data-model.md`](./03-data-model.md) |
 
 ---
 
@@ -934,10 +985,10 @@ headless saves outright. That is a follow-up, deliberately not in this change.
 - A surface that cannot hold text (the preview lens, whose `seed` is a no-op)
   must DEFER a projection rather than complete one. Advancing the pointer
   against it would leave the tree asserting a projection no editor received.
-- **First open goes through the same rule.** The sync hook seeds a recovered
-  localStorage draft (this writer's own unsaved work always wins) but not plain
-  server markdown: it has no DAG, so it cannot tell a trustworthy draft from a
-  legacy body. Hydration decides, once, with the tree in hand — local input,
+- **First open goes through the same rule.** The sync hook reads
+  stored drafts but seeds nothing: it has no DAG, so it cannot tell a
+  trustworthy draft from a legacy body, or place a stored draft (ADR-41).
+  Hydration decides, once, with the tree in hand — local input,
   then a stamped same-head draft as an OPEN grouping draft, then the head's
   materialization. Skipping this let an unstamped body sit in the editor over a
   controller rooted at the materialization, so the next edit committed it as a
@@ -1071,7 +1122,7 @@ Every step that could recreate state is fenced, including the ones that authenti
 
 Recording it needs the file and its owner to land together. The first version had the client ask for a signed URL, POST the bytes to storage, then call a mutation to claim the result — and the file exists from the moment that POST returns, so a crash, a closed tab, a refused mutation, or simply a browser tab still running the older code left a file nothing could attribute. **Uploads now go through a `POST /upload-image` HTTP action** (`convex/http.ts`) that stores the bytes and claims them in one server-side step, and deletes what it just stored if the claim is refused. For older tabs, `files.generateUploadUrl` returns a one-hour capability for `/upload-image-legacy`, which does the same atomic claim and checks the deletion tombstone. The cutover fence covers direct signed URLs issued by the previous backend before this code deployed.
 
-Ownership alone still cannot answer "is anyone else pointing at this file?", and deleting a blob another user's document references would break their document. `blobRefSources` stores the exact tokens in each document/history row, and `blobRefs` keeps one counted aggregate per `(token, owner)`. Every document and node write updates both in the same transaction. `purgeBlobs` therefore queries only the target file's tokens at deletion time: global corpus size cannot disable deletion, and a reference committed after an earlier migration page is still visible. A file another account references keeps its bytes, loses its ownership row, and is reported separately from deleted files. `purgeUnattributedBlobs` uses the same live index to reclaim pre-server-mediated uploads only this account references.
+Ownership alone still cannot answer "is anyone else pointing at this file?", and deleting a blob another user's document references would break their document. `blobRefSources` stores the tokens each document/history row depends on, and `blobRefs` keeps one counted aggregate per `(token, owner)`. Every document and node write updates both in the same transaction. `purgeBlobs` therefore queries only the target file's tokens at deletion time: global corpus size cannot disable deletion, and a reference committed after an earlier migration page is still visible. A file another account references keeps its bytes, loses its ownership row, and is reported separately from deleted files. `purgeUnattributedBlobs` uses the same live index to reclaim pre-server-mediated uploads only this account references.
 
 `migrations.backfillBlobOwners` attributes pre-existing files, and deliberately leaves a file referenced by more than one user unattributed rather than guessing. It is fed by `scanDocumentRefs` / `scanNodeRefs`, which build the permanent reference index in cursor pages capped by both rows and bytes, with progress in `migrationProgress`. `cleanupBlobRefs` remains as a no-op for older runbooks.
 
@@ -1127,3 +1178,577 @@ And deleting the Clerk user does not cover it: Clerk's own Sign in with Apple gu
 
 - [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §4.1, §10 · [`03-data-model.md`](./03-data-model.md) §1.2, §3.4–§3.6 · [`10-sync-persistence.md`](./10-sync-persistence.md) §8 · [`11-clipboard-export.md`](./11-clipboard-export.md)
 - [App Store Review Guideline 5.1.1(v)](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) · [Apple TN3194 — Handling account deletions and revoking tokens for Sign in with Apple](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple) · [Clerk Backend API — Delete user](https://clerk.com/docs/reference/backend-api/tag/Users#operation/DeleteUser)
+
+---
+
+## ADR-30 — A reviewer continues from their own open suggestions
+
+**Status:** Accepted (2026-12-26). Extends [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed).
+
+### Context
+
+A reviewer who reopened a shared draft saw only the owner's text. Their next suggestion started from that text and moved the branch head, so the owner's review lost every suggestion from the earlier visit. The status bar said "Saved" whether or not the server had accepted a suggestion.
+
+### Decision
+
+**1. The server returns the reviewer's own open suggestions.** `getReviewerDocument` adds `suggestions` for a `suggester` who has an open branch. It never returns another reviewer's branch. The older fields keep their meaning, so a page from before the release still works.
+
+The server returns `suggestions` only if the version they start from was the owner's current text while the reviewer had access. Without this rule, a reviewer who knew the id of an older version could write a suggestion on it and read that version back. A version counts as shown in one of four ways:
+
+- It is the current version now.
+- It was the current version when the share was made. The share row stores it as `headNodeId`. A role change does not move it.
+- It was the current version when the reviewer's suggestion on it was saved. The branch stores it as `shownNodeId`. This also counts after a share was ended and made again, because the reviewer saw that text the first time.
+- The owner wrote it after the share and it is not marked `offHead`, or the owner wrote on it after the share. A normal save on a version proves that the version was current. An accepted version does not prove that for the `offHead` text just before it.
+
+`offHead` marks text that was stored but never became the current text. Three writes do this: `docNodes.append` (recovered drafts), a `commitEdit` that diverged, and accepting suggestions while the owner has unsaved text, which stores that text just before the accepted version. Every other write of an owner version moves the document in the same transaction: `documents.create`, `ensureRoot`, a normal `commitEdit`, and the accepted version itself. Restoring a version and choosing a wording go through `commitEdit`. The mark stays when the owner later chooses such a text, so `shownNodeId`, or a later save on it, decides for suggestions that were written on it. A branch never stores a reviewer's own version as `shownNodeId`.
+
+One gap stays. A reviewer reopens a draft while the owner is on a version from before the share, or on an `offHead` one. The owner then leaves that version before the reviewer's next save. The server can't tell that the reviewer saw it, so the next visit starts from the owner's text. All three fields are optional. Shares, branches and rows from before this change do not have them, so a stray text that was stored after an old share still counts as shown.
+
+The rule is on the read. A page that was open before the owner's latest edit can still save. `reviewerAppend` also refuses a suggestion written on another reviewer's or the assistant's version.
+
+**2. Text that merges cleanly is shown merged.** If the owner has written since, and nothing conflicts, the reviewer sees the owner's newer text with their suggestions in it. Their next suggestion is written on the owner's current node, so the merge in ADR-40 still starts from an owner node. If something conflicts, or the two texts differ by more than 250 edits, the reviewer continues on their own version and the owner decides. The limit keeps the read short for heavily rewritten drafts.
+
+**3. The browser saves text, one state at a time.** `SuggestionSaver` sends the newest text as a child of the last node the server accepted. Undo is saved the same way, so the branch ends at what the reviewer sees. Undo within the typing pause sends only the text that is left, so a change that was taken back never reaches the owner. If the server refuses a text and newer text is waiting, the newer text is sent. Otherwise a failed save keeps the text, shows "Not synced" and offers another try. The next edit also sends everything that is missing. Typed text counts as unsaved until the server has it, and closing the tab before then asks first.
+
+**4. The page does not follow the owner's later edits while it is open.** An unfocused pane used to take the owner's new text and drop the reviewer's.
+
+### Alternatives rejected
+
+- **Rebuild the merged text in the browser.** Rejected. It needs the owner's history, which a reviewer must not receive.
+- **Write a node when the reviewer opens the draft.** Rejected. Opening a draft must not change what the owner sees.
+
+### Consequences
+
+- When a suggestion conflicts with the owner's newer text, the reviewer does not see that newer text until the owner accepts or rejects.
+- If the owner goes back to an older version or a recovered draft, and moves away from it before the reviewer's first suggestion on it is saved, the reviewer does not see that suggestion when they reopen the draft. The owner still has it until the reviewer's next suggestion.
+- Two open tabs of the same reviewer still replace each other's suggestions: see [`../issues/reviewer-suggestions-in-two-tabs.md`](../issues/reviewer-suggestions-in-two-tabs.md).
+
+### References
+
+- `lib/review/reviewer-sessions.test.ts` · `lib/review/suggestion-saver.test.ts` · `lib/review/use-reviewer-history.test.ts`
+
+---
+
+## ADR-40 — Accepting suggestions is a three-way merge of what the owner reviewed
+
+**Status:** Accepted (2026-12-25). Replaces the accept rule of [`../../plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) Phase C.
+
+### Context
+
+Accepting a branch wrote the reviewer's copy of the text over the owner's current text. A reviewer's copy starts from an older version, so everything the owner wrote after that version was removed. The diff on screen showed the removal as part of the suggestion.
+
+Accepting also did not check what the owner had read. A suggestion that arrived after the owner opened the diff was applied unread. An accepted or rejected branch could be accepted again.
+
+### Decision
+
+**1. Accept applies changes, not a copy.** `lib/review/merge.ts` finds what the reviewer changed and what the owner changed since the version the reviewer started from, and applies the reviewer's changes to the owner's current text. `getBranchDiff`, `acceptBranch` and `acceptHunks` use the same merge, so the preview is the text that accepting writes.
+
+**2. The merge starts from the reviewer's real starting text.** This is the first ancestor of the branch head that no reviewer wrote. `reviewBranches.baseNodeId` is the owner's head when the first suggestion arrived. The two differ when the owner writes between the reviewer opening the document and that first suggestion. A merge from `baseNodeId` would then read the owner's new text as something the reviewer deleted.
+
+**3. The owner's current text includes the autosaved draft.** Autosave can store text ahead of the head node (ADR-19). When `markdownHeadNodeId` names the head, the merge uses that text. Accept first records it as its own node, so undoing the accept returns to it. Text without that stamp is not trusted, as in ADR-19.
+
+**4. Changes that overlap or touch are conflicts.** Repeated text can make a change's position ambiguous, so a change also conflicts when it could equally sit inside the other side's change. The same change on both sides is not a conflict. The merged text shows the reviewer's version of a conflict and `conflictHunks` marks its hunks. `acceptBranch` refuses while a conflict exists. `acceptHunks` takes a conflicting hunk only when its index is also in `acceptedConflicts`.
+
+**5. Accept names what was on screen.** `getBranchDiff` returns `reviewed` (branch head, owner head, `updatedAt`) and both accepts take it back and refuse if any of it moved. `updatedAt` is included because an autosaved draft changes the text without moving the head, and every write to the draft, accept included, moves it strictly forward. `reviewed` is optional while released Mac builds do not send it: see [`../issues/require-reviewed-heads-on-accept.md`](../issues/require-reviewed-heads-on-accept.md).
+
+**6. Only an open branch can be accepted, rejected or written to.** A repeated accept after a lost response is refused and writes nothing. `reviewerAppend` uses the `branchId` it is given only when that branch is the caller's own and open. Otherwise it uses or opens the caller's own open branch. A node id that exists is accepted only from the reviewer who wrote it: a re-send returns the first answer and changes no branch. The server's clock stamps `createdAt`.
+
+**7. Missing history stops the merge.** `materialize` in `convex/history.ts` throws when an ancestor is missing; it used to rebuild wrong text. `getBranchDiff` then returns `mergeable: false` with the owner's text on both sides, and accepting refuses.
+
+**8. The accept node carries a narrow patch and an explicit writing state.** One node holds one contiguous patch. Mapping ghosts and alternatives through it would drop those between two distant changes, so accept maps them through each change and stores the result on the node. The node that records an autosaved draft (decision 3) gets the same treatment. The snapshot is left out when the row would pass Convex's 1 MiB limit.
+
+### Alternatives rejected
+
+- **Merge from `baseNodeId`.** Rejected: see decision 2.
+- **Return the reviewer's text and the merged text in separate fields.** Rejected. Released Mac builds diff `currentMarkdown` against `branchMarkdown` and send hunk indices of that diff, so `branchMarkdown` has to be the merged text.
+- **Treat a conflicting index in `acceptedHunks` as the owner's choice.** Rejected. Released Mac builds select every hunk when the diff opens and cannot show a conflict, so that index does not show a choice.
+- **Resolve touching changes automatically.** Rejected. The order is usually clear but the meaning is not, and the owner is present to choose.
+
+### Consequences
+
+- A released Mac build shows the merged preview and can accept the changes that do not conflict. To take a reviewer's version of a conflict, the owner uses the web.
+- Beyond 1,000 changed tokens on one side, the merge compares lines instead of words, and past 1,000 changed lines it treats the document as one change. Larger rewrites can therefore report more conflicts.
+- Beyond 1,500 changed tokens between the current and the merged text, `conflictHunks.word` is null, `acceptHunks` refuses the word view with `review_too_many_changes`, and the review surface shows lines. Beyond 1,500 changed lines, the line view offers the whole merged draft as one conflicting change. The preview and the accept use the same `reviewHunks`, so they number hunks the same way. The limit keeps both under Convex's 1 second execution limit: the slowest measured preview (150,000 words, 5,000 edits a side) took 0.4 to 0.6 s in Node.
+- The hunks come from a second diff, of the current text against the merged text. A hunk that contains a conflict and a neighbouring change is marked as a conflict as a whole.
+- In repeated text, that second diff can match different copies of the same words than the merge did, and split one conflict over several hunks. `mergeBranch` therefore returns the text it kept from both sides, and `conflictHunks` trusts the second diff only where the two agree. Every hunk between two such places is marked when a conflict lies between them. It is also marked when several hunks lie there and the second diff deletes, or matches to a different copy, words the owner wrote and the merge keeps. So a change can be marked in the line view although `hasConflicts` is false; `acceptBranch` still accepts that branch whole.
+- A rejected or partly accepted suggestion can appear again if the same reviewer keeps writing on top of it.
+
+### References
+
+- [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) · [`07-undo-tree.md`](./07-undo-tree.md) §5.1 · `lib/review/merge.test.ts` · `lib/review/accept-merge.test.ts`
+
+---
+
+## ADR-41 — A stored draft is judged by its place in the undo tree
+
+**Status:** Accepted (2026-12-25). Supports **D8**, **D10** and **D11**. Completes rule 8 of [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit): only a completed projection retires a draft.
+
+### Context
+
+On open, the client compared `draft.updatedAt` with `documents.updatedAt`. The first is the device's clock. The second is the server's clock, and it moves each time a queued commit lands. A writer who typed three sentences on a slow connection, switched documents and came back lost the last two: the first commit had landed later than the draft was stamped, so the draft looked old and was deleted.
+
+Three more paths lost text. All tabs shared one draft per document, so the last tab to type replaced the others' drafts. A full or blocked `localStorage` threw inside the change handler, before the save and the history commit. The Rich editor reports a change 200 ms after it happens and dropped that report when it closed, so the last words before a sign-out were never stored.
+
+### Decision
+
+1. **A draft records where it was typed.** `baseNodeIds` holds the node under the text, then the ancestors the server had not confirmed, newest first. `serverHeadNodeIds` holds the confirmed head, then every node this client had sent and not seen confirmed, including those sent before the document was last reopened. No clock takes part.
+2. **`placeDraft` compares those ids with the tree.** The result is one of:
+
+   | Result | When | What happens |
+   |---|---|---|
+   | landed | the tree already holds the text or the move | the draft is retired |
+   | replay | an undo or redo the server never took, on a head nobody else has changed | the move is sent again |
+   | resume | the head is still the one this client knew | the text opens as an unsaved draft on its base |
+   | branch | another writer moved the head, undid this writer's commit, or saved other text on a head the draft would leave | the text becomes a node under its base, the document stays on the head, and the writer is told |
+
+   A draft in the old format, or one whose base is not in the loaded history, resumes on the current head unless the head's own ancestry already contains its text. An undo or redo in the old format names no head, so it is never sent again. The writer is told.
+3. **A branch uses `docNodes.append`.** It never moves the pointer. The node id is the draft's own id, so a retry cannot add the text twice. The stored copy goes only after the server accepts it. If the server refuses, the node leaves the history panel, and the next open tries again.
+4. **Each tab has its own draft slot.** A tab holds a Web Lock for its lifetime. A draft whose tab holds no lock is recovered by the next tab that opens the document. A live tab's draft is never read or moved. Before a client reads a draft, it takes a Web Lock on that draft. It can take the lock only while the draft's own tab holds no lock. It keeps the lock until the draft is gone from storage or the page closes, so two tabs never use the same stored copy. It still takes the draft only if its value is the one it read under the lock, because the draft's own tab may have reloaded and written it since. A tab whose own key another tab uses writes to a new key. A closed tab's draft that storage has no room to move is edited where it is. The old copy is removed only after the new one is written. Overflow notes follow the same rules. Without Web Locks a client cannot tell which tabs are open, so it leaves other tabs' drafts alone. A tab takes a new id only when another page holds its lock for more than a second. Any other lock error leaves the id, and so the draft, in place.
+5. **Storage is best effort.** Every read and write is guarded. When a write fails, the save, the history and the close warning still run, and the writer is told once. A recovered draft that cannot move to its own key stays where it is until the server has it, and newer text does not replace it. If the writer switches documents while the newest text has no stored copy, the queued writes are still sent.
+6. **The Rich editor reports its last edit before anything reads or replaces its text.** That covers an undo, a version tag, a mode switch, a document switch, the close warning, `pagehide` and any text the app puts in the editor. Text the app puts there is not reported as typing.
+7. **A draft is retired only when a confirmed node holds its text.** `updateMarkdown` puts the text in `documents.markdown`, and the next write from any device replaces it. So that save alone does not remove the stored copy or show "Saved".
+8. **Text saved on the head without a node is never covered silently.** Another device can save text there before it makes a node. If this device also holds a draft for that head, the saved text becomes a node first, the draft opens on top of it, and the writer is told. The node id comes from the document's `updatedAt`, so opening the document again does not add a second node.
+
+A write that an earlier host for this document had sent can land after the document reopens. It is the writer's own, so the client moves the head back to the text on screen and does not adopt the late one. This also holds after an undo. For a move to a node that already existed, it holds only until the head next moves. After that, the same move is another device's choice and it stands.
+
+A save sends only an edit that an editor reported. Rich can write the same document in a different Markdown style, so its text alone is not proof of an edit.
+
+### Drafts from the version before tab slots
+
+The version before this one kept one draft per document, under `recto:draft:<documentId>`. A tab on that version can still be open and still writing there, and it holds no lock. So the new version copies that draft and leaves the original. `recto:legacy-draft:<documentId>` records which draft was copied, so it comes back once. If the old tab writes newer text, the next open recovers that too. The original is removed at the first open that is at least a week after it was written.
+
+A writer who closed the old tab a minute before the upgrade gets the text back at the next open, because nothing has marked it as copied.
+
+### Who can see a draft
+
+Drafts are keyed by document and tab, not by account. Recovery starts only when `documents.get` returns the document, and it returns null to anyone but the owner. A second account in the same browser never sees the draft in Recto. The text does stay in that browser profile's `localStorage` until its owner opens the document again.
+
+### Alternatives rejected
+
+- **Correct for clock skew.** Rejected: the order of two clocks still does not say whether the server holds the text.
+- **Merge the draft into the new head.** Rejected: a silent merge changes prose nobody reviewed. A branch keeps both versions whole.
+- **Heartbeat timestamps for open tabs.** Rejected: browsers slow the timers of background tabs, so a live tab can look closed. The browser releases a lock exactly when its tab goes away.
+- **Delete drafts on sign-out.** Rejected: that is the text this ADR exists to keep.
+
+### Consequences
+
+- `draftConflict` is set when a draft becomes a branch (`in-history`, with the node that holds the text) or opens over other saved text (`restored`). It stays until `dismissDraftConflict`. Every pane that shows the document renders it as a line above the text (`components/sync/draft-conflict-notice.tsx`). For `in-history`, Compare opens All edits with that node and the current one selected. Compare does not dismiss the line; only the writer does.
+- A draft for a document its owner deleted stays in storage. The client cannot tell it from another account's draft.
+- The draft holds the document's text, not the state of an open alternative.
+- The client cannot tell whose unconfirmed text is saved on a head. If this device saved it, the writer can see a notice about their own earlier text.
+- A new tab can recover the draft of an old-version tab that is still open. Both tabs then hold the text, and the later one to save becomes a branch.
+
+### References
+
+- [`10-sync-persistence.md`](./10-sync-persistence.md) §6 · [`07-undo-tree.md`](./07-undo-tree.md) §5
+
+---
+
+## ADR-44 — History loads in ranges the server orders; the list reads summaries
+
+**Status:** Accepted (2026-12-25). Supports **D8**, **D10** and **D11**. Extends [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree).
+
+### Context
+
+`docNodes.listSince` read a document's whole history in one query. It failed past 16 MiB, which a 200 KB document reaches at about 3,850 nodes, and past 8,192 nodes. `documents.list` read every body to return titles, and failed at 418 documents of 40 KB. Both queries ran again on each save: with 2,000 nodes and 100 documents, one save sent 2.5 MB back.
+
+### Decision
+
+**1. History is a set of ranges over `_creationTime`.** The server assigns that value, so an offline device's old clock cannot place a node in the past. `docNodes.listRange` returns one bounded page of `(after, through]`. The client (`lib/history/history-ranges.ts`) subscribes to ranges that together cover the whole history. The last range is open. When a page stops early, the client adds a range that starts where it stopped.
+
+**2. Every range stays subscribed.** Two transactions can commit in a different order from their `_creationTime`. A cursor that only moves forward would lose the later commit. Here that node lands inside a subscribed range, the range runs again, and the client adds a range for any gap this opens.
+
+**3. A save touches only the open range.** A full page does not read past its last node, so a later save does not run it again. Open pages are small (64 nodes or about 32 KiB) and settled pages are large (1,000 nodes or about 2 MiB). `docNodes.newestPosition` marks the border when a document opens.
+
+**4. The client decides only from a whole history.** `useHistoryNodes` returns `undefined` until every range has loaded and none has a gap:
+
+| Decision | What must be loaded |
+|---|---|
+| First hydration, draft recovery (ADR-41), kept drafts | every range |
+| Creating a missing root | every range, with no nodes in any |
+| Undo, redo, branches, versions | every range, plus this tab's own unsent nodes |
+| Adopting a head from another device | the last whole history; a head that is not in it yet waits in the queue |
+
+While a new range loads, the hook keeps returning the last whole history. It drops that history when the document leaves or the hook is paused. An old list can lack the server's head, and the next edit would then be stored against the wrong text.
+
+**5. `documentOwners` answers "whose document is this?".** The `documents` row changes on each save. A range that read it for the access check would run again on each save, and so would every other range. The owner row never changes. When it is missing, the query checks the `documents` row instead.
+
+**6. `documentSummaries` holds the list fields.** `documents.list` keeps its arguments and result. The row is written in the same transaction as the document. `syncBlobReferences` does this for every write of a body, including a review accept, because each of those writes already calls it. `create` and `rename` do it themselves.
+
+### Rollout
+
+The old queries stay, so the Mac app 0.1.8 and open web tabs keep working. `documents.list` reads the bodies until `migrationProgress` says that `backfillDocumentSummaries` is done. An hourly cron starts the backfill after the deploy, and resumes it if it makes no progress for 10 minutes.
+
+The backfill has two parts. The first copies the list fields of every document and corrects a wrong owner. The second reads `documentOwners` and removes both rows of each document that is gone. Every summary has an owner row, so this finds every leftover. Each step reads at most 64 documents or about 4 MiB, and a step that repeats changes nothing. No body is moved or deleted. Each chain of steps has its own id, and a chain stops when a newer one starts.
+
+**If this backend is rolled back, do this to deploy it again.** The older backend changes documents without changing their summaries, so the saved progress is no longer true, whether the backfill had finished or not.
+
+1. In the commit you deploy, give `SUMMARY_BACKFILL` in `convex/documentSummaries.ts` a new name, such as `backfillDocumentSummaries2`. The new backend then finds no saved progress, and `documents.list` reads the documents from its first request.
+2. Deploy.
+3. Immediately after the deploy, run `bunx convex run --prod migrations:resumeDocumentSummaries '{"restart":true}'`. If you do not, the hourly cron starts the same backfill.
+4. Run `bunx convex data migrationProgress --prod` until the row with the new name shows `done: true`. The list reads the summaries from then on.
+
+If you deployed without step 1, run step 3 at once. Until it runs, the list shows old titles and deleted documents, and it lacks the documents made during the rollback. The Mac app removes its copy of a document that is not in the list, unless that copy has unsent work, and downloads it again after step 3.
+
+### Alternatives rejected
+
+- **A `(documentId, createdAt)` index and a cursor.** Rejected: `createdAt` is the client's clock. A node from an offline device sorts before the cursor and never arrives.
+- **A sequence number per document.** Rejected: it needs a backfill of all history and a change to every path that inserts a node. `_creationTime` with subscribed ranges gives the same guarantee without either.
+- **Convex `usePaginatedQuery`.** Rejected: its last page keeps growing until it is split, and each save re-sends that page.
+- **Load only the path from the head to its snapshot.** Rejected for now: undo, branches and draft recovery would each have to handle nodes that are not loaded.
+- **Move bodies out of `documents`.** Rejected: every reader of a body would change. The list needs only a copy of six small fields.
+
+### Consequences
+
+- One save at 2,000 nodes and 100 documents sends about 65 KB back, most of it the document's own 50 KB body. The history part does not grow with the history.
+- Opening still downloads the whole history: 21 MB for 5,000 nodes of a 200 KB document, in 11 steps.
+- `documents.list` returns one array, so it fails past 8,192 documents. A larger library needs a paginated list in the switcher.
+- A new write path that changes a title, word count or `updatedAt` must update the summary. `convex/documentSummaries.test.ts` compares the list with the documents after each kind of write.
+- `documents.updatedAt` and the summary are equal after every write, so the Mac app still learns about remote edits from the list.
+
+### References
+
+- [`03-data-model.md`](./03-data-model.md) §1.1, §3.1, §3.2 · [`07-undo-tree.md`](./07-undo-tree.md) §7
+
+---
+
+## ADR-43 — Rich mode keeps the text it was given
+
+**Status:** Accepted (2026-12-25). Supports **D1** (Markdown is canonical), **D2** (no convert on every mode switch) and **D11** (the editor owns live text).
+
+### Context
+
+Rich mode read a document back in Milkdown's own form. A tight `-` list came back as a loose `*` list. `<br>`, unused link definitions and the words after a fence's language were dropped. An opening `---` block was parsed and written again, or deleted when it was not YAML. So opening a document changed it, saved it and added a history node.
+
+The pane also decided that a seed had landed by comparing text. Those texts never matched, so it seeded the same document every 30 ms for six seconds, over anything typed in that time.
+
+### Decision
+
+1. **Rich keeps the seeded text for every top-level block the writer did not edit.** This is Milkdown's `preserveSourceCtx` (7.25). An edited block is written with `CANONICAL_STRINGIFY`. `remarkMarker` is left out of the preset, because it would write typed emphasis as `*` instead of the canonical `_`.
+2. **A document that arrives canonical stays canonical. One that does not keeps its own form.** Earlier versions saved `*` lists. Opening one of those writes nothing, and an edit changes only the block it is in. Raw mode shows the canonical form, but a view switch without an edit gives back the saved text.
+3. **`splitFrontmatter` returns the frontmatter bytes and the body bytes, and the two together are the input.** A header edit rewrites only the lines of that field. A `---` block that is not a YAML mapping is body text, so Rich shows it.
+4. **The editor holds a seed until it can show it. The pane seeds a document once.** After that, one pane is the document's primary pane: the active pane, or the first open pane when the active pane shows something else. While that pane is active, only `useDocumentSync` and the history hook replace its text. A second pane takes a new projection only while the primary pane shows that same text, so an older commit never lands. A projection that was skipped is tried again when the typing stops. When a pane becomes active, or becomes primary because another pane closed, opened another document or went to Preview, the last words are recorded first and that pane then shows them.
+5. **Rich reports its own edits.** A plugin reports an edit after 200 ms, or before anything reads or replaces the text. It replaces Milkdown's listener, which could deliver old text after a seed and missed text typed again after an undo. A programmatic seed carries `addToHistory: false` and is not reported. An edit in Rich also cancels a Raw update that is still on its way to Rich, at once and not when the edit is reported. An editor that a view switch hid reports nothing and is not connected to the other pane.
+6. **A paste or a drop from outside is reported at once, as its own undo step.** The typing before it is a separate step. An uploaded image goes in only when its editor still holds the live text. If the writer changed the view, the document or the pane of the same document, the image is left out and a message says so.
+7. **What the page hides stays, even when every block was edited.** Link definitions that no block used, and Windows line ends, are written back.
+8. **The writer's Raw text wins.** A switch from Raw gives back the saved text only when nothing was typed in Raw. A header edited in Raw also reaches the Rich pane beside it.
+9. **An image loads only from a safe address:** `http`, `https`, a relative address, a `blob:` of the app or a raster `data:` URL. Others stay in the Markdown of a saved document, but the page gets no `src`. Pasted and dropped content loses them.
+
+### Alternatives rejected
+
+- **Normalise Milkdown's output on every read.** It fixes the list form, but it cannot bring back what the parser dropped, and it rewrites documents that were saved in another form.
+- **Migrate the saved `*` lists.** It would write to every affected document for no gain to the writer.
+- **Hide an unreadable `---` block and keep its bytes.** The writer would not see text that is in the document.
+
+### Consequences
+
+- **A reference link in an edited paragraph becomes an inline link.** Its definition goes when no other block uses it. The words and the target are kept. Reference links in other paragraphs do not change.
+- A definition that was in use goes with its last reference. A definition that was never in use stays.
+- Inside an edited block, layout becomes canonical: table padding, two-space line breaks and character references such as `&copy;`.
+- Editing one item of a `*` list rewrites that whole list with `-`, because a list is one block.
+- Preview and the exports still leave out an opening `---` block that is not a YAML mapping, although Rich shows it.
+- With smart paste off, ProseMirror inserts a pasted block itself. A block pasted into the middle of a sentence can then leave `&#x20;` before the rest of the sentence.
+- The first read after an edit also normalises the document. A document with Windows line ends or an unused definition is written one more time on that read. The result is cached, so later reads of the same text cost nothing.
+- An uploaded image that is left out stays in storage. The writer adds it again.
+
+### References
+
+- [`06-markdown-dialect.md`](./06-markdown-dialect.md) §4.3, §5 · [`10-sync-persistence.md`](./10-sync-persistence.md) §3
+- `lib/editor/milkdown/fidelity.test.ts` · `lib/editor/two-panes.test.ts` · `components/workspace/pane-editor.test.tsx` · `components/workspace/live-panes.test.tsx` · `lib/markdown/frontmatter.test.ts`
+- [Milkdown releases](https://github.com/Milkdown/milkdown/releases)
+
+---
+
+## ADR-45 — The Mac tells its own text from the server's
+
+**Status:** Accepted (2026-12-25). Supports **D8**, **D10** and **D11**. Extends the server draft rules of [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) to the native apps.
+
+### Context
+
+The Mac lost text, or stopped following a document, in six ways:
+
+- It stored a web draft in the same column as a draft typed on the Mac. It then committed that text as its own edit, which made a conflict nobody caused.
+- It deleted a document when a library list did not contain it. A list can be older than the document.
+- One failed read ended the library subscription until the next relaunch.
+- A conflict choice cleared words that were still in the draft.
+- A lost reply followed by a web edit looked like a conflict.
+- A node that the server refused as too large blocked every later edit in that document.
+
+Undo and redo could also move into a reviewer's suggestion, because they took any parent and the newest child of any origin.
+
+A review of the first fix found the same mistake in more places. The Mac read a value, waited for the network or the disk, and then wrote a decision that the value no longer supported.
+
+### Decision
+
+1. **A draft records where it came from.** `documents.draftFromServer` marks the server's text. Newer server text replaces it. Close, flush and timers do not commit it. Sign-out does not count it. The first local edit makes the draft local, and the server never replaces a local draft.
+2. **Undo, a jump and a conflict choice commit a server draft first.** These actions replace the text on the screen, so the text becomes a node in the history before it goes. Undo, redo and a jump read the store first, so they see a server draft that arrived a moment before. If the writer types while the move is prepared, the move stops and the text stays. A move that is cancelled, or that something else overtakes five times, stops too.
+3. **Migration v12 marks an existing draft as the server's only with proof.** The row must have no editor write mark, no stored caret, no queued job, no held queue and no conflict, and the server's stamp must name the local head. Every released build writes the mark with each typed draft. Migration v5, which adds the mark, sets it on each draft that is older than the mark. Any other row stays local, because a wrong guess there costs a needless conflict and a wrong guess the other way costs text. A marked row also forgets its last read time, so the next library read fetches the body again. The mark that v5 sets does not reach a database that passed v5 before the first release, and that is accepted because only development builds made such a database.
+4. **Only the document's own query proves a removal.** A list that lacks a document makes the Mac ask for that document. It deletes the row only when the server answers that there is no document. A read that ends without an answer, or that was cancelled, is a failed read.
+5. **A failure stays with its document.** The other documents still update. The Mac retries the failed read with the outbox backoff, reopens a subscription that ended, and releases a queue that a failed read left on hold. All of this stops with the engine.
+6. **A conflict choice is one transaction.** The Mac holds the queue and waits for the call in flight. Then one transaction checks the text, the draft revision and the conflict, turns the draft into a node, and resolves. If one of them moved, nothing changes: the draft, the queued jobs and the conflict stay, and the resolver throws `StoreError.resolutionRaced`, whose message asks the writer to choose again. A hold that a crash left behind is released at the next start, or becomes the conflict again. When the writer keeps the Mac's text, the new node carries the ghosts and alternatives of that text, from the draft when there is one, and never those of the other side. Words typed during the choice become a node after the usual idle time.
+7. **Undo and redo skip suggestions.** Undo takes the nearest ancestor that is not a suggestion, and `canUndo` uses the same rule. Redo ignores nodes with an origin that starts with `review:` or `ai:review:`, and it does not move at all from a suggestion or from a node below one. `review-accept`, `ai:<label>` and `restore` are the owner's own edits and stay redoable.
+8. **A commit is accepted when the server's head descends from it.** The Mac does not record the new pointer revision in this case, so a queued undo cannot overwrite the web edit. A pointer move carries an id, and the server answers a repeated move as it did the first time. So the Mac never takes the same undo from another device for its own. This needs the Convex functions of this change in production before the Mac app is released.
+9. **A refused node leaves the queue when the document moves on.** Each queued reference to that node becomes its parent, which is where the server still is. The first node after it gets a new parent and a new patch. The refused node stays in the local history. A jump to it commits a copy, because the server has no such node.
+10. **A pointer move or a draft that is too large holds nothing back.** Newer text replaces a refused draft. After a refused pointer move, the next commit goes up as a node on its own and a new pointer move follows it, because the server's head never reached the commit's parent. A rename or a delete goes past any refused job, and a delete that succeeds removes the document's whole queue with its row. The Mac also refuses a node over 950,000 bytes itself, because `docNodes.append` fails on such a node without a refusal code.
+11. **The transaction that writes a decision checks it again.** Reconciliation compares the local head, the pointer revision, the conflict and the hold with the values it read. When one changed, it reads again and decides again. A late reply never closes a conflict and never takes the server's position back. A conflict reply that names no head is a failed call, so the commit stays in the queue.
+12. **The engine has one set of sockets, one drain and one login.** A second `start()` only asks for a drain. The engine does not talk to Convex while the sign-in to Convex is replaced. Work asked for in that time runs after it, and a stopped engine writes nothing. That sign-in refuses a session other than the one whose work is in the queue. `stop()` also waits for the tasks of documents that were just closed. A document created on the Mac gets its subscription when the server gives it an id.
+13. **A document says `synced` only when the server has its text.** An empty queue settles a document that failed before, and a remote head that waited is adopted. A refused job, a held queue or typed text that the server does not have prevents it.
+
+### Alternatives rejected
+
+- **Compare texts to find a server draft.** The Mac can type the same words as the web. Text does not say who wrote it.
+- **Mark every existing draft without an editor write mark as the server's.** A caret, a queued job or a conflict on the row is a sign of local work.
+- **Retry a raced conflict choice without asking.** The writer chose between two texts, and one of them has changed.
+- **Move the head to a new node after a refusal.** An open window holds the old head, so its next commit would fail. A new parent for an unsent node changes nothing that another device has seen.
+- **Upload the refused node on its own.** `docNodes.append` cannot make a body smaller.
+- **Give the commit after a refused pointer move a new parent.** The server already has its real parent, so the history can stay as the writer made it.
+- **Repeat an undo that typing overtook.** The second undo would remove the words that were just typed.
+
+### Consequences
+
+- A conflict that the old build already recorded still needs a choice.
+- The writer hears about a refused node through `jobUnsendable`, as before. Sign-out does not count a refused node after the document moves on, because its text is history and not the document.
+- The web skips suggestions that are direct children of the current node. The Mac also refuses to redo from a suggestion or below it.
+- [`NATIVE_CORE.md`](../../apple/Packages/NATIVE_CORE.md) holds the details for each package.
+
+---
+
+## ADR-46 — Typing costs one serialization per pause
+
+**Status:** Accepted (2026-12-25). Extends **ADR-19** (one edit is one transaction) and **ADR-41** (draft recovery).
+
+### Context
+
+In Raw and Vim, each key turned the whole document into canonical Markdown twice and counted its words. In a 100 KB document a key took about a quarter of a second to appear. Each pause then uploaded the text twice: `updateMarkdown` sent it, and `commitEdit` sent it again with the node.
+
+### Decision
+
+1. **A key passes on the text as typed.** `TextSnapshot` (`lib/editor/text-snapshot.ts`) holds the typed text and makes the canonical Markdown on the first request. CodeMirror returns one snapshot for each document version, so all readers of a version share one serialization. `getCanonicalMarkdown()` always describes the current text.
+2. **The crash copy is still written on every key.** Raw and Vim store the typed text with `asTyped: true`. Recovery makes it canonical. No timer sits between a key and storage.
+3. **History groups typed text and serializes a group after it closes.** One task serializes and the next task commits, so a key can run between them. `flush()` does all of that work at once. Undo, a version tag, an AI accept and a mode switch call it first.
+4. **`commitEdit` is the upload for a pause.** It carries the text, the word count and the derived title. The autosave waits while history has an open group, and sends nothing when a commit with the same text is on its way. `updateMarkdown` stays for text that no commit carries.
+
+### Why one upload is safe
+
+- **Conflicts.** `commitEdit` names the head it expects, and the server refuses it when the head moved. An `updateMarkdown` sent beside a commit was refused in the same case, so it protected nothing extra.
+- **History not ready.** Without a known head, the autosave already sent nothing. The text stays in the crash copy and goes out when the head arrives.
+
+### Alternatives rejected
+
+- **Write the crash copy on a timer.** Rejected: a crash would lose the words typed since the last write.
+- **Serialize in a worker.** Rejected for now: undo and close need the canonical text at once, so the main thread would need the same code path anyway.
+- **Keep both uploads.** Rejected: the second one costs a full copy of the document for each pause and adds no protection.
+
+### Consequences
+
+- The word count changes at a pause, or about every 5 s of unbroken typing. It no longer changes on every key.
+- A node leaves out its snapshot when the patch and the snapshot together would not fit in one row. A later node takes the snapshot. A single patch over the limit is still refused, as before: the text stays in the crash copy and the document shows as not synced.
+- Rich mode still serializes when it reports a change. Sync and history now share that result.
+- `updateMarkdown` can still send text beside a commit in one case: an edit that changes nothing in the canonical text, such as a space at the end of a line, arrives while a commit is in flight. That save is safe, because the server refuses one that names a head it does not have.
+- The outline and the flags list still parse the whole document after each commit. A key that lands on that work can wait for it.
+
+### References
+
+- [`10-sync-persistence.md`](./10-sync-persistence.md) §2, §6 · [`07-undo-tree.md`](./07-undo-tree.md) §5
+
+---
+
+## ADR-47 — The editors load after the studio
+
+**Status:** Accepted (2026-12-25). Extends **ADR-46**.
+
+### Context
+
+The studio page loaded both editors, the preview, the HTML export and the prose linter before a writer could do anything. That was 919 KB of compressed JavaScript. A writer needs one editor to start.
+
+### Decision
+
+1. **The page loads one editor first.** `lib/editor/load.ts` holds the Rich editor, the source editor (Raw and Vim) and the preview, each behind an `import()`. A pane loads the one its mode needs. The others load when the browser is idle, so a later mode switch, paste or export also works offline.
+2. **A mode switch waits for its view.** Until the code is there, the writer stays in the current editor and every key goes there. The switch then takes the newest text. Find waits in the same way.
+3. **A failed load can always be tried again.** `lazyModule` (`lib/loading/lazy-module.ts`) forgets a failed import. A failed switch leaves the writer where they were and says so. A failed first load shows a message with a button, never an empty editor.
+4. **An editor module is imported only through `lib/editor/load.ts`.** One static import, even of a small helper in the same file, puts the whole editor back into the page. Use `import type` for types.
+5. **The lint worker says when it has started.** If it does not within 10 s, the main thread checks the text, in short parts and only when idle. Webpack resolves the worker's packages with the `worker` condition, because their browser builds need a `document`.
+
+### Alternatives rejected
+
+- **Split Vim or paste conversion out of the editors.** Rejected: neither is in the first load any more. Each split would add a state in which the editor is open but a key or a paste has to wait.
+- **Load the YAML parser on demand.** Rejected: every reader of a document splits off its frontmatter synchronously.
+
+### Consequences
+
+- The first load of the studio is 447 KB of compressed JavaScript. The editor follows.
+- The preview renders when the writer opens it, not while they type.
+
+### References
+
+- [`04-editor-modes.md`](./04-editor-modes.md) §6.2 · [`02-architecture.md`](./02-architecture.md) §6.3
+
+---
+
+## ADR-48 — A request that never settles frees its text after 31 minutes
+
+**Status:** Accepted (2026-12-25).
+
+### Context
+
+One transform, one review and one Lab run at a time may hold a source node. The hold prevents a second charge for the same text while the first result is still possible. A run whose action was killed, or whose provider connection dropped, stays in `reserved`, `provider_started` or `outcome_unknown`. Only `reserved` could be cancelled. For the other two, only an edit to the draft released the text.
+
+A review also makes up to eight provider calls. The consent, sharing and deletion checks ran before the first call only, so a review kept sending the draft after the writer withdrew consent.
+
+### Decision
+
+**An unsettled run holds its text for 31 minutes** (`AI_RUN_LIFETIME_MS` in `convex/ai/runLifetime.ts`). The time starts at `providerStartedAt`, or at the reservation if no call started. Convex stops an action after 30 minutes, and every provider call runs inside one action. The other minute is the margin. The SDK timeout is not the limit. It is 10 minutes for each call, it covers only the wait for response headers, and a review makes several calls.
+
+**Age is checked when a row is read or a run is reserved.** `latestRecoverable` stops returning the old run, and `begin` releases every old run on that text when the writer starts or retries a request. `cancel`, which the web's **Check status** button calls, also releases it. A mutation always reads the current time, so a screen that stays open past the limit needs no reload.
+
+**Release does not settle the run.** A released run keeps its status and gets `acknowledgedAt`, so a late settlement still records its usage and output. The result of a released run is never applicable. It cannot change the draft, add comments or replace a newer run. A `reserved` run becomes `cancelled`, because no provider call started.
+
+**One request id is never billed twice.** A run can restart under its own id only if the provider did no work: no call started, or the provider refused it with a 500, 502, 503 or a 4xx status other than 408. OpenRouter sends an error status only if no model accepted the request ([errors and debugging](https://openrouter.ai/docs/api_reference/errors-and-debugging)). After a timeout (408, 504), any other 5xx, a lost connection or an error in the stream, the provider may have done the work, so the run becomes `outcome_unknown` and its id is not sent again.
+
+**Each attempt has its own row.** A restart replaces the row. An attempt that was overtaken holds the id of a row that no longer exists, so it cannot start, fail or settle the attempt that replaced it.
+
+**An embedding request gets a new attempt after 31 minutes.** Its id comes from the text, so without a new id the text could never be embedded again. `begin` leaves the old row as it is and adds a row with the id `<id>#2`, then `<id>#3`. The client keeps sending the same id. Calls at the same time share the newest attempt, and a replay returns the newest attempt.
+
+**The web can retry a request that the server never stored.** The server has no row if the request was lost or refused. If the server refused it, the writer can retry at once. If no answer arrived, the writer can retry 31 minutes after the request was sent.
+
+**Each provider call in a review needs permission.** `authorizeNextCall` checks the whole run boundary again: consent, the same acceptance that the run started with, no share, no document or account deletion, and an unchanged draft. A refusal marks the run `failed` with the reason and releases the text. Usage from the earlier calls stays recorded. Transform, Lab and embedding runs make one call, which `markProviderStarted` already guards.
+
+**A trace needs the same permission.** The LangSmith client sends nothing in the background (`manualFlushMode`). Each action sends its trace once, at the end. `traceAllowed` checks consent, sharing and deletion again before every request to LangSmith, retries included. If permission is gone, the trace is dropped. The whole send stops after ten seconds, so an outage at LangSmith does not hold the action.
+
+### Alternatives rejected
+
+- **A scheduled job that settles old runs.** Every path that a stopped run blocks reads the row first, so the age check is enough.
+- **Release `outcome_unknown` at once.** The provider may still be charging for the first request.
+- **Mark old runs `failed`.** A late settlement would find a closed run and lose its usage.
+- **An attempt number on each row.** Every mutation in the run would need a new argument, and actions that are in flight during a deploy would not send it.
+
+### Consequences
+
+- A request that has already left for the provider or for LangSmith cannot be called back. If the writer withdraws consent during a call, the provider still has that request. Its usage is recorded and its result is not applied.
+- A stopped run can hold its text for up to 31 minutes. An edit still releases it sooner.
+- A stopped run still counts against the request rate limit. It has no `aiUsage` row when its cost is unknown, so the usage summary does not include it.
+- If Convex raises its action limit, `CONVEX_ACTION_LIMIT_MS` must follow.
+- A timeout at the provider (408, 504) or at the CDN in front of it holds the text for up to 31 minutes, because the provider may have done the work.
+- An embedding request that never settled is sent again after 31 minutes without an action from the writer. The first request may also have been billed.
+
+### References
+
+- [Convex limits: execution time](https://docs.convex.dev/production/state/limits#execution-time-and-scheduling) · [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §8 · `convex/ai/runs.ts` · `convex/ai/review.ts` · `convex/ai/provider.ts`
+
+## ADR-49 — A review reads only the versions it needs, and one open review has a limit
+
+**Status:** Accepted (2026-12-26). Extends [ADR-30](#adr-30--a-reviewer-continues-from-their-own-open-suggestions) and [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed).
+
+### Context
+
+Each review function read every node of the document. A 100 KB draft with 5,000 nodes cost 11.2 MiB for each suggestion that a reviewer typed. Convex stops a function at 16 MiB or 4,096 index reads, so a longer history made reviews fail for good. A reviewer could also add nodes without a limit.
+
+A share matched any account with the invited email, also when the account said that the address was not verified, and also after another account had taken the invite. Comments showed the email of a person without a name to every reviewer. When a share ended, the draft left the screen, and with it any text that was not saved.
+
+### Decision
+
+**1. `HistoryPath` (`convex/historyPath.ts`) is the only way that review code reads history.** It reads a node by id, or walks up from a node to the nearest snapshot. A node and its parent are usually neighbours among the nodes of one author, so the walk is one range read on `by_author_document`. It starts a new range where they are not neighbours. The text it returns is the same as before, and a missing ancestor is still refused.
+
+**2. The branch stores its fork and its size.** `reviewerAppend` writes `forkNodeId`, `nodeCount` and `byteCount` on the `reviewBranches` row. All three are optional. The next suggestion on an older row counts them once.
+
+| 100 KB draft, 5,000 nodes, heads 49 nodes after a snapshot | Rows before | Rows now | KiB before | KiB now |
+|---|---|---|---|---|
+| Save one suggestion | 5,007 | 56 | 11,506 | 219 |
+| Save the first one on an older branch of 549 nodes | 5,007 | 556 | 11,506 | 1,286 |
+| Open the shared draft | 5,006 | 108 | 11,505 | 433 |
+| Compare | 5,005 | 107 | 11,505 | 433 |
+| Accept | 5,013 | 114 | 12,006 | 730 |
+| Accept, with a ghost made 549 nodes ago | 5,013 | 613 | 12,006 | 1,780 |
+| List open reviews | 5,006 | 3 | 11,505 | 101 |
+
+**3. A walk stops before Convex stops it.** `HistoryPath` leaves 5 MiB and 2,000 queries of the function's limit for the rest of the work, and stops after 16,000 nodes. Past that, the function refuses with `review_history_too_long` and changes nothing. The comparison shows the owner's text and says why it can't merge. The owner can always reject. Three walks can be long: an older branch without a stored fork, a suggestion written on a node that is not the head of its branch, and ghosts or alternatives that were last changed very far back.
+
+**4. One open branch holds at most 6,000 nodes and 8 MiB.** The next suggestion is refused with `review_full`. The reviewer's text stays on screen as "Not synced", and the message says that the owner must accept or reject first. After that, **Try again** saves the text.
+
+- A node ends after a pause of 500 ms, or after 5 seconds of typing. Eight hours of typing without a stop is 5,760 nodes. If half of the day is typing, the average node can be as short as 2.4 seconds.
+- A node without a snapshot is about 355 bytes. Every 50th node holds the full text. For a chapter of 8,000 words (48 KB), 5,760 nodes are 7.7 MB. The limit is 8.4 MB.
+- For a text of 100 KB, the byte limit is reached after about 3,500 nodes, or 4.8 hours of typing without a stop. For a text near the 950 KB maximum, it is reached after about 430 nodes.
+- Mac 0.1.8 reads a whole history in one function, so it can open 16 MiB at most. One reviewer can use half of that.
+
+A new branch opens only after the owner closes the last one, so the limit is per document and reviewer.
+
+**5. An invite matches by email only until someone takes it.** After the first write, the share belongs to that user id. A token that says `emailVerified: false` never matches by email. A token without the claim still matches, because we can't see whether the production token has it, and a stricter rule could lock out every reviewer.
+
+**6. A comment never shows an email to a third person.** Without a name, the author is "Owner" or "Reviewer". Older rows keep the email. Only the owner and the author see it.
+
+**7. Losing access is an answer.** `listComments`, `getReviewerDocument` and `documentShareState` return null without access. A shared draft whose text is on screen stays open when the share ends, with a notice to copy the text. A link that opens no document leaves the studio as it was and says so.
+
+### Alternatives rejected
+
+- **Read ancestors one by one.** Rejected. A walk of 4,096 nodes would use every index read.
+- **Snapshot every suggestion.** Rejected. It makes reads short and storage very large.
+- **Count the nodes for "N edits".** Rejected. The number is only shown, so it comes from the branch row. A human branch from before this change shows 1 until its next suggestion.
+- **Require a verified email.** Rejected until the claim is confirmed in a production token.
+
+### Consequences
+
+- A reviewer who makes a new account with the same email needs a new invite. The owner removes the old share first.
+- Each reviewer has their own limit. Ten reviewers can add ten times as much.
+- Mac 0.1.8 gets null where it got a refusal when a share ends. It can't decode null as a list, so it takes the same error path as before.
+- A taken node id gets the answer of an unknown parent. A free id is still accepted, so a reviewer who guesses ids can still tell the two apart.
+
+### References
+
+- `lib/review/history-path.test.ts` (compares with the whole-history answers) · `lib/review/branch-limits.test.ts` · `lib/review/access.test.ts` · `lib/workspace/reviewer-panes.test.tsx` · `lib/handoff/use-document-deep-link.test.tsx`
+
+---
+
+## ADR-50 — One side panel and three menus
+
+**Status:** Accepted (2026-12-25).
+
+### Context
+
+Each feature had added its own button and its own panel. With one document open at 1440×900 the app showed 35 controls. Six side tools used different frames; some covered the text or the status bar, and several could be open together. The measured baseline is in [`../quality/scores.md`](../quality/scores.md).
+
+### Decision
+
+- Outline, Notes, Overflow, Comments, History and Assist are tabs of one **side panel** (`components/side-panel.tsx`). One is open at a time, the draft stays editable, and nothing is covered on a desktop.
+- The top bar holds the document name, the command palette, three menus (**share and export**, **view options**, **account**) and the side panel button. Settings live in view options.
+- The formatting toolbar is **off by default** and can be switched on in view options. Selecting text still shows the contextual toolbar.
+- With more than one pane, every pane has the same slim header with a close button. A single pane has none.
+- When access to an open document ends, it closes in every pane and a message says so (`withoutLostDocuments` in `lib/workspace/operations.ts`). A shared draft whose text is on screen stays open instead ([ADR-49](#adr-49--a-review-reads-only-the-versions-it-needs-and-one-open-review-has-a-limit)).
+
+### Alternatives rejected
+
+- **Remove features to reach a calm screen.** Rejected — the features are used; their placement was the problem.
+- **Let several side tools stay open.** Rejected — it brings back the narrow text column and the question of which panel owns the space.
+- **Keep the formatting toolbar on.** Rejected as a default — it is a row of controls that the slash menu, Markdown shortcuts and selection toolbar already cover.
+
+### Consequences
+
+- A new side tool is a new tab. A new setting is a row in view options. Neither adds a control to the bar.
+- `e2e/quality/measure.mjs` counts the controls at rest and checks every side tool for the shared frame, so a change that breaks this lowers the score.
+- The Mac app keeps its own layout.
+
+---
+
+## ADR-51 — Commands are named for what the writer gets
+
+**Status:** Accepted (2026-12-25).
+
+### Context
+
+42 of 106 commands used internal words: toggle, mode, lint, Lab, visualizer, checkpoint, pane, preheader. A plain search such as "shorten" or "word count" found nothing, or put the wrong command first.
+
+### Decision
+
+- A label says what the writer gets: "Write in Markdown", "Save a version…", "Open side by side". A command that opens a question ends in "…". A setting is named for the thing it controls and shows whether it is on.
+- The old names stay as search aliases, so nobody has to relearn them.
+- Labels name the job, not the technology behind it. **Assist** covers the model-backed tools; the consent dialog still says what is sent and to whom.
+- Search ranks the start of a label first, then aliases, then the section name (`lib/keyboard/palette-search.ts`).
+
+### Alternatives rejected
+
+- **Fuzzy matching.** Rejected — it matched scattered letters and put unrelated commands above the right one.
+- **Rename the code as well.** Rejected — action ids and settings keys are stored and shared with the Mac app; only the words on screen change.
+
+### Consequences
+
+- The Mac app uses the same names and the same search ranking (`PaletteSearch` in `apple/RectoApp/Sources/PaletteModel.swift`). In both apps, a search that finds only commands that can't run now says why, and offers the command that fixes it.
+- The blueprint keeps the architecture terms (pane, mode, checkpoint).

@@ -153,6 +153,7 @@ These are not optional implementation notes; each is a known failure that the ro
 | G3 | **Drive the indicator from mode-change events** | **Subscribe to Vim's mode-change events** to drive the **per-pane mode indicator** (§7). The indicator's normal/insert/visual label is a function of these events, not of guesswork or keystroke sniffing. |
 | G4 | **Do not recreate the `EditorView` on every render** | In React, **do NOT recreate the `EditorView` on every render** — re-mounting the view **drops Vim state** (the writer loses their mode, registers, marks, pending operator, etc.). Create the `EditorView` once (e.g. in an effect keyed to the pane/document identity, or via a stable ref) and keep it across renders. |
 | G5 | **Sync via transactions, not full control** | **Sync the document via CM6 transactions**, **not by treating `value` as a fully controlled prop.** A naive controlled-component pattern (`value={state}` → dispatch a full replace on every change) destroys the cursor, the Vim mode, and the undo history on every external update. External edits (from the bridge) must be applied as **dispatched transactions** that patch the changed ranges, preserving selection and Vim state. |
+| G6 | **Install the standard keys** | The CM6 extensions **must include `standardKeymap`**, after `vim()`. CM6 draws only the lines near the screen. Without its own key map, the browser handles the keys and sees only the drawn lines: Select all then Backspace leaves most of a long draft, and Cmd+Down stops early. Do not use `defaultKeymap`: it takes keys such as `Mod-i`. |
 
 G4 and G5 together are the React-integration crux: the **editor owns its live state and is never a controlled component of a reactive query** (README D11; plan performance contract). The bridge applies external Markdown edits as targeted transactions; it does not blow away and rebuild the view. This mirrors the same constraint applied to the rich editor in [`./05-lossless-bridge.md`](./05-lossless-bridge.md).
 
@@ -205,6 +206,8 @@ Switching is **instant and lossless** (README §1, principle 4) because **all fo
 - Rich → raw/Vim: the canonical MDAST is serialized to the Markdown string (the same string already kept in sync), and CM6 displays it.
 - raw/Vim → rich: Milkdown renders the same canonical MDAST as WYSIWYG.
 - any → preview: the MDAST is rendered to HTML.
+
+The code for the other views loads when the browser is idle (ADR-47). A switch made before that waits: the writer keeps typing in the current view, and the new view opens with the newest text.
 
 No conversion happens *at switch time* that could lose information. The continuous, keystroke-level work of keeping the MDAST and the serialized string in agreement happens **while editing**, not at the switch — and its mechanics (origin-guarded, throttled, cursor-preserving diffs in both directions over the MDAST bus) are specified in [`./05-lossless-bridge.md`](./05-lossless-bridge.md). From this file's perspective the contract is simply: when you switch, the new view shows the exact same content, byte-stable within the supported dialect (README §4 principle 3).
 

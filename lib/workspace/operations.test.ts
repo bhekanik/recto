@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Id } from "@/convex/_generated/dataModel";
 import { createDefaultWorkspace, createEmptyPane } from "./defaults";
-import { closePane, renormalizeSizes, splitPane } from "./operations";
+import {
+	closePane,
+	renormalizeSizes,
+	setPaneDocument,
+	splitPane,
+	withoutLostDocuments,
+} from "./operations";
 import { collectLeaves, countPanes, openDocumentIdsFromTree } from "./queries";
 import type { PaneLeaf, PaneSplit } from "./types";
 
@@ -72,6 +78,20 @@ describe("splitPane", () => {
 	});
 });
 
+describe("setPaneDocument", () => {
+	it("keeps the place in a document the pane already shows", () => {
+		const place = { selection: { anchor: 4, head: 4 }, scrollTop: 0.5 };
+		const pane = { ...leaf("a", docA), viewState: place };
+		expect(setPaneDocument(pane, "a", docA)).toMatchObject({
+			viewState: place,
+		});
+		expect(setPaneDocument(pane, "a", docB)).toMatchObject({
+			documentId: docB,
+			viewState: { selection: null, scrollTop: 0 },
+		});
+	});
+});
+
 describe("closePane", () => {
 	it("collapses single-child splits", () => {
 		const root: PaneSplit = {
@@ -124,5 +144,36 @@ describe("createEmptyPane", () => {
 		const a = createEmptyPane();
 		const b = createEmptyPane();
 		expect(a.paneId).not.toBe(b.paneId);
+	});
+});
+
+describe("withoutLostDocuments", () => {
+	const workspace = {
+		paneTree: {
+			type: "split" as const,
+			splitId: "s",
+			direction: "horizontal" as const,
+			sizes: [50, 50],
+			children: [leaf("a", docA), leaf("b", docB)],
+		},
+		activePaneId: "a",
+	};
+	const both = new Set<string>([docA, docB]);
+
+	it("empties only the pane whose document has gone", () => {
+		const result = withoutLostDocuments(workspace, both, new Set([docB]));
+		expect(openDocumentIdsFromTree(result.paneTree)).toEqual([docB]);
+		expect(countPanes(result.paneTree)).toBe(2);
+		expect(result.activePaneId).toBe("a");
+	});
+
+	it("keeps a document that has not been listed yet", () => {
+		expect(
+			withoutLostDocuments(workspace, new Set([docB]), new Set([docB])),
+		).toBe(workspace);
+	});
+
+	it("returns the same workspace when nothing was lost", () => {
+		expect(withoutLostDocuments(workspace, both, both)).toBe(workspace);
 	});
 });

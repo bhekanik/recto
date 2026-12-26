@@ -65,17 +65,34 @@ describe("a Lab request", () => {
 		expect(outcome).toEqual({ status: "stale" });
 	});
 
-	it("refuses while an earlier Lab run is still going, and clears a finished one", async () => {
-		const running = deps({
-			latestRun: async () => ({ requestId: "old", status: "provider_started" }),
-		});
+	it.each([
+		{ status: "provider_started", acknowledged: true, claims: 0 },
+		{ status: "outcome_unknown", acknowledged: true, claims: 0 },
+		{ status: "succeeded", acknowledged: false, claims: 1 },
+	])("sends nothing while an earlier $status run cannot be cleared", async ({
+		status,
+		acknowledged,
+		claims,
+	}) => {
+		const acknowledge = vi.fn(async () => acknowledged);
 		const call = vi.fn();
-		expect(await runLabRequest(running, call)).toEqual({
+		const outcome = await runLabRequest(
+			deps({
+				latestRun: async () => ({ requestId: "old", status }),
+				acknowledge,
+			}),
+			call,
+		);
+		expect(outcome).toEqual({
 			status: "failed",
-			message: "An AI request on this document is still running.",
+			message:
+				"Assist is still working on this document. If it never finishes, you can start again about half an hour after it began.",
 		});
+		expect(acknowledge).toHaveBeenCalledTimes(claims);
 		expect(call).not.toHaveBeenCalled();
+	});
 
+	it("clears a finished earlier Lab run", async () => {
 		const finished = deps({
 			latestRun: async () => ({ requestId: "old", status: "succeeded" }),
 		});
@@ -87,7 +104,7 @@ describe("a Lab request", () => {
 		const unclaimed = deps({ acknowledge: async () => false });
 		expect(await runLabRequest(unclaimed, async () => ({}))).toEqual({
 			status: "failed",
-			message: "The Lab's result could not be claimed. Try again.",
+			message: "The result could not be loaded. Try again.",
 		});
 		const unsynced = deps({ source: async () => ({ error: "Not synced." }) });
 		const call = vi.fn();
@@ -105,20 +122,20 @@ describe("a Lab request", () => {
 			"The document changed while the request started. Try again.",
 		);
 		expect(explainLabError(refused("ai_rate_limited"))).toBe(
-			"Too many AI requests. Wait a minute and try again.",
+			"Too many requests. Wait a minute and try again.",
 		);
 		expect(explainLabError(refused("ai_credential_required"))).toBe(
 			"server words",
 		);
 		expect(explainLabError(new Error("socket"))).toBe(
-			"The Lab could not finish. Try again.",
+			"Assist could not finish. Try again.",
 		);
 		const outcome = await runLabRequest(deps(), async () => {
 			throw refused("document_shared");
 		});
 		expect(outcome).toEqual({
 			status: "failed",
-			message: "AI is off on shared documents.",
+			message: "Assist is off on shared documents.",
 		});
 	});
 });

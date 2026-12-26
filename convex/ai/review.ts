@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type OpenAI from "openai";
 import { z } from "zod";
 import { internal } from "../_generated/api";
@@ -8,12 +8,12 @@ import { resolveCredential } from "./credentials";
 import { aiError, errorCode } from "./errors";
 import {
 	AI_CHAT_MODEL,
-	completedProviderOutcomeIsUnknown,
 	createProvider,
 	flushProvider,
 	type ProviderUsage,
 	ProviderUsageSettlementError,
 	parseProviderUsage,
+	providerOutcomeIsUnknown,
 } from "./provider";
 import {
 	MAX_AI_TEXT_BYTES,
@@ -55,7 +55,7 @@ export type ReviewCompletionClient = {
 export { ProviderUsageSettlementError } from "./provider";
 
 export function reviewOutcomeIsUnknown(error: Error): boolean {
-	return completedProviderOutcomeIsUnknown(error);
+	return providerOutcomeIsUnknown(error);
 }
 
 const MAX_REVIEW_TOKENS = 4_000;
@@ -203,6 +203,7 @@ export async function reviewWithTools(args: {
 	client: ReviewCompletionClient;
 	text: string;
 	signal?: AbortSignal;
+	authorize: () => Promise<void>;
 	settle: (args: {
 		callIndex: number;
 		usage: ProviderUsage;
@@ -226,6 +227,7 @@ export async function reviewWithTools(args: {
 	];
 	for (let iteration = 0; iteration < MAX_REVIEW_ITERATIONS; iteration += 1) {
 		if (args.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+		await args.authorize();
 		const callStartedAt = Date.now();
 		const completion = await args.client.chat.completions.create(
 			{
@@ -248,7 +250,12 @@ export async function reviewWithTools(args: {
 		} catch {
 			throw new ProviderUsageSettlementError();
 		}
-		const message = completion.choices[0]?.message;
+		const choice = completion.choices[0];
+		const finishReason: string | null | undefined = choice?.finish_reason;
+		if (finishReason === "error") {
+			throw new Error("The provider stopped before the review was complete.");
+		}
+		const message = choice?.message;
 		const calls = message?.tool_calls ?? [];
 		if (!message || calls.length === 0) break;
 		messages.push(message);
@@ -428,6 +435,8 @@ export const run = action({
 				documentId: args.documentId,
 				platform: args.platform,
 				traceContent: args.traceContent,
+				traceAllowed: async () =>
+					await ctx.runQuery(internal.ai.runs.traceAllowed, { runId, userId }),
 			});
 			const started = await ctx.runMutation(
 				internal.ai.runs.markProviderStarted,
@@ -456,6 +465,15 @@ export const run = action({
 			const { result } = await reviewWithTools({
 				client: provider.client,
 				text: args.text,
+				authorize: async () => {
+					const next = await ctx.runMutation(
+						internal.ai.runs.authorizeNextCall,
+						{ runId, userId, expectedSourceMarkdown: sourceMarkdown },
+					);
+					if (!next.authorized) {
+						throw new ConvexError({ code: next.code, message: next.message });
+					}
+				},
 				settle: async (call) => {
 					const recorded = await ctx.runMutation(internal.ai.runs.recordUsage, {
 						runId,

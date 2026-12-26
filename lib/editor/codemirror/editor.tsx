@@ -1,11 +1,13 @@
 "use client";
 
+import { standardKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import {
 	Compartment,
 	EditorState,
 	type Extension,
+	type Text,
 	Transaction,
 } from "@codemirror/state";
 import {
@@ -26,11 +28,18 @@ import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { CARET_SENTINEL, caretOffsetIn } from "@/lib/editor/markdown-caret";
+import { scrollerOf } from "@/lib/editor/scroller";
+import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
 import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
 import type { LintIssue } from "@/lib/lint";
-import { markdownFromHtml, normalizeMarkdown } from "@/lib/markdown";
-import { exportCaretFromCm, importCaretToCm } from "@/lib/modes/caret";
+import { normalizeMarkdown } from "@/lib/markdown";
+import { markdownFromHtml } from "@/lib/markdown/from-html";
+import {
+	clampOffset,
+	exportCaretFromCm,
+	importCaretToCm,
+} from "@/lib/modes/caret";
 import type { CaretPosition, VimSubMode } from "@/lib/modes/types";
 import { sectionAtOffset } from "@/lib/outline/section";
 import {
@@ -39,6 +48,7 @@ import {
 	setCommentHighlights,
 } from "@/lib/review/comment-decorations-cm";
 import { dispatchOpenComment } from "@/lib/review/summon";
+import { askLink } from "@/lib/ui/ask";
 import type { WritingMark } from "@/lib/writing/marks";
 import {
 	setLabMarks,
@@ -83,8 +93,24 @@ type CodeMirrorEditorProps = {
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
 };
 
+const SEARCH_PHRASES = EditorState.phrases.of({
+	next: "Next",
+	previous: "Previous",
+	all: "Select all",
+	"match case": "Match case",
+	regexp: "Regular expression",
+	"by word": "Whole word",
+	replace: "Replace",
+	"replace all": "Replace all",
+	close: "Close find and replace",
+});
+
 function spellcheckAttrs(enabled: boolean): Extension {
-	return EditorView.contentAttributes.of({ spellcheck: String(enabled) });
+	return EditorView.contentAttributes.of({
+		spellcheck: String(enabled),
+		"aria-label": "Document text",
+		tabindex: "0",
+	});
 }
 
 /** Decoration marking the active sentence/paragraph so CSS can keep it bright. */
@@ -181,27 +207,9 @@ function focusBlurLines(view: EditorView): DecorationSet {
 /** Glide the editor's scroller so the caret line sits in the middle. */
 function glideToCaret(view: EditorView): void {
 	const coords = view.coordsAtPos(view.state.selection.main.head);
-	const scroller = scrollerFor(view.scrollDOM);
+	const scroller = scrollerOf(view.scrollDOM);
 	if (!coords || !scroller) return;
 	glideCaretToCentre(scroller, coords.top, coords.bottom);
-}
-
-/** The element that actually scrolls: CodeMirror's own, or the pane around it. */
-function scrollerFor(el: HTMLElement): HTMLElement | null {
-	let node: HTMLElement | null = el;
-	while (node) {
-		const overflowY = window.getComputedStyle(node).overflowY;
-		if (
-			(overflowY === "auto" ||
-				overflowY === "scroll" ||
-				overflowY === "overlay") &&
-			node.scrollHeight > node.clientHeight
-		) {
-			return node;
-		}
-		node = node.parentElement;
-	}
-	return null;
 }
 
 function mapVimMode(mode: string): VimSubMode {
@@ -277,10 +285,16 @@ function applyCmFormat(
 			wrapInline(view, "`");
 			return;
 		case "link": {
+			if (opts?.href === undefined) {
+				void askLink().then((href) => {
+					if (href) applyCmFormat(view, "link", { href });
+					else view.focus();
+				});
+				return;
+			}
+			const { href } = opts;
 			const { from, to } = view.state.selection.main;
 			const text = view.state.sliceDoc(from, to) || "text";
-			const href = opts?.href ?? window.prompt("Link URL", "https://") ?? "";
-			if (!href) return;
 			view.dispatch({
 				changes: { from, to, insert: `[${text}](${href})` },
 				selection: { anchor: from + 1, head: from + 1 + text.length },
@@ -417,12 +431,15 @@ export const CodeMirrorEditor = forwardRef<
 ) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const viewRef = useRef<EditorView | null>(null);
+	const heldTextRef = useRef<Text | undefined>(undefined);
+	const snapshotRef = useRef<{ doc: Text; text: TextSnapshot } | null>(null);
 	const onChangeRef = useRef(onChange);
 	const onUploadImageRef = useRef(onUploadImage);
 	onUploadImageRef.current = onUploadImage;
 	const onVimModeChangeRef = useRef(onVimModeChange);
 	const bridgeSessionRef = useRef(bridgeSession);
 	const programmaticRef = useRef(false);
+	const isEditedRef = useRef(false);
 	const vimCompartmentRef = useRef(new Compartment());
 	const spellcheckCompartmentRef = useRef(new Compartment());
 	const focusCompartmentRef = useRef(new Compartment());
@@ -459,11 +476,15 @@ export const CodeMirrorEditor = forwardRef<
 				tr.annotation(bridgeOrigin),
 			);
 			if (programmatic || programmaticRef.current) return;
-			bridgeSessionRef.current?.handleRawUpdate(
-				update.state.doc.toString(),
-				false,
-			);
-			onChangeRef.current?.();
+			isEditedRef.current = true;
+			try {
+				bridgeSessionRef.current?.handleRawUpdate(
+					update.state.doc.toString(),
+					false,
+				);
+			} finally {
+				onChangeRef.current?.();
+			}
 		});
 
 		const extensions: Extension[] = [
@@ -551,16 +572,18 @@ export const CodeMirrorEditor = forwardRef<
 			commentHighlightExtension(),
 			writingMarksExtension(),
 			search({ top: true }),
+			SEARCH_PHRASES,
 			// AFTER vimExt so vim's keymap wins in normal mode (its `/` search keeps
 			// working); the search keymap only binds panel chords (Mod-F, Enter, etc.).
 			keymap.of(searchKeymap),
+			keymap.of(standardKeymap),
 			updateListener,
 			EditorView.lineWrapping,
 			EditorState.tabSize.of(2),
 		];
 
 		const view = new EditorView({
-			state: EditorState.create({ doc: "", extensions }),
+			state: EditorState.create({ doc: heldTextRef.current, extensions }),
 			parent: containerRef.current,
 		});
 		viewRef.current = view;
@@ -573,6 +596,7 @@ export const CodeMirrorEditor = forwardRef<
 
 		return () => {
 			cm?.off("vim-mode-change", vimHandler);
+			heldTextRef.current = view.state.doc;
 			view.destroy();
 			viewRef.current = null;
 		};
@@ -614,10 +638,24 @@ export const CodeMirrorEditor = forwardRef<
 		}
 	}, [typewriter, focusDim, focusDimScope, focusBlur]);
 
+	const takeSnapshot = (): TextSnapshot => {
+		const doc = viewRef.current?.state.doc;
+		if (!doc) return new TextSnapshot("");
+		if (snapshotRef.current?.doc !== doc) {
+			snapshotRef.current = {
+				doc,
+				text: new TextSnapshot(doc.toString(), normalizeMarkdown),
+			};
+		}
+		return snapshotRef.current.text;
+	};
+
 	useImperativeHandle(ref, () => ({
 		seed(markdownText: string, opts?: { programmatic?: boolean }) {
 			const view = viewRef.current;
 			if (!view) return;
+			bridgeSessionRef.current?.setMarkdown(markdownText);
+			isEditedRef.current = false;
 			const normalized = normalizeMarkdown(markdownText);
 			const current = view.state.doc.toString();
 			if (current === normalized) return;
@@ -636,10 +674,10 @@ export const CodeMirrorEditor = forwardRef<
 			programmaticRef.current = false;
 		},
 		getCanonicalMarkdown() {
-			const view = viewRef.current;
-			if (!view) return "";
-			return normalizeMarkdown(view.state.doc.toString());
+			return takeSnapshot().toCanonical();
 		},
+		getTextSnapshot: takeSnapshot,
+		isEdited: () => isEditedRef.current,
 		exportCaret() {
 			const view = viewRef.current;
 			if (!view) return { offset: 0, anchor: 0, head: 0 };
@@ -656,6 +694,7 @@ export const CodeMirrorEditor = forwardRef<
 					normalizeMarkdown(
 						text.slice(0, head) + CARET_SENTINEL + text.slice(head),
 					),
+					normalizeMarkdown(text),
 				) ?? head
 			);
 		},
@@ -668,6 +707,23 @@ export const CodeMirrorEditor = forwardRef<
 					view.state.selection.main.head,
 				) || null
 			);
+		},
+		importMarkdownCaret(markdown: string, offset: number) {
+			const view = viewRef.current;
+			if (!view) return;
+			const text = view.state.doc.toString();
+			const at =
+				caretOffsetIn(
+					normalizeMarkdown(
+						markdown.slice(0, offset) + CARET_SENTINEL + markdown.slice(offset),
+					),
+					text,
+				) ?? offset;
+			const anchor = clampOffset(at, text.length);
+			view.dispatch({
+				selection: { anchor },
+				effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+			});
 		},
 		importCaret(caret: CaretPosition) {
 			const view = viewRef.current;
@@ -734,11 +790,3 @@ export const CodeMirrorEditor = forwardRef<
 
 	return <div ref={containerRef} className={className} />;
 });
-
-/** Window event name for "open the find/replace panel in the active editor". */
-export const SEARCH_EVENT = "recto:open-search";
-
-/** Ask the active pane's CodeMirror editor to open its search panel. */
-export function dispatchOpenSearch(): void {
-	window.dispatchEvent(new CustomEvent(SEARCH_EVENT));
-}

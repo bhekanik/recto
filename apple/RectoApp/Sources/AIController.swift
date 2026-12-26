@@ -93,7 +93,7 @@ final class AIController {
         case opening, clarity, voice
         var label: String {
             switch self {
-            case .opening: "Improve the opening"
+            case .opening: "Review the opening"
             case .clarity: "Find confusing passages"
             case .voice: "Check voice and phrasing"
             }
@@ -158,7 +158,7 @@ final class AIController {
 
     private func withConsent(_ action: @escaping () -> Void) {
         guard let client else {
-            errorMessage = "AI needs a synced document."
+            errorMessage = "Assist needs a synced document."
             return
         }
         Task {
@@ -323,7 +323,7 @@ final class AIController {
             let wordings = try await client.alternatives(
                 source, passage: passage, from: range.location, scope: scope.rawValue)
             guard !wordings.isEmpty else {
-                message = ("AI alternatives", "The AI had no other wordings for this passage.", false)
+                message = ("Suggest wordings", "Assist had no other wordings for this passage.", false)
                 return
             }
             await model.addSuggestedAlternatives(wordings, at: range, scope: scope, on: source.markdown)
@@ -335,11 +335,11 @@ final class AIController {
     // MARK: - Lab
 
     static let trimPresets: [(target: Int, label: String)] = [
-        (10, "Slight trim"), (20, "Tighten more"), (30, "Even sharper"), (50, "Cut in half"),
+        (10, "Shorten by a tenth"), (20, "Shorten by a fifth"), (30, "Shorten by a third"), (50, "Shorten by half"),
     ]
 
     static func trimLabel(_ target: Int) -> String {
-        trimPresets.first { $0.target == target }?.label ?? "Trim"
+        trimPresets.first { $0.target == target }?.label ?? "Shorten the draft"
     }
 
     /// Ask for cuts making the draft about `target` percent shorter. Nothing in
@@ -358,12 +358,12 @@ final class AIController {
             let source = try await source(client)
             let result = try await client.trim(source, target: target)
             guard (storage().markdown as NSString).isEqual(to: source.markdown) else {
-                throw AIClient.Failure.message("The draft changed while the Lab read it. Nothing is shown; run it again.")
+                throw AIClient.Failure.message("The draft changed during the review, so nothing is shown. Run it again.")
             }
             let length = (source.markdown as NSString).length
             let cuts = result.cuts.filter { $0.from >= 0 && $0.to > $0.from && Int($0.to) <= length }
             guard !cuts.isEmpty else {
-                message = ("\(Self.trimLabel(target))", "The Lab found nothing it would cut.", false)
+                message = ("\(Self.trimLabel(target))", "Assist found nothing it would cut.", false)
                 return
             }
             lab = LabProposal(target: target, base: source.markdown, cuts: cuts, dropped: Int(result.dropped))
@@ -408,7 +408,7 @@ final class AIController {
         self.lab = nil
         guard !ranges.isEmpty else { return }
         if !(await model.applyCuts(ranges, on: lab.base)) {
-            errorMessage = "The draft changed since the Lab read it. Run it again."
+            errorMessage = "The draft changed since this review. Run it again."
         }
     }
 
@@ -434,7 +434,7 @@ final class AIController {
     func beginTransform(on range: NSRange) {
         let storage = storage()
         guard range.length > 0 else {
-            errorMessage = "Select some text to transform."
+            errorMessage = "Select the text to rewrite."
             return
         }
         let text = (storage.markdown as NSString).substring(with: range)
@@ -455,7 +455,7 @@ final class AIController {
             let output = try await client.transform(source, instruction: instruction, selection: selection.text)
             let storage = storage()
             guard storage.markdown == selection.markdown else {
-                throw AIClient.Failure.message("The document changed while the AI worked. Nothing was applied.")
+                throw AIClient.Failure.message("The document changed during the rewrite. Nothing was applied.")
             }
             let replaced = (selection.markdown as NSString).replacingCharacters(in: selection.range, with: output)
             let next = (try? await SharedRectoCore.core().normalize(replaced)) ?? replaced
@@ -504,7 +504,7 @@ final class AIController {
             let comments = Int(summary.commentsTotal), edits = Int(summary.editsTotal)
             var body = "Placed \(Int(summary.commentsPlaced)) of \(comments) comment\(comments == 1 ? "" : "s")"
             if edits > 0 { body += " and \(Int(summary.editsPlaced)) of \(edits) edit\(edits == 1 ? "" : "s") in a review branch" }
-            message = ("AI review", body + ".", summary.commentsPlaced > 0 || summary.editsPlaced > 0)
+            message = ("Draft review", body + ".", summary.commentsPlaced > 0 || summary.editsPlaced > 0)
         } catch {
             fail(error)
         }
