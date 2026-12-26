@@ -513,6 +513,30 @@
 			"expectCursor": [0, 12]
 		},
 		{
+			"name": "I types before a leading emoji",
+			"text": "🎩 Goals",
+			"cursor": [0, 5],
+			"keys": "Ix<Esc>",
+			"expectText": "x🎩 Goals",
+			"expectCursor": [0, 0]
+		},
+		{
+			"name": "I with a count types before a leading emoji",
+			"text": "😀 b",
+			"cursor": [0, 0],
+			"keys": "3Ix<Esc>",
+			"expectText": "xxx😀 b",
+			"expectCursor": [0, 2]
+		},
+		{
+			"name": "I repeats with a dot before a leading emoji",
+			"text": "😀 b\n😀 c",
+			"cursor": [0, 0],
+			"keys": "Ix<Esc>j.",
+			"expectText": "x😀 b\nx😀 c",
+			"expectCursor": [1, 0]
+		},
+		{
 			"name": "r replaces a whole family with one character",
 			"text": "a👨‍👩‍👧‍👦b",
 			"cursor": [0, 1],

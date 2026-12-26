@@ -140,6 +140,27 @@ struct DocumentSessionTests {
     #expect(try await harness.store.nodes(documentLocalId: localId).count == afterEdits)
   }
 
+  @Test("undoing one version leaves the text alone once anything is on top of it")
+  func undoOnlyVersion() async throws {
+    let directory = Harness.makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let harness = try Harness(directory: directory, transport: InMemoryTransport())
+    let localId = try await harness.createLocalDocument()
+    let session = DocumentSession(
+      documentLocalId: localId, store: harness.store, sync: nil, origin: "test",
+      schedulesTimers: false)
+    try await session.open()
+    try await session.applyLocalChange(markdown: "one", selection: nil, structural: true)
+    try await session.applyLocalChange(markdown: "two", selection: nil, structural: true)
+    let version = try #require(await session.currentState?.head)
+    try await session.applyLocalChange(markdown: "two!", selection: nil)
+    #expect(try await session.undo(only: version) == false)
+    #expect(await session.currentState?.markdown == "two!")
+    #expect(try await session.undo())
+    #expect(try await session.undo(only: version))
+    #expect(await session.currentState?.markdown == "one")
+  }
+
   @Test("editing after an undo branches instead of overwriting")
   func branchesAfterUndo() async throws {
     let directory = Harness.makeDirectory()
