@@ -397,8 +397,13 @@ async function openRich(markdown: string, writing?: WritingState) {
 	await vi.waitFor(() =>
 		act(async () => expect(handle.getCanonicalMarkdown()).toBe(markdown)),
 	);
-	const select = (words: string) =>
+	const select = (words: string | { at: number }) =>
 		act(async () => {
+			if (typeof words !== "string") {
+				const { at } = words;
+				handle.importCaret({ offset: at, anchor: at, head: at });
+				return;
+			}
 			const characters: { text: string; at: number }[] = [];
 			pm.state.doc.descendants(({ text = "" }, at) => {
 				for (const [index, character] of text.split("").entries())
@@ -412,7 +417,9 @@ async function openRich(markdown: string, writing?: WritingState) {
 			const head = (characters[start + words.length - 1]?.at ?? -1) + 1;
 			handle.importCaret({ offset: head, anchor, head });
 		});
-	return { ...draft, handle, select };
+	const typeAtEnd = (text: string) =>
+		pm.dispatch(pm.state.tr.insertText(text, pm.state.doc.content.size - 1));
+	return { ...draft, handle, select, typeAtEnd };
 }
 
 describe("wordings of marked text in Rich", () => {
@@ -497,7 +504,10 @@ describe("wordings of marked text in Rich", () => {
 		expect(draft.handle.getCanonicalMarkdown()).toBe(markdown);
 	});
 
-	it("still opens wordings that were saved with their marks", async () => {
+	it.each([
+		["the word is selected", "bold"],
+		["the caret is in the word", { at: 7 }],
+	])("still opens wordings that were saved with their marks when %s", async (_, selected) => {
 		const markdown = "One **bold** end.\n";
 		const draft = await openRich(markdown, {
 			version: 1,
@@ -517,7 +527,7 @@ describe("wordings of marked text in Rich", () => {
 				},
 			],
 		});
-		await draft.select("bold");
+		await draft.select(selected);
 		await draft.run(({ alternatives }) => alternatives.open());
 		const { targets, writing, shownAs } = draft.use().alternatives;
 		expect(targets?.ranges.word).toEqual({ from: 4, to: 12 });
@@ -528,6 +538,104 @@ describe("wordings of marked text in Rich", () => {
 		]);
 	});
 
+	async function previewIn(markdown: string, words: string, wording: string) {
+		const draft = await openRich(markdown);
+		await draft.select(words);
+		await draft.run(({ alternatives }) => alternatives.open());
+		const targets = draft.use().alternatives.targets;
+		const range = targets?.ranges[targets.initial];
+		if (!targets || !range) throw new Error("There is nothing to compare");
+		await draft.run(({ alternatives }) =>
+			alternatives.add(wording, targets.initial, range),
+		);
+		const [group] = draft.use().alternatives.writing().alternatives;
+		const id = group?.candidates[1]?.id;
+		if (!group || !id) throw new Error("There are no wordings");
+		await draft.run(({ alternatives }) => alternatives.show(id, group.id));
+		return draft;
+	}
+
+	it.each([
+		[
+			"bold",
+			"One **bold** end.\n",
+			"bold",
+			"foo**",
+			"One **foo\\*\\*** end.\n",
+		],
+		[
+			"a link",
+			"Go [home](https://x.example) now.\n",
+			"home",
+			"a]b",
+			"Go [a\\]b](https://x.example) now.\n",
+		],
+	])("shows special characters as the writer typed them in %s", async (_, markdown, words, wording, expected) => {
+		const draft = await previewIn(markdown, words, wording);
+		expect(draft.handle.getCanonicalMarkdown()).toBe(expected);
+		const shown = () => {
+			const { alternatives } = draft.use();
+			const [group] = alternatives.writing().alternatives;
+			return group?.candidates.map(({ text }) =>
+				alternatives.shownAs(text, group),
+			);
+		};
+		expect(shown()).toEqual([words, wording]);
+		await draft.run(({ alternatives }) => alternatives.keep());
+		expect(draft.recorded()).toBe(expected);
+		expect(shown()).toEqual([words, wording]);
+		await draft.select(wording.slice(0, 1));
+		await draft.run(({ alternatives }) => alternatives.open());
+		const from = markdown.indexOf(words);
+		const to = from + expected.length - markdown.length + words.length;
+		expect(draft.use().alternatives.targets?.ranges.word).toEqual({ from, to });
+		await draft.run(({ alternatives }) => {
+			const [group] = alternatives.writing().alternatives;
+			alternatives.show(group?.candidates[0]?.id ?? "", group?.id ?? "");
+			return alternatives.keep();
+		});
+		expect(draft.recorded()).toBe(markdown);
+	});
+
+	it("says so when a wording would break the code around it", async () => {
+		toast.mockClear();
+		const draft = await previewIn("Use `retry` now.\n", "retry", "a`b");
+		expect(draft.handle.getCanonicalMarkdown()).toBe("Use `retry` now.\n");
+		expect(toast).toHaveBeenCalledWith(
+			expect.stringContaining("would break the formatting around it"),
+			"info",
+		);
+	});
+
+	it.each([
+		["tilted", "One _tilted_ end. More.\n"],
+		["foo*", "One _foo\\*_ end. More.\n"],
+	])("keeps %s when text is typed beside starred italics", async (wording, expected) => {
+		const draft = await previewIn("One *slanted* end.\n", "slanted", wording);
+		await draft.run(({ alternatives }) => {
+			const kept = alternatives.keep();
+			draft.typeAtEnd(" More.");
+			return kept;
+		});
+		expect(draft.handle.getCanonicalMarkdown()).toBe(expected);
+		const [group] = draft.use().alternatives.writing().alternatives;
+		expect(group?.detached).toBe(false);
+		expect(group?.candidates[0]?.text).toBe("slanted");
+		expect(group?.activeId).toBe(group?.candidates[1]?.id);
+	});
+
+	it("changes the article before a marked word", async () => {
+		const draft = await previewIn(
+			"It was a **big** house.\n",
+			"big",
+			"enormous",
+		);
+		await draft.run(({ alternatives }) => alternatives.keep());
+		await vi.waitFor(() =>
+			expect(draft.recorded()).toBe("It was an **enormous** house.\n"),
+		);
+	});
+
 	it("shows signs that are not marks", async () => {
 		const draft = await openRich("Use 5 \\* 3 and `a*b` now.\n");
 		await draft.run(({ alternatives }) => {
@@ -535,6 +643,9 @@ describe("wordings of marked text in Rich", () => {
 			expect(alternatives.shownAs("5 \\* 3", group)).toBe("5 * 3");
 			expect(alternatives.shownAs("5 * 3", group)).toBe("5 * 3");
 			expect(alternatives.shownAs("# five", group)).toBe("# five");
+			const first = { location: 0, length: 3 };
+			expect(alternatives.shownAs("# five", first)).toBe("# five");
+			expect(alternatives.shownAs("- five", first)).toBe("- five");
 			const code = { location: 16, length: 3 };
 			expect(alternatives.shownAs("*x*", code)).toBe("*x*");
 		});

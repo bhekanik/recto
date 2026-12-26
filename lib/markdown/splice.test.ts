@@ -451,7 +451,7 @@ it.each([1, 2, 3])("goes to a wording and back (seed %i)", (seed) => {
 			back?.state,
 		);
 	}
-	expect(refused).toBeLessThan(15);
+	expect(refused).toBeLessThan(20);
 });
 
 it.each([

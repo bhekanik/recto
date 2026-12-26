@@ -38,6 +38,8 @@ type Deps = {
 };
 
 const PASSAGE_CHANGED = "The passage changed. Select it again.";
+const BREAKS_FORMATTING =
+	"This wording would break the formatting around it, so it was not used.";
 const NOT_KEPT =
 	"The draft changed, so the wording was not kept. Choose it again.";
 
@@ -66,6 +68,10 @@ function isAt(
 	{ from, to }: Range,
 ): boolean {
 	return !detached && location === from && location + length === to;
+}
+
+function rangeOf({ location, length }: AlternativeGroup): Range {
+	return { from: location, to: location + length };
 }
 
 function withGroup(
@@ -128,13 +134,10 @@ function previewIn(
 	const start = groupIn(shown.baseState, shown.groupId);
 	const now = groupIn(state, shown.groupId);
 	if (!start || !now) return null;
-	const passage = {
-		from: start.location,
-		to: start.location + start.length,
-	};
+	const passage = rangeOf(start);
 	const isInPlace = !now.detached && now.activeId === shown.startId;
 	const place = isInPlace
-		? { from: now.location, to: now.location + now.length }
+		? rangeOf(now)
 		: followThroughBlocks(shown.base, markdown).words(passage);
 	if (!place || !isSamePassage(shown.base, passage, markdown, place))
 		return null;
@@ -253,17 +256,30 @@ export function useAlternatives({
 			return null;
 		}
 		const { alternatives } = writing();
-		const wordsIn = (range: Range) =>
-			activeMode !== "rich" || alternatives.some((group) => isAt(group, range))
-				? range
-				: insideMarks(markdown, range);
+		const wordsIn = (range: Range, scope?: string) => {
+			if (
+				activeMode !== "rich" ||
+				alternatives.some((group) => isAt(group, range))
+			)
+				return range;
+			const words = insideMarks(markdown, range);
+			const saved = alternatives.find((group) => {
+				if (group.detached) return false;
+				const place = rangeOf(group);
+				if (scope === "word" && group.scope === "word")
+					return place.from <= words.from && words.to <= place.to;
+				const { from, to } = insideMarks(markdown, place);
+				return from === words.from && to === words.to;
+			});
+			return saved ? rangeOf(saved) : words;
+		};
 		const found = selection && alternativeTargets(markdown, wordsIn(selection));
 		const next = found && {
 			...found,
 			ranges: Object.fromEntries(
 				Object.entries(found.ranges).map(([scope, range]) => [
 					scope,
-					wordsIn(range),
+					wordsIn(range, scope),
 				]),
 			),
 		};
@@ -449,17 +465,29 @@ export function useAlternatives({
 		}
 		if (!isShown) {
 			const typedOver = followEdits(shown.state, shown.showing, live);
-			const kept = groupIn(typedOver, shown.groupId);
+			const onShow = groupIn(shown.state, shown.groupId);
+			const followed = groupIn(typedOver, shown.groupId);
+			const place =
+				onShow &&
+				(followed && !followed.detached
+					? rangeOf(followed)
+					: followThroughBlocks(shown.showing, live).words(rangeOf(onShow)));
+			const written = onShow?.candidates.find(
+				({ id }) => id === shown.shownId,
+			)?.text;
 			const newer = chosenIn(under);
 			const state = newer
 				? followEdits(newer.state, newer.markdown, live)
 				: writingStateFor(live, controller);
 			const merged =
-				kept &&
-				!kept.detached &&
-				live.slice(kept.location, kept.location + kept.length) === wording &&
+				place &&
+				live.slice(place.from, place.to) === written &&
 				state &&
-				withGroup(state, kept, shown.shownId);
+				withGroup(
+					state,
+					{ ...onShow, location: place.from, length: place.to - place.from },
+					shown.shownId,
+				);
 			if (merged) {
 				record(merged.state, live);
 				return;
@@ -501,7 +529,7 @@ export function useAlternatives({
 				shown.base,
 			);
 			if (!choice) {
-				toast(SELECTION_NOT_FOUND, "info");
+				toast(BREAKS_FORMATTING, "info");
 				return;
 			}
 			target.handle.seed(choice.markdown, { programmatic: true });

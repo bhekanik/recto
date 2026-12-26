@@ -1,5 +1,10 @@
 import { halfMarksFinder } from "../markdown/cut-marks";
-import { spliceMarkdown, spliceOut, wordingIn } from "../markdown/splice";
+import {
+	spliceMarkdown,
+	spliceOut,
+	spliceWording,
+	wordingIn,
+} from "../markdown/splice";
 import type {
 	AlternativeCandidate,
 	AlternativeGroup,
@@ -254,7 +259,9 @@ export function removingRanges(
 /**
  * Show `candidateId` in its passage: the resulting text and its state.
  * `article` replaces the a/an before the passage in the same change. A wording
- * that goes out of the text keeps the marks the passage cut, closed.
+ * that goes out of the text keeps the marks the passage cut, closed. Every
+ * other wording takes the place of the first one, and only when choosing the
+ * first one again gives back the same text.
  */
 export function choosing(
 	state: WritingState,
@@ -275,11 +282,28 @@ export function choosing(
 		from: group.location,
 		to: group.location + group.length,
 	};
+	const firstId = group.candidates[0]?.id ?? candidateId;
+	const isFirst = candidateId === firstId;
+	if (
+		!isFirst &&
+		candidateId !== group.activeId &&
+		group.activeId !== firstId
+	) {
+		const first = choosing(state, firstId, groupId, markdown);
+		if (first)
+			return choosing(
+				first.state,
+				candidateId,
+				groupId,
+				first.markdown,
+				article,
+			);
+	}
 	let chosen = { state, markdown };
 	if (candidateId !== group.activeId) {
-		const splice = spliceMarkdown(markdown, passage, candidate.text, {
-			isVerbatim: true,
-		});
+		const splice = isFirst
+			? spliceMarkdown(markdown, passage, candidate.text, { isVerbatim: true })
+			: spliceWording(markdown, passage, candidate.text);
 		if (!splice) return null;
 		const candidates = group.candidates.map((c) =>
 			c.id === group.activeId
@@ -294,6 +318,10 @@ export function choosing(
 			splice.edits,
 			groupId,
 		);
+		if (!isFirst && group.activeId === firstId) {
+			const back = choosing(chosen.state, firstId, groupId, chosen.markdown);
+			if (back?.markdown !== markdown) return null;
+		}
 	}
 	return article
 		? replacing(chosen.state, chosen.markdown, article, article.text)
