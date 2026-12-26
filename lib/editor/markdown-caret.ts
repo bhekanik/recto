@@ -1,3 +1,5 @@
+import { rangeFinder } from "@/lib/markdown/same-range";
+
 /**
  * The caret as a UTF-16 offset into the canonical Markdown, for surfaces
  * whose own positions are not Markdown offsets (ProseMirror's tree, or a
@@ -43,24 +45,36 @@ export function caretOffsetIn(marked: string, markdown: string): number | null {
 	return offset;
 }
 
-export function passageAtCaret(
-	markdown: string,
-	passage: string,
-	caret: number | null,
-): { from: number; to: number } | null {
-	const places: { from: number; to: number }[] = [];
-	let from = markdown.indexOf(passage);
-	while (from !== -1) {
-		places.push({ from, to: from + passage.length });
-		from = markdown.indexOf(passage, from + 1);
+type Range = { from: number; to: number };
+
+export function sentinelsFor(markdown: string): [string, string] | null {
+	const free: string[] = [];
+	for (let code = 0xe000; code <= 0xf8ff && free.length < 2; code++) {
+		const character = String.fromCharCode(code);
+		if (!markdown.includes(character)) free.push(character);
 	}
-	const held =
-		caret === null
-			? places
-			: places.filter(
-					({ from, to }) =>
-						markdown.slice(caret, from).trim() === "" &&
-						markdown.slice(to, caret).trim() === "",
-				);
-	return held.length === 1 ? (held[0] ?? null) : null;
+	const [open, close] = free;
+	return open && close ? [open, close] : null;
+}
+
+export function rangeBetween(
+	marked: string,
+	[open, close]: readonly [string, string],
+	markdown: string,
+): Range | null {
+	const partsAt = (text: string, sentinel: string) => {
+		const code = sentinel.charCodeAt(0).toString(16).toUpperCase();
+		const parts = text.split(new RegExp(`${sentinel}|&#x${code};`));
+		return parts.length === 2 ? parts : null;
+	};
+	const [before, rest] = partsAt(marked, open) ?? [];
+	const [selected, after] = partsAt(rest ?? "", close) ?? [];
+	if (before === undefined || selected === undefined) return null;
+	return rangeFinder(
+		before + selected + after,
+		markdown,
+	)({
+		from: before.length,
+		to: before.length + selected.length,
+	});
 }

@@ -131,13 +131,11 @@ export function useAiFeatures({
 
 	const { reindexDocument } = useRag();
 
-	// Summon the AI transform over the current selection. The CodeMirror lenses
-	// (raw/vim) give it as a range of the canonical markdown; the rich (Milkdown)
-	// lens serializes the selected slice. Preview has no editable selection.
+	// Summon the AI transform over the current selection, as a range of the
+	// canonical markdown. Preview has no editable selection.
 	const summonAiTransform = useCallback(() => {
 		if (!effectiveAiEnabled) return;
-		const mode = activeMode;
-		if (mode === "preview") {
+		if (activeMode === "preview") {
 			toast(
 				"Preview is read-only. Switch to Rich text, Markdown or Vim, select some text, and try again.",
 				"info",
@@ -154,29 +152,6 @@ export function useAiFeatures({
 		const sourceNodeId = controller?.currentNodeId;
 		const sourceMarkdown = handle.getCanonicalMarkdown();
 		if (!sourceNodeId || sourceMarkdown !== getActiveMarkdown()) return;
-
-		if (mode === "rich") {
-			// Rich lens: serialize the live selection to canonical markdown. The
-			// offset range is unused on this path (richReplace splices via a PM
-			// transaction at commit time), so carry a placeholder range.
-			const captured = handle.captureAiSelection?.() ?? null;
-			if (!captured) {
-				toast("Select some text first, then choose Rewrite.", "info");
-				return;
-			}
-			aiTransform.reset();
-			setAiPopover({
-				open: true,
-				selection: {
-					sourceNodeId,
-					sourceMarkdown,
-					selection: captured.markdown,
-					range: { from: 0, to: 0 },
-					richReplace: captured.replace,
-				},
-			});
-			return;
-		}
 
 		const caret = handle.exportCaret();
 		if (caret.anchor === caret.head) {
@@ -219,9 +194,6 @@ export function useAiFeatures({
 
 	const runAiTransform = useCallback(
 		(req: AiTransformRequest) => {
-			// Rich lens: hand the transform a closure that splices the AI text into
-			// the live ProseMirror selection and returns the new full canonical
-			// markdown (committed once by the hook). raw/vim use the offset path.
 			void aiTransform.transform({
 				instruction: req.instruction,
 				instructionLabel: req.instructionLabel,

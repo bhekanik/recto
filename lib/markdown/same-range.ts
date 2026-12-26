@@ -1,14 +1,46 @@
-import type { Nodes } from "mdast";
+import type { Nodes, Root } from "mdast";
 
-import { normalizeMarkdown } from "./normalize";
-import { parseMarkdown, readTree } from "./parse";
+import { knownTree, parseMarkdown, readTree } from "./parse";
+import { stringifyMdast, writtenBlocks } from "./serialize";
+import { charactersShown, fenceLength } from "./visible-text";
 
 type Range = { from: number; to: number };
 type Pair = { from: Range; to: Range };
+type Parent = Extract<Nodes, { children: unknown }>;
+type Step = { shown: Parent; wanted: Parent; index: number };
+type Side = "shown" | "wanted";
+type Draft = {
+	text: string;
+	root: Readonly<Root>;
+	placeOf: (block: Nodes) => Range;
+	isOnlyBlocks: boolean;
+};
+type Block = { node: Nodes; text: string; shift: number };
+type Context = {
+	block: () => Block | null;
+	replace: (range: Range, standIn: string) => string | null;
+};
 
 const TOKEN = /&(?:#x?[\da-f]+|[a-z][a-z\d]*);|[\s\S]/giu;
 const STAND_INS = ["x", " x "];
 const INTERCHANGEABLE_MARK = /\\?[*_+-]/g;
+const CONTAINERS = new Set<Nodes["type"]>([
+	"root",
+	"list",
+	"listItem",
+	"blockquote",
+	"footnoteDefinition",
+	"table",
+]);
+const MARKS = new Set<Nodes["type"]>([
+	"emphasis",
+	"strong",
+	"delete",
+	"link",
+	"linkReference",
+	"inlineCode",
+]);
+const KEEPS_SPACES = new Set<Nodes["type"]>(["code", "inlineCode", "break"]);
 
 function sourceOf(node: Nodes): Range {
 	return {
@@ -87,85 +119,367 @@ function offsetsOf(
 	return [...new Set([...same, ...near])];
 }
 
-export function rangeFinder(
-	shown: string,
-	wanted: string,
-): (range: Range) => Range | null {
-	if (shown === wanted) return (range) => range;
-	const blocks = readTree(shown).children;
-	const wantedBlocks = parseMarkdown(wanted).children;
-	const isAligned =
-		blocks.length === wantedBlocks.length &&
-		blocks.every(({ type }, index) => type === wantedBlocks[index]?.type);
+function isContainer(node: Nodes | undefined): node is Parent {
+	return node !== undefined && "children" in node && CONTAINERS.has(node.type);
+}
 
-	const pairsIn = (node: Nodes, twin: Nodes, pairs: Pair[]): Pair[] => {
+function isAligned(node: Parent, twin: Parent): boolean {
+	return (
+		node === twin ||
+		(node.children.length === twin.children.length &&
+			node.children.every(
+				({ type }, index) => type === twin.children[index]?.type,
+			))
+	);
+}
+
+function parsed(text: string): Draft {
+	return {
+		text,
+		root: readTree(text),
+		placeOf: sourceOf,
+		isOnlyBlocks: false,
+	};
+}
+
+function writtenFrom(source: string, text: string): Draft | null {
+	const root = knownTree(source);
+	const written = root && writtenBlocks(root);
+	if (!root || written?.markdown !== text) return null;
+	const placeOf = (block: Nodes) =>
+		block === root
+			? { from: 0, to: text.length }
+			: (written.placeOf(block) ?? { from: 0, to: 0 });
+	return { text, root, placeOf, isOnlyBlocks: true };
+}
+
+function lineOf(node: Nodes, { text, placeOf }: Draft): number {
+	const { from } = placeOf(node);
+	return from === 0 ? 0 : text.lastIndexOf("\n", from - 1) + 1;
+}
+
+function endOfFirstRow(table: Nodes, draft: Draft): number {
+	const row = "children" in table ? table.children[1] : undefined;
+	return row ? lineOf(row, draft) - 1 : draft.placeOf(table).to;
+}
+
+function endOfFirstBlock(node: Nodes, draft: Draft): number {
+	if (node.type === "table") return endOfFirstRow(node, draft);
+	const first = isContainer(node) ? node.children[0] : undefined;
+	return first ? endOfFirstBlock(first, draft) : draft.placeOf(node).to;
+}
+
+function blockAt(node: Nodes, type: Nodes["type"], from: number): Nodes | null {
+	if (node.type === type && sourceOf(node).from === from) return node;
+	const child = isContainer(node)
+		? node.children.findLast((child) => sourceOf(child).from <= from)
+		: undefined;
+	return child ? blockAt(child, type, from) : null;
+}
+
+function endOfBlock(steps: readonly Step[], side: Side, draft: Draft): number {
+	const last = steps.at(-1);
+	const block = last?.[side].children[last.index];
+	if (!last || !block) return draft.text.length;
+	return last[side].type === "table" && last.index === 0
+		? endOfFirstRow(last[side], draft)
+		: draft.placeOf(block).to;
+}
+
+function contextAround(
+	draft: Draft,
+	side: Side,
+	before: readonly Step[],
+	after: readonly Step[],
+): Context {
+	const { text, placeOf } = draft;
+	let lead = "";
+	let start = 0;
+	let isOnMarkerLine = false;
+	let number: Range = { from: 0, to: 0 };
+	const copyTo = (to: number): string =>
+		number.to === number.from || to < number.to
+			? text.slice(start, to)
+			: text.slice(start, number.from) +
+				"1".padStart(number.to - number.from, "0") +
+				text.slice(number.to, to);
+	for (const { index, ...step } of before) {
+		const parent = step[side];
+		const first = parent.children[0];
+		const child = parent.children[index];
+		if (index === 0 || !first || !child) {
+			if (parent.type !== "list") isOnMarkerLine = parent.type === "listItem";
+			continue;
+		}
+		const line = lineOf(child, draft);
+		const { from } = placeOf(child);
+		const isAlone = parent.type === "list" && !isOnMarkerLine;
+		if (parent.type === "root") lead = "x\n\n";
+		else if (parent.type === "table")
+			lead += copyTo(endOfFirstRow(parent, draft) + 1);
+		else if (!isAlone)
+			lead += `${copyTo(endOfFirstBlock(first, draft))}\n${text.slice(line, from).trimEnd()}\n`;
+		const digits = /^\d*/.exec(text.slice(from, from + 10))?.[0] ?? "";
+		number = { from, to: from + (isAlone ? digits.length : 0) };
+		start = line;
+		isOnMarkerLine = parent.type === "list";
+	}
+	const end = endOfBlock(after, side, draft);
+	const inner = before.at(-1);
+	const node = inner?.[side].children[inner.index];
+	return {
+		block() {
+			if (!node || !draft.isOnlyBlocks)
+				return node ? { node, text, shift: 0 } : null;
+			const alone = lead + copyTo(endOfBlock(before, side, draft));
+			const shift = start - lead.length;
+			const from = placeOf(node).from - shift;
+			const found = blockAt(parseMarkdown(alone), node.type, from);
+			return found && { node: found, text: alone, shift };
+		},
+		replace({ from, to }, standIn) {
+			if (text.slice(from, start).trim() || text.slice(end, to).trim())
+				return null;
+			return lead + copyTo(from) + standIn + text.slice(to, end);
+		},
+	};
+}
+
+function isSameContext(typed: string, tidy: string): boolean {
+	if (typed === tidy) return true;
+	const tidied = stringifyMdast(parseMarkdown(typed));
+	return (
+		tidied === `${tidy}\n` ||
+		tidied.replace(INTERCHANGEABLE_MARK, "*") ===
+			stringifyMdast(parseMarkdown(tidy)).replace(INTERCHANGEABLE_MARK, "*")
+	);
+}
+
+function pairsBetween(shown: Block, wanted: Block): Pair[] {
+	const pairs: Pair[] = [];
+	const add = (from: Range, to: Range) =>
+		pairs.push({
+			from: { from: from.from + shown.shift, to: from.to + shown.shift },
+			to: { from: to.from + wanted.shift, to: to.to + wanted.shift },
+		});
+	const walk = (node: Nodes, twin: Nodes) => {
 		const from = sourceOf(node);
 		const to = sourceOf(twin);
-		pairs.push({ from, to });
-		const source = shown.slice(from.from, from.to);
-		const twinSource = wanted.slice(to.from, to.to);
-		if (source === twinSource) return pairs;
+		add(from, to);
+		const source = shown.text.slice(from.from, from.to);
+		const twinSource = wanted.text.slice(to.from, to.to);
+		if (source === twinSource) return;
 		if ("children" in node && "children" in twin) {
 			if (node.children.length === twin.children.length)
 				node.children.forEach((child, index) => {
 					const other = twin.children[index];
-					if (other?.type === child.type) pairsIn(child, other, pairs);
+					if (other?.type === child.type) walk(child, other);
 				});
 		} else if ("value" in node && "value" in twin) {
-			const characters = charactersOf(node.value, source, from.from);
-			const others = charactersOf(twin.value, twinSource, to.from);
+			const fence = node.type === "code" ? fenceLength(source) : 0;
+			const twinFence = node.type === "code" ? fenceLength(twinSource) : 0;
+			const characters = charactersOf(
+				node.value,
+				source.slice(fence),
+				from.from + fence,
+			);
+			const others = charactersOf(
+				twin.value,
+				twinSource.slice(twinFence),
+				to.from + twinFence,
+			);
 			if (node.value === twin.value && characters.length === others.length)
 				characters.forEach((character, index) => {
 					const other = others[index];
-					if (other) pairs.push({ from: character, to: other });
+					if (other) add(character, other);
 				});
 		}
+	};
+	walk(shown.node, wanted.node);
+	return pairs;
+}
+
+function keepsSpaces(node: Nodes, range: Range): boolean {
+	const { from, to } = sourceOf(node);
+	if (to <= range.from || range.to <= from) return false;
+	return (
+		KEEPS_SPACES.has(node.type) ||
+		("children" in node &&
+			node.children.some((child) => keepsSpaces(child, range)))
+	);
+}
+
+export function withoutPadding(markdown: string, range: Range): Range {
+	const text = markdown.slice(range.from, range.to);
+	const from = range.to - text.trimStart().length;
+	const to = range.from + text.trimEnd().length;
+	if (from >= to) return { from: range.from, to: range.from };
+	const root = readTree(markdown);
+	return {
+		from: keepsSpaces(root, { from: range.from, to: from }) ? range.from : from,
+		to: keepsSpaces(root, { from: to, to: range.to }) ? range.to : to,
+	};
+}
+
+function marksIn(node: Nodes, range: Range): Range[] {
+	const { from, to } = sourceOf(node);
+	if (to <= range.from || range.to <= from) return [];
+	const inner =
+		"children" in node
+			? node.children.flatMap((child) => marksIn(child, range))
+			: [];
+	return MARKS.has(node.type) ? [...inner, { from, to }] : inner;
+}
+
+export function isShownAs(
+	markdown: string,
+	{ from, to }: Range,
+	selected: string,
+): boolean {
+	const text = charactersShown(markdown)
+		.filter((character) => from <= character.from && character.to <= to)
+		.map(({ text }) => text)
+		.join("");
+	return text === selected.replace(/\s/g, "");
+}
+
+export function rangeOfShown(
+	markdown: string,
+	screen: { before: string; selected: string; after: string },
+): Range | null {
+	const lettersIn = (text: string) => text.replace(/\s/g, "");
+	const start = lettersIn(screen.before).length;
+	const end = start + lettersIn(screen.selected).length;
+	const shown = charactersShown(markdown);
+	const first = shown[start];
+	const last = shown[end - 1];
+	const isSameText =
+		shown.map(({ text }) => text).join("") ===
+		lettersIn(screen.before + screen.selected + screen.after);
+	if (!isSameText || start === end || !first || !last) return null;
+
+	const free = {
+		from: shown[start - 1]?.to ?? 0,
+		to: shown[end]?.from ?? markdown.length,
+	};
+	const root = readTree(markdown);
+	const isCut =
+		(/^\s/.test(screen.selected) &&
+			keepsSpaces(root, { from: free.from, to: first.from })) ||
+		(/\s$/.test(screen.selected) &&
+			keepsSpaces(root, { from: last.to, to: free.to }));
+	if (isCut) return null;
+
+	const isEscaped = first.from > free.from && markdown[first.from - 1] === "\\";
+	const range = { from: first.from - (isEscaped ? 1 : 0), to: last.to };
+	return marksIn(root, range)
+		.filter(({ from, to }) => free.from <= from && to <= free.to)
+		.reduce(
+			(wide, mark) => ({
+				from: Math.min(wide.from, mark.from),
+				to: Math.max(wide.to, mark.to),
+			}),
+			range,
+		);
+}
+
+export type RangeFinder = (range: Range, mayShrink?: boolean) => Range | null;
+
+let latest: { shown: string; wanted: string; find: RangeFinder }[] = [];
+
+export function rangeFinder(shown: string, wanted: string): RangeFinder {
+	if (shown === wanted) return (range) => range;
+	const known = latest.find(
+		(finder) => finder.shown === shown && finder.wanted === wanted,
+	);
+	const finder = known ?? { shown, wanted, find: newFinder(shown, wanted) };
+	latest = [finder, ...latest.filter((other) => other !== finder)].slice(0, 2);
+	return finder.find;
+}
+
+function newFinder(shown: string, wanted: string): RangeFinder {
+	const drafts = {
+		shown: writtenFrom(wanted, shown) ?? parsed(shown),
+		wanted: writtenFrom(shown, wanted) ?? parsed(wanted),
+	};
+	const aligned = new Map<Nodes, boolean>();
+	const known = new Map<Nodes, Pair[]>();
+
+	const stepsTo = (offset: number, edge: "from" | "to"): Step[] => {
+		const { placeOf } = drafts.shown;
+		const steps: Step[] = [];
+		let node: Nodes | undefined = drafts.shown.root;
+		let twin: Nodes | undefined = drafts.wanted.root;
+		while (isContainer(node) && isContainer(twin)) {
+			const isKnown: boolean = aligned.get(node) ?? isAligned(node, twin);
+			aligned.set(node, isKnown);
+			const children: Nodes[] = node.children;
+			const index =
+				edge === "from"
+					? children.findLastIndex((child) => placeOf(child).from <= offset)
+					: children.findIndex((child) => placeOf(child).to >= offset);
+			if (!isKnown || index === -1) break;
+			steps.push({ shown: node, wanted: twin, index });
+			node = node.children[index];
+			twin = twin.children[index];
+		}
+		return steps;
+	};
+
+	const pairsAt = (steps: readonly Step[]): Pair[] => {
+		const last = steps.at(-1);
+		const node = last?.shown.children[last.index];
+		if (!node) return [];
+		const saved = known.get(node);
+		if (saved) return saved;
+		const one = contextAround(drafts.shown, "shown", steps, steps).block();
+		const other = contextAround(drafts.wanted, "wanted", steps, steps).block();
+		const pairs = one && other ? pairsBetween(one, other) : [];
+		known.set(node, pairs);
 		return pairs;
 	};
 
-	const find = ({ from, to }: Range): Range | null => {
-		const first = blocks.findLastIndex((block) => sourceOf(block).from <= from);
-		const next = blocks.findIndex((block) => sourceOf(block).to >= to);
-		const last = next === -1 ? blocks.length : next + 1;
-		const isWhole = !isAligned || first <= 0;
-		const touched = blocks.slice(Math.max(0, first), last);
-		const twins = wantedBlocks.slice(Math.max(0, first), last);
-		const pairs = isAligned
-			? touched.flatMap((block, index) => {
-					const twin = twins[index];
-					return twin ? pairsIn(block, twin, []) : [];
-				})
-			: [];
+	const pairsAround = (offset: number, steps: readonly Step[]): Pair[] => {
+		const pairs = steps.flatMap(({ shown, wanted, index }) =>
+			[index - 1, index + 1, index].flatMap((at) => {
+				const child = shown.children[at];
+				const twin = wanted.children[at];
+				return child && twin
+					? [
+							{
+								from: drafts.shown.placeOf(child),
+								to: drafts.wanted.placeOf(twin),
+							},
+						]
+					: [];
+			}),
+		);
+		const otherSteps = [stepsTo(offset, "from"), stepsTo(offset, "to")];
+		return [...pairs, ...otherSteps.flatMap(pairsAt), ...pairsAt(steps)];
+	};
 
-		const contextOf = (text: string, around: readonly Nodes[]) => {
-			const head = around[0];
-			const tail = around.at(-1);
-			const start =
-				head && !isWhole
-					? text.lastIndexOf("\n", sourceOf(head).from - 1) + 1
-					: 0;
-			const end =
-				tail && isAligned && last < blocks.length
-					? sourceOf(tail).to
-					: text.length;
-			const lead = start === 0 ? "" : "x\n\n";
-			return (range: Range, standIn: string) =>
-				normalizeMarkdown(
-					lead +
-						text.slice(start, range.from) +
-						standIn +
-						text.slice(range.to, Math.max(end, range.to)),
-				).replace(INTERCHANGEABLE_MARK, "*");
-		};
-		const replace = contextOf(shown, touched);
-		const replaceTwin = contextOf(wanted, twins);
-		const replaced = STAND_INS.map((standIn) => replace({ from, to }, standIn));
+	const find = ({ from, to }: Range): Range | null => {
+		const before = stepsTo(from, "from");
+		const after = stepsTo(to, "to");
+		const context = contextAround(drafts.shown, "shown", before, after);
+		const twin = contextAround(drafts.wanted, "wanted", before, after);
 		const isSame = (match: Range) =>
-			STAND_INS.some(
-				(standIn, index) => replaceTwin(match, standIn) === replaced[index],
-			);
-		const starts = offsetsOf(from, pairs, shown, wanted, "from");
-		const ends = offsetsOf(to, pairs, shown, wanted, "to");
+			STAND_INS.some((standIn) => {
+				const one = context.replace({ from, to }, standIn);
+				const other = twin.replace(match, standIn);
+				if (one === null || other === null) return false;
+				return drafts.shown.isOnlyBlocks
+					? isSameContext(other, one)
+					: isSameContext(one, other);
+			});
+		const starts = offsetsOf(
+			from,
+			pairsAround(from, before),
+			shown,
+			wanted,
+			"from",
+		);
+		const ends = offsetsOf(to, pairsAround(to, after), shown, wanted, "to");
 		for (const start of starts)
 			for (const end of from === to ? [start] : ends)
 				if (
@@ -177,12 +491,19 @@ export function rangeFinder(
 		return null;
 	};
 
-	return (range) => {
+	return (range, mayShrink = false) => {
 		const match = find(range);
 		const text = shown.slice(range.from, range.to);
 		const words = text.trim();
 		if (match || !words || words === text) return match;
 		const from = range.from + text.indexOf(words);
-		return find({ from, to: from + words.length });
+		const to = from + words.length;
+		const isMeant =
+			!mayShrink &&
+			[
+				{ from: range.from, to: from },
+				{ from: to, to: range.to },
+			].some((spaces) => keepsSpaces(readTree(shown), spaces));
+		return isMeant ? null : find({ from, to });
 	};
 }

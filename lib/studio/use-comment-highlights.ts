@@ -173,20 +173,11 @@ export function useCommentHighlights({
 		const caret = handle.exportCaret();
 		const isSelected = caret.anchor !== caret.head;
 		const selection = isSelected ? handle.getMarkdownSelection?.() : null;
-		const quote = isSelected ? handle.getSelectedMarkdown?.() : null;
-		let anchor: CommentAnchor | null = null;
-		if (selection) anchor = createAnchor(md, selection.from, selection.to);
-		else if (quote && !md.includes(quote))
-			anchor = {
-				quote: quote.slice(0, 200),
-				prefix: "",
-				suffix: "",
-				offsetHint: 0,
-			};
-		else if (isSelected) {
+		if (isSelected && !selection) {
 			toast(SELECTION_NOT_FOUND, "info");
 			return;
 		}
+		const anchor = selection && createAnchor(md, selection.from, selection.to);
 
 		if (!anchor?.quote.trim()) {
 			openComments();

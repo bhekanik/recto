@@ -61,7 +61,8 @@ import { isImageFile } from "@/lib/editor/image-upload";
 import {
 	CARET_SENTINEL,
 	caretOffsetIn,
-	passageAtCaret,
+	rangeBetween,
+	sentinelsFor,
 } from "@/lib/editor/markdown-caret";
 import { scrollerOf } from "@/lib/editor/scroller";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
@@ -75,6 +76,11 @@ import {
 } from "@/lib/markdown";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
 import { readTree } from "@/lib/markdown/parse";
+import {
+	isShownAs,
+	rangeOfShown,
+	withoutPadding,
+} from "@/lib/markdown/same-range";
 import {
 	clampOffset,
 	exportCaretFromCm,
@@ -94,6 +100,7 @@ import { canonicalCommonmark } from "./commonmark";
 import { flagPlugin, milkdownFlagEditing } from "./flags";
 import { canonicalGfm } from "./gfm";
 import { keepSourceOfEditedDocuments } from "./kept-source";
+import { withMarkedSelection } from "./marked-selection";
 import {
 	plainTextOf,
 	sliceToInsert,
@@ -770,14 +777,40 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			}
 		};
 
-		const getSelectedMarkdown = (): string | null => {
+		const getMarkdownSelection = (): { from: number; to: number } | null => {
 			const editor = editorRef.current;
 			if (!editor) return null;
 			try {
-				const { from, to } = editor.ctx.get(editorViewCtx).state.selection;
-				if (to <= from) return null;
-				const markdown = editor.action(getMarkdown({ from, to })).trim();
-				return markdown || null;
+				const { state } = editor.ctx.get(editorViewCtx);
+				const { empty, from, to } = state.selection;
+				if (empty) {
+					const caret = getMarkdownCaret();
+					return caret === null ? null : { from: caret, to: caret };
+				}
+				const markdown = readDocumentRef.current();
+				const sentinels = sentinelsFor(markdown);
+				const marked = sentinels && withMarkedSelection(state, sentinels);
+				if (!marked) return null;
+				const serialize = editor.ctx.get(documentSerializerCtx);
+				const found = rangeBetween(
+					toDocument(
+						seededRef.current,
+						metaRef.current,
+						serialize(marked, markdownSourceKey.getState(state)),
+					),
+					sentinels,
+					markdown,
+				);
+				const { doc } = state;
+				const screen = {
+					before: doc.textBetween(0, from),
+					selected: doc.textBetween(from, to),
+					after: doc.textBetween(to, doc.content.size),
+				};
+				const range = found && withoutPadding(markdown, found);
+				return range && isShownAs(markdown, range, screen.selected)
+					? range
+					: rangeOfShown(markdown, screen);
 			} catch {
 				return null;
 			}
@@ -1014,18 +1047,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				return parserRef.current;
 			},
 			getMarkdownCaret,
-			getMarkdownSelection() {
-				const selected = getSelectedMarkdown();
-				const caret = getMarkdownCaret();
-				if (!selected) {
-					const selection = getViewRef.current()?.state.selection;
-					return selection?.empty && caret !== null
-						? { from: caret, to: caret }
-						: null;
-				}
-				return passageAtCaret(readDocumentRef.current(), selected, caret);
-			},
-			getSelectedMarkdown,
+			getMarkdownSelection,
 			getCaretSectionMarkdown() {
 				const editor = editorRef.current;
 				if (!editor) return null;

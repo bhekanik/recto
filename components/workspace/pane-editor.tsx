@@ -672,7 +672,9 @@ export function PaneEditor({
 			lastModeRef.current = leaf.mode;
 			if (isSearchWaitingRef.current && leaf.mode !== "rich") {
 				isSearchWaitingRef.current = false;
-				requestAnimationFrame(() => cmRef.current?.openSearch());
+				requestAnimationFrame(() => {
+					if (isActiveRef.current) cmRef.current?.openSearch();
+				});
 			}
 			return true;
 		};
@@ -832,13 +834,13 @@ export function PaneEditor({
 		const onFocusEditor = () => {
 			if (leaf.mode === "preview") {
 				focusPreview();
-				requestAnimationFrame(focusPreview);
+				requestAnimationFrame(() => {
+					if (isActiveRef.current) focusPreview();
+				});
 				return;
 			}
 			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-			if (!handle) return;
-			handle.focus();
-			requestAnimationFrame(() => handle.focus());
+			if (handle) focusEditor(handle, () => isActiveRef.current);
 		};
 		window.addEventListener(FOCUS_EDITOR_EVENT, onFocusEditor);
 		return () => window.removeEventListener(FOCUS_EDITOR_EVENT, onFocusEditor);

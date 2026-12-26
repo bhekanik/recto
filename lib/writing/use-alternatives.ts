@@ -57,6 +57,25 @@ function groupIn(state: WritingState, groupId: string) {
 	return state.alternatives.find((group) => group.id === groupId);
 }
 
+function withGroup(
+	state: WritingState,
+	group: AlternativeGroup,
+): WritingState | null {
+	const others = state.alternatives.filter(({ id }) => id !== group.id);
+	const isTaken = others.some(
+		({ detached, location, length }) =>
+			!detached &&
+			location < group.location + group.length &&
+			group.location < location + length,
+	);
+	if (isTaken) return null;
+	const added = groupIn(state, group.id)?.candidates.filter(
+		({ id }) => !group.candidates.some((candidate) => candidate.id === id),
+	);
+	const candidates = [...group.candidates, ...(added ?? [])];
+	return { ...state, alternatives: [...others, { ...group, candidates }] };
+}
+
 function previewIn(
 	shown: Preview,
 	markdown: string,
@@ -75,14 +94,12 @@ function previewIn(
 		: followThroughBlocks(shown.base, markdown).words(passage);
 	if (!place || !isSamePassage(shown.base, passage, markdown, place))
 		return null;
-	const others = state.alternatives.filter(({ id }) => id !== shown.groupId);
-	const isTaken = others.some(
-		(group) =>
-			!group.detached &&
-			group.location < place.to &&
-			place.from < group.location + group.length,
-	);
-	if (isTaken) return null;
+	const placed = withGroup(state, {
+		...(isInPlace ? now : start),
+		location: place.from,
+		length: start.length,
+	});
+	if (!placed) return null;
 	const { article } = shown;
 	const shift = place.from - passage.from;
 	const isSameArticle =
@@ -90,17 +107,7 @@ function previewIn(
 		markdown.slice(Math.max(0, article.from + shift), place.from) ===
 			shown.base.slice(article.from, passage.from);
 	return {
-		state: {
-			...state,
-			alternatives: [
-				...others,
-				{
-					...(isInPlace ? now : start),
-					location: place.from,
-					length: start.length,
-				},
-			],
-		},
+		state: placed,
 		article: isSameArticle
 			? { ...article, from: article.from + shift, to: article.to + shift }
 			: undefined,
@@ -241,9 +248,12 @@ export function useAlternatives({
 			return (markdown) => {
 				const controller = resolveRef.current()?.controller;
 				const state = controller && stateOn(markdown, controller);
-				const now = group && state && groupIn(state, group.id);
-				if (now && !now.detached)
-					return { from: now.location, to: now.location + now.length };
+				if (group) {
+					const now = state && groupIn(state, group.id);
+					return now && !now.detached
+						? { from: now.location, to: now.location + now.length }
+						: null;
+				}
 				const place =
 					before === markdown
 						? range
@@ -256,23 +266,20 @@ export function useAlternatives({
 		[writing, resolve, stateOn],
 	);
 
-	const commit = useCallback(
-		(state: WritingState, markdown?: string) => {
-			const target = resolve();
-			if (!target) return;
-			const text = markdown ?? target.handle.getCanonicalMarkdown();
-			const valid = validateWritingState(state, text);
-			const nodeId = target.controller.commitWriting(
-				JSON.stringify(valid),
-				markdown,
-			);
-			committedRef.current = nodeId
-				? { nodeId, state: valid, markdown: text }
-				: null;
-			setRevision((value) => value + 1);
-		},
-		[resolve],
-	);
+	const commit = useCallback((state: WritingState, markdown?: string) => {
+		const target = resolveRef.current();
+		if (!target) return;
+		const text = markdown ?? target.handle.getCanonicalMarkdown();
+		const valid = validateWritingState(state, text);
+		const nodeId = target.controller.commitWriting(
+			JSON.stringify(valid),
+			markdown,
+		);
+		committedRef.current = nodeId
+			? { nodeId, state: valid, markdown: text }
+			: null;
+		setRevision((value) => value + 1);
+	}, []);
 
 	const isOnScreen = useCallback(
 		(shown: Preview): boolean => {
@@ -290,8 +297,13 @@ export function useAlternatives({
 		if (!shown) return;
 		setPreview(null);
 		previewRef.current = null;
-		if (isOnScreen(shown))
-			resolve()?.handle.seed(shown.base, { programmatic: true });
+		const target = isOnScreen(shown) && resolve();
+		if (!target) return;
+		const { handle, controller } = target;
+		const head = controller.getHeadNodeId();
+		const newer =
+			head && head !== shown.head ? controller.materializeAt(head) : null;
+		handle.seed(newer ?? shown.base, { programmatic: true });
 	}, [resolve, isOnScreen]);
 
 	const keep = useCallback(async () => {
@@ -315,49 +327,59 @@ export function useAlternatives({
 				(await articleFix(previewed.base, group.location, wording)),
 		};
 		const target = resolveRef.current();
-		if (target?.documentId !== shown.documentId) return;
+		if (target?.documentId !== shown.documentId) {
+			toast(NOT_KEPT, "info");
+			return;
+		}
 		const { handle, controller } = target;
 		const live = handle.getCanonicalMarkdown();
 		const isShown = live === shown.showing;
 		const head = controller.getHeadNodeId();
-		const markdown =
-			isShown && head !== shown.head
-				? head && controller.materializeAt(head)
-				: isShown
-					? shown.base
-					: live;
-		const state =
-			markdown === null ? null : writingStateFor(markdown, controller);
-		const place =
-			markdown !== null && state && previewIn(shown, markdown, state);
-		const choice =
-			place &&
-			choosing(
-				place.state,
-				shown.shownId,
-				shown.groupId,
-				markdown,
-				place.article,
-			);
-		if (choice) {
-			commit(
-				choice.state,
-				markdown.slice(0, choice.from) +
-					choice.text +
-					markdown.slice(choice.to),
-			);
+		const under =
+			head !== shown.head ? head && controller.materializeAt(head) : shown.base;
+		const markdown = isShown ? under : live;
+		const chosenIn = (text: string | null) => {
+			const state = text === null ? null : writingStateFor(text, controller);
+			const place = text !== null && state && previewIn(shown, text, state);
+			const choice =
+				place &&
+				choosing(
+					place.state,
+					shown.shownId,
+					shown.groupId,
+					text,
+					place.article,
+				);
+			return choice
+				? {
+						state: choice.state,
+						text:
+							text.slice(0, choice.from) + choice.text + text.slice(choice.to),
+					}
+				: null;
+		};
+		const chosen = chosenIn(markdown);
+		if (chosen) {
+			commit(chosen.state, chosen.text);
 			return;
 		}
-		const typedOver =
-			!isShown && state && followWritingState(shown.state, shown.showing, live);
-		const kept = typedOver && groupIn(typedOver, shown.groupId);
-		if (
-			kept &&
-			!kept.detached &&
-			live.slice(kept.location, kept.location + kept.length) === wording
-		) {
-			commit(typedOver);
-			return;
+		if (!isShown) {
+			const typedOver = followWritingState(shown.state, shown.showing, live);
+			const kept = groupIn(typedOver, shown.groupId);
+			const newer = chosenIn(under);
+			const state = newer
+				? followWritingState(newer.state, newer.text, live)
+				: writingStateFor(live, controller);
+			const merged =
+				kept &&
+				!kept.detached &&
+				live.slice(kept.location, kept.location + kept.length) === wording &&
+				state &&
+				withGroup(state, kept);
+			if (merged) {
+				commit(merged);
+				return;
+			}
 		}
 		if (isShown) handle.seed(markdown ?? shown.base, { programmatic: true });
 		toast(NOT_KEPT, "info");
@@ -480,6 +502,23 @@ export function useAlternatives({
 				return;
 			}
 			if (next !== state) commit(next);
+			const opened = targetsRef.current;
+			const before = opened?.made.ranges[scope];
+			if (!opened || !before || before.from === place.from) return;
+			const { words } = followThroughBlocks(opened.markdown, markdown);
+			const moved = (old?: Range) => (old && words(old)) ?? undefined;
+			const { word, sentence, paragraph } = opened.made.ranges;
+			const made: AlternativeTargets = {
+				ranges: {
+					word: moved(word),
+					sentence: moved(sentence),
+					paragraph: moved(paragraph),
+					[scope]: place,
+				},
+				initial: scope,
+			};
+			targetsRef.current = { made, markdown };
+			setTargets(made);
 		},
 		[follow, keep, stateOn, commit],
 	);
