@@ -119,11 +119,7 @@ public enum OutboxPayloadError: Error, Equatable, Sendable, LocalizedError {
   case missingField(kind: OutboxKind, field: String)
 
   public var errorDescription: String? {
-    switch self {
-    case .undecodable(let underlying): "Queued work could not be decoded: \(underlying)"
-    case .missingField(let kind, let field):
-      "Queued \(kind.rawValue) work is missing \(field)"
-    }
+    "Recto can’t read a change that was waiting to sync. Your text is safe on this Mac."
   }
 }
 

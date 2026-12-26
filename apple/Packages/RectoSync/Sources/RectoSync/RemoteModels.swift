@@ -72,7 +72,7 @@ public enum ConvexFunction {
 /// plain errors and they ARE safe to retry. Matching on message substrings
 /// cannot tell the two apart, and guessing wrong either parks work that would
 /// have gone through or retries a refusal forever.
-public struct ServerRefusal: Error, Equatable, Sendable {
+public struct ServerRefusal: LocalizedError, Equatable, Sendable {
   public enum Code: String, Sendable, CaseIterable {
     case invalidArgument = "invalid_argument"
     case unauthenticated
@@ -98,6 +98,18 @@ public struct ServerRefusal: Error, Equatable, Sendable {
   /// goes down the re-authenticate-and-retry path instead (`TERMINAL_REFUSAL_CODES`
   /// on the server says the same).
   public var isTerminal: Bool { code != .unauthenticated }
+
+  /// Words for the writer. `message` is the server's own text and stays in the log.
+  public var errorDescription: String? {
+    switch code {
+    case .invalidArgument: "Recto on the web didn’t accept this change. Your text is safe on this Mac."
+    case .unauthenticated: "Your sign-in has ended. Sign in again to sync."
+    case .notFound: "This document is no longer in your library on the web."
+    case .unknownNode: "Recto on the web doesn’t have this version yet. Try again in a moment."
+    case .tooLarge: "This document is too large to sync. Make it shorter, then try again."
+    case .parentMismatch: "This document changed on another device. Try again in a moment."
+    }
+  }
 
   /// Parse the `data` a `ConvexError` carries. Returns nil for anything that is
   /// not one of our refusals, so an unrecognised failure keeps its retry.

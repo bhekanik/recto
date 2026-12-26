@@ -4,6 +4,7 @@ import { LoaderCircle } from "lucide-react";
 import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
+import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import {
 	type LabProposal,
 	proposalWords,
@@ -11,12 +12,25 @@ import {
 	trimLabel,
 } from "@/lib/writing/lab";
 import type { LabController } from "@/lib/writing/use-lab";
+import { BAR_TEXT, type MetaphorLab, MetaphorWalk } from "./metaphor-walk";
+
+function thenWrite(done: () => void): void {
+	done();
+	dispatchFocusEditor();
+}
 
 type LabBarProps = {
 	lab: Pick<
 		LabController,
-		"busy" | "proposal" | "makeCuts" | "walk" | "decide" | "dismissProposal"
-	>;
+		| "busy"
+		| "proposal"
+		| "review"
+		| "makeCuts"
+		| "walk"
+		| "decide"
+		| "dismissProposal"
+	> &
+		MetaphorLab;
 };
 
 /**
@@ -32,10 +46,13 @@ export function LabBar({ lab }: LabBarProps) {
 			: busy?.kind === "review"
 				? reviewLabel(busy.pass)
 				: null;
-	if (!reading && !proposal) return null;
+	const metaphors = lab.review?.walk ? lab.review : null;
+	if (!reading && !proposal && !metaphors) return null;
 	return (
 		<section
-			aria-label="Suggested cuts"
+			aria-label={
+				metaphors && !reading && !proposal ? "Metaphors" : "Suggested cuts"
+			}
 			className="flex shrink-0 flex-wrap items-center gap-x-[var(--space-3)] gap-y-[var(--space-2)] border-t border-[var(--color-line)] bg-[var(--color-bg-raised)] px-[var(--space-4)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
 		>
 			{reading ? (
@@ -50,6 +67,8 @@ export function LabBar({ lab }: LabBarProps) {
 				<Walkthrough lab={lab} proposal={proposal} index={proposal.walking} />
 			) : proposal ? (
 				<Summary lab={lab} proposal={proposal} />
+			) : metaphors ? (
+				<MetaphorWalk lab={lab} review={metaphors} />
 			) : null}
 		</section>
 	);
@@ -69,7 +88,7 @@ function Summary({
 	const allKept = proposal.kept.length === proposal.cuts.length;
 	return (
 		<>
-			<div className="flex min-w-0 flex-1 flex-col gap-[2px]">
+			<div className={BAR_TEXT}>
 				<p className="text-[var(--color-ink-primary)]">
 					{trimLabel(proposal.target)} · {before} → {after} words · −{percent}%
 				</p>
@@ -90,7 +109,11 @@ function Summary({
 				<Button size="sm" variant="outline" onClick={lab.walk}>
 					Walk through
 				</Button>
-				<Button size="sm" variant="ghost" onClick={lab.dismissProposal}>
+				<Button
+					size="sm"
+					variant="ghost"
+					onClick={() => thenWrite(lab.dismissProposal)}
+				>
 					Done
 				</Button>
 			</div>
@@ -111,7 +134,7 @@ function Walkthrough({
 	const kept = proposal.kept.includes(index);
 	return (
 		<>
-			<div className="flex min-w-0 flex-1 flex-col gap-[2px]">
+			<div className={BAR_TEXT}>
 				<p className="text-[var(--color-ink-primary)]">
 					Cut {index + 1} of {proposal.cuts.length}
 					{kept && " · kept"}
@@ -127,7 +150,11 @@ function Walkthrough({
 				<Button size="sm" variant="outline" onClick={() => lab.decide(false)}>
 					Cut them
 				</Button>
-				<Button size="sm" variant="ghost" onClick={lab.dismissProposal}>
+				<Button
+					size="sm"
+					variant="ghost"
+					onClick={() => thenWrite(lab.dismissProposal)}
+				>
 					Done
 				</Button>
 			</div>

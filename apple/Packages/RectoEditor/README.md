@@ -39,6 +39,11 @@ storage.apply(MarkdownTextPatch(range: range, replacement: text))
 storage.markdown = canonicalised
 ```
 
+While an input method is composing, the view keeps its text and `storage.markdown`
+moves ahead of it. When the composition ends, the view takes the new text and the
+composed words are re-placed in it. Marked text never reaches `onEdit`. Focus loss
+and window close commit the composition if text is waiting.
+
 ### Writing controls
 
 `RectoWritingController` is the typed boundary between editor behavior and Mac

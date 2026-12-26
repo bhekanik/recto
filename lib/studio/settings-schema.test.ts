@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
+import { MAX_SETTINGS_BYTES } from "@/convex/settings";
 import {
 	changedSyncedKeys,
+	cleanChecksOff,
+	cleanDictionary,
 	coerceSettings,
 	DEFAULTS,
 	DEVICE_LOCAL_KEYS,
@@ -130,6 +133,19 @@ describe("coerceSettings", () => {
 		expect(
 			coerceSettings({ wordGoalTarget: Number.NaN }, DEFAULTS).wordGoalTarget,
 		).toBe(0);
+	});
+
+	it("cleans the dictionary and turned-off checks it is given", () => {
+		const result = coerceSettings({
+			dictionary: [" Recto ", "Recto", "", 7, "x".repeat(65)],
+			checksOff: ["OxfordComma", null],
+			englishVariety: "klingon",
+			readingAudience: "expert",
+		});
+		expect(result.dictionary).toEqual(["Recto"]);
+		expect(result.checksOff).toEqual(["OxfordComma"]);
+		expect(result.englishVariety).toBe("auto");
+		expect(result.readingAudience).toBe("expert");
 	});
 
 	it("completes a partial lint-category map, defaulting each category on", () => {
@@ -311,5 +327,29 @@ describe("mergeSyncedJson with locally-held keys", () => {
 			serializeSynced({ ...DEFAULTS, theme: "dawn" }),
 		);
 		expect(merged.theme).toBe("dawn");
+	});
+});
+
+describe("the dictionary", () => {
+	it("drops the oldest words before the settings are too large to sync", () => {
+		const words = Array.from({ length: 1500 }, (_, i) =>
+			`${i}-${"é".repeat(64)}`.slice(0, 64),
+		);
+		const dictionary = cleanDictionary(words);
+		expect(dictionary.at(-1)).toBe(words.at(-1));
+		expect(dictionary.length).toBeGreaterThan(200);
+		const json = serializeSynced({
+			...DEFAULTS,
+			dictionary,
+			checksOff: cleanChecksOff(words),
+		});
+		expect(new TextEncoder().encode(json).length).toBeLessThan(
+			MAX_SETTINGS_BYTES,
+		);
+	});
+
+	it("keeps 1,500 ordinary words", () => {
+		const words = Array.from({ length: 1500 }, (_, i) => `ordinary${i}`);
+		expect(cleanDictionary(words)).toEqual(words);
 	});
 });

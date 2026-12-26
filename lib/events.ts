@@ -6,10 +6,6 @@
  * a typo here fails loudly instead of silently no-op-ing the pair.
  */
 
-/** PaneEditor → studio-shell: the active pane's prose-lint issue count. */
-export const LINT_COUNT_EVENT = "recto:lint-count";
-export type LintCountDetail = { count: number | null };
-
 /** CodeMirror (vim u) → studio-shell: route to the model-level undo tree. */
 export const HISTORY_UNDO_EVENT = "recto:history-undo";
 

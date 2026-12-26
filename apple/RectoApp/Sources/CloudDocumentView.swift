@@ -173,7 +173,7 @@ struct CloudDocumentView: View {
         } message: {
             Text(ai?.message?.body ?? "")
         }
-        .alert("AI", isPresented: Binding(
+        .alert("Assist", isPresented: Binding(
             get: { ai?.errorMessage != nil }, set: { if !$0 { ai?.errorMessage = nil } }
         )) {} message: {
             Text(ai?.errorMessage ?? "")
@@ -273,7 +273,8 @@ struct CloudDocumentView: View {
         }
         if overflow == nil {
             do { overflow = try OverflowModel.open(store: registry.store, localId: localId) }
-            catch { overflowOpenError = error.localizedDescription }
+            catch { overflowOpenError = writerMessage(
+                error, otherwise: "Recto couldn’t read these notes. Close the document, then open it again.") }
         }
         chrome.undo = { [model] in Task { await model.undo() } }
         chrome.redo = { [model] in Task { await model.redo() } }
@@ -625,7 +626,8 @@ struct CloudDocumentView: View {
             model = opened
         } catch is CancellationError {
         } catch {
-            openingError = error.localizedDescription
+            openingError = writerMessage(
+                error, otherwise: "Recto couldn’t read this document on this Mac. Close Recto, then open it again.")
         }
     }
 
@@ -648,7 +650,8 @@ struct CloudDocumentView: View {
             model = opened
         } catch is CancellationError {
         } catch {
-            openingError = error.localizedDescription
+            openingError = writerMessage(
+                error, otherwise: "Recto couldn’t read this document on this Mac. Close Recto, then open it again.")
         }
     }
 
@@ -661,7 +664,7 @@ struct CloudDocumentView: View {
         tagger.followVersions(chrome.cloud)
         Task {
             if !(await tagger.tagCurrent(label: label.isEmpty ? "Version" : label)), let message = tagger.errorMessage {
-                ExportController.presentError("Couldn't save the version.", RemoteCallError(code: nil, message: message), window: chrome.window)
+                ExportController.presentError("Couldn't save the version.", message)
             }
             if tagger !== history { tagger.stop() }
         }
@@ -734,26 +737,49 @@ private struct DocumentBanner: View {
     var body: some View {
         if model.state.syncState == .diverged {
             divergenceBanner(model)
+        } else if let block = model.state.syncBlock {
+            blockedBanner(block)
         } else if let error = model.editError {
             statusBanner(error, color: .red)
         } else if model.state.syncState == .failed {
-            statusBanner("Sync failed. Your changes remain on this Mac.", color: .orange)
+            statusBanner("Your latest changes aren’t synced yet. They’re safe on this Mac, and Recto keeps trying.", color: .orange)
         }
     }
 
     private func divergenceBanner(_ model: CloudDocumentModel) -> some View {
         HStack {
-            Text("This document changed on another device. Both versions are safe.")
-            Spacer()
-            Button("Keep this Mac's version") {
+            message(
+                "This document changed on another device. Both versions are safe.", problem: model.editError)
+            Button("Keep this Mac’s version") {
                 Task { await model.keepLocalBranch() }
             }
-            Button("Use remote version") {
+            Button("Use the other version") {
                 Task { await model.keepRemoteBranch() }
             }
         }
         .padding(10)
         .background(.orange.opacity(0.18))
+    }
+
+    private func blockedBanner(_ block: SyncBlock) -> some View {
+        HStack {
+            message(block.writerMessage, problem: model.editError)
+            Button("Export a copy…") {
+                ExportController.exportMarkdown(
+                    markdown: model.storage.markdown, title: model.state.title, window: nil)
+            }
+        }
+        .padding(10)
+        .background(.orange.opacity(0.18))
+    }
+
+    private func message(_ text: String, problem: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(text)
+            if let problem { Text(problem).fontWeight(.semibold) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
     }
 
     private func statusBanner(_ message: String, color: Color) -> some View {
@@ -762,6 +788,19 @@ private struct DocumentBanner: View {
             .padding(10)
             .background(color.opacity(0.16))
             .textSelection(.enabled)
+    }
+}
+
+extension SyncBlock {
+    var writerMessage: String {
+        switch self {
+        case .tooLarge:
+            "This document is too large to sync. Make it shorter and Recto syncs it again. Your text is safe on this Mac."
+        case .documentDeleted:
+            "This document was deleted on another device, so its changes can’t sync. Your version is still on this Mac."
+        case .unsendable:
+            "Recto can’t sync a change in this document. Your text is safe on this Mac."
+        }
     }
 }
 
@@ -784,7 +823,8 @@ private struct DocumentCloudStatus: View {
             SyncIndicator(
                 state: isSaving && !savingIsSlow ? .synced : model.state.syncState,
                 pendingCount: savingIsSlow ? pendingCount : 0,
-                theme: theme
+                theme: theme,
+                isBlocked: model.state.syncBlock != nil
             )
         }
         .onReceive(model.pendingEditCounts) { pendingCount = $0 }

@@ -5,6 +5,7 @@ import Observation
 import RectoCore
 import RectoEditor
 import RectoHistory
+import RectoSync
 
 @MainActor
 @Observable
@@ -293,12 +294,12 @@ final class CloudDocumentModel {
         }
     }
 
-    /// Add AI wordings for `range` as one history step, so one Undo removes them.
+    /// Add Assist wordings for `range` as one history step, so one Undo removes them.
     func addSuggestedAlternatives(_ texts: [String], at range: NSRange, scope: AlternativeGroup.Scope, on base: String) async {
         await keepAlternative()
         await edits.waitUntilDrained()
         guard (storage.markdown as NSString).isEqual(to: base) else {
-            errorMessage = "The draft changed while the AI was suggesting. Try again."
+            errorMessage = "The draft changed while Assist was suggesting. Try again."
             return
         }
         var next = writing
@@ -356,7 +357,7 @@ final class CloudDocumentModel {
             preview.article = await Self.articleFix(before: group.range, in: preview.base, candidate: candidate.text)
         }
         guard preview.shownId != preview.startId, let choice = shownChoice(preview) else {
-            for storage in allStorages { storage.markdown = preview.base }
+            showAcceptedText()
             return
         }
         await perform {
@@ -368,9 +369,9 @@ final class CloudDocumentModel {
 
     /// Put back the wording that showed before the preview.
     func restoreAlternative() {
-        guard let preview else { return }
-        self.preview = nil
-        for storage in allStorages { storage.markdown = preview.base }
+        guard preview != nil else { return }
+        preview = nil
+        showAcceptedText()
     }
 
     func removeAlternative(_ candidateId: String, from groupId: String) async {
@@ -481,7 +482,7 @@ final class CloudDocumentModel {
         }
         let overflowInsertion = consumeOverflowDrag(markdown, into: source)
         if !edits.accept(markdown: markdown, structural: edit.structural || overflowInsertion, origin: origin) {
-            for storage in allStorages { storage.markdown = edits.lastAcceptedMarkdown }
+            showAcceptedText()
         }
     }
 
@@ -506,7 +507,8 @@ final class CloudDocumentModel {
             try await session.flush()
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
         }
     }
 
@@ -558,7 +560,8 @@ final class CloudDocumentModel {
             accept(RectoEditorEdit(markdown: text, structural: true), from: storage)
             await save()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t restore this version. Your current text hasn’t changed.")
         }
     }
 
@@ -583,7 +586,8 @@ final class CloudDocumentModel {
         do {
             try await session.flush()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
         }
         if let ingressId {
             await registry.unregisterIngress(ingressId)
@@ -599,7 +603,8 @@ final class CloudDocumentModel {
             if let updated = await session.currentState { adopt(updated) }
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t move in the history. Your text hasn’t changed.")
         }
     }
 
@@ -607,19 +612,26 @@ final class CloudDocumentModel {
         await edits.waitUntilDrained()
         do {
             try await action()
-            if let updated = await session.currentState { adopt(updated) }
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "That didn’t work. Your text hasn’t changed. Try again.")
         }
+        if let updated = await session.currentState { adopt(updated) }
     }
 
     private func adopt(_ updated: DocumentState) {
         state = updated
-        guard edits.pendingCount == 0, preview == nil else { return }
+        guard edits.pendingCount == 0 else { return }
         edits.adoptAuthoritativeMarkdown(updated.markdown)
-        for storage in allStorages where !(storage.markdown as NSString).isEqual(to: updated.markdown) {
-            storage.markdown = updated.markdown
+        guard preview == nil else { return }
+        showAcceptedText()
+    }
+
+    private func showAcceptedText() {
+        let text = edits.lastAcceptedMarkdown
+        for storage in allStorages where !(storage.markdown as NSString).isEqual(to: text) {
+            storage.markdown = text
         }
     }
 }

@@ -467,4 +467,10 @@ export const FLAG_INSERT_CASES: {
 		at: 1,
 		note: " two\nlines --> here- ",
 	},
+	{
+		name: "a note in a table cell",
+		markdown: "| a |\n| - |\n| b |\n",
+		at: 15,
+		note: "one | two",
+	},
 ];

@@ -1,7 +1,7 @@
 import type { Root } from "mdast";
 import { visit } from "unist-util-visit";
 
-import { parseMarkdown } from "./parse";
+import { readTree } from "./parse";
 
 /**
  * Writing flags: a placeholder the writer drops mid-sentence for a missing
@@ -49,12 +49,14 @@ export function flagNoteOf(value: string): string | null {
 
 /**
  * A note that fits inside the comment on one line: whitespace collapsed, and
- * `--` (which could close the comment early) turned into an en dash.
+ * `--` (which could close the comment early) turned into an en dash, and `|`
+ * (which ends a table cell even inside a comment) into a slash.
  */
 export function cleanFlagNote(note: string): string {
 	return note
 		.replace(/\s+/g, " ")
 		.trim()
+		.replace(/\|/g, "/")
 		.replace(/-{2,}/g, "–")
 		.replace(/-$/, "–");
 }
@@ -88,7 +90,7 @@ export function flagInsertion(markdown: string, at: number, note = ""): string {
 
 /** Every flag in document order. Flags inside code are text, not flags. */
 export function findFlags(markdown: string): Flag[] {
-	return findFlagsInMdast(parseMarkdown(markdown), markdown);
+	return findFlagsInMdast(readTree(markdown), markdown);
 }
 
 export function findFlagsInMdast(root: Root, markdown: string): Flag[] {

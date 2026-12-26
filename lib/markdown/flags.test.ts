@@ -37,6 +37,7 @@ describe("flag tokens", () => {
 		expect(cleanFlagNote("ends with a dash-")).toBe("ends with a dash–");
 		expect(cleanFlagNote(" dash then space- ")).toBe("dash then space–");
 		expect(cleanFlagNote("mid-century")).toBe("mid-century");
+		expect(cleanFlagNote("a pillar | stone")).toBe("a pillar / stone");
 	});
 
 	it("recognises exactly one flag comment", () => {

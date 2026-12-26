@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import RectoStore
+import RectoSync
 
 @MainActor
 @Observable
@@ -36,13 +37,17 @@ final class OverflowModel {
                     let updated = try store.overflow(localId: localId)
                     if updated != record { record = updated }
                 } catch {
-                    errorMessage = error.localizedDescription
+                    errorMessage = Self.message(error)
                 }
             }
         }
     }
 
     isolated deinit { observation?.cancel() }
+
+    private static func message(_ error: any Error) -> String {
+        writerMessage(error, otherwise: "Recto couldn’t read or save these notes. Copy them to keep them safe.")
+    }
 
     @discardableResult
     func accept(_ markdown: String, expectedGeneration: Int? = nil) -> Bool {
@@ -52,7 +57,7 @@ final class OverflowModel {
             unsavedMarkdown = nil
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.message(error)
             unsavedMarkdown = markdown
             return false
         }
@@ -63,7 +68,7 @@ final class OverflowModel {
         do {
             let updated = try store.overflow(localId: record.documentLocalId)
             if updated != record { record = updated }
-        } catch { errorMessage = error.localizedDescription }
+        } catch { errorMessage = Self.message(error) }
     }
 
     func retryUnsaved() {
@@ -75,6 +80,6 @@ final class OverflowModel {
         do {
             record = try store.resolveOverflow(localId: record.documentLocalId, keepLocal: keepLocal, expectedGeneration: record.generation)
             errorMessage = nil
-        } catch { errorMessage = error.localizedDescription }
+        } catch { errorMessage = Self.message(error) }
     }
 }

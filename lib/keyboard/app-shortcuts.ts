@@ -26,6 +26,8 @@ export type AppShortcutAction =
 	| { type: "toggle-focus-dim" }
 	| { type: "toggle-focus-blur" }
 	| { type: "toggle-spellcheck" }
+	| { type: "writing-check" }
+	| { type: "next-issue" }
 	| { type: "add-flag" }
 	| { type: "toggle-notes" }
 	| { type: "stash-in-overflow" }
@@ -74,6 +76,20 @@ export function isSpellcheckKey(event: KeyboardEvent, mac = isMac): boolean {
 	return mac
 		? event.metaKey && !event.ctrlKey
 		: event.ctrlKey && !event.metaKey;
+}
+
+/** ⌘⇧; opens the writing check, ⌘⌥; goes to the next issue (Ctrl off Mac). */
+export function writingCheckChord(
+	event: KeyboardEvent,
+	mac = isMac,
+): "writing-check" | "next-issue" | null {
+	const isSemicolon =
+		event.code === "Semicolon" || event.key === ";" || event.key === ":";
+	const command = mac
+		? event.metaKey && !event.ctrlKey
+		: event.ctrlKey && !event.metaKey;
+	if (!isSemicolon || !command || event.shiftKey === event.altKey) return null;
+	return event.shiftKey ? "writing-check" : "next-issue";
 }
 
 /** ⌘⇧X (mac) / Ctrl+Shift+X — drop a writing flag at the caret. */
@@ -325,6 +341,13 @@ export function createAppShortcutHandler(
 			event.preventDefault();
 			event.stopPropagation();
 			onAction({ type: "toggle-spellcheck" });
+			return;
+		}
+		const checkChord = writingCheckChord(event);
+		if (checkChord) {
+			event.preventDefault();
+			event.stopPropagation();
+			onAction({ type: checkChord });
 			return;
 		}
 		if (isAddFlagKey(event)) {

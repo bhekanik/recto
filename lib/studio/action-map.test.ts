@@ -16,9 +16,9 @@ function makeDeps(overrides: Partial<ActionMapDeps> = {}): ActionMapDeps {
 	const redo = vi.fn();
 	return {
 		settings: {
-			toggleLint: vi.fn(),
 			toggleAiEnabled: vi.fn(),
 			toggleAiTransformMode: vi.fn(),
+			toggleLint: vi.fn(),
 			toggleLintCategory: vi.fn(),
 			toggleReadingFont: vi.fn(),
 			zoomIn: vi.fn(),
@@ -58,6 +58,8 @@ function makeDeps(overrides: Partial<ActionMapDeps> = {}): ActionMapDeps {
 		summonAiTransform: vi.fn(),
 		summonAddComment: vi.fn(),
 		addFlag: vi.fn(),
+		goToNextIssue: vi.fn(),
+		showWritingCheck: vi.fn(),
 		stashInOverflow: vi.fn(),
 		toggleGhost: vi.fn(),
 		openAlternatives: vi.fn(),
@@ -163,6 +165,36 @@ describe("createActionMap", () => {
 		map["toggle-lint-weasel"]();
 		expect(deps.settings.toggleLintCategory).toHaveBeenCalledWith("weasel");
 		expect(deps.settings.toggleLintCategory).toHaveBeenCalledTimes(4);
+	});
+
+	it("runs the writing check, its next issue and its Lab passes", () => {
+		const deps = makeDeps();
+		const map = createActionMap(deps);
+		map["toggle-lint"]();
+		map["writing-check"]();
+		map["next-issue"]();
+		map["lab-proofread"]();
+		map["lab-tone"]();
+		map["lab-metaphors"]();
+		expect(deps.settings.toggleLint).toHaveBeenCalledTimes(1);
+		expect(deps.toggleTool).toHaveBeenCalledWith("check");
+		expect(deps.goToNextIssue).toHaveBeenCalledTimes(1);
+		expect(deps.labReview).toHaveBeenNthCalledWith(1, "proofread");
+		expect(deps.labReview).toHaveBeenNthCalledWith(2, "tone");
+		expect(deps.labReview).toHaveBeenNthCalledWith(3, "metaphors");
+	});
+
+	it("shows the advice when a check is turned on, and not when it is turned off", () => {
+		const off = makeDeps();
+		createActionMap(off)["toggle-spellcheck"]();
+		createActionMap(off)["toggle-lint"]();
+		expect(off.showWritingCheck).toHaveBeenCalledTimes(2);
+		const on = makeDeps();
+		on.settings.spellcheck = true;
+		on.settings.lint = true;
+		createActionMap(on)["toggle-spellcheck"]();
+		createActionMap(on)["toggle-lint"]();
+		expect(on.showWritingCheck).not.toHaveBeenCalled();
 	});
 
 	it("focus blur and quiet chrome toggle their settings", () => {

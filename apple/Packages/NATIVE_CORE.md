@@ -64,7 +64,7 @@ await registry.release(documentLocalId)                          // flushes when
 | `navigate(to:)` | Jump anywhere in the DAG. Flushes the pending draft first so you branch from a real node. Returns `false` when text was typed while the jump was prepared: the text stays. A node the server refused is committed again as a copy, because the server cannot point at it. |
 | `selection(at:)` | The caret stored on a node, to restore after a navigation. |
 | `flush()` | Commit the pending draft and push the queue. Call on background, window close, scene disconnect and mode switch. |
-| `resolveDivergenceKeepingLocal()` / `…KeepingRemote()` | The two non-manual outcomes of the compare sheet. Neither deletes anything: a pending draft becomes a node first. Both throw `StoreError.resolutionRaced` when the text or the divergence moved during the choice. Then the draft, the queue and the divergence are as they were. Show its `localizedDescription` and keep the sheet open. |
+| `resolveDivergenceKeepingLocal()` / `…KeepingRemote()` | The two non-manual outcomes of the compare sheet. Neither deletes anything: a pending draft becomes a node first. Both throw `StoreError.resolutionRaced` when the text or the divergence moved during the choice. Then the draft, the queue and the divergence are as they were. Show its `localizedDescription` and keep the choice on screen. |
 
 Every one of these is **serialized**: actor isolation does not prevent
 reentrancy, so a navigation that suspends while materializing would otherwise be
@@ -119,6 +119,10 @@ advanced — would be told `diverged` instead of getting its original answer.
 - **Failure**: `attempts` increments, `lastError` is recorded, `nextAttemptAt`
   is `now + 2^(attempts-1)` seconds (capped at 5 minutes, ±20% jitter). Jobs
   behind a failing one do not overtake it.
+- **Words for the writer**: `lastError`, `String(describing:)` and a server's
+  own message are for the log. Show an error with `writerMessage(_:otherwise:)`
+  (`RectoSync/WriterMessage.swift`). It returns the words an error has for the
+  writer, or your fallback when the error only has technical text.
 - **Auth**: an error mentioning authentication triggers `loginFromCache()`
   before the backoff. Clerk's `convex` token lives 60 seconds, so a long drain
   outliving one is normal.
@@ -182,8 +186,10 @@ advanced — would be told `diverged` instead of getting its original answer.
   each kind's required fields are checked before anything is sent — an empty
   `nodeId`/`patch` passes the server's `v.string()` validators and can move
   `currentNodeId` to `""`. A row that cannot be sent goes to a terminal state
-  (`RectoStore.parkedJobs()`) with its reason, and the UI is told via
-  `.jobUnsendable` so it can offer an export. It is never deleted.
+  (`RectoStore.parkedJobs()`) with its reason. It is never deleted.
+  `DocumentState.syncBlock` tells an open document why (`tooLarge`,
+  `documentDeleted` or `unsendable`), and the Mac shows that with "Export a
+  copy…" for as long as a job is parked.
 - **A `too_large` refusal does not hold later text.** While the refused node is
   what the document shows, its job stays parked. When the head moves on, each
   queued reference to the node becomes its parent, and the queue drains in the

@@ -268,7 +268,7 @@ public actor SyncEngine: SyncControlling {
         }
       } catch {
         logger.error(
-          "documents.list subscription ended: \(error.localizedDescription, privacy: .public)")
+          "documents.list subscription ended: \(String(describing: error), privacy: .public)")
       }
       failures += 1
       try? await Task.sleep(for: .seconds(outboxBackoff(attempts: failures)))
@@ -302,7 +302,7 @@ public actor SyncEngine: SyncControlling {
       return true
     } catch {
       logger.error(
-        "library read incomplete: \(error.localizedDescription, privacy: .public)")
+        "library read incomplete: \(String(describing: error), privacy: .public)")
       return false
     }
   }
@@ -604,7 +604,7 @@ public actor SyncEngine: SyncControlling {
       }
     } catch {
       logger.error(
-        "docNodes subscription for \(localId, privacy: .public) ended: \(error.localizedDescription, privacy: .public)"
+        "docNodes subscription for \(localId, privacy: .public) ended: \(String(describing: error), privacy: .public)"
       )
     }
     return applied
@@ -929,7 +929,7 @@ public actor SyncEngine: SyncControlling {
 
   private func storeFailed(_ error: any Error, while action: String) {
     logger.error(
-      "local store failed while \(action, privacy: .public): \(error.localizedDescription, privacy: .public)"
+      "local store failed while \(action, privacy: .public): \(String(describing: error), privacy: .public)"
     )
   }
 

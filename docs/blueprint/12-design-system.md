@@ -230,7 +230,7 @@ A **quiet status bar** runs along the bottom edge. It is a safety-net surface (P
 | Element | Content | Token / ink |
 |---------|---------|-------------|
 | **Writing view** | The active pane's mode, as a switcher that names the current one | `--text-ui-sm`, `--color-ink-secondary` |
-| **Style marks** | How many marks the style check found, or that it failed; only while the check is on, and not on phones | `--text-ui-sm`, `--color-ink-tertiary` |
+| **Suggestions** | How many suggestions the writing check has, or that it failed. It opens the writing check. Only while a check is on, and not on phones | `--text-ui-sm`, `--color-ink-tertiary` |
 | **Word count** | Live word count (D15, README §4 P7). It opens this session, today, days in a row, reading time and the word goal | `--text-ui-sm`, `--color-ink-tertiary`; secondary on hover |
 | **Sync** | Saved / saving / not synced (§5) | semantic colors per §5 |
 
@@ -358,7 +358,7 @@ Each component lists its **intent** and its **states**. Components consume the t
 - **Intent:** Confirm consequential actions (dialogs) and report transient outcomes (toasts) — e.g. export complete ([`../plan/phase-5-polish-and-export.md`](../plan/phase-5-polish-and-export.md)), restore confirmation.
 - **States (dialog):** closed · open · confirming · destructive (uses `--color-danger` only on the destructive action). **States (toast):** entering · visible · auto-dismissing · dismissed.
 - **Treatment:** dialogs on `--color-bg-overlay` over a low-alpha scrim, centered, `--radius-lg`; toasts on `--color-bg-raised` anchored bottom-trailing above the status bar; semantic color only when the toast reports success/warning/error (§2.4).
-- **Recovery:** an action that removes someone's access or work asks first and states what really happens on the server. A failed action keeps its dialog open, says what is still true and lets the writer try again. A short question, such as deleting a version or a comment or rejecting suggestions, closes first; a toast then reports a failure, and the panel behind stays open. Error toasts stay for 10 seconds and can be dismissed; other toasts leave after 3.
+- **Recovery:** an action that removes someone's access or work asks first and states what really happens on the server. A failed action keeps its dialog open, says what is still true and lets the writer try again. A short question, such as deleting a version or a comment or rejecting suggestions, closes first; a toast then reports a failure, and the panel behind stays open. Error toasts stay for 10 seconds and can be dismissed; a toast with an action, such as `Undo`, stays for 8; other toasts leave after 3.
 - **Sharing:** Recto sends no email. After adding a person, the dialog says so and offers the document link to copy.
 - **Whole-page failures:** a page that doesn't exist and a page that crashes both use `components/recovery-page.tsx`. It says what happened in plain words and always offers "Open your documents".
 

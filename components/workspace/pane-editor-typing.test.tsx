@@ -27,8 +27,8 @@ const studio = vi.hoisted(() => ({
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ getToken: vi.fn() }) }));
 vi.mock("convex/react", () => ({ useQuery: () => [] }));
-vi.mock("@/lib/lint/use-prose-lint", () => ({
-	useProseLint: () => ({ docIssues: [], bodyIssues: [], count: 0 }),
+vi.mock("@/lib/proofing/use-writing-check", () => ({
+	useWritingCheck: () => ({ needsBrowserSpelling: false }),
 }));
 vi.mock("@/lib/studio/settings-context", () => ({
 	useStudioSettingsContext: () => ({}),
@@ -111,7 +111,6 @@ vi.mock("@/lib/editor/milkdown", () => ({
 			importCaret: () => {},
 			focus: () => {},
 			setMeta: () => {},
-			setLintIssues: () => {},
 			setCommentHighlights: () => {},
 			setWritingMarks: () => {},
 			setLabMarks: () => {},
