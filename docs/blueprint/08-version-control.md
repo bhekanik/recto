@@ -152,12 +152,12 @@ The version history is the durable, named counterpart to the undo-tree visualize
 
 ```
  ┌─ Version history ─────────────────────────────────┐
- │  [ + Tag current version ]                         │
+ │  [ Save a version ]                                │
  │                                                    │
- │  ★ final draft        manual   2026-06-15 14:40    │  ◀ selected
- │    before rewrite     manual   2026-06-15 11:02    │
- │    Auto · 10:30       auto     2026-06-15 10:30    │
- │    Auto · 09:30       auto     2026-06-15 09:30    │
+ │  ★ final draft                 2026-06-15 14:40    │  ◀ selected
+ │    before rewrite              2026-06-15 11:02    │
+ │    Auto · 10:30  Automatic     2026-06-15 10:30    │
+ │    Auto · 09:30  Automatic     2026-06-15 09:30    │
  │                                                    │
  │  [ Restore ]  [ Compare with… ]  [ Rename ]  [ Delete tag ] │
  └────────────────────────────────────────────────────┘
@@ -166,7 +166,7 @@ The version history is the durable, named counterpart to the undo-tree visualize
 Operations:
 
 - **List** — versions for the current document via the `by_document` index, newest first, each showing `label`, `createdAt` (timestamp), and an "Automatic" label on `auto` rows. A `manual` row has no label, because it is the normal case.
-- **Create tag** — "Tag current version": prompts for a `label`, writes a `manual` `versions` row pointing at the current `docNodes.nodeId`. Pins that node against pruning. The app says the version was added only after the server confirms it. While the browser is offline it says the version is waiting. If the server refuses, it names the version that was not added.
+- **Create tag** — "Save a version": prompts for a `label`, writes a `manual` `versions` row pointing at the current `docNodes.nodeId`. Pins that node against pruning. The app says the version was added only after the server confirms it. While the browser is offline it says the version is waiting. If the server refuses, it names the version that was not added.
 - **Restore** — runs the **additive** restore of §2 (append a new node, move the pointer, re-project into all lenses). The UI states clearly that restore does not erase later edits.
 - **Compare** — pick a second version; show the text diff of §5.
 - **Rename** — edit a `manual` version's `label` (the only in-place mutation a version allows).

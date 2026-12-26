@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import RectoHistory
 import Testing
 
@@ -1373,7 +1374,7 @@ struct Round6StoreTests {
     #expect(recorded.serverBodySeenAt == 200)
   }
 
-  @Test("a failed VACUUM does not fail the purge that already committed")
+  @Test("a failed clean-up does not fail the purge that already committed")
   func maintenanceFailureDoesNotFailTheTransition() async throws {
     let store = try makeStore()
     _ = try await seedDocument(store, markdown: "A's only copy")
@@ -1394,6 +1395,179 @@ struct Round6StoreTests {
     #expect(try await store.documents().isEmpty)
     #expect(try await store.pendingJobCount() == 0)
     #expect(try await store.mirrorOwner() == "user_B")
+  }
+
+  @Test("a purge leaves no text in the files, also after a clean-up that could not finish",
+    arguments: ["finishes", "reader", "relaunch"])
+  func purgedTextLeavesTheFiles(cleanUp: String) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "recto-purge-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appending(path: "recto.sqlite")
+    let secret = "a private sentence"
+    func filesHoldSecret() throws -> Bool {
+      try ["", "-wal", "-shm"].map { URL(filePath: url.path + $0) }
+        .filter { FileManager.default.fileExists(atPath: $0.path) }
+        .contains { try Data(contentsOf: $0).range(of: Data(secret.utf8)) != nil }
+    }
+    var store: RectoStore? = try RectoStore(url: url)
+    _ = try await seedDocument(
+      try #require(store), markdown: String(repeating: secret + " ", count: 4_000))
+    let deleted = try await seedDocument(
+      try #require(store), localId: "deleted", markdown: String(repeating: secret + " ", count: 4_000))
+    try await store?.deleteDocumentRow(localId: deleted.localId)
+    try await store?.writer.writeWithoutTransaction { db in _ = try db.checkpoint(.truncate) }
+
+    var reader: DatabaseSnapshot?
+    if cleanUp == "reader" {
+      reader = try DatabasePool(path: url.path).makeSnapshot()
+    } else if cleanUp == "relaunch" {
+      struct MaintenanceFailure: Error {}
+      await store?.setMaintenanceFailureForTesting(MaintenanceFailure())
+    }
+
+    let usual = try await store?.secureDelete()
+    try await store?.purgeAndSetMirrorOwner(nil)
+    #expect(try await store?.documents().isEmpty == true)
+    #expect(try await store?.secureDelete() == usual)
+    if cleanUp == "finishes" {
+      #expect(try !filesHoldSecret())
+      #expect(try await store?.freePageCount() ?? 0 > 0)
+      return
+    }
+    #expect(try filesHoldSecret())
+    if cleanUp == "relaunch" {
+      store = nil
+      store = try RectoStore(url: url)
+    } else {
+      try reader?.close()
+      reader = nil
+    }
+    let deadline = ContinuousClock.now + .seconds(30)
+    while try filesHoldSecret(), ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(try !filesHoldSecret())
+  }
+
+  @Test("text in the pages that were free goes after a relaunch, also while the next person types",
+    arguments: [false, true])
+  func textInFreePages(nextPersonTypes: Bool) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "recto-residue-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appending(path: "recto.sqlite")
+    let secret = "a private sentence"
+    var store: RectoStore? = try RectoStore(url: url)
+    for index in 0..<25 {
+      _ = try await seedDocument(
+        try #require(store), localId: "old-\(index)", markdown: String(repeating: secret + " ", count: 3_300))
+    }
+    try await store?.writer.write { db in
+      try db.execute(sql: "DELETE FROM documents")
+      try db.execute(sql: "DELETE FROM outbox")
+      try SettingRecord(key: "purge-residue", json: "freePages", updatedAt: 0, dirty: false).insert(db)
+    }
+    let next = try await seedDocument(try #require(store), markdown: "the next person")
+    store = nil
+
+    store = try RectoStore(url: url)
+    var typed = "the next person"
+    let deadline = ContinuousClock.now + .seconds(30)
+    repeat {
+      if nextPersonTypes {
+        typed += "."
+        _ = try store?.saveEditorIngressSynchronously(
+          documentLocalId: next.localId, markdown: typed, selection: nil, wordCount: 3,
+          clientMutationId: ulid(), draftPayload: "{}")
+      }
+      await Task.yield()
+    } while try await store?.setting("purge-residue") != nil && ContinuousClock.now < deadline
+
+    #expect(try await store?.setting("purge-residue") == nil)
+    for suffix in ["", "-wal"] {
+      let file = try Data(contentsOf: URL(filePath: url.path + suffix))
+      #expect(file.range(of: Data(secret.utf8)) == nil)
+    }
+    #expect(try await store?.freePageCount() ?? 0 > 0)
+    #expect(try await store?.tableExists("purge_scrub") == false)
+    #expect(try await store?.document(localId: next.localId)?.displayMarkdown == typed)
+  }
+
+  @Test("a purge needs no more pages than the database has, and does not make it grow",
+    arguments: [false, true])
+  func purgeWithoutSpace(isSmall: Bool) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "recto-full-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appending(path: "recto.sqlite")
+    let store = try RectoStore(url: url)
+    let secret = "a private sentence"
+    let text = String(repeating: secret + " ", count: isSmall ? 1 : 2_000)
+    _ = try await seedDocument(store, markdown: text)
+    if !isSmall {
+      _ = try await seedDocument(store, localId: "deleted", markdown: text)
+      try await store.deleteDocumentRow(localId: "deleted")
+    }
+    #expect(try await (store.freePageCount() == 0) == isSmall)
+    let pages = try await store.allowNoMorePages()
+
+    for _ in 0..<3 {
+      try await store.purgeEverything()
+      #expect(try await store.documents().isEmpty)
+      let deadline = ContinuousClock.now + .seconds(30)
+      while try await store.setting("purge-residue") != nil, ContinuousClock.now < deadline {
+        await Task.yield()
+      }
+      #expect(try await store.setting("purge-residue") == nil)
+      #expect(try await store.allowNoMorePages() == pages)
+    }
+    #expect(try Data(contentsOf: url).range(of: Data(secret.utf8)) == nil)
+  }
+
+  enum ReplacedText: CaseIterable { case inHistory, onlyInCache, lost }
+
+  @Test("a key returns to the text it was typed on, also when the history cannot rebuild that text",
+    arguments: ReplacedText.allCases)
+  func typedOnTextTheHistoryLost(_ replaced: ReplacedText) async throws {
+    let store = try makeStore()
+    var document = try await seedDocument(store, markdown: "one")
+    if replaced != .inHistory {
+      document.localHeadNodeId = "head"
+      try await store.save(document)
+      try await store.mergeRemoteNodes(
+        documentLocalId: "doc-1",
+        nodes: [
+          DocNodeRecord(
+            documentLocalId: "doc-1", nodeId: "lost", parentNodeId: "gone",
+            patch: TextPatch(from: 0, to: 0, insert: "").encoded, origin: "web", createdAt: 1),
+          DocNodeRecord(
+            documentLocalId: "doc-1", nodeId: "head", parentNodeId: "lost",
+            patch: TextPatch(from: 0, to: 0, insert: "").encoded, origin: "web", createdAt: 1),
+        ])
+      if replaced == .onlyInCache {
+        try await store.setMaterialized("one", documentLocalId: "doc-1", nodeId: "lost")
+      }
+    }
+    try await store.mergeRemoteNodes(
+      documentLocalId: "doc-1",
+      nodes: [
+        DocNodeRecord(
+          documentLocalId: "doc-1", nodeId: "web", parentNodeId: document.localHeadNodeId,
+          patch: TextPatch(from: 3, to: 3, insert: " web").encoded, origin: "web", createdAt: 2)
+      ])
+    #expect(
+      try await store.adoptRemoteHead(
+        documentLocalId: "doc-1", observedLocalHeadNodeId: document.localHeadNodeId,
+        remoteHeadNodeId: "web", markdown: "one web", wordCount: 2, remoteUpdatedAt: 5,
+        remotePointerRevision: 1))
+    try await store.setMaterialized(nil, documentLocalId: "doc-1", nodeId: "lost")
+
+    _ = try store.saveEditorIngressSynchronously(
+      documentLocalId: "doc-1", markdown: "one!", selection: nil, wordCount: 1,
+      clientMutationId: ulid(), draftPayload: "{}", textRevision: document.draftRevision)
+
+    let after = try #require(try await store.document(localId: "doc-1"))
+    #expect(after.localHeadNodeId == document.localHeadNodeId)
+    #expect(after.markdown == "one")
+    #expect(after.displayMarkdown == "one!")
   }
 
   @Test("a purge keeps the device id but not the account's settings")
@@ -1422,5 +1596,31 @@ struct Round6StoreTests {
 
     #expect(try await store.mirrorOwner() == nil)
     #expect(try await store.setting(RectoStore.deviceOriginKey)?.json == "device-1")
+  }
+}
+
+extension RectoStore {
+  fileprivate func secureDelete() throws -> Int? {
+    try writer.writeWithoutTransaction { try Int.fetchOne($0, sql: "PRAGMA secure_delete") }
+  }
+
+  fileprivate func allowNoMorePages() throws -> Int {
+    try writer.writeWithoutTransaction { db in
+      let pages = try Int.fetchOne(db, sql: "PRAGMA page_count") ?? 0
+      _ = try Int.fetchOne(db, sql: "PRAGMA max_page_count = \(pages)")
+      return pages
+    }
+  }
+
+  fileprivate func setMaterialized(_ text: String?, documentLocalId: String, nodeId: String) throws {
+    try writer.write {
+      try $0.execute(
+        sql: "UPDATE doc_nodes SET materialized = ? WHERE documentLocalId = ? AND nodeId = ?",
+        arguments: [text, documentLocalId, nodeId])
+    }
+  }
+
+  fileprivate func freePageCount() throws -> Int {
+    try writer.read { try Int.fetchOne($0, sql: "PRAGMA freelist_count") ?? 0 }
   }
 }

@@ -60,13 +60,14 @@ fails CI rather than shipping.
 4. `bun run vim:test`, then `swift test --package-path apple/Packages/RectoVim`.
    Both run `fixtures/keystroke-suite.json`; the Swift side also replays it
    through a headless `NSTextView`.
-5. Re-check the four upstream behaviours this package leans on, because none of
+5. Re-check the five upstream behaviours this package leans on, because none of
    them is covered by upstream's own tests: `initVim(CM)` still takes the adapter
    class as its only argument; `Vim.defineMotion("moveByCharacters", …)` still
    overrides the motion the operators use; `Vim.defineAction("replace", …)` still
-   overrides `r`; and `vim-command-done` still fires when a command completes
-   (the pending-key display is cleared on it). The keystroke and session suites
-   fail loudly if any of them changes.
+   overrides `r`; an action still runs with upstream's action table as `this`,
+   which is how `insertAtTextStart` overrides `I`; and `vim-command-done` still
+   fires when a command completes (the pending-key display is cleared on it). The
+   keystroke and session suites fail loudly if any of them changes.
 
 If upstream ever inlines the adapter into the core, this approach dies and the
 fallback is a native Swift subset (see the spike report).
@@ -144,7 +145,12 @@ after the fact — "one character before the end" is character arithmetic, not a
 offset mapping. The replacement counts clusters and otherwise behaves as upstream
 does, clamping a too-large count to the end of the line.
 
-Twenty-one cases in `fixtures/keystroke-suite.json` cover clamping, and
+`I` is mapped to our own `insertAtTextStart`. Upstream moves the insertion point
+one code unit on when the caret is on an emoji, so the text went in after the
+first character of the line. The action finds the first character itself and
+hands upstream's `enterInsertMode` that position.
+
+Twenty-four cases in `fixtures/keystroke-suite.json` cover clamping, and
 `test/grapheme.bun.test.ts` pins the boundary maths directly.
 
 **Swift does not repeat this.** The JS mirror is the authority; a Swift-side

@@ -60,7 +60,7 @@ await registry.release(documentLocalId)                          // flushes when
 |---|---|
 | `applyLocalChange(markdown:selection:structural:)` | Feed canonical Markdown after every change. Grouping decides whether a node closes. Pass `structural: true` for a paste, a block change or a mode switch. |
 | `tickIdle()` | The 500 ms idle boundary. Called for you unless `schedulesTimers: false`. |
-| `undo()` / `redo()` | Pointer moves. `undo` takes the nearest ancestor that is not a suggestion. `redo` takes the most recently created child (vim's rule, and the web's) that is not a suggestion, and does not move from a suggestion or below one. Return `false` at the ends, and when text was typed while the move was prepared: the text stays. |
+| `undo()` / `redo()` | Pointer moves. `undo` takes the nearest ancestor that is not a suggestion. `redo` takes the most recently created child (vim's rule, and the web's) that is not a suggestion or a draft that the server kept (`isKeptDraft`), and does not move from a suggestion or below one. It goes past a kept draft to the steps written on it. Return `false` at the ends, and when text was typed while the move was prepared: the text stays. |
 | `navigate(to:)` | Jump anywhere in the DAG. Flushes the pending draft first so you branch from a real node. Returns `false` when text was typed while the jump was prepared: the text stays. A node the server refused is committed again as a copy, because the server cannot point at it. |
 | `selection(at:)` | The caret stored on a node, to restore after a navigation. |
 | `flush()` | Commit the pending draft and push the queue. Call on background, window close, scene disconnect and mode switch. |
@@ -94,7 +94,9 @@ and the purge would be deleted without anyone consenting.
 
 `DocumentState` carries `markdown`, `head`, `wordCount`, `syncState`,
 `divergence`, `canUndo`, `canRedo`. Render from it; do not read the store
-directly.
+directly. A view that also reads `currentState` directly must ignore a state
+whose `order` is lower than the one it shows: `states` can still be delivering
+older ones.
 
 **Word counting is injected.** `RectoWordCount.plainText` is a stand-in that
 over-counts Markdown syntax. Pass W8's `countWords` (the Swift port of
@@ -165,6 +167,10 @@ advanced — would be told `diverged` instead of getting its original answer.
   `DocumentRecord.holdsUnsentText` is true. That last one means a local draft
   that differs from the head and that the server did not acknowledge as a draft.
   `start()` also settles a document that an earlier build left `failed`.
+  A conflict choice can leave the queue empty without a last job, so
+  `endExclusiveQueue` asks the next drain to settle the document. A settle that
+  cannot read the server keeps its request. The choice itself does not write
+  `synced`, because the other branch can hold a server draft not taken in yet.
 - **A removal takes the whole queue with it.** After `documents.remove`,
   `RectoStore.deleteDocumentRow` deletes the row and all its jobs, parked ones
   included, in one transaction. A queue whose document row is already gone is
@@ -227,6 +233,26 @@ advanced — would be told `diverged` instead of getting its original answer.
   `lastError`, because a lost CAS is not a stuck queue). Completing it there
   treated a rejection as an acknowledgement and deleted the only retry, so the
   queue could settle to `synced` with the final draft in SQLite alone.
+- **The server keeps text that our write replaces.** `commitEdit`, `pointerMove` and
+  `draftSave` send `textSeenAt`, which is `serverBodySeenAt`. If the server's text is
+  newer than that, belongs to its head, and differs from the head and from the new
+  text, the server puts it in the history as a `server` node in the same mutation.
+  The Mac reads nothing before a write, and the node arrives like every other node. A
+  server without this argument refuses the call, so the functions go live first.
+- **A `draftSave` that only repeats the head's text must not replace newer text.** It
+  has nothing new to say, so it sends `serverBodySeenAt` as the expected time and the
+  server refuses it when anything newer is there. After a refusal the engine reads the
+  document. Text of another device is taken in, and the save is dropped. A rename, or
+  text that does not belong to the head, is marked as seen, and the save is sent again
+  with its title. There is one exception. A draft that the Mac sent, and whose reply
+  was lost, can be on the server when the writer takes it back with Backspace.
+  `unconfirmedDraftHeadNodeId` names the head on which such a draft was sent, and is
+  cleared when the Mac next sees the server's text. While it names the current head,
+  the save replaces what is there. The server cannot tell that draft from web text, so
+  it can stay in the history as one more `server` node.
+- **A commit that had already landed says nothing about the text.** The web can
+  have typed on it since. The server answers such a commit with `isReplay`, and
+  `serverBodySeenAt` stays where it was.
 
 Nothing reaches the network until `SyncEngine.start()`. `requestDrain()` and
 `openDocument(_:)` on a stopped engine record the intent and return — `start()`
@@ -302,6 +328,33 @@ A newer body replaces it, close and flush do not commit it, and sign-out does no
 count it. The first local edit makes the draft local. Undo, a jump and a conflict
 choice commit it first, so its text stays in the history.
 
+**A draft that equals the head is not local work either**
+(`DocumentRecord.hasLocalDraft`, compared by UTF-16 unit). The app keeps the
+draft row after a commit until the server confirms the text and the title. If the
+web moves the head first, the server refuses that save and nothing confirms the
+row. It must not stop an adoption, or the Mac no longer follows the document.
+
+**A save names the text it was typed on.** `DocumentState.textRevision` is the
+`draftRevision` of the text on screen, or `nil` while the session still shows an
+older text than the store. The editor sends it with each save. If the store
+adopted a web head after that revision, `saveEditorIngressSynchronously` goes back
+to the head it replaced in the same transaction, and `serverBodySeenAt` goes back
+with it, so a web draft on the adopted head is read again after the choice. The
+commit then lands on the old head, the server answers `diverged`, and the writer
+chooses. If it took in a server draft that the writer did not see, or if the editor
+does not know its revision, `serverBodySeenAt` goes back to just before that draft,
+and the server keeps the draft when the typed text replaces it. If the writer did see
+the draft, the same transaction commits it as one step and puts the typed text on top
+as the next, so a crash or a move in another window cannot lose it.
+
+The store keeps the replaced heads in memory only, because the text on screen does
+not survive a relaunch. An entry holds ids and revisions. The text comes from the
+history, and the entry keeps its own copy when the history cannot rebuild it without
+the cached texts. A save clears the entries, and so does the removal of the document.
+Other head moves leave them in place: an entry counts only while its adopted head is still the local
+head and its revision is newer than the text on screen. Clearing them there would
+forget the first unseen move when another adoption follows.
+
 ## Conflict states (plan 023 §4.4)
 
 `DocumentRecord.syncState` is one of `synced`, `pending`, `syncing`, `diverged`,
@@ -313,7 +366,7 @@ its answer:
 | `inSync` | heads agree | marks `synced` |
 | `uploadAncestors(missing:rebaseOnto:)` | the server is behind us | leaves the outbox to catch it up |
 | `adoptRemote(headNodeId:whenIdle:)` (remote head is an ancestor **and** `pointerRevision` advanced) | a remote **undo**: they moved back deliberately, after everything we sent. Ancestry alone cannot tell this from server lag — the revision counter can |
-| `adoptRemote(headNodeId:whenIdle:)` | someone built on our work | adopts when idle, keeping the caret; defers while there is pending local work. The adopt itself is a CAS inside one transaction (`RectoStore.adoptRemoteHead`) on the observed head plus "still no draft and no queued job", because materializing the target suspends and a keystroke can land in that gap |
+| `adoptRemote(headNodeId:whenIdle:)` | someone built on our work | adopts when idle, keeping the caret; defers while there is pending local work. The adopt itself is a CAS inside one transaction (`RectoStore.adoptRemoteHead`) on the observed head plus "still no local draft and no queued job", because materializing the target suspends and a keystroke can land in that gap |
 | `diverged(local:remote:)` | neither head reaches the other | keeps **both** branches, sets `divergedRemoteHeadNodeId`, emits `.diverged` |
 | `awaitingNodes(remoteHeadNodeId:)` | their head is not in our DAG yet | reads the history after the saved position with `docNodes.listRange`, or all of it if a parent is still missing (ADR-33), and re-resolves once — it does **not** wait for the subscription to deliver it, because one that hit a server error is closed until its backoff ends |
 
@@ -394,10 +447,33 @@ destroy. Only `mirror-owner` and `device-origin` survive a purge: the first so a
 cold start can still tell whose database this is, the second because it
 identifies the machine rather than the account.
 
-The `VACUUM` that follows a purge is **best-effort maintenance**. It runs after
-the transaction has committed, so reporting its failure as the failure of the
-identity transition told the caller to retry a decision whose destructive half
-had already happened.
+Text copied out of the drafts does not stay with them. `RectoAuth.onAccountEnd` runs
+just before every purge. It also runs when an account's session ends, or is found to
+have ended, and its documents stay: a revoked session with unsynced work, a count or
+an owner check that fails, a blocked account switch and its cancel, and a signed-out
+start over an owned mirror. A sign-out that is refused or cancelled does not run it.
+The app uses it to remove Vim's saved registers and marks and to clear the live ones,
+along with search history, macros, open prompts and the insert or visual mode.
+
+The purge transaction only deletes, with `secure_delete` on. When the disk is too full
+for that, it deletes with `secure_delete = FAST`, which writes less. The clean-up that
+follows is **best-effort maintenance** in three phases, and no phase needs a `VACUUM`:
+
+1. A table of zeros takes every free page, at most 256 pages in each transaction.
+2. Its rows are deleted one at a time with `secure_delete` on, which clears each page
+   to its last byte. The table is then dropped.
+3. A truncating checkpoint replaces the old pages in the main file, because until then
+   the clean ones are only in the `-wal` file.
+
+A save waits for one turn at most: about 500 pages, and in the last turn also the
+checkpoint. The file keeps its size, and later text uses the free pages. The clean-up
+runs after the transaction has committed, so
+reporting its failure as the failure of the identity transition told the caller to
+retry a decision whose destructive half had already happened. The purge records the
+phase as a setting (`purge-residue`). If a phase cannot finish, for example because
+another connection still reads the old pages or the disk is full, the store tries that
+phase again with a growing delay of at most five minutes and at the next launch. The
+retry stops when the store goes away.
 
 An owner mismatch on a mirror that still holds unsynced work does **not** purge:
 `status` becomes `.blockedByRetainedWork(owner:count:)` and the UI must offer

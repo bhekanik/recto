@@ -201,16 +201,14 @@ struct EditorHostView: View {
 @Observable
 final class VimHostState {
     let controller = RectoVimController()
+    @ObservationIgnored private let memory: VimMemory
+    @ObservationIgnored private let isAccountText: Bool
+    @ObservationIgnored private var forgetsOnDetach = false
 
-    /// Vim's registers and marks, JSON from `saveState`. Global rather than
-    /// per document: that is vim's own model (`"a` yanked in one buffer pastes
-    /// in another).
-    @ObservationIgnored
-    private var registers: String {
-        get { UserDefaults.standard.string(forKey: Self.registersKey) ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: Self.registersKey) }
+    init(isAccountText: Bool = false, memory: VimMemory = .shared) {
+        self.isAccountText = isAccountText
+        self.memory = memory
     }
-    private static let registersKey = "vim.registers"
 
     /// Call whenever the editor seam or the presentation changes.
     func sync(seam: RectoTextView?, presentation: Presentation) {
@@ -224,15 +222,50 @@ final class VimHostState {
     private func attach(_ seam: RectoTextView) {
         let wasAttached = controller.isAttached
         controller.attach(to: seam)
-        if !wasAttached, controller.isAttached, !registers.isEmpty {
-            controller.restoreState(registers)
+        if !wasAttached, controller.isAttached {
+            forgetsOnDetach = false
+            memory.join(self)
+            if !memory.saved.isEmpty { controller.restoreState(memory.saved) }
         }
     }
 
     private func detach() {
         guard controller.isAttached else { return }
-        if let saved = controller.saveState() { registers = saved }
+        if !forgetsOnDetach, let saved = controller.saveState() { memory.saved = saved }
         controller.attach(to: nil)
+        if forgetsOnDetach { controller.clearState() }
+    }
+
+    fileprivate func forget() {
+        controller.clearState()
+        forgetsOnDetach = isAccountText && controller.isAttached
+    }
+}
+
+/// Vim's registers and marks, JSON from `saveState`. Global rather than per
+/// document: that is vim's own model (`"a` yanked in one buffer pastes in
+/// another).
+@MainActor
+final class VimMemory {
+    static let shared = VimMemory()
+    private static let key = "vim.registers"
+    private let defaults: UserDefaults
+    private let hosts = NSHashTable<VimHostState>.weakObjects()
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    fileprivate(set) var saved: String {
+        get { defaults.string(forKey: Self.key) ?? "" }
+        set { defaults.set(newValue, forKey: Self.key) }
+    }
+
+    fileprivate func join(_ host: VimHostState) { hosts.add(host) }
+
+    func forget() {
+        defaults.removeObject(forKey: Self.key)
+        for host in hosts.allObjects { host.forget() }
     }
 }
 

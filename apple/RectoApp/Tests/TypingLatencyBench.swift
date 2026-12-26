@@ -29,11 +29,11 @@ struct TypingLatencyBench {
         func updateCurrentNodeId(
             documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
             updatedAt: Double, expectedPointerRevision: Double?, title: String?,
-            clientMutationId: String?
+            clientMutationId: String?, textSeenAt: Double?
         ) async throws -> UpdateCurrentNodeResponse { throw Failure.unexpectedCall }
         func updateMarkdown(
             documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
-            expectedHeadNodeId: String?, title: String?
+            expectedHeadNodeId: String?, title: String?, textSeenAt: Double?
         ) async throws -> UpdateMarkdownResponse { throw Failure.unexpectedCall }
         func appendNode(documentId: String, node: CommitEditRequest) async throws {
             throw Failure.unexpectedCall
