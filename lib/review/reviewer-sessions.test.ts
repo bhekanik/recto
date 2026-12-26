@@ -6,6 +6,7 @@ import schema from "@/convex/schema";
 import { computePatch, encodePatch } from "@/lib/history/patch";
 
 const modules = {
+	"../../convex/docNodes.ts": () => import("@/convex/docNodes"),
 	"../../convex/documents.ts": () => import("@/convex/documents"),
 	"../../convex/review.ts": () => import("@/convex/review"),
 	"../../convex/_generated/api.js": () => import("@/convex/_generated/api"),
@@ -17,6 +18,8 @@ const OTHER = { subject: "other-user", email: "other@example.com" };
 
 const TEXT =
 	"The harbour was quiet that morning.\n\nNobody told the gulls.\n\nThe boats stayed in.";
+
+const BEFORE_SHARE = "The harbour was closed.\n\nA salary figure.";
 
 async function setup() {
 	const t = convexTest(schema, modules);
@@ -49,6 +52,54 @@ async function setup() {
 		expect(result.committed).toBe(true);
 		head = nodeId;
 		ownerMarkdown = markdown;
+	};
+	const ownerUndoesTo = async (nodeId: string, markdown: string) => {
+		const moved = await owner.mutation(api.documents.updateCurrentNodeId, {
+			documentId,
+			currentNodeId: nodeId,
+			markdown,
+			wordCount: 1,
+			updatedAt: Date.now(),
+			expectedPointerRevision: (await t.run((ctx) => ctx.db.get(documentId)))
+				?.pointerRevision,
+		});
+		expect(moved.applied).toBe(true);
+		head = nodeId;
+		ownerMarkdown = markdown;
+	};
+	const strayNode = (parentNodeId: string, before: string, after: string) => ({
+		nodeId: crypto.randomUUID(),
+		parentNodeId,
+		patch: encodePatch(computePatch(before, after)),
+		selection: null,
+		origin: "device-other",
+		createdAt: Date.now(),
+	});
+	const recoversDraft = async (
+		parentNodeId: string,
+		before: string,
+		after: string,
+	) => {
+		const node = strayNode(parentNodeId, before, after);
+		await owner.mutation(api.docNodes.append, { documentId, ...node });
+		return node.nodeId;
+	};
+	const savesDiverged = async (
+		parentNodeId: string,
+		before: string,
+		after: string,
+	) => {
+		const node = strayNode(parentNodeId, before, after);
+		const result = await owner.mutation(api.documents.commitEdit, {
+			documentId,
+			node,
+			markdown: after,
+			wordCount: 1,
+			expectedHeadNodeId: parentNodeId,
+			clientMutationId: crypto.randomUUID(),
+		});
+		expect(result.committed).toBe(false);
+		return node.nodeId;
 	};
 	const readOwner = async () => {
 		const doc = await t.run((ctx) => ctx.db.get(documentId));
@@ -124,10 +175,16 @@ async function setup() {
 			branchId: branch._id,
 		});
 	};
+	await ownerWrites(BEFORE_SHARE);
+	const nodeBeforeShare = head;
 	await ownerWrites(TEXT);
 	await share(REVIEWER.email, "suggester");
 	return {
 		ownerWrites,
+		ownerUndoesTo,
+		recoversDraft,
+		savesDiverged,
+		nodeBeforeShare,
 		readOwner,
 		share,
 		read,
@@ -207,6 +264,18 @@ describe("a reviewer who comes back", () => {
 			accepted.replace("stayed in", "stayed home"),
 		);
 		expect(diff.hasConflicts).toBe(false);
+	});
+
+	it("keeps their suggestions when the owner undoes past the version that was shared", async () => {
+		const s = await setup();
+		await (await s.open(REVIEWER)).replace("Nobody", "No one");
+		await s.share(REVIEWER.email, "commenter");
+		await s.share(REVIEWER.email, "suggester");
+
+		await s.ownerUndoesTo(s.nodeBeforeShare, BEFORE_SHARE);
+		expect((await s.open(REVIEWER)).markdown).toContain("No one");
+		await s.ownerWrites(`${BEFORE_SHARE}\n\nA new start.`);
+		expect((await s.open(REVIEWER)).markdown).toContain("No one");
 	});
 
 	it("starts from the owner's text after a rejection", async () => {
@@ -308,6 +377,22 @@ describe("what a grantee can read", () => {
 		]);
 		expect(JSON.stringify(seen)).not.toContain("private wording");
 		expect(JSON.stringify(seen)).not.toContain("removed later");
+	});
+
+	it.each([
+		"recoversDraft",
+		"savesDiverged",
+	] as const)("returns neither a stored text that was never current nor the version it starts from (%s)", async (stores) => {
+		const s = await setup();
+		const stray = await s[stores](
+			s.nodeBeforeShare,
+			BEFORE_SHARE,
+			`${BEFORE_SHARE}\n\nA private note.`,
+		);
+		for (const nodeId of [stray, s.nodeBeforeShare]) {
+			await s.append(REVIEWER, nodeId, "Probe. ");
+			expect((await s.read(REVIEWER)).suggestions).toBeNull();
+		}
 	});
 
 	it("returns only the owner's text to a commenter", async () => {

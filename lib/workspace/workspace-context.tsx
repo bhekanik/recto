@@ -694,6 +694,7 @@ export function WorkspaceProvider({
 				prev.projectionGeneration !== state.projectionGeneration ||
 				prev.hasPendingWrites !== state.hasPendingWrites ||
 				prev.blockedWrite !== state.blockedWrite ||
+				prev.retryOpen !== state.retryOpen ||
 				prev.share?.hasEnded !== state.share?.hasEnded
 			) {
 				setSyncVersion((v) => v + 1);

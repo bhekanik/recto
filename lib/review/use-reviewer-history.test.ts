@@ -6,10 +6,12 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { createPreviewHandle, type EditorHandle } from "@/lib/editor/handle";
 
 let answer: () => void = () => {};
+let refuse: () => void = () => {};
 const send = vi.fn(
 	(_node: { patch: string }) =>
-		new Promise<null>((resolve) => {
+		new Promise<null>((resolve, reject) => {
 			answer = () => resolve(null);
+			refuse = () => reject(new Error("no answer"));
 		}),
 );
 vi.mock("convex/react", () => ({ useMutation: () => send }));
@@ -86,5 +88,31 @@ it("counts typed text as unsaved, and warns before the tab closes, until the ser
 	await act(async () => answer());
 	expect(history().hasPendingWrites).toBe(false);
 	expect(closeTab()).toBe("closed");
+	unmount();
+});
+
+it("sends nothing when undo takes back a change that was not sent yet", async () => {
+	const { history, type, text, unmount } = setup();
+	send.mockClear();
+	type("Quiet. Typo.");
+	await act(async () => history().undo());
+	expect(text()).toBe("Quiet.");
+	expect(send).not.toHaveBeenCalled();
+	expect(history().hasPendingWrites).toBe(false);
+	unmount();
+});
+
+it("tries again with the text on screen, and takes the failure away at once", async () => {
+	const { history, type, unmount } = setup();
+	send.mockClear();
+	type("Quiet. One.");
+	act(() => history().flush());
+	await act(async () => refuse());
+	expect(history().blockedWrite).not.toBeNull();
+
+	type("Quiet. Two.");
+	act(() => history().retryBlockedWrite());
+	expect(send.mock.lastCall?.[0].patch).toContain("Two");
+	expect(history().blockedWrite).toBeNull();
 	unmount();
 });

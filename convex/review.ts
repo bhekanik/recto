@@ -141,6 +141,7 @@ type DocumentAccess = {
 	role: AccessRole;
 	userId: string;
 	accessSince: number;
+	sharedHeadNodeId?: string;
 };
 
 /**
@@ -221,7 +222,13 @@ async function findDocumentAccess(
 
 	const role: GranteeRole = share.role;
 	if (ROLE_RANK[role] < ROLE_RANK[minRole]) return null;
-	return { doc, role, userId, accessSince: share._creationTime };
+	return {
+		doc,
+		role,
+		userId,
+		accessSince: share._creationTime,
+		sharedHeadNodeId: share.headNodeId,
+	};
 }
 
 /**
@@ -261,7 +268,7 @@ export const addShare = mutation({
 		role: granteeRoleValidator,
 	},
 	handler: async (ctx, args) => {
-		await requireOwnedDocument(ctx, args.documentId);
+		const doc = await requireOwnedDocument(ctx, args.documentId);
 		const identity = await ctx.auth.getUserIdentity();
 		const ownerUserId = identity?.subject ?? (await requireUserId(ctx));
 		const ownerEmail = (identity?.email ?? "").toLowerCase().trim();
@@ -292,6 +299,7 @@ export const addShare = mutation({
 			granteeEmail: email,
 			role: args.role,
 			createdAt: Date.now(),
+			headNodeId: doc.currentNodeId,
 		});
 		return { shareId, updated: false };
 	},
@@ -471,7 +479,7 @@ function refuseUnknownParent(): never {
 }
 
 const REVIEW_FULL_MESSAGE =
-	"Your suggestions have reached the most that can wait on one draft. Ask its owner to accept or reject them, then try again.";
+	"You have reached the limit of suggestions that can wait on one draft. Ask its owner to accept or reject them, then try again.";
 
 /** How much an open branch holds. Counted once for a row without totals. */
 async function heldBy(
@@ -512,7 +520,7 @@ async function forkUnder(
 	} catch (error) {
 		if (!(error instanceof HistoryTooLongError)) throw error;
 		throw new HistoryTooLongError(
-			"Recto can't add more to these suggestions from this page. Copy your text, then reload the page to go on.",
+			"Recto can't add more suggestions from this page. Copy your text, then reload the page to go on.",
 		);
 	}
 }
@@ -1091,7 +1099,7 @@ async function requireMerge(
 		if (!(error instanceof HistoryTooLongError)) throw error;
 		refuseReview(
 			"review_history_too_long",
-			"These suggestions are too far from this draft's saved versions to merge. Nothing was changed. Reject them and ask for a new review.",
+			"The draft has changed too many times since these suggestions were written, so they can't be merged. Nothing was changed. Reject them and ask for a new review.",
 		);
 	});
 	if (loaded) return loaded;
@@ -1178,7 +1186,7 @@ async function carriedWriting(
 		if (!(error instanceof HistoryTooLongError)) throw error;
 		refuseReview(
 			"review_history_too_long",
-			"The ghosts and alternatives in this draft are too many edits old to carry into the merged text. Nothing was changed. Ghost or restore any passage, then accept again.",
+			"Recto can't carry this draft's left-out text and other wordings into the merged text, because they were last changed too long ago. Nothing was changed. Leave any passage out, or put one back, then accept again.",
 		);
 	});
 	if (!nodes) return;
@@ -1483,8 +1491,10 @@ async function wasOwnerTextSince(
 ): Promise<boolean> {
 	if (nodeId === currentNodeId) return true;
 	const node = await path.node(nodeId);
-	if (node && node._creationTime >= since && !isReviewNode(node)) return true;
-	return await path.hasChild(nodeId, since, (child) => !isReviewNode(child));
+	const wasCurrent = (row: Doc<"docNodes">) =>
+		!row.offHead && !isReviewNode(row);
+	if (node && node._creationTime >= since && wasCurrent(node)) return true;
+	return await path.hasChild(nodeId, since, wasCurrent);
 }
 
 async function openSuggestions(args: {
@@ -1493,15 +1503,15 @@ async function openSuggestions(args: {
 	path: HistoryPath;
 	ownerMarkdown: string;
 	accessSince: number;
+	sharedHeadNodeId: string | undefined;
 }): Promise<OpenSuggestions | null> {
 	const { doc, branch, path, ownerMarkdown, accessSince } = args;
 	const fork = await forkNodeId(branch, path);
-	if (
-		fork === null ||
-		!(await wasOwnerTextSince(accessSince, fork, doc.currentNodeId, path))
-	) {
-		return null;
-	}
+	if (fork === null) return null;
+	const wasShown =
+		fork === args.sharedHeadNodeId ||
+		(await wasOwnerTextSince(accessSince, fork, doc.currentNodeId, path));
+	if (!wasShown) return null;
 	const suggested = await path.text(branch.headNodeId);
 	if (suggested === null) return null;
 	const unchanged = {
@@ -1548,7 +1558,7 @@ export const getReviewerDocument = query({
 	handler: async (ctx, args) => {
 		const access = await findDocumentAccess(ctx, args.documentId, "commenter");
 		if (!access) return null;
-		const { doc, role, userId, accessSince } = access;
+		const { doc, role, userId, accessSince, sharedHeadNodeId } = access;
 		const path = await HistoryPath.open(ctx, args.documentId);
 		const branch =
 			role === "suggester"
@@ -1569,6 +1579,7 @@ export const getReviewerDocument = query({
 					path,
 					ownerMarkdown: markdown,
 					accessSince,
+					sharedHeadNodeId,
 				})),
 		};
 	},

@@ -179,7 +179,7 @@ export class HistoryPath {
 
 	private refuse(): never {
 		throw new HistoryTooLongError(
-			"This draft's history is too long to read in one step. Copy your text to keep it.",
+			"Recto can't load this draft because its history is too long. Copy your text to keep it.",
 		);
 	}
 }

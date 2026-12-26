@@ -75,16 +75,18 @@ const wholeHistory = {
 		head: string,
 		rows: Row[],
 		owned: string,
-		since: number,
+		share: Doc<"documentShares">,
 	) {
 		const fork = wholeHistory.fork(head, rows);
 		if (fork === null) return null;
 		const shown =
 			fork === doc.currentNodeId ||
+			fork === share.headNodeId ||
 			rows.some(
 				(row) =>
 					(row.nodeId === fork || row.parentNodeId === fork) &&
-					row._creationTime >= since &&
+					row._creationTime >= share._creationTime &&
+					!row.offHead &&
 					!isReview(row),
 			);
 		if (!shown) return null;
@@ -189,13 +191,7 @@ async function sharedDocument() {
 			markdown: owned,
 			baseNodeId: doc.currentNodeId,
 		});
-		const suggestions = wholeHistory.suggestions(
-			doc,
-			head,
-			all,
-			owned,
-			shared._creationTime,
-		);
+		const suggestions = wholeHistory.suggestions(doc, head, all, owned, shared);
 		expect(seen?.suggestions).toEqual(suggestions);
 
 		const merge = wholeHistory.merge(doc, head, all);
@@ -284,6 +280,7 @@ async function randomTree(seed: number) {
 					? pick([ghostIn(after), ghostIn(after), "", "not a state"])
 					: undefined,
 				createdAt: index,
+				offHead: !byReviewer && (seed + index) % 3 === 0 ? true : undefined,
 			}),
 		);
 		texts.set(nodeId, after);

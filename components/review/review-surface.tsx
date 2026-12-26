@@ -397,7 +397,7 @@ function BranchDiff({
 				<Alert variant="destructive">
 					<AlertDescription>
 						{diff.isTooLong
-							? "These suggestions are too far from this draft's saved versions to merge. Reject them and ask for a new review."
+							? "The draft has changed too many times since these suggestions were written, so they can't be merged. Reject them and ask for a new review."
 							: "The version these suggestions were written on is missing from this draft's history, so they can't be merged safely. Reject them and ask for a new review."}
 					</AlertDescription>
 				</Alert>

@@ -281,10 +281,12 @@ export function useReviewerHistory(args: {
 	);
 
 	const undo = useCallback(() => {
-		flush();
-		const map = nodesByIdRef.current;
-		const parent = map.get(currentNodeIdRef.current ?? "")?.parentNodeId;
-		if (parent && map.has(parent)) navigateTo(parent);
+		saverRef.current?.saveOnce(() => {
+			flush();
+			const map = nodesByIdRef.current;
+			const parent = map.get(currentNodeIdRef.current ?? "")?.parentNodeId;
+			if (parent && map.has(parent)) navigateTo(parent);
+		});
 	}, [flush, navigateTo]);
 
 	const redo = useCallback(() => {
@@ -323,7 +325,10 @@ export function useReviewerHistory(args: {
 	);
 	const noPendingDraft = useCallback(() => false, []);
 	const noRemoteToReconcile = useCallback(() => true, []);
-	const retrySave = useCallback(() => saverRef.current?.retry(), []);
+	const retrySave = useCallback(() => {
+		flush();
+		saverRef.current?.retry();
+	}, [flush]);
 	const keepTextUnsaved = useCallback(
 		() => saverRef.current?.clearFailure(),
 		[],

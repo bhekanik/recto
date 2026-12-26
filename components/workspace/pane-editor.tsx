@@ -165,7 +165,11 @@ export function PaneEditor({
 	// unchanged: pinning the pane to it indefinitely hid every remote projection
 	// and let a switch back flush the stale snapshot under the adopted node.
 	const [paneSnapshot, setPaneSnapshot] = useState<PaneSnapshot>(null);
-	const [pendingCaret, setPendingCaret] = useState<CaretPosition | null>(null);
+	const [pendingCaret, setPendingCaret] = useState<{
+		place: CaretPosition;
+		markdown: string;
+		offset: number;
+	} | null>(null);
 	// Title/subtitle frontmatter surfaced as the rich-mode header. Milkdown reports
 	// it via onMeta (on seed); the header writes back via richRef.setMeta.
 	const [headerMeta, setHeaderMeta] = useState<DocumentMeta>({ ...EMPTY_META });
@@ -652,11 +656,19 @@ export function PaneEditor({
 			if (cancelled) return true;
 			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 			if (!handle) return false;
+			if (isModeSwitch && handle === richRef.current && !handle.getPmView())
+				return false;
 
 			if (isModeSwitch) {
 				handle.seed(markdown, { programmatic: true });
 				if (pendingCaret) {
-					handle.importCaret(pendingCaret);
+					const { place, markdown: from, offset } = pendingCaret;
+					const isSameEditor =
+						previousMode !== "rich" &&
+						previousMode !== "preview" &&
+						leaf.mode !== "rich";
+					if (isSameEditor) handle.importCaret(place);
+					else handle.importMarkdownCaret?.(from, offset);
 					setPendingCaret(null);
 				}
 			}
@@ -719,12 +731,18 @@ export function PaneEditor({
 			const isUntouched =
 				outgoing.isEdited?.() === false && isShowing(outgoing, saved);
 			const liveMarkdown = outgoing.readOnly || isUntouched ? saved : live;
-			const caret = outgoing.exportCaret();
 			setPaneSnapshot({
 				markdown: liveMarkdown,
 				basisGeneration: sync?.projectionGeneration ?? "",
 			});
-			setPendingCaret(caret);
+			if (leaf.mode !== "preview") {
+				const place = outgoing.exportCaret();
+				setPendingCaret({
+					place,
+					markdown: live,
+					offset: outgoing.getMarkdownCaret?.() ?? place.head,
+				});
+			}
 			actions.setPaneMode(leaf.paneId, to);
 			if (!outgoing.readOnly) void sync?.flushMarkdown();
 		},

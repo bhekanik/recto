@@ -34,6 +34,7 @@ export class SuggestionSaver {
 	private wanted: { markdown: string; selection: NodeSelection } | null = null;
 	private unanswered: { node: SuggestionNode; markdown: string } | null = null;
 	private isSending = false;
+	private isHeld = false;
 	private failure: Refusal | null = null;
 	private nodesSinceSnapshot = 0;
 	private readonly send: (node: SuggestionNode) => Promise<{ nodeId: string }>;
@@ -65,8 +66,19 @@ export class SuggestionSaver {
 		void this.sendWanted();
 	}
 
+	/** Only the text at the end of `change` is sent. */
+	saveOnce(change: () => void): void {
+		this.isHeld = true;
+		try {
+			change();
+		} finally {
+			this.isHeld = false;
+			void this.sendWanted();
+		}
+	}
+
 	retry(): void {
-		this.failure = null;
+		this.clearFailure();
 		void this.sendWanted();
 	}
 
@@ -77,7 +89,7 @@ export class SuggestionSaver {
 	}
 
 	private async sendWanted(): Promise<void> {
-		if (this.isSending) return;
+		if (this.isSending || this.isHeld) return;
 		this.isSending = true;
 		while (this.wanted && this.wanted.markdown !== this.branchMarkdown) {
 			this.onChange({ isPending: true, failure: this.failure });
@@ -90,6 +102,7 @@ export class SuggestionSaver {
 			try {
 				await this.send(node);
 			} catch (error) {
+				if (this.wanted.markdown !== markdown) continue;
 				this.isSending = false;
 				this.failure = classifyRefusal(error);
 				this.onChange({ isPending: true, failure: this.failure });
