@@ -1,10 +1,13 @@
+import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
 import {
 	locateCuts,
 	openingRange,
 	parseAlternatives,
 	parseCuts,
+	parseMetaphors,
 	parseReview,
+	readAll,
 } from "./lab";
 
 const draft =
@@ -104,5 +107,283 @@ describe("Lab review", () => {
 		expect(result.findings[1]?.suggestion).toBeUndefined();
 		expect(result.dropped).toBe(1);
 		expect(parseReview(reply, source, "voice").openings).toEqual([]);
+	});
+
+	it("lets a proofread report more errors than an editorial review", () => {
+		const words = Array.from({ length: 30 }, (_, index) => `wrong${index}x`);
+		const reply = JSON.stringify({
+			assessment: "Many errors.",
+			findings: words.map((text) => ({ text, reason: "spelling" })),
+		});
+		const draft = words.join(" ");
+		const proofread = parseReview(reply, draft, "proofread");
+		expect(proofread.findings).toHaveLength(25);
+		expect(proofread.dropped).toBe(5);
+		expect(parseReview(reply, draft, "voice").findings).toHaveLength(8);
+	});
+});
+
+describe("Lab metaphors", () => {
+	const draft =
+		"The gap is wide. Two overarching pillars undergird the plan. Mind the gap.";
+
+	it("groups what is read together, in draft order, and keeps each group's own words", () => {
+		const reply = JSON.stringify({
+			groups: [
+				{
+					metaphors: [{ text: "gap", before: "Mind the", worn: true }],
+					picture: "",
+				},
+				{
+					metaphors: [
+						{ text: "overarching pillars", before: "Two", worn: false },
+						{ text: "undergird", before: "overarching pillars", worn: false },
+						{ text: "not there" },
+					],
+					picture: "Two pillars arch over the plan and hold it up from below.",
+					feeling: "  Neutral. ",
+					real: "No: it cannot be above and below.",
+					doubt: "A pillar cannot do both.",
+				},
+				{
+					metaphors: [{ text: "gap", before: "The", worn: true }],
+					doubt: "It fits; no doubt.",
+					holds: true,
+				},
+				null,
+			],
+		});
+		const result = parseMetaphors([reply], draft);
+		expect(
+			result.findings.map((f) => [
+				draft.slice(f.from, f.to),
+				f.group,
+				f.worn,
+				f.doubt,
+			]),
+		).toEqual([
+			["gap", 0, true, undefined],
+			["overarching pillars", 1, false, "A pillar cannot do both."],
+			["undergird", 1, false, "A pillar cannot do both."],
+			["gap", 2, true, undefined],
+		]);
+		expect(result.findings[0]?.from).toBe(draft.indexOf("gap"));
+		expect(result.findings[1]?.reason).toContain("arch over the plan");
+		expect(result.findings[1]?.feeling).toBe("Neutral.");
+		expect(result.findings[1]?.real).toBe("No: it cannot be above and below.");
+		expect(result.findings[0]).not.toHaveProperty("feeling");
+		expect(result.dropped).toBe(1);
+	});
+
+	it("places a phrase the reply quotes loosely, in reading order", () => {
+		const source =
+			"Reasons flow. It’s a **wall**, then the walls flow. Ask why, and flow.";
+		const metaphors = [
+			{ text: "It's a", before: "" },
+			{ text: "wall", before: "wrong words" },
+			{ text: "flow", before: "not these" },
+			{ text: "ask why", before: "" },
+			{ text: "flow", before: "and" },
+		];
+		const result = parseMetaphors(
+			[JSON.stringify({ groups: [{ metaphors, picture: "x" }] })],
+			source,
+		);
+		expect(
+			result.findings.map((f) => [f.from, source.slice(f.from, f.to)]),
+		).toEqual([
+			[source.indexOf("It’s"), "It’s a"],
+			[source.indexOf("wall"), "wall"],
+			[source.indexOf("flow. Ask"), "flow"],
+			[source.indexOf("Ask"), "Ask why"],
+			[source.lastIndexOf("flow"), "flow"],
+		]);
+		expect(result.dropped).toBe(0);
+	});
+
+	it("keeps the readable groups when one is broken or cut off", () => {
+		const good = '{"metaphors":[{"text":"undergird"}],"picture":"x"}';
+		const broken = '{"metaphors":[{"text":"gap","before "Mind"}],"picture":""}';
+		for (const reply of [
+			`{"groups":[${broken},${good}]}`,
+			`{"groups":[${good},{"metaphors":[{"text":"gap"}`,
+		]) {
+			const result = parseMetaphors([reply], draft);
+			expect(result.findings.map((f) => draft.slice(f.from, f.to))).toEqual([
+				"undergird",
+			]);
+			expect(result.dropped).toBe(1);
+		}
+	});
+
+	it("joins what several readings found and doubts only what most of them doubt", () => {
+		const reading = (doubt: string, ...phrases: string[]) =>
+			JSON.stringify({
+				groups: [
+					{
+						metaphors: phrases.map((text) => ({ text })),
+						picture: "Pillars.",
+						doubt,
+					},
+				],
+			});
+		const joined = (...replies: string[]) =>
+			parseMetaphors(replies, draft).findings.map((f) => [
+				draft.slice(f.from, f.to),
+				f.group,
+				f.doubt,
+			]);
+		expect(
+			joined(
+				reading("Clash.", "pillars"),
+				reading("", "overarching pillars", "undergird"),
+				reading("Both ways.", "pillars", "undergird"),
+			),
+		).toEqual([
+			["pillars", 0, "Clash."],
+			["undergird", 0, "Clash."],
+		]);
+		expect(
+			joined(
+				reading("Clash.", "pillars"),
+				reading("", "pillars"),
+				"cut off",
+				reading("", "wide"),
+			),
+		).toEqual([
+			["wide", 0, undefined],
+			["pillars", 1, undefined],
+		]);
+	});
+
+	it("does not stop at what one reading in three marked without a doubt", () => {
+		const reading = (doubt: string, ...phrases: string[]) =>
+			JSON.stringify({
+				groups: phrases.map((text) => ({
+					metaphors: [{ text, worn: false }],
+					picture: "A picture.",
+					doubt,
+				})),
+			});
+		const faint = (...replies: string[]) =>
+			parseMetaphors(replies, draft).findings.map((f) => [
+				draft.slice(f.from, f.to),
+				f.group,
+				f.worn,
+			]);
+		expect(
+			faint(
+				reading("", "wide", "undergird"),
+				reading("", "undergird"),
+				reading("Odd.", "Mind"),
+			),
+		).toEqual([
+			["wide", 0, true],
+			["undergird", 1, false],
+			["Mind", 2, false],
+		]);
+		expect(faint(reading("", "wide"))).toEqual([["wide", 0, false]]);
+	});
+
+	it("gives the phrases of one sentence one stop, with the doubt about any of them", () => {
+		const split = JSON.stringify({
+			groups: [
+				{ metaphors: [{ text: "overarching pillars" }], picture: "Fine." },
+				{ metaphors: [{ text: "undergird" }], picture: "Bad.", doubt: "No." },
+				{ metaphors: [{ text: "Mind" }], picture: "Other." },
+			],
+		});
+		expect(
+			parseMetaphors([split, split, split], draft).findings.map((f) => [
+				draft.slice(f.from, f.to),
+				f.group,
+				f.reason,
+				f.doubt,
+			]),
+		).toEqual([
+			["overarching pillars", 0, "Bad.", "No."],
+			["undergird", 0, "Bad.", "No."],
+			["Mind", 1, "Other.", undefined],
+		]);
+	});
+
+	it("adds a worn phrase most readings marked to the stop in its sentence", () => {
+		const reading = JSON.stringify({
+			groups: [
+				{ metaphors: [{ text: "undergird" }], picture: "Held up." },
+				{ metaphors: [{ text: "plan", worn: true }], picture: "" },
+				{ metaphors: [{ text: "wide", worn: true }], picture: "" },
+			],
+		});
+		expect(
+			parseMetaphors([reading, reading, reading], draft).findings.map((f) => [
+				draft.slice(f.from, f.to),
+				f.group,
+				f.reason,
+			]),
+		).toEqual([
+			["wide", 0, ""],
+			["undergird", 1, "Held up."],
+			["plan", 1, "Held up."],
+		]);
+	});
+
+	it("uses the readings that arrived and fails only when none did", async () => {
+		const some = await readAll(3, async (index) => {
+			if (index === 1) throw new Error("timeout");
+			return index;
+		});
+		expect(some.reads).toEqual([0, 2]);
+		await expect(
+			readAll(2, async () => {
+				throw new Error("down");
+			}),
+		).rejects.toThrow("down");
+	});
+
+	it("reports the reading with an unknown outcome when every reading fails", async () => {
+		const refused = new OpenAI.APIError(429, undefined, "refused", undefined);
+		const lost = new OpenAI.APIConnectionTimeoutError();
+		await expect(
+			readAll(2, async (index) => {
+				throw index === 0 ? refused : lost;
+			}),
+		).rejects.toBe(lost);
+	});
+
+	it("keeps the result small enough to store beside a large draft", () => {
+		const words = Array.from({ length: 900 }, (_, i) => `w${i}x`);
+		const groups = (size: number) =>
+			Array.from({ length: Math.ceil(words.length / size) }, (_, i) => ({
+				metaphors: words
+					.slice(i * size, (i + 1) * size)
+					.map((text) => ({ text, worn: false })),
+				picture: "\u0001".repeat(300),
+				feeling: "\u0001".repeat(400),
+				real: "\u0001".repeat(400),
+				doubt: "\u0001".repeat(400),
+				holds: false,
+			}));
+		const read = (size: number, source: string) =>
+			parseMetaphors([JSON.stringify({ groups: groups(size) })], source);
+		const bytes = (value: unknown) =>
+			new TextEncoder().encode(JSON.stringify(value)).length;
+
+		const draft = `${words.join(" ")}.`;
+		const one = read(900, draft);
+		expect(one.findings).toHaveLength(20);
+		expect(one.dropped).toBe(880);
+
+		const many = read(15, draft);
+		expect(many.findings.length + many.dropped).toBe(900);
+		expect(bytes(many)).toBeLessThan(260_000);
+
+		const large = `${draft}\n\n${"é".repeat(470_000)}`;
+		expect(bytes(large) + bytes(read(15, large))).toBeLessThan(1_040_000);
+	});
+
+	it("refuses a reply without groups", () => {
+		expect(() => parseMetaphors(["nothing"], draft)).toThrow();
+		expect(() => parseMetaphors(['{"findings":[]}'], draft)).toThrow();
 	});
 });

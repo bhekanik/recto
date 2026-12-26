@@ -2,16 +2,20 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { dismissIssues } from "@/lib/proofing/dismissed";
+import {
+	accountSettingsKey,
+	forgetAccount,
+	SETTINGS_DIRTY_STORAGE_KEY,
+} from "./account-data";
+import { isAccountDeleted } from "./account-storage";
 import { SETTINGS_STORAGE_KEY } from "./appearance";
 import {
 	DEFAULTS,
 	type StudioSettings,
 	serializeSynced,
 } from "./settings-schema";
-import {
-	SETTINGS_DIRTY_STORAGE_KEY,
-	SETTINGS_RETRY_BASE_MS,
-} from "./use-settings-sync";
+import { SETTINGS_RETRY_BASE_MS } from "./use-settings-sync";
 
 /**
  * The Convex side is mocked rather than mounted: the behaviour under test is
@@ -23,6 +27,7 @@ type RemoteSettings = { json: string; updatedAt: number } | null | undefined;
 
 const state = {
 	isAuthenticated: true,
+	userId: "writer-a" as string | null,
 	remote: undefined as RemoteSettings,
 };
 
@@ -57,6 +62,10 @@ vi.mock("convex/react", () => ({
 	useQuery: (_reference: unknown, args: unknown) =>
 		args === "skip" ? undefined : state.remote,
 	useMutation: () => saveMock,
+}));
+
+vi.mock("@clerk/nextjs", () => ({
+	useAuth: () => ({ userId: state.userId }),
 }));
 
 const { useSettingsSync } = await import("./use-settings-sync");
@@ -113,6 +122,7 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	saveMock.mockClear();
 	state.isAuthenticated = true;
+	state.userId = "writer-a";
 	state.remote = undefined;
 	Object.defineProperty(window, "localStorage", {
 		value: localStorageStub,
@@ -431,5 +441,272 @@ describe("useSettingsSync", () => {
 			JSON.parse(window.localStorage.getItem(SETTINGS_STORAGE_KEY) as string)
 				.theme,
 		).toBe("moonlit");
+	});
+});
+
+describe("a second account on the same browser", () => {
+	const mine: StudioSettings = {
+		...DEFAULTS,
+		theme: "aurora",
+		dictionary: ["Valkyrie"],
+		checksOff: ["PassiveVoice"],
+	};
+	const theirs = { ...DEFAULTS, dictionary: ["Odin"] };
+	const keep = (userId: string, settings: StudioSettings, unsent: string[]) =>
+		storageBacking.set(
+			accountSettingsKey(userId),
+			JSON.stringify({ json: serializeSynced(settings), unsent }),
+		);
+	const itemsWith = (word: string) =>
+		[...storageBacking].flatMap(([key, value]) =>
+			value.includes(word) ? [key] : [],
+		);
+	const stubReload = () =>
+		vi.spyOn(window.location, "reload").mockImplementation(() => {});
+
+	it("stores a writer's words only under that writer's own key", () => {
+		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
+		render(DEFAULTS);
+		flushDebounce();
+
+		expect(itemsWith("Valkyrie")).toEqual([accountSettingsKey("writer-a")]);
+		expect(itemsWith("PassiveVoice")).toEqual([accountSettingsKey("writer-a")]);
+	});
+
+	it.each([
+		["a new account", null, []],
+		[
+			"an account whose settings have no dictionary yet",
+			{ json: JSON.stringify({ theme: "dawn" }), updatedAt: 5 },
+			[],
+		],
+		[
+			"an account with its own words",
+			{ json: serializeSynced(theirs), updatedAt: 5 },
+			["Odin"],
+		],
+	])("gives and sends none of them to %s", (_who, remote, words) => {
+		keep("writer-b", mine, ["dictionary"]);
+		const left = storageBacking.get(accountSettingsKey("writer-b"));
+		state.remote = remote;
+		render(mine);
+		flushDebounce();
+
+		expect(latest).toMatchObject({ dictionary: words, checksOff: [] });
+		for (const [{ json }] of saveMock.mock.calls)
+			expect(json).not.toContain("Valkyrie");
+		expect(storageBacking.get(accountSettingsKey("writer-b"))).toBe(left);
+	});
+
+	it("keeps the words and unsent changes of a writer who signs in again", () => {
+		keep("writer-a", mine, ["dictionary"]);
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		flushDebounce();
+
+		expect(latest.dictionary).toEqual(["Valkyrie"]);
+		expect(sentJson(0).dictionary).toEqual(["Valkyrie"]);
+	});
+
+	it("does not send one writer's unsent theme for another", () => {
+		keep("writer-b", mine, ["theme"]);
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		flushDebounce();
+
+		expect(latest.theme).toBe(DEFAULTS.theme);
+		expect(saveMock).not.toHaveBeenCalled();
+	});
+
+	it("ignores words left in the settings that all accounts share", () => {
+		storageBacking.set(
+			SETTINGS_DIRTY_STORAGE_KEY,
+			JSON.stringify(["dictionary"]),
+		);
+		state.remote = null;
+		render(mine);
+		flushDebounce();
+
+		expect(latest.dictionary).toEqual([]);
+		expect(sentJson(0).dictionary).toEqual([]);
+		expect(itemsWith("Valkyrie")).toEqual([]);
+	});
+
+	it("reloads and sends nothing when the account changes in an open tab", () => {
+		const reload = stubReload();
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		act(() => setSettingsExternally?.(mine));
+		const before = storageBacking.get(accountSettingsKey("writer-a"));
+		state.userId = "writer-b";
+		state.remote = { json: serializeSynced(theirs), updatedAt: 6 };
+		render(DEFAULTS);
+		act(() => {
+			window.dispatchEvent(new Event("beforeunload"));
+			window.dispatchEvent(new Event("online"));
+		});
+		flushDebounce();
+
+		expect(reload).toHaveBeenCalled();
+		expect(saveMock).not.toHaveBeenCalled();
+		expect(itemsWith("Valkyrie")).toEqual([accountSettingsKey("writer-a")]);
+		expect(storageBacking.get(accountSettingsKey("writer-a"))).toBe(before);
+		reload.mockRestore();
+	});
+
+	it("saves again after the browser's storage was cleared", () => {
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		storageBacking.clear();
+		act(() => setSettingsExternally?.(mine));
+		flushDebounce();
+
+		expect(sentJson(0).dictionary).toEqual(["Valkyrie"]);
+		expect(itemsWith("Valkyrie")).toEqual([accountSettingsKey("writer-a")]);
+	});
+
+	it("leaves nothing behind when the account is deleted, and keeps the other's", () => {
+		state.userId = "writer-c";
+		keep("writer-b", theirs, []);
+		dismissIssues("writer-b:document", ["issue"]);
+		const others = [...storageBacking.keys()];
+		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
+		render(mine);
+		dismissIssues("writer-c:document", ["issue"]);
+		forgetAccount("writer-c");
+
+		expect([...storageBacking.keys()]).toEqual(others);
+	});
+});
+
+describe("a deleted account", () => {
+	const words = (theme: StudioSettings["theme"] = DEFAULTS.theme) => ({
+		...DEFAULTS,
+		theme,
+		dictionary: ["Valkyrie"],
+	});
+	const signIn = (userId: string) => {
+		state.userId = userId;
+		state.remote = { json: serializeSynced(words()), updatedAt: 5 };
+		render(DEFAULTS);
+		flushDebounce();
+		saveMock.mockClear();
+	};
+	const answerLater = () => {
+		let answer: (result: SaveResult) => void = () => {};
+		saveMock.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+		);
+		return (result: SaveResult) => act(async () => answer(result));
+	};
+
+	it.each<[string, SaveResult]>([
+		["accepted", { saved: true, conflict: false, updatedAt: 6 }],
+		[
+			"refused for a newer copy",
+			{
+				saved: false,
+				conflict: true,
+				json: serializeSynced(words("dawn")),
+				updatedAt: 6,
+			},
+		],
+	])("stays gone when an open save is %s", async (how, result) => {
+		const userId = `deleted-${how}`;
+		signIn(userId);
+		const answer = answerLater();
+		act(() => setSettingsExternally?.(words("aurora")));
+		flushDebounce();
+		expect(saveMock).toHaveBeenCalledTimes(1);
+
+		forgetAccount(userId);
+		await answer(result);
+		flushDebounce();
+		expect([...storageBacking]).toEqual([]);
+		expect(saveMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("stays gone when a change was taken back just before", () => {
+		signIn("deleted-reverted");
+		act(() => setSettingsExternally?.(words("aurora")));
+		act(() => setSettingsExternally?.(words()));
+		forgetAccount("deleted-reverted");
+		act(() => {
+			window.dispatchEvent(new Event("beforeunload"));
+		});
+		expect([...storageBacking]).toEqual([]);
+	});
+
+	it("stays gone when it was deleted in another tab", async () => {
+		const userId = "deleted-elsewhere";
+		const list = `${userId}:document`;
+		signIn(userId);
+		dismissIssues(list, ["one"]);
+		vi.useRealTimers();
+		vi.resetModules();
+		const otherTab = await import("./account-data");
+		otherTab.forgetAccount(userId);
+		await vi.waitFor(() => expect(isAccountDeleted(userId)).toBe(true));
+
+		act(() => setSettingsExternally?.(words("aurora")));
+		dismissIssues(list, ["two"]);
+		expect([...storageBacking]).toEqual([]);
+	});
+});
+
+describe("settings adopted from the server", () => {
+	const holding = (...dictionary: string[]) => ({
+		json: serializeSynced({ ...DEFAULTS, dictionary }),
+		updatedAt: dictionary.length,
+	});
+	const unsent = () =>
+		JSON.parse(storageBacking.get(accountSettingsKey("writer-a")) ?? "{}")
+			.unsent;
+
+	it.each([
+		["this device already has them", true],
+		["they come from another tab", false],
+	])("are not this device's own changes when %s", (_when, isStored) => {
+		if (isStored)
+			storageBacking.set(
+				accountSettingsKey("writer-a"),
+				JSON.stringify({ json: holding("Odin").json, unsent: [] }),
+			);
+		state.remote = holding("Odin");
+		render(DEFAULTS);
+		expect(unsent()).toEqual([]);
+
+		state.remote = holding("Odin", "Freya");
+		render(DEFAULTS);
+		act(() => vi.advanceTimersByTime(300));
+		state.remote = holding("Odin", "Freya", "Thor");
+		render(DEFAULTS);
+		flushDebounce();
+		expect(latest.dictionary).toEqual(["Odin", "Freya", "Thor"]);
+		expect(saveMock).not.toHaveBeenCalled();
+	});
+
+	it("still sends a change that is taken back while its save is open", async () => {
+		state.remote = holding("Odin");
+		render(DEFAULTS);
+		let answer: (result: SaveResult) => void = () => {};
+		saveMock.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+		);
+		const start = latest;
+		act(() => setSettingsExternally?.({ ...start, theme: "aurora" }));
+		flushDebounce();
+		act(() => setSettingsExternally?.(start));
+		await act(async () =>
+			answer({ saved: true, conflict: false, updatedAt: 9 }),
+		);
+		flushDebounce();
+		expect(sentJson(1).theme).toBe(start.theme);
 	});
 });

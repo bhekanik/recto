@@ -405,6 +405,7 @@ export const begin = internalMutation({
 		expectedSourceMarkdown: v.string(),
 		requestHash: v.string(),
 		model: v.string(),
+		calls: v.optional(v.number()),
 	},
 	handler: async (ctx, args) => {
 		await assertRunBoundary(ctx, args);
@@ -446,6 +447,7 @@ export const begin = internalMutation({
 
 		const limited = await aiRateLimiter.limit(ctx, "aiRequests", {
 			key: args.userId,
+			count: args.calls ?? 1,
 		});
 		if (!limited.ok) {
 			throw new ConvexError({
@@ -455,7 +457,7 @@ export const begin = internalMutation({
 			});
 		}
 		const now = Date.now();
-		const { expectedSourceMarkdown, ...runInput } = args;
+		const { expectedSourceMarkdown, calls: _calls, ...runInput } = args;
 		const runId = await ctx.db.insert("aiRuns", {
 			...runInput,
 			requestId,
@@ -518,6 +520,7 @@ export const authorizeNextCall = internalMutation({
 		runId: v.id("aiRuns"),
 		userId: v.string(),
 		expectedSourceMarkdown: v.string(),
+		othersInFlight: v.optional(v.boolean()),
 	},
 	handler: async (ctx, args) => {
 		const run = await ctx.db.get(args.runId);
@@ -549,14 +552,16 @@ export const authorizeNextCall = internalMutation({
 		} catch (error) {
 			if (!(error instanceof ConvexError)) throw error;
 			const code = errorCode(error);
-			const now = Date.now();
-			await ctx.db.patch(run._id, {
-				status: "failed",
-				errorCode: code,
-				completedAt: now,
-				updatedAt: now,
-			});
-			await clearActiveRun(ctx, run);
+			if (!args.othersInFlight) {
+				const now = Date.now();
+				await ctx.db.patch(run._id, {
+					status: "failed",
+					errorCode: code,
+					completedAt: now,
+					updatedAt: now,
+				});
+				await clearActiveRun(ctx, run);
+			}
 			return {
 				authorized: false as const,
 				code,
@@ -588,7 +593,7 @@ export const recordUsage = internalMutation({
 		if (
 			!run ||
 			run.userId !== args.userId ||
-			run.status !== "provider_started" ||
+			(run.status !== "provider_started" && run.status !== "failed") ||
 			!run.keySource
 		)
 			return { recorded: false as const };
@@ -713,6 +718,7 @@ export const finishError = internalMutation({
 		userId: v.string(),
 		errorCode: v.string(),
 		outcomeUnknown: v.boolean(),
+		refused: v.optional(v.boolean()),
 	},
 	handler: async (ctx, args) => {
 		const run = await ctx.db.get(args.runId);
@@ -726,7 +732,7 @@ export const finishError = internalMutation({
 		// failures cannot be converted into a retry-safe terminal state.
 		const status =
 			run.status === "provider_started" &&
-			(args.outcomeUnknown || recordedUsage !== null)
+			(args.outcomeUnknown || (recordedUsage !== null && !args.refused))
 				? "outcome_unknown"
 				: "failed";
 		const now = Date.now();

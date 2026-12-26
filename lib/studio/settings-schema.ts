@@ -4,6 +4,12 @@ import {
 	type LintCategory,
 	type LintOptions,
 } from "@/lib/lint";
+import {
+	ENGLISH_VARIETIES,
+	type EnglishVariety,
+	READING_AUDIENCES,
+	type ReadingAudience,
+} from "@/lib/proofing/types";
 import type { GoalKind } from "@/lib/stats/streak";
 
 export type { FocusScope, LintCategory, LintOptions };
@@ -41,6 +47,7 @@ export const SIDE_TOOLS = [
 	"overflow",
 	"comments",
 	"history",
+	"check",
 	"assist",
 ] as const;
 
@@ -80,6 +87,36 @@ export type PreviewVariant = "rendered" | "email";
  */
 export type AiTransformMode = "pending" | "replace";
 
+export type EnglishVarietySetting = "auto" | EnglishVariety;
+
+const MAX_DICTIONARY_WORDS = 1500;
+const MAX_CHECKS_OFF = 200;
+const MAX_ENTRY_LENGTH = 64;
+const MAX_DICTIONARY_BYTES = 32 * 1024;
+
+function cleanEntries(value: readonly unknown[], limit: number): string[] {
+	const entries = value
+		.filter((entry): entry is string => typeof entry === "string")
+		.map((entry) => entry.trim())
+		.filter((entry) => entry !== "" && entry.length <= MAX_ENTRY_LENGTH);
+	return [...new Set(entries)].slice(-limit);
+}
+
+export function cleanDictionary(words: readonly unknown[]): string[] {
+	const entries = cleanEntries(words, MAX_DICTIONARY_WORDS);
+	const encoder = new TextEncoder();
+	let room = MAX_DICTIONARY_BYTES;
+	const tooOld = entries.findLastIndex((entry) => {
+		room -= encoder.encode(JSON.stringify(entry)).length + 1;
+		return room < 0;
+	});
+	return entries.slice(tooOld + 1);
+}
+
+export function cleanChecksOff(rules: readonly unknown[]): string[] {
+	return cleanEntries(rules, MAX_CHECKS_OFF);
+}
+
 const GOAL_KINDS: GoalKind[] = ["at-least", "about", "at-most"];
 
 /** Clamp a goal target to a non-negative integer (0 = no goal). */
@@ -116,8 +153,16 @@ export type StudioSettings = {
 	readingFont: ReadingFont;
 	/** Text-zoom multiplier for the reading column (not the font size — the whole column). Device-local. */
 	readingScale: number;
-	/** Native browser spellcheck squigglies in the editors. */
+	/** Spelling and grammar checks in the editors (ADR-22). */
 	spellcheck: boolean;
+	/** The English that spelling follows; `auto` takes it from the browser. */
+	englishVariety: EnglishVarietySetting;
+	/** Who the draft is for, which decides how hard a sentence may be. */
+	readingAudience: ReadingAudience;
+	/** Words the writer has told the spelling check to accept. */
+	dictionary: string[];
+	/** Rule names the writer turned off, for both check families. */
+	checksOff: string[];
 	/** Persistent top formatting toolbar visibility. Device-local. */
 	formattingToolbar: boolean;
 	/** Convert pasted rich HTML (Word/Docs/web) into canonical Markdown on paste. */
@@ -149,7 +194,7 @@ export type StudioSettings = {
 	focusBlur: boolean;
 	/** Fade the toolbar and status bar while typing; the pointer brings them back. */
 	quietChrome: boolean;
-	/** Prose linter on/off (plan 004) — opt-in highlight-only, off by default. */
+	/** Style checks on/off (plan 004, ADR-22) — off by default. */
 	lint: boolean;
 	/** Per-category lint toggles (passive / readability / adverb / weasel). */
 	lintCategories: LintOptions;
@@ -176,6 +221,10 @@ export const DEFAULTS: StudioSettings = {
 	// Off by default: no squiggles while drafting; ⌘; turns on a checking pass.
 	spellcheck: false,
 	formattingToolbar: false,
+	englishVariety: "auto",
+	readingAudience: "general",
+	dictionary: [],
+	checksOff: [],
 	// Smart paste defaults ON — pasting from Word/Docs/web should land as clean
 	// canonical Markdown, not raw style spans (plan 007).
 	smartPaste: true,
@@ -193,7 +242,7 @@ export const DEFAULTS: StudioSettings = {
 	focusBlur: false,
 	// On, as in the Mac app: while the writer is in the sentence, the chrome is not.
 	quietChrome: true,
-	// Prose linter is opt-in — off by default (highlighting fights minimalism); all
+	// Style checks are opt-in — off by default (highlighting fights minimalism); all
 	// categories on once enabled, each individually toggleable.
 	lint: false,
 	lintCategories: {
@@ -311,6 +360,23 @@ export function coerceSettings(
 			typeof parsed.formattingToolbar === "boolean"
 				? parsed.formattingToolbar
 				: base.formattingToolbar,
+		englishVariety:
+			parsed.englishVariety === "auto" ||
+			(parsed.englishVariety &&
+				ENGLISH_VARIETIES.includes(parsed.englishVariety))
+				? parsed.englishVariety
+				: base.englishVariety,
+		readingAudience:
+			parsed.readingAudience &&
+			READING_AUDIENCES.includes(parsed.readingAudience)
+				? parsed.readingAudience
+				: base.readingAudience,
+		dictionary: Array.isArray(parsed.dictionary)
+			? cleanDictionary(parsed.dictionary)
+			: base.dictionary,
+		checksOff: Array.isArray(parsed.checksOff)
+			? cleanChecksOff(parsed.checksOff)
+			: base.checksOff,
 		smartPaste:
 			typeof parsed.smartPaste === "boolean"
 				? parsed.smartPaste
@@ -494,6 +560,11 @@ export function mergeSyncedJson(
 		if (key in incoming) synced[key] = incoming[key];
 	}
 	return coerceSettings({ ...current, ...synced }, current);
+}
+
+export function withoutPersonalWords(settings: StudioSettings): StudioSettings {
+	const { dictionary, checksOff } = DEFAULTS;
+	return { ...settings, dictionary, checksOff };
 }
 
 /** Which synced settings differ between two states. */

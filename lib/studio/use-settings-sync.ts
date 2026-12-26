@@ -1,5 +1,6 @@
 "use client";
 
+import { useAuth } from "@clerk/nextjs";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
 	type Dispatch,
@@ -12,6 +13,12 @@ import {
 import { useDebouncedCallback } from "use-debounce";
 
 import { api } from "@/convex/_generated/api";
+import {
+	readAccountSettings,
+	takeUnsentWithoutAccount,
+	writeAccountSettings,
+} from "@/lib/studio/account-data";
+import { isAccountDeleted } from "@/lib/studio/account-storage";
 import { SETTINGS_STORAGE_KEY } from "@/lib/studio/appearance";
 import {
 	changedSyncedKeys,
@@ -21,6 +28,7 @@ import {
 	SYNCED_KEYS,
 	type SyncedKey,
 	serializeSynced,
+	withoutPersonalWords,
 } from "@/lib/studio/settings-schema";
 
 /**
@@ -28,9 +36,10 @@ import {
  *
  * The rules, in order of precedence:
  *
- *  1. **localStorage is always written**, signed in or not. It holds every
- *     setting including the device-local ones, it is what the pre-paint
- *     appearance script reads, and it is the only store when offline.
+ *  1. **localStorage is always written**, signed in or not. It is what the
+ *     pre-paint appearance script reads, and the only store when offline. The
+ *     writer's own words are left out of the shared copy and kept under a key
+ *     that names the account.
  *  2. **On first hydration the server wins.** A device that has never signed in
  *     on this account seeds the server from its own localStorage; after that,
  *     signing in on a new machine adopts the writer's settings rather than
@@ -64,12 +73,12 @@ export const SETTINGS_RETRY_BASE_MS = 2000;
  */
 const MAX_RETRY_ATTEMPTS = 6;
 
-/** Where the unsent-key set survives a reload. */
-export const SETTINGS_DIRTY_STORAGE_KEY = "recto:settings-dirty";
-
 function writeLocalStorage(settings: StudioSettings): void {
 	try {
-		window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+		window.localStorage.setItem(
+			SETTINGS_STORAGE_KEY,
+			JSON.stringify(withoutPersonalWords(settings)),
+		);
 	} catch {
 		// Private mode / quota — settings simply won't persist on this device.
 	}
@@ -77,35 +86,8 @@ function writeLocalStorage(settings: StudioSettings): void {
 
 const SYNCED_KEY_SET = new Set<string>(SYNCED_KEYS);
 
-function readDirtyKeys(): SyncedKey[] {
-	try {
-		const raw = window.localStorage.getItem(SETTINGS_DIRTY_STORAGE_KEY);
-		if (!raw) return [];
-		const parsed: unknown = JSON.parse(raw);
-		if (!Array.isArray(parsed)) return [];
-		return parsed.filter((key): key is SyncedKey =>
-			typeof key === "string" ? SYNCED_KEY_SET.has(key) : false,
-		);
-	} catch {
-		return [];
-	}
-}
-
-function writeDirtyKeys(keys: Iterable<SyncedKey>): void {
-	try {
-		const list = [...keys];
-		if (list.length === 0) {
-			window.localStorage.removeItem(SETTINGS_DIRTY_STORAGE_KEY);
-		} else {
-			window.localStorage.setItem(
-				SETTINGS_DIRTY_STORAGE_KEY,
-				JSON.stringify(list),
-			);
-		}
-	} catch {
-		// Same posture as the settings blob itself: unavailable storage costs
-		// durability across a reload, not correctness in this session.
-	}
+function syncedKeysIn(keys: readonly string[]): SyncedKey[] {
+	return keys.filter((key): key is SyncedKey => SYNCED_KEY_SET.has(key));
 }
 
 export function useSettingsSync(
@@ -113,6 +95,7 @@ export function useSettingsSync(
 	setSettings: Dispatch<SetStateAction<StudioSettings>>,
 ): void {
 	const { isAuthenticated } = useConvexAuth();
+	const { userId } = useAuth();
 	const remote = useQuery(api.settings.get, isAuthenticated ? {} : "skip");
 	const save = useMutation(api.settings.save);
 
@@ -162,29 +145,46 @@ export function useSettingsSync(
 	 */
 	const resendRef = useRef<() => void>(() => {});
 
-	const markDirty = useCallback((keys: Iterable<SyncedKey>) => {
-		revisionRef.current += 1;
-		for (const key of keys) dirtyRef.current.set(key, revisionRef.current);
-		writeDirtyKeys(dirtyRef.current.keys());
+	const accountRef = useRef<string | null>(null);
+	const userIdRef = useRef(userId);
+	userIdRef.current = userId;
+	const storedRef = useRef("");
+
+	const storeAccount = useCallback(() => {
+		const account = accountRef.current;
+		if (!account || userIdRef.current !== account) return;
+		const stored = {
+			json: serializeSynced(settingsRef.current),
+			unsent: [...dirtyRef.current.keys()],
+		};
+		const signature = JSON.stringify(stored);
+		if (signature === storedRef.current) return;
+		storedRef.current = signature;
+		writeAccountSettings(account, stored);
 	}, []);
 
-	useEffect(() => {
-		writeLocalStorage(settings);
-	}, [settings]);
+	const markDirty = useCallback(
+		(keys: Iterable<SyncedKey>) => {
+			revisionRef.current += 1;
+			for (const key of keys) dirtyRef.current.set(key, revisionRef.current);
+			storeAccount();
+		},
+		[storeAccount],
+	);
 
-	// Unsent work from a previous session. Restored before the first push so a
-	// reload mid-outage does not quietly drop the change.
 	useEffect(() => {
-		const restored = readDirtyKeys();
-		if (restored.length > 0) markDirty(restored);
-	}, [markDirty]);
+		if (!isAccountDeleted(accountRef.current)) writeLocalStorage(settings);
+		storeAccount();
+	}, [settings, storeAccount]);
 
 	const flush = useCallback(async (): Promise<void> => {
 		if (savingRef.current) return;
+		if (userIdRef.current !== accountRef.current) return;
+		if (isAccountDeleted(accountRef.current)) return;
 		const json = serializeSynced(settingsRef.current, unknownRef.current);
 		if (json === serverJsonRef.current) {
 			dirtyRef.current.clear();
-			writeDirtyKeys([]);
+			storeAccount();
 			return;
 		}
 
@@ -209,7 +209,7 @@ export function useSettingsSync(
 						dirtyRef.current.delete(key);
 					}
 				}
-				writeDirtyKeys(dirtyRef.current.keys());
+				storeAccount();
 				setAttempts((count) => (count === 0 ? count : 0));
 				// Keys the writer changed while this request was in flight are still
 				// dirty. Nothing else will notice — there is no new change to react
@@ -240,16 +240,34 @@ export function useSettingsSync(
 		} finally {
 			savingRef.current = false;
 		}
-	}, [save, setSettings]);
+	}, [save, setSettings, storeAccount]);
 
 	const push = useDebouncedCallback(() => {
 		void flush();
 	}, SETTINGS_SAVE_DEBOUNCE_MS);
 	resendRef.current = push;
 
+	useEffect(() => {
+		if (!userId || userId === accountRef.current) return;
+		if (accountRef.current) {
+			push.cancel();
+			window.location.reload();
+			return;
+		}
+		accountRef.current = userId;
+		const stored = readAccountSettings(userId);
+		const ownerless = takeUnsentWithoutAccount();
+		const shared = withoutPersonalWords(settingsRef.current);
+		const own = stored ? mergeSyncedJson(shared, stored.json) : shared;
+		settingsRef.current = own;
+		setSettings(own);
+		markDirty(syncedKeysIn(stored?.unsent ?? ownerless));
+	}, [userId, setSettings, push, markDirty]);
+
 	// Hydrate once, then adopt changes made on other devices.
 	useEffect(() => {
-		if (!isAuthenticated || remote === undefined) return;
+		if (!isAuthenticated || !userId || remote === undefined) return;
+		if (userId !== accountRef.current) return;
 
 		if (!hydrated) {
 			setHydrated(true);
@@ -291,7 +309,7 @@ export function useSettingsSync(
 			return;
 		}
 		setSettings((current) => mergeSyncedJson(current, remote.json));
-	}, [isAuthenticated, remote, hydrated, push, setSettings, markDirty]);
+	}, [isAuthenticated, userId, remote, hydrated, push, setSettings, markDirty]);
 
 	// Track local changes and schedule a push. Device-local settings change this
 	// object too and must not cost a mutation, so the comparison is over the
@@ -302,7 +320,11 @@ export function useSettingsSync(
 		previousRef.current = settings;
 		if (!isAuthenticated || !hydrated) return;
 
-		const changed = changedSyncedKeys(previous, settings);
+		const server = mergeSyncedJson(previous, serverJsonRef.current ?? "{}");
+		const unlikeServer = new Set(changedSyncedKeys(server, settings));
+		const changed = changedSyncedKeys(previous, settings).filter(
+			(key) => unlikeServer.has(key) || dirtyRef.current.has(key),
+		);
 		if (changed.length === 0) return;
 		markDirty(changed);
 		// A new change is new information: whatever made the last attempt fail is
