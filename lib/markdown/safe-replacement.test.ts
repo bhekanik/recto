@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import * as parser from "./parse";
 import { safeReplacements } from "./safe-replacement";
 
 function replaced(markdown: string, words: string, text: string) {
@@ -17,7 +18,7 @@ function replaced(markdown: string, words: string, text: string) {
 describe("safeReplacements", () => {
 	it.each([
 		["Read teh book.", "teh", "the", "Read the book."],
-		["Do it in **order** to win.", "in **order** to", "to", "Do it to win."],
+		["Do it in **order** to win.", "in **order** to", "to", null],
 		["The _the_ cat.", "The _the", "The", null],
 		["A **very** good day.", "very", "", null],
 		["A [very](https://a.b) good day.", " [very", "", null],
@@ -48,6 +49,26 @@ describe("safeReplacements", () => {
 		["Read [teh] now.\n\n[teh]: https://a.b", "teh", "the", null],
 		["See ![teh].\n\n[teh]: https://a.b", "teh", "the", null],
 		["Read this.\n\n[teh]: https://a.b", "teh", "the", null],
+		["The[^a\\]b] the cat.\n\n[^a\\]b]: Note.", "The[^a\\]b] the", "The", null],
+		["The[^a\\_b] the cat.\n\n[^a\\_b]: Note.", "The[^a\\_b] the", "The", null],
+		["Sum:\nA | B\n--- | ---\nOne | two", "---", "—", null],
+		["| A | B |\n| - | - |\n| the | the |", "the | the", "the", null],
+		[
+			"| A | B |\n| - | - |\n| the the | c |",
+			"the the",
+			"the",
+			"| A | B |\n| - | - |\n| the | c |",
+		],
+		["Teh day\n---\n\nEnd.", "---", "—", null],
+		["See [x](https://a.b/teh) now.", "teh", "the", null],
+		["Teh \\* star.", " \\*", "", "Teh star."],
+		["> Read [teh]\n> now.\n\n[teh]: https://a.b", "teh", "the", null],
+		[
+			"> A test,with *luck*\n> here.",
+			",",
+			", ",
+			"> A test, with *luck*\n> here.",
+		],
 		[
 			"Read [teh][ref] now.\n\n[ref]: https://a.b",
 			"teh",
@@ -56,5 +77,26 @@ describe("safeReplacements", () => {
 		],
 	])("in %j replaces %j with %j", (markdown, words, text, expected) => {
 		expect(replaced(markdown, words, text)).toBe(expected);
+	});
+
+	it("reads only the paragraph and its own definitions for each fix", () => {
+		const count = 300;
+		const paragraphs = Array.from(
+			{ length: count },
+			(_, index) => `Read [teh item][r${index}] and a note[^f${index}] here.`,
+		);
+		const definitions = paragraphs.map(
+			(_, index) => `[r${index}]: https://a.b/${index}\n\n[^f${index}]: Note.`,
+		);
+		const markdown = [...paragraphs, ...definitions].join("\n\n");
+		const parse = vi.spyOn(parser, "parseMarkdown");
+		const makeSafe = safeReplacements(markdown);
+		for (const { index } of markdown.matchAll(/teh/g))
+			expect(makeSafe({ from: index, to: index + 3, text: "the" })).not.toBe(
+				null,
+			);
+		const lengths = parse.mock.calls.map(([source]) => source.length);
+		expect(lengths.filter((length) => length > 200)).toEqual([markdown.length]);
+		parse.mockRestore();
 	});
 });
