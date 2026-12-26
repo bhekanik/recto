@@ -197,6 +197,26 @@ describe("documents.commitEdit", () => {
 		expect(nodes.map((n) => n.nodeId)).toContain("node-b");
 	});
 
+	it("stores the full text of an offline edit whose parent was cleaned up", async () => {
+		const t = convexTest(schema, modules);
+		const { owner, documentId } = await newDocument(t);
+		const node = nodeFor("offline", "cleaned-up", "Old", "Old and new");
+
+		await owner.mutation(api.documents.commitEdit, {
+			documentId,
+			node,
+			markdown: "Old and new",
+			wordCount: 3,
+			expectedHeadNodeId: "cleaned-up",
+			clientMutationId: "commit-offline",
+		});
+
+		const nodes = await owner.query(api.docNodes.listSince, { documentId });
+		expect(nodes.find(({ nodeId }) => nodeId === "offline")?.snapshot).toBe(
+			"Old and new",
+		);
+	});
+
 	it("replays a retried clientMutationId instead of re-committing", async () => {
 		const t = convexTest(schema, modules);
 		const { owner, documentId, rootNodeId } = await newDocument(t);
@@ -695,6 +715,38 @@ describe("documents.commitEdit", () => {
 					owner.mutation(api.documents.commitEdit, {
 						...validCommit,
 						node: { ...validCommit.node, nodeId: "" },
+					}),
+			},
+			{
+				label: "commitEdit malformed patch",
+				code: "invalid_argument",
+				message: "Malformed patch",
+				run: () =>
+					owner.mutation(api.documents.commitEdit, {
+						...validCommit,
+						node: { ...validCommit.node, patch: "not json" },
+					}),
+			},
+			{
+				label: "append malformed patch",
+				code: "invalid_argument",
+				message: "Malformed patch",
+				run: () =>
+					owner.mutation(api.docNodes.append, {
+						documentId,
+						...validCommit.node,
+						patch: JSON.stringify({ from: 2, to: 1, insert: "" }),
+					}),
+			},
+			{
+				label: "append without a patch or a snapshot",
+				code: "invalid_argument",
+				message: "Malformed patch",
+				run: () =>
+					owner.mutation(api.docNodes.append, {
+						documentId,
+						...validCommit.node,
+						patch: "",
 					}),
 			},
 			{

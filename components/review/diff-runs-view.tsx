@@ -134,6 +134,7 @@ type DiffHunksBodyProps = {
 	runs: DiffRun[];
 	/** Hunk indices currently marked to accept (see lib/history/diff.groupHunks). */
 	accepted: Set<number>;
+	conflicts: ReadonlySet<number>;
 	/** Toggle one hunk's accept/reject state. */
 	onToggleHunk: (index: number) => void;
 };
@@ -154,6 +155,7 @@ type DiffHunksBodyProps = {
 export function DiffHunksBody({
 	runs,
 	accepted,
+	conflicts,
 	onToggleHunk,
 }: DiffHunksBodyProps) {
 	const hunks = groupHunks(runs);
@@ -192,6 +194,7 @@ export function DiffHunksBody({
 		const hunk = hunkByFirstRun.get(i);
 		if (!hunk) continue; // mid-hunk run, already emitted by its hunk block
 		const isAccepted = accepted.has(hunk.index);
+		const change = conflicts.has(hunk.index) ? "conflicting change" : "change";
 		blocks.push(
 			<span
 				key={`hunk-${hunk.index}`}
@@ -227,10 +230,10 @@ export function DiffHunksBody({
 					aria-pressed={isAccepted}
 					aria-label={
 						isAccepted
-							? `Reject change ${hunk.index + 1}`
-							: `Accept change ${hunk.index + 1}`
+							? `Reject ${change} ${hunk.index + 1}`
+							: `Accept ${change} ${hunk.index + 1}`
 					}
-					title={isAccepted ? "Reject this change" : "Accept this change"}
+					title={isAccepted ? `Reject this ${change}` : `Accept this ${change}`}
 					className={cn(
 						"inline-flex size-4 shrink-0 items-center justify-center rounded-full border align-baseline transition-colors",
 						isAccepted

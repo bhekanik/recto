@@ -1,5 +1,5 @@
 import { convexTest, type TestConvex } from "convex-test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 
@@ -13,6 +13,8 @@ const modules: Record<string, () => Promise<unknown>> = {
 	"./documents.ts": () => import("./documents"),
 	"./retention.ts": () => import("./retention"),
 	"./review.ts": () => import("./review"),
+	"./blobReferences.ts": () => import("./blobReferences"),
+	"./sweepRuns.ts": () => import("./sweepRuns"),
 	"./_generated/api.js": () => import("./_generated/api"),
 	"./_generated/server.js": () => import("./_generated/server"),
 };
@@ -24,6 +26,18 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const OLD = Date.now() - 40 * DAY_MS;
 
 type TestCtx = TestConvex<typeof schema>;
+
+async function sweep(t: TestCtx): Promise<void> {
+	vi.useFakeTimers();
+	await t.mutation(internal.retention.sweep, {});
+	await t.finishAllScheduledFunctions(vi.runAllTimers);
+	vi.useRealTimers();
+}
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
 
 /** Insert a docNodes row directly (retention only reads, never validates). */
 function insertNode(
@@ -116,9 +130,8 @@ describe("plan 014 — retention × review-branch integrity", () => {
 			}),
 		);
 
-		const result = await t.mutation(internal.retention.sweep, {});
+		await sweep(t);
 
-		expect(result).toEqual({ pruned: 1, prunedBranchRows: 0 });
 		expect(await listNodeIds(t, documentId)).toEqual(
 			["branch-head", "branch-mid", rootNodeId].sort(),
 		);
@@ -161,9 +174,8 @@ describe("plan 014 — retention × review-branch integrity", () => {
 			}),
 		);
 
-		const result = await t.mutation(internal.retention.sweep, {});
+		await sweep(t);
 
-		expect(result).toEqual({ pruned: 1, prunedBranchRows: 1 });
 		expect(await listNodeIds(t, documentId)).toEqual([rootNodeId]);
 		expect(await t.run(async (ctx) => ctx.db.get(branchId))).toBeNull();
 	});
@@ -188,9 +200,8 @@ describe("plan 014 — retention × review-branch integrity", () => {
 			}),
 		);
 
-		const result = await t.mutation(internal.retention.sweep, {});
+		await sweep(t);
 
-		expect(result).toEqual({ pruned: 0, prunedBranchRows: 0 });
 		expect(await t.run(async (ctx) => ctx.db.get(branchId))).not.toBeNull();
 	});
 
@@ -240,9 +251,8 @@ describe("plan 014 — retention × review-branch integrity", () => {
 			}),
 		);
 
-		const result = await t.mutation(internal.retention.sweep, {});
+		await sweep(t);
 
-		expect(result).toEqual({ pruned: 1, prunedBranchRows: 1 });
 		expect(await listNodeIds(t, documentId)).toEqual(
 			["merge-node", rootNodeId].sort(),
 		);
@@ -283,11 +293,114 @@ describe("plan 014 — retention × review-branch integrity", () => {
 			});
 		});
 
-		const result = await t.mutation(internal.retention.sweep, {});
+		await sweep(t);
 
-		expect(result).toEqual({ pruned: 1, prunedBranchRows: 0 });
 		expect(await listNodeIds(t, documentId)).toEqual(
 			["tagged-old", rootNodeId].sort(),
 		);
+	});
+
+	it("prunes an abandoned branch longer than one delete batch", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Long branch" },
+		);
+		await t.run(async (ctx) => {
+			const insert = async (nodeId: string, parentNodeId: string) => {
+				await ctx.db.insert("docNodes", {
+					documentId,
+					nodeId,
+					parentNodeId,
+					patch: JSON.stringify({ from: 0, to: 0, insert: "x" }),
+					selection: null,
+					origin: "owner-device",
+					createdAt: OLD,
+				});
+			};
+			for (let i = 0; i < 20; i += 1) {
+				await insert(`live-${i}`, i === 0 ? rootNodeId : `live-${i - 1}`);
+			}
+			for (let i = 0; i < 200; i += 1) {
+				await insert(`dead-${i}`, i === 0 ? "live-10" : `dead-${i - 1}`);
+			}
+			await ctx.db.patch(documentId, { currentNodeId: "live-19" });
+		});
+
+		await sweep(t);
+
+		const left = await listNodeIds(t, documentId);
+		expect(left).toHaveLength(21);
+		expect(left.some((id) => id.startsWith("dead-"))).toBe(false);
+	});
+
+	it("stops pruning a branch that was tagged or extended after it was read", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Changed mid-sweep" },
+		);
+		const patch = { from: 0, to: 0, insert: "x" };
+		const old = {
+			documentId,
+			patch,
+			origin: "owner-device",
+			createdAt: OLD,
+		};
+		await insertNode(t, { ...old, nodeId: "tagged", parentNodeId: rootNodeId });
+		await insertNode(t, { ...old, nodeId: "grown", parentNodeId: rootNodeId });
+		const ids = await t.run(async (ctx) => {
+			const rows = await ctx.db.query("docNodes").collect();
+			await ctx.db.insert("versions", {
+				documentId,
+				nodeId: "tagged",
+				label: "v1",
+				kind: "manual",
+				createdAt: Date.now(),
+			});
+			return Object.fromEntries(rows.map((row) => [row.nodeId, row._id]));
+		});
+		await insertNode(t, { ...old, nodeId: "child", parentNodeId: "grown" });
+
+		for (const nodeId of ["tagged", "grown"]) {
+			await t.mutation(internal.retention.prune, {
+				documentId,
+				ids: [ids[nodeId] as import("./_generated/dataModel").Id<"docNodes">],
+			});
+		}
+
+		expect(await listNodeIds(t, documentId)).toHaveLength(4);
+	});
+
+	it("prunes a draft of multi-byte snapshots within the transaction limits", async () => {
+		const t = convexTest({ schema, modules, transactionLimits: true });
+		const owner = t.withIdentity(OWNER);
+		const errors = vi.spyOn(console, "error");
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Multi-byte" },
+		);
+		const text = "漢".repeat(315_000);
+		await t.run(async (ctx) => {
+			await ctx.db.patch(documentId, { markdown: text });
+		});
+		for (let i = 0; i < 14; i += 1) {
+			await insertNode(t, {
+				documentId,
+				nodeId: `dead-${i}`,
+				parentNodeId: i === 0 ? rootNodeId : `dead-${i - 1}`,
+				patch: { from: 0, to: 0, insert: "" },
+				snapshot: text,
+				origin: "owner-device",
+				createdAt: OLD,
+			});
+		}
+
+		await sweep(t);
+
+		expect(errors).not.toHaveBeenCalled();
+		expect(await listNodeIds(t, documentId)).toEqual([rootNodeId]);
 	});
 });

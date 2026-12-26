@@ -77,8 +77,6 @@ function installLocalStorage() {
 }
 
 vi.mock("convex/react", () => ({
-	useQuery: (_ref: unknown, args: unknown) =>
-		args === "skip" ? undefined : dagRows,
 	useMutation: (ref: never) => {
 		const name = getFunctionName(ref);
 		const existing = mutationFns.get(name);
@@ -94,6 +92,11 @@ vi.mock("convex/react", () => ({
 		mutationFns.set(name, fn);
 		return fn;
 	},
+}));
+
+vi.mock("./use-history-nodes", () => ({
+	useHistoryNodes: (documentId: string | null) =>
+		documentId === null ? undefined : dagRows,
 }));
 
 const { decideServerPointer, useDocumentHistory } = await import(

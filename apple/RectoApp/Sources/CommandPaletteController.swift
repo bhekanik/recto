@@ -71,14 +71,16 @@ final class CommandPaletteController {
     /// that hosts it when the key window is a popover, or over the library when
     /// the key window has no editor at all (Settings). A second ⌘K while it is
     /// up leaves it up, like the web.
-    /// - Parameter query: Opens already filtered, e.g. "Export as" for the web's
+    /// - Parameter query: Opens already filtered, e.g. "Export" for the web's
     ///   ⌃⇧E, which offers the export commands.
     func open(over keyWindow: NSWindow? = NSApp.keyWindow, library: PaletteLibrary, query: String = "") {
         guard !isOpen, let window = editors.surfaceWindow(for: keyWindow) else { return }
         if window !== keyWindow { window.makeKeyAndOrderFront(nil) }
         let editor = editors.controller(in: window)
+        let sections = Self.sections(settings: settings, library: library, editor: editor)
         let model = PaletteModel(
-            sections: Self.sections(settings: settings, library: library, editor: editor),
+            sections: sections,
+            blocked: Self.blocked(missingFrom: sections, settings: settings, library: library, editor: editor),
             run: { [weak self] item in self?.run(item, editor: editor, library: library) },
             close: { [weak self] in self?.close() }
         )
@@ -108,8 +110,7 @@ final class CommandPaletteController {
                 id: "heading-\(heading.index)",
                 kind: .heading(heading),
                 label: heading.text.isEmpty ? "(untitled heading)" : heading.text,
-                detail: .text("H\(heading.depth)"),
-                searchValue: "heading \(heading.text) h\(heading.depth)"
+                detail: .text("H\(heading.depth)")
             )
         }
         let model = PaletteModel(
@@ -235,7 +236,9 @@ final class CommandPaletteController {
                editor.map({ !$0.currentPresentation().isEditable }) ?? true {
                 actions.removeAll()
             }
-            var items = actions.map(PaletteItem.init(action:))
+            var items = actions.map {
+                PaletteItem(action: $0, isOn: CommandRegistry.isOn($0.id, settings: settings, editor: editor))
+            }
             if section == .documents {
                 if !library.canOpenInWeb {
                     items.removeAll { $0.id == "open-in-web" }
@@ -246,14 +249,47 @@ final class CommandPaletteController {
                             id: "document-\(document.localId)",
                             kind: .document(localId: document.localId),
                             label: document.title,
-                            detail: .text("\(document.wordCount.formatted()) w"),
-                            searchValue: "document \(document.title)"
+                            detail: .text("\(document.wordCount.formatted()) w")
                         )
                     }
                 }
             }
             return items.isEmpty ? nil : PaletteSection(title: section.rawValue, items: items)
         }
+    }
+
+    static func blocked(
+        missingFrom sections: [PaletteSection],
+        settings: StudioSettings,
+        library: PaletteLibrary,
+        editor: EditorHostController?
+    ) -> [BlockedPaletteItem] {
+        let offered = Set(sections.flatMap(\.items).map(\.id))
+        return CommandRegistry.allActions.filter { !offered.contains($0.id) }.map { action in
+            let (reason, fix) = whyBlocked(action, settings: settings, library: library, editor: editor)
+            let isOn = CommandRegistry.isOn(action.id, settings: settings, editor: editor)
+            return BlockedPaletteItem(item: PaletteItem(action: action, isOn: isOn), reason: reason, fix: fix)
+        }
+    }
+
+    private static func whyBlocked(
+        _ action: CommandAction,
+        settings: StudioSettings,
+        library: PaletteLibrary,
+        editor: EditorHostController?
+    ) -> (reason: String, fix: String?) {
+        if action.section == .theme { return ("This colour theme is for dark mode only.", "appearance-dark") }
+        if action.section == .documents, action.id != "go-to-editor", action.id != "open-in-web" {
+            return ("You are signed out.", nil)
+        }
+        guard let editor else { return ("No document is open.", nil) }
+        if action.section == .ai, editor.ai != nil { return ("Assist is off.", "toggle-ai") }
+        if action.section == .format || action.id == "add-flag" {
+            return ("Preview shows the finished text, so it can’t be edited.", "mode-rich")
+        }
+        return editor.cloud == nil
+            ? ("It needs a document from your Recto library.", nil)
+            : ("This document hasn’t synced yet.", nil)
     }
 
     private func run(_ item: PaletteItem, editor: EditorHostController?, library: PaletteLibrary) {

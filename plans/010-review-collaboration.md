@@ -310,19 +310,20 @@ export const reviewerAppend = mutation({
 		return { nodeId: args.nodeId, branchId };
 	}});
 
-// getBranchDiff: owner-only; materialize branch head + owner current, return both strings.
+// getBranchDiff: owner-only; owner current + the merged result (ADR-40), not the raw branch head.
 export const getBranchDiff = query({ args: { documentId, branchId },
 	handler: async (ctx, args) => {
 		await requireOwnedDocument(ctx, args.documentId);
-		// collect docNodes by_document, materialize(branch.headNodeId) and materialize(doc.currentNodeId)
+		// collect docNodes by_document, merge the branch onto the owner's current text;
+		//   branchMarkdown is the MERGED text
 		return { branchMarkdown, currentMarkdown };
 	}});
 
-// acceptBranch: owner-only; additive merge forward (mirror versions.restore).
+// acceptBranch: owner-only; three-way merge onto the owner's current text (ADR-40).
 export const acceptBranch = mutation({ args: { documentId, branchId },
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
-		// materialize(branch.headNodeId); append new node parented at doc.currentNodeId
+		// refuse unless open, unmoved and free of conflicts; append new node parented at doc.currentNodeId
 		//   (origin "review-accept"), snapshot = merged markdown; patch doc currentNodeId/markdown.
 		// set branch.status = "accepted".
 		return { newNodeId };
@@ -346,7 +347,7 @@ Assert, in order:
 3. **Grant suggester** (insert a `documentShares` row via `t.run` direct db write, or a share mutation if you wrote one — direct db write is fine for the spike). Reviewer `reviewerAppend` of 2–3 nodes now succeeds; each node has `origin === "review:<reviewerSubject>"`; a `reviewBranches` row exists with `status:"open"`, `baseNodeId === ownerCurrentNodeId0`, `headNodeId === last reviewer nodeId`.
 4. **Owner document is untouched**: re-fetch the doc → `markdown === ownerMarkdown0`, `currentNodeId === ownerCurrentNodeId0`, `updatedAt === ownerUpdatedAt0`. **This is the load-bearing assertion.**
 5. **Diff is materializable**: `getBranchDiff` returns `branchMarkdown !== currentMarkdown`, and `diffRuns(currentMarkdown, branchMarkdown)` (import from `@/lib/history/diff`) has ≥1 run with `type:"add"` or `type:"del"`.
-6. **Accept is additive**: `acceptBranch` → doc `currentNodeId` is a NEW id, `markdown === branchMarkdown`, and the pre-accept owner node (`ownerCurrentNodeId0`) **still exists** in `docNodes` (history preserved). Branch `status === "accepted"`.
+6. **Accept is additive**: `acceptBranch` → doc `currentNodeId` is a NEW id, `markdown === getBranchDiff(...).branchMarkdown` (the merged text, ADR-40), and the pre-accept owner node (`ownerCurrentNodeId0`) **still exists** in `docNodes` (history preserved). Branch `status === "accepted"`.
 7. **Reject is a no-op on data**: open a second reviewer branch, `rejectBranch` → branch `status === "rejected"`, no `docNodes` deleted, doc unchanged.
 8. **Reviewer cannot accept/reject**: `acceptBranch`/`rejectBranch` as the reviewer identity → throws.
 9. **Commenter cannot suggest**: grant a third user `commenter`; `reviewerAppend` → throws (role below `suggester`).
@@ -503,7 +504,7 @@ PURE, no Convex. Cases:
 
 - **Suggestions are branch-based, reusing the undo tree** — a reviewer's edits are `docNodes` on a branch off the owner's `currentNodeId` at open time (`baseNodeId`), origin `review:<reviewerUserId>`. They never advance `documents.currentNodeId` or write `documents.markdown`.
 - **`reviewBranches` is a small index over those nodes**, NOT a second copy of the content. `headNodeId` advances as the reviewer appends; the content lives in `docNodes`. Justification for a dedicated table (vs. inferring branches from `origin`): the owner needs O(1) "list open branches for this doc" + a per-branch `status` to drive Accept/Reject/hide-rejected, which an origin scan can't give cheaply, and `status` has nowhere else to live.
-- **Accept = additive merge forward** (mirror `versions.restore`): materialize the branch head, append a new node parented at the owner's CURRENT tip (so concurrent owner edits since branch-open are preserved — the merge is forward from the live tip, the diff in the surface shows branch-head vs. live-current), advance `currentNodeId`. **Branch-level for v1** (the whole branch head is merged as one node).
+- **Accept = three-way merge** ([ADR-40](../docs/blueprint/14-tech-decisions.md#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed)): apply what the reviewer changed since the text they started from onto the owner's CURRENT text, append the result as a new node parented at the owner's current tip, advance `currentNodeId`. The surface shows current vs. merged result. Overlapping changes are conflicts and are never resolved without the owner. This replaces the first version, which wrote the branch head over the owner's text and removed anything the owner wrote after the branch opened.
 - **Reject = `status:"rejected"`** only; retention prunes the abandoned subtree later.
 - **The reviewer editor seeds once and is append-only** — it must NOT re-seed from the owner's reactive `documents.get` markdown (that would clobber the reviewer's in-progress branch). This is the "editor owns live state" rule applied to reviewer mode.
 
@@ -565,6 +566,6 @@ For the human/agent who owns this after it lands:
 - **Per-hunk accept/reject is deliberately deferred.** v1 accepts/rejects a whole branch. To add per-hunk: the review surface already has `diffRuns` runs; map each add/del run back to a markdown range and synthesize a partial merged markdown, then feed that to an accept variant. The branch-based model supports it (you'd append a node materializing the partial merge), but it's significant UI + range-mapping work. **Update 2026-07-05:** shipped in `00f9e96`/`3a5119d` — this deferral note is historical.
 - **Revoking a share does NOT remove existing reviewer branches/comments** (intentional — the owner may still want to review/accept work done before revocation). If a "purge on revoke" is ever wanted, add it to `shares.revoke` explicitly.
 - **Rejected branches are pruned by the 30-day retention window, not immediately.** They're hidden from the UI via `status:"rejected"`. If immediate pruning is wanted, extend `convex/retention.ts` to treat `status:"rejected"` branch subtrees as eligible regardless of recency (careful: don't orphan snapshots a survivor depends on — the existing `sweep` keeps ancestor chains).
-- **Accept merges from the owner's CURRENT tip, not the branch's base.** If the owner edited after the reviewer opened their branch, those edits are preserved and the accept fork-forwards over them. The diff shown is branch-head vs. live-current, so the owner sees exactly what will change.
+- **Accept merges onto the owner's CURRENT text, from the text the reviewer started from** (ADR-40). Edits the owner made after the reviewer started are kept, and an overlap is a conflict the owner has to decide. The diff shown is live-current vs. merged result, so the owner sees exactly what will change.
 - **What a reviewer should scrutinize in the PR**: that no reviewer code path can reach `documents.updateMarkdown`/`updateCurrentNodeId`; that `requireDocumentAccess` correctly ranks roles and never leaks document existence (same error message as `requireOwnedDocument`); that comment anchoring's orphan path never deletes; that the reviewer editor seeds once and is not bound to a reactive `useQuery` of the owner's markdown.
 - **Multi-user is new** — watch for Convex per-value/per-transaction ceilings if a single doc accumulates many reviewer branches; the cascade-delete in `documents.remove` should also delete `documentShares`/`reviewBranches`/`comments` for that doc (add this when wiring Phase A/B — it's currently only `docNodes`+`versions`; flag it if not done).
