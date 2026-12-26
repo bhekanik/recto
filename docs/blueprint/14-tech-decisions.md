@@ -1618,8 +1618,11 @@ In Raw and Vim, each key turned the whole document into canonical Markdown twice
 - The word count changes at a pause, or about every 5 s of unbroken typing. It no longer changes on every key.
 - A node leaves out its snapshot when the patch and the snapshot together would not fit in one row. A later node takes the snapshot. A single patch over the limit is still refused, as before: the text stays in the crash copy and the document shows as not synced.
 - Rich mode still serializes when it reports a change. Sync and history now share that result.
+- Rich mode reports a change 200 ms after the last key, in separate tasks: write the Markdown, parse it, then make it canonical and report it. A key can run between them, and it cancels the tasks that are left. An undo, a save or a mode switch still reports at once.
+- One parsed tree of the latest text serves the canonical form, the word count, the outline and the flags list. Code that reads this tree must not change it.
 - `updateMarkdown` can still send text beside a commit in one case: an edit that changes nothing in the canonical text, such as a space at the end of a line, arrives while a commit is in flight. That save is safe, because the server refuses one that names a head it does not have.
-- The outline and the flags list still parse the whole document after each commit. A key that lands on that work can wait for it.
+- The outline and the flags list read the document only while a panel or the headings palette shows them. They read the live text before the first paint when one opens. After that, they wait until the editor has reported the last key. Ghosts and alternatives wait in the same way.
+- Some work in Rich mode is still one task for the whole document. A text that keeps the writer's own Markdown style is written and checked in one Milkdown call. An autosave or a save confirmation that finds an unreported edit converts the text at once. A key that lands on that work waits for it.
 
 ### References
 

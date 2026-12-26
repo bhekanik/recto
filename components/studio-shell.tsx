@@ -555,8 +555,8 @@ function StudioWorkspace() {
 		workspace,
 		registry,
 		syncedMarkdown: activeSync?.markdown ?? "",
-		outlinePanelOpen: sideTool === "outline",
-		headingsPaletteOpen: commandOpen && commandScope === "headings",
+		isShown:
+			sideTool === "outline" || (commandOpen && commandScope === "headings"),
 	});
 
 	// --- Writing flags: ⌘⇧X drops one, the notes panel lists them ---
@@ -565,7 +565,7 @@ function StudioWorkspace() {
 		workspace,
 		registry,
 		syncedMarkdown: activeSync?.markdown ?? "",
-		notesOpen: sideTool === "notes",
+		isShown: sideTool === "notes" || sideTool === "outline",
 	});
 
 	const flaggedHeadings = useMemo(

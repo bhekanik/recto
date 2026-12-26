@@ -1,9 +1,9 @@
 import {
 	countWords,
 	deriveTitleFromMdast,
-	parseMarkdown,
 	splitFrontmatter,
 } from "@/lib/markdown";
+import { readTree } from "@/lib/markdown/parse";
 
 export type TextFacts = { wordCount: number; title: string };
 
@@ -11,7 +11,7 @@ let latest: { markdown: string; facts: TextFacts } | null = null;
 
 export function readTextFacts(markdown: string): TextFacts {
 	if (latest?.markdown === markdown) return latest.facts;
-	const mdast = parseMarkdown(markdown);
+	const mdast = readTree(markdown);
 	const [first] = mdast.children;
 	const frontmatterTitle =
 		first?.type === "yaml"
