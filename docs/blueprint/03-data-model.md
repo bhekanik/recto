@@ -543,7 +543,7 @@ Retention rules, in priority order — a node is **kept** if **any** apply:
 
 1. **Tagged.** The node is referenced by any `versions.nodeId` for the document. Tagged history is permanent (D9). `versions.remove` only untags; it never deletes the node.
 2. **On the live spine.** The node is `documents.currentNodeId` or an ancestor of it (the path from root to head must always materialize).
-3. **Recent.** The node is within the recent retention window (by `createdAt`, e.g. the last N nodes / last M days), so recent undo/redo is always intact.
+3. **Recent.** The node is within the recent retention window (by `createdAt`, e.g. the last N nodes / last M days; for a draft that the server kept, by the time when the row was stored), so recent undo/redo is always intact.
 4. **Ancestor of a kept node.** Required so every kept node still materializes (its snapshot chain is intact).
 
 A node is **eligible for pruning** only when it is a **deep, abandoned branch** — reachable from neither the live spine nor any tag, and older than the recent window. Pruning removes whole abandoned subtrees, preserving the append-only invariant for everything that remains (we never rewrite a surviving node; we only drop dead ones). If pruning would orphan a snapshot that a surviving node depends on, that snapshot's subtree is retained.

@@ -1,10 +1,15 @@
 import type { GenericMutationCtx, GenericQueryCtx } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { isSuggestionOrigin, ownerOrigin } from "../lib/history/origin";
+import { computePatch, encodePatch } from "../lib/history/patch";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalQuery, mutation, query } from "./_generated/server";
 import { assertNotDeleting } from "./accountGuard";
-import { removeBlobReferences, syncBlobReferences } from "./blobReferences";
+import {
+	MAX_BLOB_REFERENCES_PER_SOURCE,
+	removeBlobReferences,
+	syncBlobReferences,
+} from "./blobReferences";
 import { startDocumentCleanup } from "./documentCleanup";
 import {
 	listDocumentSummaries,
@@ -12,7 +17,8 @@ import {
 	syncDocumentSummaryById,
 } from "./documentSummaries";
 import { parsePatch } from "./history";
-import { indexNode } from "./nodeReferences";
+import { HistoryPath, HistoryTooLongError } from "./historyPath";
+import { indexNode, nodeTokens } from "./nodeReferences";
 import { HEAD_ON_SUGGESTION, type RefusalCode } from "./refusalCodes";
 
 type QueryCtx = GenericQueryCtx<import("./_generated/dataModel").DataModel>;
@@ -124,6 +130,59 @@ export async function canRebuildFrom(
 		)
 		.unique();
 	return parent !== null;
+}
+
+async function headText(
+	ctx: MutationCtx,
+	doc: Doc<"documents">,
+): Promise<string | null> {
+	try {
+		const path = await HistoryPath.open(ctx, doc._id);
+		return await path.text(doc.currentNodeId);
+	} catch (error) {
+		if (error instanceof HistoryTooLongError) return null;
+		throw error;
+	}
+}
+
+function patchThatFits(head: string | null, text: string): string | null {
+	if (head === null) return null;
+	const patch = encodePatch(computePatch(head, text));
+	const fits =
+		utf8Length(patch) <= MAX_MARKDOWN_LENGTH &&
+		nodeTokens({ patch }, text).length <= MAX_BLOB_REFERENCES_PER_SOURCE;
+	return fits ? patch : null;
+}
+
+const NO_CHANGE = encodePatch({ from: 0, to: 0, insert: "" });
+
+async function keepUnseenDraft(
+	ctx: MutationCtx,
+	doc: Doc<"documents">,
+	replacement: { markdown: string; textSeenAt?: number },
+): Promise<void> {
+	const { markdown, textSeenAt } = replacement;
+	if (textSeenAt === undefined || doc.updatedAt <= textSeenAt) return;
+	if (doc.markdownHeadNodeId !== doc.currentNodeId) return;
+	if (doc.markdown === markdown) return;
+	const head = await headText(ctx, doc);
+	if (doc.markdown === head) return;
+
+	const patch = patchThatFits(head, doc.markdown);
+	const node = {
+		documentId: doc._id,
+		nodeId: crypto.randomUUID(),
+		parentNodeId: doc.currentNodeId,
+		...(patch === null
+			? { patch: NO_CHANGE, snapshot: doc.markdown }
+			: { patch }),
+		selection: null,
+		origin: "server",
+		createdAt: doc.updatedAt,
+		offHead: true as const,
+	};
+	const nodeRowId = await ctx.db.insert("docNodes", node);
+	await indexNode(ctx, doc.userId, nodeRowId, node, doc.markdown);
 }
 
 /** Matches `WritingState.maxEncodedBytes` on the Mac. */
@@ -371,6 +430,7 @@ export const updateCurrentNodeId = mutation({
 		expectedPointerRevision: v.optional(v.number()),
 		/** Lets a retried move get its first answer again. */
 		clientMutationId: v.optional(v.string()),
+		textSeenAt: v.optional(v.number()),
 	},
 	handler: async (ctx, args) => {
 		requireId(args.currentNodeId, "currentNodeId");
@@ -424,6 +484,7 @@ export const updateCurrentNodeId = mutation({
 				pointerRevision: doc.pointerRevision ?? 0,
 			};
 		}
+		await keepUnseenDraft(ctx, doc, args);
 		const updatedAt = nextDocumentUpdatedAt(doc.updatedAt);
 		const patch = {
 			currentNodeId: args.currentNodeId,
@@ -525,6 +586,7 @@ export const commitEdit = mutation({
 		expectedHeadNodeId: v.string(),
 		/** Caller-generated idempotency key for this commit attempt. */
 		clientMutationId: v.string(),
+		textSeenAt: v.optional(v.number()),
 	},
 	handler: async (ctx, args) => {
 		requireId(args.node.nodeId, "node.nodeId");
@@ -573,6 +635,9 @@ export const commitEdit = mutation({
 				q.eq("documentId", args.documentId).eq("nodeId", args.node.nodeId),
 			)
 			.unique();
+		if (doc.currentNodeId === args.expectedHeadNodeId) {
+			await keepUnseenDraft(ctx, doc, args);
+		}
 		if (!existing) {
 			requirePatch(args.node.patch);
 			const isDiverged = doc.currentNodeId !== args.expectedHeadNodeId;
@@ -691,6 +756,7 @@ export const updateMarkdown = mutation({
 		 * branch and must not overwrite theirs.
 		 */
 		expectedHeadNodeId: v.optional(v.string()),
+		textSeenAt: v.optional(v.number()),
 	},
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
@@ -722,6 +788,7 @@ export const updateMarkdown = mutation({
 			};
 		}
 
+		await keepUnseenDraft(ctx, doc, args);
 		const updatedAt = nextDocumentUpdatedAt(doc.updatedAt);
 		const patch: {
 			markdown: string;

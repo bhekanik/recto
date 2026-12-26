@@ -913,6 +913,20 @@ commitEdit({ documentId, node, markdown, wordCount, expectedHeadNodeId, clientMu
    nothing; the client stops retrying and lets pointer adoption re-seed. The
    argument is optional so a client deployed before this ADR keeps working.
 
+9. **A write can say which text its client has seen.** `commitEdit`,
+   `updateCurrentNodeId` and `updateMarkdown` take an optional `textSeenAt`: the
+   server time of the last text the client has seen or written. If the write is
+   accepted and replaces a newer draft on the same head, the same transaction
+   stores that draft as a node under the head. The node has the origin `server`,
+   because the server made it, and it is not a suggestion, so the owner can go
+   to it from History. It never becomes the head by itself, and redo never goes
+   to it (`isKeptDraft`). Its `createdAt` is the time when that text was saved.
+   Retention counts its 30 days from the time when the row was stored, so an old
+   draft is not deleted soon after it was kept. A client cannot store a node
+   with the origin `server`: `ownerOrigin` changes it. A draft that no patch can
+   hold is stored as a snapshot. A client that sends no `textSeenAt` gets the
+   old behaviour, and a write that replaces nothing unseen reads no history.
+
 `documents.updateCurrentNodeId` stays for pointer-only moves — undo, redo,
 branch switch — which create no node.
 

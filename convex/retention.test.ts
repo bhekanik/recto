@@ -300,6 +300,31 @@ describe("plan 014 — retention × review-branch integrity", () => {
 		);
 	});
 
+	it("counts the age of a draft that the server kept from when it was stored", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Kept draft" },
+		);
+		const insertOld = (nodeId: string, origin: string) =>
+			insertNode(t, {
+				documentId,
+				nodeId,
+				parentNodeId: rootNodeId,
+				patch: { from: 0, to: 0, insert: nodeId },
+				origin,
+				createdAt: OLD,
+			});
+		await insertOld("kept", "server");
+		await insertOld("abandoned", "owner-device");
+
+		await sweep(t);
+		expect(await listNodeIds(t, documentId)).toEqual(
+			["kept", rootNodeId].sort(),
+		);
+	});
+
 	it("prunes an abandoned branch longer than one delete batch", async () => {
 		const t = convexTest(schema, modules);
 		const owner = t.withIdentity(OWNER);

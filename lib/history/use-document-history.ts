@@ -31,7 +31,7 @@ import {
 	materialize,
 	unionMerge,
 } from "./materialize";
-import { isSuggestionOrigin, ownerOrigin } from "./origin";
+import { isKeptDraft, isSuggestionOrigin, ownerOrigin } from "./origin";
 import { computePatch, encodePatch } from "./patch";
 import { useHistoryNodes } from "./use-history-nodes";
 
@@ -277,15 +277,15 @@ export function trustedServerDraft(args: {
 }
 
 function redoTarget(nodeId: string, nodes: HistoryNode[]): string | null {
-	const suggestions = new Set(
+	const skipped = new Set(
 		nodes
-			.filter((node) => isSuggestionOrigin(node.origin))
+			.filter((node) => isSuggestionOrigin(node.origin) || isKeptDraft(node))
 			.map((node) => node.nodeId),
 	);
 	const children = childrenByParent(nodes);
 	const next = new Set(children.get(nodeId));
 	for (const child of next) {
-		if (!suggestions.has(child)) continue;
+		if (!skipped.has(child)) continue;
 		next.delete(child);
 		for (const later of children.get(child) ?? []) next.add(later);
 	}
