@@ -47,6 +47,7 @@
 		57FCF6A7BFB1333924E4C57F /* EditorHostController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C615302D3E7E2CA08AD39F6 /* EditorHostController.swift */; };
 		58006658EEBBF3A6E9838451 /* AppConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD3F7F786A85496318A94A06 /* AppConfigurationTests.swift */; };
 		593DE7EC83C686EAEC33363B /* DocumentHistoryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A282BB58F2CBFAB242091377 /* DocumentHistoryModel.swift */; };
+		630041CC8F79B129D33CCB17 /* HiddenTestWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8A38C172703001455126C8B /* HiddenTestWindows.swift */; };
 		66EA966A8506D70C38405B71 /* CommandPaletteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F03D2999A598D80B0686FA9 /* CommandPaletteTests.swift */; };
 		69D25773E0AE440A6159F187 /* RectoSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E3D324F800F5CE7E4DED32D /* RectoSettingsView.swift */; };
 		6A5B57E8A148C2E7E5EDB9E4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8C12F711F47CBD7B108CC4FE /* Assets.xcassets */; };
@@ -242,6 +243,7 @@
 		C392C824BA3377AB65598207 /* ApplicationModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationModelTests.swift; sourceTree = "<group>"; };
 		C7F92E7C4F5C339CE42F93BB /* ReviewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewModelTests.swift; sourceTree = "<group>"; };
 		C81BEB51E9CAED45132B82D2 /* RectoStore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = RectoStore; path = ../Packages/RectoStore; sourceTree = SOURCE_ROOT; };
+		C8A38C172703001455126C8B /* HiddenTestWindows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HiddenTestWindows.swift; sourceTree = "<group>"; };
 		CA3A74D0D69F9E702408570F /* ZenMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZenMode.swift; sourceTree = "<group>"; };
 		CC8432E87A3091E60E7F62FB /* ShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheet.swift; sourceTree = "<group>"; };
 		CD732FDE9A42768F4D278301 /* VimUndoRegimeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VimUndoRegimeTests.swift; sourceTree = "<group>"; };
@@ -441,6 +443,7 @@
 				3043896BC9224FA46A887898 /* EditorHostViewTests.swift */,
 				250C2D1E689D4E327F47CA43 /* EditorStatusBarTests.swift */,
 				A55BCBBDB746B682E175C065 /* ExportFileTests.swift */,
+				C8A38C172703001455126C8B /* HiddenTestWindows.swift */,
 				D42D652D53492C574A283241 /* KeyboardNavigationTests.swift */,
 				8D870252B3C23A258E900482 /* LibraryGroupsTests.swift */,
 				5A9B27E0E9570FB896924145 /* MarkdownHandlerSettingsTests.swift */,
@@ -594,6 +597,7 @@
 				50B65633ED8E88066BE2DDC4 /* EditorHostViewTests.swift in Sources */,
 				E724056F89B96985B9A6DB0B /* EditorStatusBarTests.swift in Sources */,
 				B6F058CCEDBB573B185703E5 /* ExportFileTests.swift in Sources */,
+				630041CC8F79B129D33CCB17 /* HiddenTestWindows.swift in Sources */,
 				0D1657826C73A405D99760A4 /* KeyboardNavigationTests.swift in Sources */,
 				8BA51F3A687B1F9F12CCE8D9 /* LibraryGroupsTests.swift in Sources */,
 				12C672FD1921110AACD309FA /* MarkdownHandlerSettingsTests.swift in Sources */,
@@ -740,6 +744,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSPrincipalClass = HiddenTestWindows;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -819,6 +824,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSPrincipalClass = HiddenTestWindows;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

@@ -42,6 +42,7 @@ struct WindowHarness {
         // AppKit releases a closed window by default, which over a suite of
         // these crashes the runner on the next autorelease drain.
         window.isReleasedWhenClosed = false
+        window.alphaValue = 0
         window.orderBack(nil)
         layout()
     }
