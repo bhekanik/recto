@@ -118,6 +118,7 @@ final class CloudDocumentModel {
             )
         }
         edits.beforeDrain = { [weak self] in await self?.keeping?.value }
+        edits.onDrained = { [weak self] in self?.showState() }
         stateTask = Task { [weak self] in
             for await updated in await session.states {
                 guard let self else { return }
@@ -530,6 +531,7 @@ final class CloudDocumentModel {
         let markdown = edit.markdown
         guard !(markdown as NSString).isEqual(to: source.markdown)
             || !(markdown as NSString).isEqual(to: state.markdown)
+            || !(markdown as NSString).isEqual(to: edits.lastAcceptedMarkdown)
         else { return true }
         for sibling in allStorages where sibling !== source {
             sibling.markdown = markdown
@@ -692,8 +694,12 @@ final class CloudDocumentModel {
     private func adopt(_ updated: DocumentState) {
         guard updated.order > state.order else { return }
         state = updated
+        showState()
+    }
+
+    private func showState() {
         guard edits.pendingCount == 0 else { return }
-        edits.adoptAuthoritativeMarkdown(updated.markdown, revision: updated.textRevision)
+        edits.adoptAuthoritativeMarkdown(state.markdown, revision: state.textRevision)
         guard preview == nil else { return }
         showAcceptedText()
     }
