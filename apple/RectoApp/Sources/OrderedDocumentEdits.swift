@@ -162,6 +162,10 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
         }
     }
 
+    func clearError() {
+        lastError = nil
+    }
+
     func waitUntilDrained() async {
         while pendingCount > 0 || pendingTitle != nil || titleWorker != nil {
             await withCheckedContinuation { continuation in

@@ -435,7 +435,9 @@ final class CloudDocumentModel {
             held.map(\.edit.markdown), typedOver: shown ?? current, changing: known, onto: current)
         for ((edit, origin), text) in zip(held, texts) {
             guard !(text as NSString).isEqual(to: edits.lastAcceptedMarkdown) else { continue }
-            edits.accept(markdown: text, structural: edit.structural, origin: origin, takenBeforeFreeze: true)
+            guard edits.accept(
+                markdown: text, structural: edit.structural, origin: origin, takenBeforeFreeze: true) else { continue }
+            saveError = nil
         }
         showAcceptedText()
     }
@@ -449,8 +451,9 @@ final class CloudDocumentModel {
             defer { replayHeldEdits(changing: []) }
             let result: Result<String?, any Error>
             do {
-                result = .success(try await session.applyRewrite(
-                    expectedMarkdown: markdown, with: next, origin: origin))
+                let applied = try await session.applyRewrite(expectedMarkdown: markdown, with: next, origin: origin)
+                result = .success(applied)
+                if applied != nil { clearSaveErrors() }
                 actionError = nil
             } catch {
                 result = .failure(error)
@@ -595,8 +598,14 @@ final class CloudDocumentModel {
             showAcceptedText()
             return false
         }
+        if saveError != nil { saveError = nil }
         if actionError != nil { actionError = nil }
         return true
+    }
+
+    private func clearSaveErrors() {
+        saveError = nil
+        edits.clearError()
     }
 
     /// A storage for another pane on this document, starting where the others are.
@@ -615,6 +624,7 @@ final class CloudDocumentModel {
     /// `:w`. Drain what the editor produced and force-commit the session's
     /// draft, the same thing closing the window does short of releasing it.
     func save() async {
+        edits.clearError()
         await edits.drain()
         do {
             try await session.flush()
@@ -727,6 +737,7 @@ final class CloudDocumentModel {
             let moved = try await action()
             if let updated = await session.currentState { adopt(updated) }
             saveError = nil
+            if moved { edits.clearError() }
             actionError = moved ? nil : notMoved
             return moved
         } catch {
@@ -740,7 +751,7 @@ final class CloudDocumentModel {
         await edits.waitUntilDrained()
         do {
             try await action()
-            saveError = nil
+            clearSaveErrors()
             actionError = nil
         } catch {
             actionError = writerMessage(

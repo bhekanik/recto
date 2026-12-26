@@ -386,6 +386,46 @@ struct AlternativesTests {
         #expect(model.editError == model.errorMessage)
     }
 
+    enum LaterSave: CaseIterable { case typing, rewrite, save, held }
+
+    @Test("a message about a failed save goes away when a later save works", arguments: LaterSave.allCases, [true, false])
+    func laterSaveClearsTheError(later: LaterSave, losesTheEdit: Bool) async throws {
+        let store = try RectoStore.inMemory()
+        let model = try await open(store: store)
+        func type(_ text: String) {
+            model.storage.markdown += text
+            model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false), from: model.storage)
+        }
+        func refuseWrites(_ isOn: Bool) async throws {
+            try await store.writer.writeWithoutTransaction { db in try db.execute(sql: "PRAGMA query_only = \(isOn ? "ON" : "OFF")") }
+        }
+        if later == .held { await model.addAlternative("pressure", at: (draft as NSString).range(of: "tension"), scope: .word) }
+        type(" More.")
+        #expect(await Self.until { model.pendingEditCount == 0 })
+        try await refuseWrites(true)
+        if losesTheEdit { type(" Lost.") } else { await model.save() }
+        #expect(model.editError?.contains("couldn’t save") == true)
+        try await refuseWrites(false)
+        #expect(model.editError?.contains("couldn’t save") == true)
+
+        switch later {
+        case .typing: type(" Typed.")
+        case .rewrite: #expect(try await model.applyRewrite("Less.", of: model.storage.markdown, origin: "ai:test") != nil)
+        case .save: await model.save()
+        case .held:
+            let group = try #require(model.writing.alternatives.first)
+            model.showAlternative(group.candidates[1].id, in: group.id)
+            model.startKeeping()
+            type(" Held.")
+            await model.keepAlternative()
+        }
+        #expect(await Self.until { model.pendingEditCount == 0 })
+        #expect(model.editError == nil)
+        #expect(model.errorMessage == nil)
+        #expect(try await store.document(localId: model.localId)?.displayMarkdown == model.storage.markdown)
+        await model.close()
+    }
+
     @Test("a selection follows its own words or is lost", arguments: [
         ("The cat sat.", "cat", "The dog sat.", nil),
         ("abc", "abc", "completely different", nil),
