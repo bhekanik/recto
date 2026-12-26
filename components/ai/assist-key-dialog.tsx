@@ -89,7 +89,13 @@ function AssistKeyForm({ inputRef, hasSavedKey, onDone }: AssistKeyFormProps) {
 		setBusy("save");
 		setError(null);
 		try {
-			await saveKey({ apiKey: key.trim() });
+			const result = await saveKey({ apiKey: key.trim() });
+			if (!result.saved) {
+				setError(
+					"Your key was changed in another window at the same time, so this one was not saved. Try again to use this key.",
+				);
+				return;
+			}
 			toast("Key saved. Assist is ready.", "success");
 			onDone();
 		} catch (cause) {
