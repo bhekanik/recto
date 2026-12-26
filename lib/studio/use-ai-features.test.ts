@@ -54,16 +54,16 @@ const DOC_1 = "doc1" as Id<"documents">;
 const DOC_2 = "doc2" as Id<"documents">;
 
 function makeController(opts: {
-	heldText: string | null;
+	typedText: string | null;
 	flushQueuedMs?: number;
 	staysQueued?: boolean;
 	isRefused?: boolean;
 }) {
-	let held = opts.heldText;
+	let typed = opts.typedText;
 	let queued = false;
 	const flush = vi.fn(() => {
-		if (held !== null) {
-			held = null;
+		if (typed !== null) {
+			typed = null;
 			queued = true;
 			if (!opts.staysQueued) {
 				window.setTimeout(() => {
@@ -77,6 +77,7 @@ function makeController(opts: {
 		flush,
 		getHeadNodeId: () => (opts.isRefused ? null : "n1"),
 		hasPendingDraft: () => false,
+		getHeldText: () => null,
 		hasQueuedWrites: () => queued,
 	} as unknown as HistoryController;
 	const save = () => {
@@ -136,9 +137,9 @@ afterEach(() => {
 });
 
 describe("a draft review waits for the text to be saved", () => {
-	it("saves held text first and reviews it when the server has it", async () => {
+	it("saves typed text first and reviews it when the server has it", async () => {
 		const { controller, flush } = makeController({
-			heldText: "The cat sat. The dog ran.",
+			typedText: "The cat sat. The dog ran.",
 			flushQueuedMs: 150,
 		});
 		mountFeatures({
@@ -148,7 +149,7 @@ describe("a draft review waits for the text to be saved", () => {
 		});
 
 		const pending = latest.aiReview.run();
-		expect(flush).toHaveBeenCalledTimes(1);
+		expect(flush).toHaveBeenCalledExactlyOnceWith({ typedOnly: true });
 		expect(mocks.reviewRun).not.toHaveBeenCalled();
 
 		await act(async () => {
@@ -165,7 +166,7 @@ describe("a draft review waits for the text to be saved", () => {
 
 	it("stops when Assist goes off or the document becomes shared during the wait", async () => {
 		const { controller } = makeController({
-			heldText: "Private text.",
+			typedText: "Private text.",
 			flushQueuedMs: 150,
 		});
 		const h = mountFeatures({
@@ -193,7 +194,7 @@ describe("a draft review waits for the text to be saved", () => {
 
 	it("stops and tells the writer when the text is still not saved", async () => {
 		const { controller, save } = makeController({
-			heldText: "Unsaved held text.",
+			typedText: "Unsaved typed text.",
 			staysQueued: true,
 		});
 		mountFeatures({
@@ -226,7 +227,7 @@ describe("a draft review waits for the text to be saved", () => {
 	});
 
 	it("does nothing while Assist is off", async () => {
-		const { controller, flush } = makeController({ heldText: "Private." });
+		const { controller, flush } = makeController({ typedText: "Private." });
 		mountFeatures({
 			activeDocId: DOC_1,
 			effectiveAiEnabled: false,
@@ -243,7 +244,7 @@ describe("a draft review waits for the text to be saved", () => {
 		["the text is saved", false],
 		["the wait ends", true],
 	])("stops without a word when the page closes before %s", async (_, staysQueued) => {
-		const { controller } = makeController({ heldText: "Held.", staysQueued });
+		const { controller } = makeController({ typedText: "Typed.", staysQueued });
 		mountFeatures({
 			activeDocId: DOC_1,
 			effectiveAiEnabled: true,
@@ -261,7 +262,7 @@ describe("a draft review waits for the text to be saved", () => {
 
 	it("tells the writer when the server refused the save", async () => {
 		const { controller } = makeController({
-			heldText: "Held.",
+			typedText: "Typed.",
 			isRefused: true,
 		});
 		mountFeatures({
@@ -280,11 +281,11 @@ describe("a draft review waits for the text to be saved", () => {
 
 	it("reviews a second document while the first one waits", async () => {
 		const doc1 = makeController({
-			heldText: "Doc 1 held.",
+			typedText: "Doc 1 typed.",
 			staysQueued: true,
 		});
 		const doc2 = makeController({
-			heldText: null,
+			typedText: null,
 		});
 		let active: Id<"documents"> = DOC_1;
 		const getController = () =>
