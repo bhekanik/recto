@@ -50,7 +50,9 @@ vi.mock("convex/react", async () => {
 	};
 });
 
-const { useWorkspacePersistence } = await import("./use-workspace-persistence");
+const { createWorkspaceActions, useWorkspacePersistence } = await import(
+	"./use-workspace-persistence"
+);
 const { DEVICE_ID_STORAGE_KEY } = await import("./device");
 const { collectLeaves } = await import("./queries");
 const { serializeWorkspace } = await import("./operations");
@@ -214,5 +216,46 @@ describe("useWorkspacePersistence device migration", () => {
 			window.localStorage.getItem(DEVICE_ID_STORAGE_KEY),
 		);
 		expect(JSON.parse(sent.json)).toHaveProperty("paneTree");
+	});
+});
+
+describe("useWorkspacePersistence save order", () => {
+	it("keeps a pane closed when its place was saved just before", () => {
+		vi.useFakeTimers();
+		try {
+			state.device = null;
+			state.legacy = null;
+			render();
+			if (!latest) throw new Error("hook did not render");
+			const { setWorkspace, scheduleSave } = latest;
+			const actions = createWorkspaceActions(
+				() => latest?.workspace ?? null,
+				setWorkspace,
+				scheduleSave,
+			);
+			act(() => {
+				actions.splitActivePane("vertical");
+			});
+			const closing = latest.workspace?.activePaneId ?? "";
+			act(() => {
+				actions.setPaneViewState(closing, {
+					selection: { anchor: 3, head: 3 },
+					scrollTop: 0,
+				});
+			});
+			act(() => actions.closePane(closing));
+			act(() => {
+				vi.advanceTimersByTime(5000);
+			});
+
+			const last = saveMock.mock.calls.at(-1)?.[0];
+			const saved = JSON.parse(JSON.parse(last?.json ?? "{}").paneTree);
+			expect(collectLeaves(saved).map((leaf) => leaf.paneId)).not.toContain(
+				closing,
+			);
+			expect(collectLeaves(saved)).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
