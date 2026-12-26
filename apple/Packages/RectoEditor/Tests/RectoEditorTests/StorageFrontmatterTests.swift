@@ -95,4 +95,42 @@ struct StorageFrontmatterTests {
                     "character \(index) of the frontmatter block is visible")
         }
     }
+
+    private struct HeaderFixture: Decodable {
+        struct Case: Decodable {
+            let name: String
+            let markdown: String
+            let isHeader: Bool
+        }
+        let cases: [Case]
+    }
+
+    private static func headerCases() throws -> [HeaderFixture.Case] {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let url = root.appending(path: "packages/editor-fixtures/header.json")
+        return try JSONDecoder().decode(HeaderFixture.self, from: Data(contentsOf: url)).cases
+    }
+
+    @Test("reads a passage between two rules as text, as the web does")
+    func matchesWebHeaderCases() throws {
+        for testCase in try Self.headerCases() {
+            #expect(
+                (Frontmatter.parse(testCase.markdown) != nil) == testCase.isHeader,
+                "\(testCase.name)")
+        }
+    }
+
+    @Test("typing below an opening passage changes nothing in it", arguments: [Presentation.rich, .raw])
+    func typingKeepsAnOpeningPassage(presentation: Presentation) throws {
+        for testCase in try Self.headerCases() {
+            let markdown = testCase.markdown + "Edit here."
+            let harness = EditorHarness(markdown: markdown, presentation: presentation)
+            let end = NSRange(location: (markdown as NSString).length, length: 0)
+            harness.textView.setSelectedRange(end)
+            harness.textView.insertText(" now", replacementRange: end)
+            #expect(harness.textView.string == markdown + " now", "\(testCase.name)")
+            #expect(harness.storage.markdown == markdown + " now", "\(testCase.name)")
+        }
+    }
 }

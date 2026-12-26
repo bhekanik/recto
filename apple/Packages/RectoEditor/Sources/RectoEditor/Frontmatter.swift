@@ -49,6 +49,9 @@ nonisolated public struct Frontmatter: Sendable, Equatable {
     /// end at the next line that is exactly `---` or `...`. An unterminated
     /// opener is not frontmatter — it is a thematic break followed by text,
     /// which is what a reader typing `---` at the top of an empty document has.
+    ///
+    /// A block that starts with a blank line and holds none of the header's own
+    /// keys is a passage between two rules, as in `lib/markdown/frontmatter.ts`.
     public static func parse(_ markdown: String) -> Frontmatter? {
         let ns = markdown as NSString
         guard ns.length >= 4 else { return nil }
@@ -56,14 +59,21 @@ nonisolated public struct Frontmatter: Sendable, Equatable {
         guard trimmed(ns, firstLine) == "---" else { return nil }
 
         var cursor = NSMaxRange(firstLine)
+        let startsBlank = cursor < ns.length
+            && trimmed(ns, ns.lineRange(for: NSRange(location: cursor, length: 0))).isEmpty
+        var isPassage = false
         var fields: [Field] = []
         while cursor < ns.length {
             let line = ns.lineRange(for: NSRange(location: cursor, length: 0))
             let text = trimmed(ns, line)
             if text == "---" || text == "..." {
+                if isPassage, !fields.contains(where: { headerKeys.contains($0.key) }) {
+                    return nil
+                }
                 return Frontmatter(range: NSRange(location: 0, length: NSMaxRange(line)),
                                    fields: fields)
             }
+            if !text.isEmpty, startsBlank { isPassage = true }
             // Indented lines belong to the value above (a sequence or a nested
             // mapping); the header shows neither, so they are skipped rather
             // than mis-read as top-level keys.
@@ -81,6 +91,8 @@ nonisolated public struct Frontmatter: Sendable, Equatable {
         }
         return nil
     }
+
+    private static let headerKeys: Set = ["title", "subtitle", "subject", "preview"]
 
     private static func trimmed(_ ns: NSString, _ range: NSRange) -> String {
         ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)

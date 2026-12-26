@@ -1,10 +1,7 @@
 import Foundation
-import JavaScriptCore
 
 /// Title derivation for local editor writes.
 public enum MarkdownTitle {
-    private static let yamlTitleParser = JavaScriptYamlTitleParser()
-
     public static func derive(_ markdown: String) -> String {
         let frontmatter = leadingFrontmatter(markdown)
         if let title = frontmatter.title, !title.isEmpty { return title }
@@ -51,8 +48,9 @@ public enum MarkdownTitle {
                 let yamlRange = NSRange(
                     location: NSMaxRange(firstLine),
                     length: lineRange.location - NSMaxRange(firstLine))
-                let title = yamlTitle(ns.substring(with: yamlRange))
-                return (title, NSMaxRange(lineRange))
+                let header = MarkdownHeader.read(ns.substring(with: yamlRange))
+                guard header.kind != .passage else { return (nil, 0) }
+                return (header.title.map(trimJSWhitespace), NSMaxRange(lineRange))
             }
             let next = NSMaxRange(lineRange)
             guard next > cursor else { break }
@@ -70,64 +68,9 @@ public enum MarkdownTitle {
         return line.dropFirst(3).allSatisfy { $0 == " " || $0 == "\t" }
     }
 
-    private static func yamlTitle(_ yaml: String) -> String? {
-        yamlTitleParser.title(in: yaml).map(trimJSWhitespace)
-    }
-
     private static func trimJSWhitespaceStart(_ value: String) -> String {
         let start = value.unicodeScalars.drop(while: MarkdownProse.isJSWhitespace).startIndex
         return String(value.unicodeScalars[start...])
     }
 
-}
-
-/// `JSContext` is not Sendable; every access is serialized by `lock`.
-private final class JavaScriptYamlTitleParser: @unchecked Sendable {
-    private let lock = NSLock()
-    private let parseTitle: JSValue
-
-    init() {
-        guard let url = Bundle.module.url(
-            forResource: "js-yaml.min", withExtension: "js", subdirectory: "JS"),
-            let source = try? String(contentsOf: url, encoding: .utf8),
-            let context = JSContext()
-        else {
-            preconditionFailure("the bundled js-yaml parser must be readable")
-        }
-        context.evaluateScript(source, withSourceURL: url)
-        guard context.exception == nil,
-              let parseTitle = context.evaluateScript(
-                #"""
-                yaml => {
-                  try {
-                    const document = jsyaml.load(yaml);
-                    if (!document || typeof document !== "object" || Array.isArray(document)) return null;
-                    const activeArrays = new WeakSet();
-                    const stringify = value => {
-                      if (typeof value === "string") return value;
-                      if (value == null) return "";
-                      if (value instanceof Date) return value.toISOString();
-                      if (!Array.isArray(value)) return String(value);
-                      if (activeArrays.has(value)) return "";
-                      activeArrays.add(value);
-                      try { return value.map(stringify).join(","); }
-                      finally { activeArrays.delete(value); }
-                    };
-                    return stringify(document.title);
-                  } catch { return null; }
-                }
-                """#), context.exception == nil
-        else {
-            preconditionFailure("the bundled js-yaml parser must expose jsyaml.load")
-        }
-        self.parseTitle = parseTitle
-    }
-
-    func title(in yaml: String) -> String? {
-        lock.withLock {
-            guard let value = parseTitle.call(withArguments: [yaml]), !value.isNull,
-                  !value.isUndefined else { return nil }
-            return value.toString()
-        }
-    }
 }

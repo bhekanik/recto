@@ -43,6 +43,16 @@ describe("Lab trim cuts", () => {
 		expect(dropped).toBe(2);
 	});
 
+	it("cuts in an opening passage between two rules", () => {
+		const source = "---\n\nNote: buy milk now.\n\n---\n\nOne two.";
+		const { cuts } = locateCuts(source, [{ text: " now", reason: "a" }]);
+		expect(cuts).toHaveLength(1);
+		const opening = openingRange(source);
+		expect(opening && source.slice(opening.from, opening.to)).toBe(
+			"Note: buy milk now.",
+		);
+	});
+
 	it("reads the JSON object out of a reply, fenced or not", () => {
 		expect(
 			parseCuts('```json\n{"cuts":[{"text":"a","reason":"b"}]}\n```'),
@@ -79,6 +89,8 @@ describe("Lab review", () => {
 			"Much of the struggle comes from balance. It all depends.",
 		);
 		expect(openingRange("# Only a heading\n")).toBeUndefined();
+		const broken = openingRange("---\ntitle: a: b\n---\n\nThe text.");
+		expect(broken).toEqual({ from: 21, to: 30 });
 	});
 
 	it("places findings exactly, keeps useful suggestions and caps openings", () => {

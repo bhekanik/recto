@@ -228,6 +228,12 @@ describe("withoutUnchangedFrontmatter", () => {
 		expect(withoutUnchangedFrontmatter(runs)).toEqual(runs);
 	});
 
+	it("keeps an opening passage between two rules", () => {
+		const passage = "---\n\nNote: buy milk\n\n---\n\n";
+		const runs = diffRuns(`${passage}Not far.`, `${passage}Not near.`);
+		expect(withoutUnchangedFrontmatter(runs)).toEqual(runs);
+	});
+
 	it("leaves a draft without frontmatter alone", () => {
 		const runs = diffRuns("A line.", "A new line.");
 		expect(withoutUnchangedFrontmatter(runs)).toEqual(runs);

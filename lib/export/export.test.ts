@@ -32,6 +32,16 @@ describe("generateExportHtml", () => {
 		expect(html).not.toContain("title: Secret");
 	});
 
+	it("keeps an opening passage between two rules, as Preview does", () => {
+		const md = "---\n\nNote: buy milk\n\n---\n\nBody.\n";
+		const shown = "<hr>\n<p>Note: buy milk</p>\n<hr>";
+		const html = generateExportHtml(md, "My Doc");
+		expect(html).toContain(shown);
+		expect(html).toContain("<title>My Doc</title>");
+		expect(renderPreviewHtml(md)).toContain(shown);
+		expect(generateEmailHtml(md)).toContain("Note: buy milk");
+	});
+
 	it("falls back to the passed title and emits no header without frontmatter", () => {
 		const html = generateExportHtml("# Heading\n\nBody.\n", "My Doc");
 		expect(html).toContain("<title>My Doc</title>");

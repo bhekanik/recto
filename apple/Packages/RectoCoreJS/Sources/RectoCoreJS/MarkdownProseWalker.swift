@@ -658,13 +658,16 @@ private struct BlockScanner {
         slice(line.contentStart..<line.end).elementsEqual(text.utf16)
     }
 
-    /// An opening YAML fence is ordinary markdown when EOF arrives first.
-    /// remark-frontmatter backtracks in that case instead of consuming the file.
+    /// An opening YAML fence is ordinary markdown when EOF arrives first, or when
+    /// the block is not a header (`MarkdownHeader`).
     private func closingFrontmatterIndex() -> Int? {
         guard lines.first.map({ exactText($0, "---") }) == true else { return nil }
-        return lines.indices.dropFirst().first(where: {
+        guard let closing = lines.indices.dropFirst().first(where: {
             exactText(lines[$0], "---") || exactText(lines[$0], "...")
-        })
+        }) else { return nil }
+        let yaml = slice(lines[0].endingEnd..<lines[closing].start)
+        return MarkdownHeader.read(String(decoding: yaml, as: UTF16.self)).kind == .header
+            ? closing : nil
     }
 
     private func isBlank(_ line: SourceLine) -> Bool {

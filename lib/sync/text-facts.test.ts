@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { countWords, deriveTitleFromMarkdown } from "@/lib/markdown";
-
+import header from "@/packages/editor-fixtures/header.json";
 import { readTextFacts } from "./text-facts";
 
 describe("readTextFacts", () => {
 	it.each([
+		...header.cases.map(({ markdown }) => markdown),
 		"",
 		"A plain paragraph with **bold** words.\n",
 		"Intro first.\n\n## The <!--flag: name--> heading\n\n- one\n- two\n",

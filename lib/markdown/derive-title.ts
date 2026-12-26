@@ -1,7 +1,7 @@
 import type { PhrasingContent, Root } from "mdast";
 import { visit } from "unist-util-visit";
 import { isFlagHtml } from "@/lib/markdown/flags";
-import { splitFrontmatter } from "@/lib/markdown/frontmatter";
+import { proseOf, splitFrontmatter } from "@/lib/markdown/frontmatter";
 import { parseMarkdown } from "@/lib/markdown/parse";
 
 function phrasingToText(nodes: PhrasingContent[]): string {
@@ -27,7 +27,8 @@ function phrasingToText(nodes: PhrasingContent[]): string {
 export function deriveTitleFromMarkdown(markdown: string): string {
 	const { meta, body } = splitFrontmatter(markdown);
 	if (meta.title.trim()) return meta.title.trim();
-	return deriveTitleFromMdast(parseMarkdown(body.trimStart()));
+	const text = body.trimStart();
+	return deriveTitleFromMdast(proseOf(parseMarkdown(text), text));
 }
 
 /** Derive default title from MDAST root. */
