@@ -21,12 +21,24 @@ const comments: unknown[] = [];
 const unanswered = () => new Promise(() => {});
 const convex = { query: async () => null };
 const acknowledge = async () => ({ acknowledged: true, status: "succeeded" });
+let revision = 1;
+const commitEdit = async ({ node }: { node: { nodeId: string } }) => {
+	revision += 1;
+	return {
+		committed: true,
+		headNodeId: node.nodeId,
+		updatedAt: revision,
+		pointerRevision: revision,
+	};
+};
+const mutations = new Map<string, unknown>([
+	["ai/runs:acknowledge", acknowledge],
+	["documents:commitEdit", commitEdit],
+]);
 const auth = { getToken: async () => "token", isSignedIn: true };
 vi.mock("convex/react", () => ({
 	useMutation: (mutation: never) =>
-		getFunctionName(mutation) === "ai/runs:acknowledge"
-			? acknowledge
-			: unanswered,
+		mutations.get(getFunctionName(mutation)) ?? unanswered,
 	useAction: () => unanswered,
 	useConvex: () => convex,
 	useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }),

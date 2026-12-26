@@ -195,9 +195,12 @@ export function useAiFeatures({
 		);
 		if (!handle) return;
 		const controller = getController();
-		const sourceNodeId = controller?.currentNodeId;
+		controller?.flush({ typedOnly: true });
+		const sourceNodeId =
+			controller?.getHeadNodeId() ?? controller?.currentNodeId;
 		const sourceMarkdown = handle.getCanonicalMarkdown();
-		if (!sourceNodeId || sourceMarkdown !== getActiveMarkdown()) return;
+		if (!controller || !sourceNodeId || sourceMarkdown !== getActiveMarkdown())
+			return;
 		if (controller.getHeldText() !== null) {
 			toast(EDIT_FIRST, "info");
 			return;

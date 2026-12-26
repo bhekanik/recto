@@ -180,7 +180,7 @@ function mountLab({ handle, mode }: Surface, controller = SAVED) {
 		activePaneId: "pane",
 		activeMode: mode,
 		enabled: true,
-		headNodeId: "node",
+		projectionGeneration: "shown",
 		getController: () => ({
 			getRecordedText: () => handle.getCanonicalMarkdown(),
 			...controller,

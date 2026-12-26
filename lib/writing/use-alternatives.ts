@@ -454,7 +454,7 @@ export function useAlternatives({
 			if (!target) return;
 			let shown = previewRef.current;
 			if (!shown || !isOnScreen(shown)) {
-				target.controller.flush();
+				target.controller.flush({ typedOnly: true });
 				const base = target.handle.getCanonicalMarkdown();
 				const baseState =
 					writingStateFor(base, target.controller) ?? emptyWritingState();

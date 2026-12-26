@@ -8,6 +8,7 @@ import {
 	useCallback,
 	useEffect,
 	useRef,
+	useState,
 } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,9 +27,12 @@ import {
 	type MilkdownEditorHandle,
 } from "@/lib/editor/milkdown";
 import { normalizeMarkdown } from "@/lib/markdown";
+import type { Mode } from "@/lib/modes/types";
 import type { Issue } from "@/lib/proofing/types";
 import { toast } from "@/lib/ui/toast";
 import { DocumentModelRegistry } from "@/lib/workspace/document-registry";
+import { adding } from "@/lib/writing/edits";
+import { emptyWritingState } from "@/lib/writing/state";
 import { type DocNode, indexNodes, materialize } from "./materialize";
 import type { DocumentHistory } from "./use-document-history";
 
@@ -273,16 +277,19 @@ function openWindows<Opened extends Surface>(
 	useTools: (
 		documentId: Id<"documents">,
 		history: DocumentHistory,
+		projectionGeneration: string,
 	) => void = () => {},
 	saved = base,
+	writing?: string,
 ) {
+	const root = { nodeId: ROOT, parentNodeId: null, patch: "", snapshot: base };
 	let doc: ServerDoc = {
 		currentNodeId: ROOT,
 		markdown: saved,
 		updatedAt: 1_000,
 		pointerRevision: 1,
 		markdownHeadNodeId: ROOT,
-		nodes: [{ nodeId: ROOT, parentNodeId: null, patch: "", snapshot: base }],
+		nodes: [writing ? { ...root, writing } : root],
 	};
 	const listeners: Array<(next: ServerDoc) => void> = [];
 
@@ -298,6 +305,7 @@ function openWindows<Opened extends Surface>(
 
 		function Host({ server }: { server: ServerDoc }) {
 			const historyRef = useRef<DocumentHistory | null>(null);
+			const [projections, setProjections] = useState(0);
 			const getEditorHandle = useCallback(() => surface.handle, []);
 			const sync = useDocumentSync({
 				documentId,
@@ -343,6 +351,7 @@ function openWindows<Opened extends Surface>(
 				origin: name,
 				onProjection: (projection) => {
 					const { markdown, projectionId = crypto.randomUUID() } = projection;
+					setProjections((count) => count + 1);
 					if (projection.serverMarkdown !== undefined) {
 						sync.acceptRemoteProjection(
 							projection.serverMarkdown,
@@ -368,7 +377,7 @@ function openWindows<Opened extends Surface>(
 				getIsBackedUp: sync.getIsBackedUp,
 			});
 			historyRef.current = history;
-			useTools(documentId, history);
+			useTools(documentId, history, `${name}:${projections}`);
 			status = sync.syncStatus;
 			report = () => {
 				sync.handleEditorChange();
@@ -749,42 +758,61 @@ describe("Assist while the screen shows words that another device saved", () => 
 	const CHANGED = "document_changed";
 
 	type Tools = {
+		alternatives: ReturnType<typeof useAlternatives>;
 		lab: ReturnType<typeof useLab>;
 		ai: ReturnType<typeof useAiFeatures>;
 	};
 	type ToolsRef = { current: Tools | null };
+	type HistoryRef = { current: DocumentHistory | null };
 
-	async function open(saved = BASE, base = BASE) {
-		const tools: ToolsRef = { current: null };
-		const registry = new DocumentModelRegistry();
-		const extras = {
+	type Editor = {
+		mode?: Mode;
+		openSurface?: OpenSurface;
+		writing?: string;
+	};
+	const openPlain: OpenSurface = (onChange) => {
+		const surface = openText(onChange);
+		Object.assign(surface.handle, {
 			getMarkdownSelection: () => ({ from: 0, to: 5 }),
 			checks: { rangeIn: () => ({ from: 0, to: 5 }) },
 			exportCaret: () => ({ offset: 0, anchor: 0, head: 5 }),
-		};
+		});
+		return surface;
+	};
+
+	async function open(
+		saved = BASE,
+		base = BASE,
+		{ mode = "raw", openSurface = openPlain, writing }: Editor = {},
+	) {
+		const tools: ToolsRef = { current: null };
+		const controller: HistoryRef = { current: null };
+		const registry = new DocumentModelRegistry();
 		const session = openWindows(
 			base,
 			() => 50,
 			(onChange) => {
-				const surface = openText(onChange);
-				Object.assign(surface.handle, extras);
-				vi.spyOn(registry, "getPrimaryHandle").mockReturnValue(surface.handle);
+				const surface = openSurface(onChange);
+				vi.spyOn(registry, "getPrimaryHandle").mockImplementation(
+					() => surface.handle,
+				);
 				return surface;
 			},
 			["window-a"],
-			(documentId, history) => {
+			(documentId, history, projectionGeneration) => {
+				controller.current = history;
 				const shared = {
 					registry,
 					activeDocId: documentId,
 					activePaneId: "pane",
-					activeMode: "raw" as const,
-					getController: () => history,
+					activeMode: mode,
+					getController: () => controller.current,
 				};
 				const alternatives = useAlternatives(shared);
 				const lab = useLab({
 					...shared,
 					enabled: true,
-					headNodeId: history.currentNodeId,
+					projectionGeneration,
 					alternatives,
 				});
 				const ai = useAiFeatures({
@@ -801,9 +829,10 @@ describe("Assist while the screen shows words that another device saved", () => 
 							?.getCanonicalMarkdown() ?? "",
 					setPaneDocument: () => {},
 				});
-				tools.current = { lab, ai };
+				tools.current = { alternatives, lab, ai };
 			},
 			saved,
+			writing,
 		);
 		await wait(1_000);
 		const own = session.windows[0];
@@ -840,7 +869,10 @@ describe("Assist while the screen shows words that another device saved", () => 
 			act(() => void pass());
 			for (let turn = 0; turn < 30; turn++) {
 				await wait(100);
-				await act(() => new Promise((resolve) => realTurn(resolve)));
+				await act(async () => {
+					await sha256Text("");
+					await new Promise((resolve) => realTurn(resolve));
+				});
 			}
 		};
 		const saveElsewhere = async (markdown: string) => {
@@ -907,14 +939,14 @@ describe("Assist while the screen shows words that another device saved", () => 
 		const opened = await open();
 		const { session, own, handle, run, answerWith, saveElsewhere } = opened;
 		await saveElsewhere(THEIRS);
-		expect(handle.text).toBe(THEIRS);
+		expect(handle.getCanonicalMarkdown()).toBe(THEIRS);
 		answerWith(PASSES[name].reply);
 		await run(() => PASSES[name].start(opened));
 		expect(session.doc.nodes).toHaveLength(1);
 
 		await saveElsewhere(BASE);
 		await wait(5_000);
-		expect(handle.text).toBe(BASE);
+		expect(handle.getCanonicalMarkdown()).toBe(BASE);
 		expect(session.doc.markdown).toBe(BASE);
 		expect(session.doc.nodes).toHaveLength(1);
 		own.close();
@@ -960,7 +992,7 @@ describe("Assist while the screen shows words that another device saved", () => 
 	it("shows the cuts for words that were there when the draft was opened, and stores them only with the writer's cut", async () => {
 		const opened = await open(THEIRS);
 		const { session, own, handle, get, run, answerWith } = opened;
-		expect(handle.text).toBe(THEIRS);
+		expect(handle.getCanonicalMarkdown()).toBe(THEIRS);
 		const cut = { from: 11, to: 24, reason: "", kind: "sentence" };
 		answerWith({ cuts: [cut], dropped: 0 });
 		await run(() => PASSES.shorten.start(opened));
@@ -968,9 +1000,163 @@ describe("Assist while the screen shows words that another device saved", () => 
 		expect(session.doc.nodes).toHaveLength(1);
 
 		await run(() => get().lab.makeCuts());
-		expect(handle.text).toBe(BASE);
+		expect(handle.getCanonicalMarkdown()).toBe(BASE);
 		expect(session.readable).toEqual([BASE, BASE, THEIRS, BASE]);
 		own.close();
+	});
+
+	describe("a wording that the writer only looks at", () => {
+		const BEGIN = "Begin here. Their words.\n";
+
+		async function preview() {
+			const ids = ["group", "start", "begin"];
+			const writing = adding(
+				emptyWritingState(),
+				"Begin",
+				"human",
+				"word",
+				0,
+				5,
+				BASE,
+				() => ids.shift() ?? crypto.randomUUID(),
+			);
+			const opened = await open(THEIRS, BASE, {
+				writing: JSON.stringify(writing),
+			});
+			const { get, handle } = opened;
+			const [group] = get().alternatives.writing().alternatives;
+			const begin = group?.candidates.find(({ text }) => text === "Begin");
+			if (!group || !begin) throw new Error("the wording is not there");
+			act(() => get().alternatives.show(begin.id, group.id));
+			await wait(100);
+			expect(handle.getCanonicalMarkdown()).toBe(BEGIN);
+			return opened;
+		}
+
+		it("makes no step of them, and Escape shows them again", async () => {
+			const { session, own, handle, get, saveElsewhere } = await preview();
+			act(() => get().alternatives.restore());
+			await wait(5_000);
+			expect(handle.getCanonicalMarkdown()).toBe(THEIRS);
+			expect(session.doc.nodes).toHaveLength(1);
+
+			await saveElsewhere(BASE);
+			await wait(5_000);
+			expect(handle.getCanonicalMarkdown()).toBe(BASE);
+			expect(session.readable).toEqual([BASE, BASE]);
+			own.close();
+		});
+
+		it("is stored after them when the writer keeps it", async () => {
+			const { session, own, handle, get, run } = await preview();
+			await run(() => get().alternatives.keep());
+			expect(handle.getCanonicalMarkdown()).toBe(BEGIN);
+			expect(session.readable).toEqual([BEGIN, BASE, THEIRS, BEGIN]);
+			own.close();
+		});
+
+		it.each([
+			"restore",
+			"keep",
+		] as const)("does not bring them back after the other device deletes them (%s)", async (leave) => {
+			const { session, own, get, run, saveElsewhere } = await preview();
+			await saveElsewhere(BASE);
+			await run(() => get().alternatives[leave]());
+			await wait(5_000);
+			expect(session.readable.join("")).not.toContain("Their words.");
+			own.close();
+		});
+	});
+
+	describe.each([
+		{ mode: "rich", openSurface: openRich, start: 1 },
+		{ mode: "raw", openSurface: openCode(false), start: 0 },
+		{ mode: "vim", openSurface: openCode(true), start: 0 },
+	] as const)("Rewrite in $mode right after one edit", ({
+		mode,
+		openSurface,
+		start,
+	}) => {
+		async function choose() {
+			const opened = await open(THEIRS, BASE, { mode, openSurface });
+			const { own, handle, get, answerWith } = opened;
+			vi.mocked(toast).mockClear();
+			answerWith("Begin");
+			handle.importCaret({ offset: start, anchor: start, head: start });
+			own.surface.type("X");
+			await wait(50);
+			handle.importCaret({ offset: start, anchor: start, head: start + 6 });
+			act(() => get().ai.summonAiTransform());
+			await wait(50);
+			const snapshot = get().ai.aiPopover.selection;
+			if (!snapshot) throw new Error("Rewrite did not open");
+			const request = {
+				instruction: "Tighten.",
+				instructionLabel: "tighten",
+				snapshot,
+			};
+			return { ...opened, pick: () => get().ai.runAiTransform(request) };
+		}
+
+		it("opens, waits for the edit to be saved, and rewrites", async () => {
+			const { session, own, get, run, pick } = await choose();
+			await run(pick);
+			expect(toast).not.toHaveBeenCalled();
+			expect(askAi).toHaveBeenCalledTimes(1);
+			expect(get().ai.aiTransform.state).toMatchObject({
+				status: "committed",
+				error: null,
+			});
+			const rewritten = "Begin here. Their words.\n";
+			const steps = [BASE, THEIRS, `X${THEIRS}`, rewritten];
+			expect(session.readable).toEqual([rewritten, ...steps]);
+			own.close();
+		});
+
+		it("sends nothing when the writer types while it waits", async () => {
+			const { session, own, get, run, pick } = await choose();
+			act(() => pick());
+			own.surface.type("Y");
+			await run(() => {});
+			expect(askAi).not.toHaveBeenCalled();
+			expect(get().ai.aiTransform.state.error).toBe(
+				"The document changed after you selected the text. Select it again.",
+			);
+			await wait(5_000);
+			expect(session.doc.markdown).toContain("Y");
+			own.close();
+		});
+	});
+
+	it("drops the cuts and the findings for them when the other device deletes them", async () => {
+		const opened = await open();
+		const { own, get, run, answerWith, saveElsewhere } = opened;
+		await saveElsewhere(THEIRS);
+		answerWith({
+			cuts: [{ from: 11, to: 24, reason: "", kind: "sentence" }],
+			dropped: 0,
+		});
+		await run(() => PASSES.shorten.start(opened));
+		const finding = { from: 12, to: 24, reason: "", suggestion: "" };
+		answerWith({ ...PASSES.review.reply, findings: [finding] });
+		await run(() => PASSES.review.start(opened));
+		expect(get().lab.proposal?.cuts).toHaveLength(1);
+		expect(get().lab.review?.findings).toHaveLength(1);
+
+		await saveElsewhere(BASE);
+		expect(get().lab.proposal).toBeNull();
+		expect(get().lab.review).toMatchObject({ text: BASE, findings: [] });
+		own.close();
+	});
+
+	it("tells a writer who changed device what to do", async () => {
+		const opened = await open(THEIRS);
+		opened.answerWith(PASSES.wordings.reply);
+		await opened.run(() => PASSES.wordings.start(opened));
+		expect(vi.mocked(toast).mock.calls.map(([said]) => said)).toEqual([
+			"Some of these words were saved from another window or device. Make one edit here first, then try again.",
+		]);
+		opened.own.close();
 	});
 
 	it("adds the wording of a finding only after one edit", async () => {
@@ -992,7 +1178,7 @@ describe("Assist while the screen shows words that another device saved", () => 
 		"wordings",
 	] as const)("%s says to edit a draft that is not in normal form", async (name) => {
 		const opened = await open("Start *here*.\n", "Start *here*.\n");
-		opened.handle.text = "Start _here_.\n";
+		opened.handle.seed("Start _here_.\n");
 		opened.answerWith(PASSES[name].reply);
 		await opened.run(() => PASSES[name].start(opened));
 		expect(askAi).not.toHaveBeenCalled();
