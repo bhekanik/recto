@@ -2,9 +2,11 @@
 
 import { useCallback } from "react";
 import type { Id } from "@/convex/_generated/dataModel";
+import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import { snapshotText } from "@/lib/editor/text-snapshot";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
+import { passageIn, spliceMarkdown } from "@/lib/markdown/splice";
 import type { Mode } from "@/lib/modes/types";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
@@ -97,11 +99,15 @@ export function useOverflowMoves({
 			const caret = handle.exportCaret();
 			const from = Math.min(caret.anchor, caret.head);
 			const to = Math.max(caret.anchor, caret.head);
-			passage = typed.slice(from, to);
-			next = typed.slice(0, from) + typed.slice(to);
+			passage = passageIn(typed, { from, to });
+			next = spliceMarkdown(typed, { from, to }, "")?.markdown ?? null;
 		}
-		if (passage.trim().length === 0 || next === null) {
+		if (passage.trim().length === 0) {
 			toast("Select the text to stash in Overflow.", "info");
+			return;
+		}
+		if (next === null) {
+			toast(SELECTION_NOT_FOUND, "info");
 			return;
 		}
 		const notesNext = appendToNotes(notes.currentText(), passage);

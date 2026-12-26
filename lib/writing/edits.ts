@@ -1,3 +1,4 @@
+import { passageIn, spliceMarkdown } from "../markdown/splice";
 import type {
 	AlternativeCandidate,
 	AlternativeGroup,
@@ -152,9 +153,31 @@ export function addingAll(
 }
 
 /**
- * Show `candidateId` in its passage: the replacement to make (`[from, to)` of
- * `markdown` → `text`) and the state for the resulting text. `article`
- * replaces the a/an before the passage in the same change.
+ * Replace `[from, to)` of `markdown` with `text` as it is written, and carry
+ * `state` along. Null when the words around it would not stay the same.
+ */
+export function replacing(
+	state: WritingState,
+	markdown: string,
+	range: { from: number; to: number },
+	text: string,
+): { state: WritingState; markdown: string } | null {
+	const splice = spliceMarkdown(markdown, range, text, { isVerbatim: true });
+	if (!splice) return null;
+	let next = state;
+	let written = markdown;
+	for (const edit of splice.edits.toReversed()) {
+		written =
+			written.slice(0, edit.from) + edit.insert + written.slice(edit.to);
+		next = mapWritingState(next, edit, written);
+	}
+	return { state: next, markdown: written };
+}
+
+/**
+ * Show `candidateId` in its passage: the resulting text and its state.
+ * `article` replaces the a/an before the passage in the same change. A wording
+ * that goes out of the text keeps the marks the passage cut, closed.
  */
 export function choosing(
 	state: WritingState,
@@ -162,7 +185,7 @@ export function choosing(
 	groupId: string,
 	markdown: string,
 	article?: { from: number; to: number; text: string },
-): { state: WritingState; from: number; to: number; text: string } | null {
+): { state: WritingState; markdown: string } | null {
 	const index = state.alternatives.findIndex(
 		(group) => group.id === groupId && !group.detached,
 	);
@@ -171,35 +194,26 @@ export function choosing(
 	if (!group || !candidate || group.location + group.length > markdown.length)
 		return null;
 	if (article && article.to > group.location) return null;
-	const alternatives = [...state.alternatives];
-	alternatives[index] = { ...group, activeId: candidateId };
-	let next: WritingState = { ...state, alternatives };
-	let text = markdown;
-	if (article) {
-		text = text.slice(0, article.from) + article.text + text.slice(article.to);
-		next = mapWritingState(
-			next,
-			{ from: article.from, to: article.to, insert: article.text },
-			text,
-		);
-	}
-	const shifted = next.alternatives[index];
-	if (!shifted) return null;
-	const end = shifted.location + shifted.length;
-	text = text.slice(0, shifted.location) + candidate.text + text.slice(end);
-	next = mapWritingState(
-		next,
-		{ from: shifted.location, to: end, insert: candidate.text },
-		text,
-	);
-	const from = article?.from ?? group.location;
-	const to = group.location + group.length;
-	return {
-		state: next,
-		from,
-		to,
-		text: text.slice(from, to + text.length - markdown.length),
+	const isShown = candidateId === group.activeId;
+	const passage = {
+		from: group.location,
+		to: group.location + group.length,
 	};
+	const candidates = isShown
+		? group.candidates
+		: group.candidates.map((c) =>
+				c.id === group.activeId
+					? { ...c, text: passageIn(markdown, passage) }
+					: c,
+			);
+	const alternatives = [...state.alternatives];
+	alternatives[index] = { ...group, candidates, activeId: candidateId };
+	const chosen = isShown
+		? { state, markdown }
+		: replacing({ ...state, alternatives }, markdown, passage, candidate.text);
+	return chosen && article
+		? replacing(chosen.state, chosen.markdown, article, article.text)
+		: chosen;
 }
 
 /** Remove a wording that is not showing; a passage left with its original goes. */

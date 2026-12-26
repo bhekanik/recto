@@ -5,6 +5,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { type EditorHandle, SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import type { Mode } from "@/lib/modes/types";
+import { textEdits } from "@/lib/review/merge";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import { adding, addingAll, choosing, removing } from "./edits";
@@ -13,6 +14,7 @@ import {
 	type AlternativeGroup,
 	emptyWritingState,
 	followWritingState,
+	mapWritingState,
 	validateWritingState,
 	type WritingState,
 	writingStateFor,
@@ -60,7 +62,9 @@ function groupIn(state: WritingState, groupId: string) {
 function withGroup(
 	state: WritingState,
 	group: AlternativeGroup,
-): WritingState | null {
+	chosenId: string,
+): { state: WritingState; chosenId: string } | null {
+	const now = groupIn(state, group.id);
 	const others = state.alternatives.filter(({ id }) => id !== group.id);
 	const isTaken = others.some(
 		({ detached, location, length }) =>
@@ -68,37 +72,68 @@ function withGroup(
 			location < group.location + group.length &&
 			group.location < location + length,
 	);
-	if (isTaken) return null;
-	const added = groupIn(state, group.id)?.candidates.filter(
-		({ id }) => !group.candidates.some((candidate) => candidate.id === id),
+	if (!now || isTaken) return null;
+	const candidates = now.candidates.map(
+		(candidate) =>
+			group.candidates.find(({ id }) => id === candidate.id) ?? candidate,
 	);
-	const candidates = [...group.candidates, ...(added ?? [])];
-	return { ...state, alternatives: [...others, { ...group, candidates }] };
+	const idIn = (wantedId: string) => {
+		const wanted = group.candidates.find(({ id }) => id === wantedId);
+		const same =
+			candidates.find(({ id }) => id === wantedId) ??
+			candidates.find(({ text }) => text === wanted?.text);
+		if (!same && wanted) candidates.push(wanted);
+		return same?.id ?? wantedId;
+	};
+	const placed = { ...group, activeId: idIn(group.activeId), candidates };
+	return {
+		chosenId: idIn(chosenId),
+		state: { ...state, alternatives: [...others, placed] },
+	};
+}
+
+function followEdits(
+	state: WritingState,
+	before: string,
+	after: string,
+): WritingState {
+	let next = state;
+	let markdown = before;
+	for (const edit of textEdits(before, after).reverse()) {
+		markdown =
+			markdown.slice(0, edit.from) + edit.insert + markdown.slice(edit.to);
+		next = mapWritingState(next, edit, markdown);
+	}
+	return next;
 }
 
 function previewIn(
 	shown: Preview,
 	markdown: string,
 	state: WritingState,
-): { state: WritingState; article: Article | undefined } | null {
+): {
+	state: WritingState;
+	chosenId: string;
+	article: Article | undefined;
+} | null {
 	const start = groupIn(shown.baseState, shown.groupId);
-	if (!start) return null;
+	const now = groupIn(state, shown.groupId);
+	if (!start || !now) return null;
 	const passage = {
 		from: start.location,
 		to: start.location + start.length,
 	};
-	const now = groupIn(state, shown.groupId);
-	const isInPlace = now && !now.detached && now.activeId === shown.startId;
+	const isInPlace = !now.detached && now.activeId === shown.startId;
 	const place = isInPlace
 		? { from: now.location, to: now.location + now.length }
 		: followThroughBlocks(shown.base, markdown).words(passage);
 	if (!place || !isSamePassage(shown.base, passage, markdown, place))
 		return null;
-	const placed = withGroup(state, {
-		...(isInPlace ? now : start),
-		location: place.from,
-		length: start.length,
-	});
+	const placed = withGroup(
+		state,
+		{ ...start, location: place.from, length: start.length },
+		shown.shownId,
+	);
 	if (!placed) return null;
 	const { article } = shown;
 	const shift = place.from - passage.from;
@@ -107,7 +142,7 @@ function previewIn(
 		markdown.slice(Math.max(0, article.from + shift), place.from) ===
 			shown.base.slice(article.from, passage.from);
 	return {
-		state: placed,
+		...placed,
 		article: isSameArticle
 			? { ...article, from: article.from + shift, to: article.to + shift }
 			: undefined,
@@ -241,7 +276,10 @@ export function useAlternatives({
 				previewRef.current?.baseState.alternatives.find(isHere);
 			const opened = targetsRef.current;
 			const isTarget =
-				opened && Object.values(opened.made.ranges).includes(range);
+				opened &&
+				Object.values(opened.made.ranges).some(
+					({ from, to }) => from === range.from && to === range.to,
+				);
 			const before = isTarget
 				? opened.markdown
 				: (resolve()?.handle.getCanonicalMarkdown() ?? "");
@@ -306,6 +344,28 @@ export function useAlternatives({
 		handle.seed(newer ?? shown.base, { programmatic: true });
 	}, [resolve, isOnScreen]);
 
+	const moveTargetsTo = useCallback(
+		(scope: Scope, place: Range, markdown: string) => {
+			const opened = targetsRef.current;
+			if (!opened?.made.ranges[scope]) return;
+			const { words } = followThroughBlocks(opened.markdown, markdown);
+			const moved = (old?: Range) => (old && words(old)) ?? undefined;
+			const { word, sentence, paragraph } = opened.made.ranges;
+			const made: AlternativeTargets = {
+				ranges: {
+					word: moved(word),
+					sentence: moved(sentence),
+					paragraph: moved(paragraph),
+					[scope]: place,
+				},
+				initial: opened.made.initial,
+			};
+			targetsRef.current = { made, markdown };
+			setTargets(made);
+		},
+		[],
+	);
+
 	const keep = useCallback(async () => {
 		const previewed = previewRef.current;
 		if (!previewed) return;
@@ -345,45 +405,47 @@ export function useAlternatives({
 				place &&
 				choosing(
 					place.state,
-					shown.shownId,
+					place.chosenId,
 					shown.groupId,
 					text,
 					place.article,
 				);
-			return choice
-				? {
-						state: choice.state,
-						text:
-							text.slice(0, choice.from) + choice.text + text.slice(choice.to),
-					}
-				: null;
+			return choice || null;
+		};
+		const record = (state: WritingState, text: string, draft?: string) => {
+			commit(state, draft);
+			const now = groupIn(state, group.id);
+			const opened = targetsRef.current?.made.ranges[group.scope];
+			if (!now || opened?.from !== group.location) return;
+			const place = { from: now.location, to: now.location + now.length };
+			moveTargetsTo(group.scope, place, text);
 		};
 		const chosen = chosenIn(markdown);
 		if (chosen) {
-			commit(chosen.state, chosen.text);
+			record(chosen.state, chosen.markdown, chosen.markdown);
 			return;
 		}
 		if (!isShown) {
-			const typedOver = followWritingState(shown.state, shown.showing, live);
+			const typedOver = followEdits(shown.state, shown.showing, live);
 			const kept = groupIn(typedOver, shown.groupId);
 			const newer = chosenIn(under);
 			const state = newer
-				? followWritingState(newer.state, newer.text, live)
+				? followEdits(newer.state, newer.markdown, live)
 				: writingStateFor(live, controller);
 			const merged =
 				kept &&
 				!kept.detached &&
 				live.slice(kept.location, kept.location + kept.length) === wording &&
 				state &&
-				withGroup(state, kept);
+				withGroup(state, kept, shown.shownId);
 			if (merged) {
-				commit(merged);
+				record(merged.state, live);
 				return;
 			}
 		}
 		if (isShown) handle.seed(markdown ?? shown.base, { programmatic: true });
 		toast(NOT_KEPT, "info");
-	}, [commit, restore]);
+	}, [commit, restore, moveTargetsTo]);
 
 	const show = useCallback(
 		(candidateId: string, groupId: string) => {
@@ -416,13 +478,11 @@ export function useAlternatives({
 				groupId,
 				shown.base,
 			);
-			if (!choice) return;
-			target.handle.seed(
-				shown.base.slice(0, choice.from) +
-					choice.text +
-					shown.base.slice(choice.to),
-				{ programmatic: true },
-			);
+			if (!choice) {
+				toast(SELECTION_NOT_FOUND, "info");
+				return;
+			}
+			target.handle.seed(choice.markdown, { programmatic: true });
 			const next: Preview = {
 				...shown,
 				groupId,
@@ -454,12 +514,7 @@ export function useAlternatives({
 					article,
 				);
 				if (!fixed) return;
-				target.handle.seed(
-					current.base.slice(0, fixed.from) +
-						fixed.text +
-						current.base.slice(fixed.to),
-					{ programmatic: true },
-				);
+				target.handle.seed(fixed.markdown, { programmatic: true });
 				const withArticle: Preview = {
 					...current,
 					article,
@@ -502,25 +557,9 @@ export function useAlternatives({
 				return;
 			}
 			if (next !== state) commit(next);
-			const opened = targetsRef.current;
-			const before = opened?.made.ranges[scope];
-			if (!opened || !before || before.from === place.from) return;
-			const { words } = followThroughBlocks(opened.markdown, markdown);
-			const moved = (old?: Range) => (old && words(old)) ?? undefined;
-			const { word, sentence, paragraph } = opened.made.ranges;
-			const made: AlternativeTargets = {
-				ranges: {
-					word: moved(word),
-					sentence: moved(sentence),
-					paragraph: moved(paragraph),
-					[scope]: place,
-				},
-				initial: scope,
-			};
-			targetsRef.current = { made, markdown };
-			setTargets(made);
+			moveTargetsTo(scope, place, markdown);
 		},
-		[follow, keep, stateOn, commit],
+		[follow, keep, stateOn, commit, moveTargetsTo],
 	);
 
 	/**
@@ -574,6 +613,7 @@ export function useAlternatives({
 
 	const close = useCallback(() => {
 		void keep();
+		targetsRef.current = null;
 		setTargets(null);
 	}, [keep]);
 

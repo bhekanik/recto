@@ -77,16 +77,9 @@ export function snapshotMatchesCurrent(
 	controller: Pick<HistoryController, "currentNodeId"> | null,
 	markdown: string,
 ): boolean {
-	if (
-		!controller ||
-		controller.currentNodeId !== snapshot.sourceNodeId ||
-		markdown !== snapshot.sourceMarkdown
-	) {
-		return false;
-	}
 	return (
-		markdown.slice(snapshot.range.from, snapshot.range.to) ===
-		snapshot.selection
+		controller?.currentNodeId === snapshot.sourceNodeId &&
+		markdown === snapshot.sourceMarkdown
 	);
 }
 

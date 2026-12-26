@@ -52,8 +52,11 @@ function noteBlocks(state: Parameters<Handle>[2]): void {
 		blocks.set(node, { line, column, lines });
 		if (node.type === "table")
 			node.children.forEach((row, index) => {
-				const at = line + (index === 0 ? 0 : index + 1);
-				blocks.set(row, { line: at, column, lines: 0 });
+				const place =
+					index === 0
+						? { line, column }
+						: { line: line + index + 1, column: info.lineShift + 1 };
+				blocks.set(row, { ...place, lines: 0 });
 			});
 		return output;
 	};

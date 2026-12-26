@@ -122,6 +122,8 @@ Syntax highlighting (via `@codemirror/lang-markdown`) colors the Markdown tokens
 
 **A position on screen is not a position in the stored text.** A command that acts on the selection reads `getMarkdownSelection()` from the editor handle, which gives the range in the canonical Markdown, exact at both ends. Rich text finds the range from a sentinel at each end of its own selection, and never searches for the selected words, which can occur twice. When the handle returns null, the command refuses with `SELECTION_NOT_FOUND` and changes nothing. Marks and jumps go the other way: `showRange`, `setWritingMarks` and `setCommentHighlights` take canonical positions and the handle finds them in the text on screen. Commands that only change the text on screen, such as find and the style checks, stay in that text's positions.
 
+**A command that replaces a range keeps the text around it.** Rewrite, wordings, Trim and the Raw and Vim stash use `spliceMarkdown()` in `lib/markdown/splice.ts`. When the range cuts bold, italic, strikethrough, a link or inline code, the mark is closed before the new text and opened again after it. When the words, marks or link targets around the range would change, the command refuses.
+
 Because raw mode edits the serialized string while the canonical model is the MDAST, edits made in raw mode flow back into the MDAST (and out to any other live pane on the same document) through the bridge in [`./05-lossless-bridge.md`](./05-lossless-bridge.md).
 
 ---

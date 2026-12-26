@@ -27,6 +27,7 @@ import {
 	wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
 import { toggleStrikethroughCommand } from "@milkdown/preset-gfm";
+import type { Node as PMNode } from "@milkdown/prose/model";
 import {
 	Plugin,
 	PluginKey,
@@ -59,7 +60,6 @@ import type { FormatCommand } from "@/lib/editor/format";
 import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
 import { isImageFile } from "@/lib/editor/image-upload";
 import {
-	CARET_SENTINEL,
 	caretOffsetIn,
 	rangeBetween,
 	sentinelsFor,
@@ -151,6 +151,14 @@ const rectoSlash = slashFactory("RECTO_SLASH");
 const rectoSelectionTooltip = tooltipFactory("RECTO_SELECTION");
 
 const REPORT_DELAY_MS = 200;
+
+function holdsObject(doc: PMNode, from: number, to: number): boolean {
+	let isFound = false;
+	doc.nodesBetween(from, to, ({ isLeaf, isText, type }) => {
+		if (isLeaf && !isText && type.name !== "hardbreak") isFound = true;
+	});
+	return isFound;
+}
 
 function isOutsideContent(tr: Transaction): boolean {
 	return ["paste", "drop"].includes(tr.getMeta("uiEvent"));
@@ -736,16 +744,18 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			const parse = parserRef.current;
 			if (!editor || !parse) return null;
 			const { frontmatter, body } = splitFrontmatter(markdown);
+			const [sentinel] = sentinelsFor(body) ?? [];
+			if (!sentinel) return null;
 			const at = clampOffset(offset - frontmatter.length, body.length);
 			const placeOf = (place: number): number | null => {
 				let found: number | null = null;
-				parse(
-					body.slice(0, place) + CARET_SENTINEL + body.slice(place),
-				)?.descendants((node, pos) => {
-					const index = node.text?.indexOf(CARET_SENTINEL) ?? -1;
-					if (index >= 0) found = pos + index;
-					return found === null;
-				});
+				parse(body.slice(0, place) + sentinel + body.slice(place))?.descendants(
+					(node, pos) => {
+						const index = node.text?.indexOf(sentinel) ?? -1;
+						if (index >= 0) found = pos + index;
+						return found === null;
+					},
+				);
 				return found;
 			};
 			const found = placeOf(at) ?? placeOf(body.lastIndexOf("\n", at - 1) + 1);
@@ -759,18 +769,19 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			if (!editor) return null;
 			try {
 				const { state } = editor.ctx.get(editorViewCtx);
+				const markdown = readDocumentRef.current();
+				const [sentinel] = sentinelsFor(markdown) ?? [];
+				if (!sentinel) return null;
 				const serialize = editor.ctx.get(documentSerializerCtx);
-				const marked = state.tr.insertText(
-					CARET_SENTINEL,
-					state.selection.head,
-				).doc;
+				const marked = state.tr.insertText(sentinel, state.selection.head).doc;
 				return caretOffsetIn(
 					toDocument(
 						seededRef.current,
 						metaRef.current,
 						serialize(marked, markdownSourceKey.getState(state)),
 					),
-					readDocumentRef.current(),
+					sentinel,
+					markdown,
 				);
 			} catch {
 				return null;
@@ -807,9 +818,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					selected: doc.textBetween(from, to),
 					after: doc.textBetween(to, doc.content.size),
 				};
+				if (!screen.selected.trim() && !holdsObject(doc, from, to)) return null;
 				const range = found && withoutPadding(markdown, found);
-				return range && isShownAs(markdown, range, screen.selected)
-					? range
+				if (range && isShownAs(markdown, range, screen.selected)) return range;
+				return holdsObject(doc, from, to)
+					? null
 					: rangeOfShown(markdown, screen);
 			} catch {
 				return null;
@@ -1077,14 +1090,18 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					return {
 						markdown,
 						replace: (replacement: string) => {
-							const nextDoc = replaceMarkdownSelection({
-								doc,
-								selection,
-								replacement,
-								parse,
-							});
-							if (!nextDoc) return null;
-							return toDocument(seeded, meta, serialize(nextDoc, sources));
+							try {
+								const nextDoc = replaceMarkdownSelection({
+									doc,
+									selection,
+									replacement,
+									parse,
+								});
+								if (!nextDoc) return null;
+								return toDocument(seeded, meta, serialize(nextDoc, sources));
+							} catch {
+								return null;
+							}
 						},
 					};
 				} catch {
