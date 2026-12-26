@@ -180,6 +180,19 @@ describe("grouping (G4 — boundary heuristics)", () => {
 		expect(commits.map((c) => c.markdown)).toEqual(["text pasted block"]);
 	});
 
+	it("never records a held draft's node again with its old text", () => {
+		const { controller, commits } = makeController("text");
+		controller.hold("root", "text", "text from another device");
+		expect(controller.commitUnchanged()).toBe(false);
+		expect(commits).toEqual([]);
+		controller.flush();
+		expect(controller.commitUnchanged()).toBe(true);
+		expect(commits.map((c) => c.markdown)).toEqual([
+			"text from another device",
+			"text from another device",
+		]);
+	});
+
 	it("never commits a node for a selection-only move", () => {
 		const { controller, commits, at } = makeController("hello");
 		at(1000).record("hello", { anchor: 0, head: 0 });

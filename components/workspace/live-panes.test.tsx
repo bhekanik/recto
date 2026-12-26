@@ -179,6 +179,7 @@ function addDocument(id: string, saved: string): Doc {
 		getHeadNodeId: () => head,
 		materializeAt: (nodeId: string) => texts.get(nodeId) ?? null,
 		getRecordedText: () => grouping.currentMarkdown,
+		getHeldText: () => grouping.heldMarkdown,
 	};
 	publish(saved);
 	studio.docs.set(id, doc);

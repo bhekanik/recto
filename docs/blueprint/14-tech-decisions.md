@@ -1005,6 +1005,10 @@ headless saves outright. That is a follow-up, deliberately not in this change.
   content. Every path that leaves the state — undo, branch switch, version tag,
   mode switch — flushes first, so the draft becomes a real node instead of being
   discarded by the navigation that follows.
+- No timer turns held remote text into a node. The device that wrote it may still
+  be typing: a node made here moves the head under it, the server refuses its
+  next commit, and its screen goes back to the older text. Only an edit, or a
+  command here that needs a node, commits it; opening or picking a pane does not.
 - A surface that cannot hold text (the preview lens, whose `seed` is a no-op)
   must DEFER a projection rather than complete one. Advancing the pointer
   against it would leave the tree asserting a projection no editor received.
