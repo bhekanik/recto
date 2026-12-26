@@ -7,6 +7,14 @@ import {
 	TestHost,
 	type VimResult,
 } from "./harness";
+import {
+	cutIn,
+	lostIn,
+	plain,
+	plainCase,
+	randomCases,
+	visualCases,
+} from "./random-characters";
 
 const api: RectoVimApi = await loadBundle(
 	`${import.meta.dir}/../dist/recto-vim.js`,
@@ -63,6 +71,21 @@ describe("keystroke suite", () => {
 				expect(result.cursor).toEqual(testCase.expectCursor);
 			if (testCase.expectMode) expect(result.mode).toBe(testCase.expectMode);
 		});
+	}
+});
+
+test.each([
+	1, 2, 3,
+])("random commands cut and lose no character (seed %i)", (seed) => {
+	const cases = [...randomCases(seed, 1500), ...visualCases(seed, 1500)];
+	for (const { text, cursor, keys, rule } of cases) {
+		const expected = { name: "", expectText: "" };
+		const ours = run({ ...expected, text, cursor, keys }).text;
+		const theirs = run({ ...expected, ...plainCase(text, cursor), keys }).text;
+		const where = JSON.stringify({ text, cursor, keys, ours });
+		expect(cutIn(ours), where).toEqual([]);
+		if (rule === "same") expect(plain(ours), where).toBe(theirs);
+		if (rule === "added") expect(lostIn(text, ours, text), where).toEqual([]);
 	}
 });
 
