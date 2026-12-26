@@ -23,6 +23,12 @@ export type EditorHandle = {
 	hasUnreportedEdit?: () => boolean;
 	isEdited?: () => boolean;
 	seed: (markdown: string, opts?: { programmatic?: boolean }) => void;
+	/**
+	 * Show another device's changes to the text here. The caret stays beside the
+	 * same words, with the spaces and the new line typed there, which canonical
+	 * Markdown drops.
+	 */
+	takeChanges?: (markdown: string) => void;
 	getCanonicalMarkdown: () => string;
 	getTextSnapshot?: () => TextSnapshot;
 	exportCaret: () => CaretPosition;
