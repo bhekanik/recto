@@ -11,6 +11,11 @@ on:
     branches: [main]
   pull_request:
 
+# macOS runners are few. An old commit of a pull request must not hold one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   ci:
     runs-on: ubuntu-latest
