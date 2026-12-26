@@ -57,6 +57,7 @@ export class GroupingController {
 	private closedText: string;
 	private draft: TextSnapshot;
 	private draftSelection: NodeSelection = null;
+	private isDraftHeld = false;
 	private lastChangeAt = 0;
 	private lastChangeEnd = -1;
 	/** When the current draft first diverged from its parent; -1 when clean. */
@@ -107,7 +108,7 @@ export class GroupingController {
 	 * to avoid re-projecting remote state over text the writer just produced.
 	 */
 	get hasPendingDraft(): boolean {
-		return this.closed.length > 0 || this.isDraftOpen;
+		return this.closed.length > 0 || (this.isDraftOpen && !this.isDraftHeld);
 	}
 
 	private get isDraftOpen(): boolean {
@@ -123,10 +124,22 @@ export class GroupingController {
 		this.closedText = markdown;
 		this.draft = new TextSnapshot(markdown);
 		this.draftSelection = null;
+		this.isDraftHeld = false;
 		this.lastChangeAt = 0;
 		this.lastChangeEnd = -1;
 		this.draftStartedAt = -1;
 		this.depthSinceSnapshot = depthSinceSnapshot;
+	}
+
+	/**
+	 * Show text another device saved past the current node. It is not local input,
+	 * so no timer turns it into a node here: that would move the head under the
+	 * device still typing it. The next local edit or flush commits it first.
+	 */
+	hold(nodeId: string, nodeMarkdown: string, markdown: string): void {
+		this.setCurrent(nodeId, nodeMarkdown);
+		this.draft = new TextSnapshot(markdown);
+		this.isDraftHeld = true;
 	}
 
 	/** Feed a change from any lens. */
@@ -152,6 +165,7 @@ export class GroupingController {
 
 		const draftAge = this.draftStartedAt >= 0 ? now - this.draftStartedAt : 0;
 		const boundaryBefore =
+			this.isDraftHeld ||
 			gap > GROUP_DELAY_MS ||
 			adjacencyBreak ||
 			draftAge > MAX_GROUP_MS ||
@@ -207,6 +221,7 @@ export class GroupingController {
 
 	private closeDraft(): void {
 		this.cancelIdle();
+		this.isDraftHeld = false;
 		if (!this.isDraftOpen) return;
 		this.closed.push({ text: this.draft, selection: this.draftSelection });
 		this.closedText = this.draft.typed;

@@ -1333,7 +1333,11 @@ export function useDocumentHistory(args: {
 			// An OPEN draft on the node, not silent editor text: undo, a version
 			// tag or an AI replacement all flush first, so this text becomes a real
 			// child node instead of being dropped by the navigation.
-			controller.record(pending?.text ?? shown, pending?.selection ?? null);
+			if (localInput === null) {
+				controller.hold(headNodeId, rootMarkdown, shown);
+			} else {
+				controller.record(pending?.text ?? shown, pending?.selection ?? null);
+			}
 		}
 		// Publish it either way — the pane renders from this, which is the only
 		// way the text reaches a preview-only surface. `serverDerived` decides
@@ -1869,13 +1873,14 @@ export function useDocumentHistory(args: {
 			// in it, so clamp rather than dropping the caret to the top.
 			handle.importCaret(caretAtOffset(caretBefore, editorText.length));
 		}
-		controllerRef.current?.setCurrent(target.nodeId, materialized);
 		if (trustedDraft) {
 			// Hold the rescued draft as an OPEN draft on the node, not as silent
 			// editor text. Every path that leaves this state — undo, branch switch,
 			// version tag, mode switch — flushes first, so the draft becomes a real
 			// child node instead of being discarded by the navigation.
-			controllerRef.current?.record(editorText, null);
+			controllerRef.current?.hold(target.nodeId, materialized, editorText);
+		} else {
+			controllerRef.current?.setCurrent(target.nodeId, materialized);
 		}
 		setPointer(target.nodeId);
 		headNodeIdRef.current = target.nodeId;

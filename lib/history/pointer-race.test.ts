@@ -1088,14 +1088,49 @@ describe("studio sync + history contract", () => {
 		);
 		expect(overwrote).toBe(false);
 
-		// The controller sits on the node, so when the draft's boundary closes it
-		// becomes an ordinary child of that node rather than a patch against
-		// itself — which is how the rescued text finally enters the DAG.
+		// The other device is still typing that text. Turning it into a node here
+		// would move the head under it, and its own commits would be refused.
+		await settle(10_000);
+		expect(callsTo(NAMES.commitEdit)).toEqual([]);
+
+		// A later autosave from it is followed the same way.
+		const FURTHER_TEXT = `${AHEAD_TEXT} And more.`;
+		s.render({
+			currentNodeId: LOCAL_NODE,
+			markdown: FURTHER_TEXT,
+			updatedAt: 3_000,
+			pointerRevision: 2,
+			markdownHeadNodeId: LOCAL_NODE,
+		});
+		await settle(10_000);
+		expect(handle.text).toBe(FURTHER_TEXT);
+		expect(callsTo(NAMES.commitEdit)).toEqual([]);
+
+		// The controller sits on the node, so the first edit made here turns the
+		// draft into an ordinary child of that node before its own.
+		s.type(`${FURTHER_TEXT} Mine.`);
 		await settle(600);
-		const rescued = callsTo(NAMES.commitEdit).find(
-			(c) => c.args.markdown === AHEAD_TEXT,
-		);
+		const [rescued] = callsTo(NAMES.commitEdit);
+		expect(rescued?.args.markdown).toBe(FURTHER_TEXT);
 		expect(rescued?.args.expectedHeadNodeId).toBe(LOCAL_NODE);
+		s.unmount();
+	});
+
+	it("X2: opening a document another device is typing in commits nothing", async () => {
+		const handle = fakeHandle();
+		dagRows = [rootNode(), localNode()];
+		const s = mountStudio(handle);
+		s.render({
+			currentNodeId: LOCAL_NODE,
+			markdown: AHEAD_TEXT,
+			updatedAt: 2_000,
+			pointerRevision: 2,
+			markdownHeadNodeId: LOCAL_NODE,
+		});
+		await settle(10_000);
+
+		expect(handle.text).toBe(AHEAD_TEXT);
+		expect(callsTo(NAMES.commitEdit)).toEqual([]);
 		s.unmount();
 	});
 
