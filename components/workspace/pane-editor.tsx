@@ -9,6 +9,7 @@ import { DocumentHeader } from "@/components/workspace/document-header";
 import {
 	EditorLoading,
 	EditorSkeleton,
+	LoadFailed,
 } from "@/components/workspace/editor-loading";
 import { EmptyPaneBound } from "@/components/workspace/empty-pane";
 import { PaneShell } from "@/components/workspace/pane-shell";
@@ -899,7 +900,12 @@ export function PaneEditor({
 				/>
 			}
 		>
-			{loading ? (
+			{loading && sync?.retryOpen ? (
+				<LoadFailed
+					title="This document did not open"
+					onRetry={sync.retryOpen}
+				/>
+			) : loading ? (
 				<EditorSkeleton />
 			) : (
 				// biome-ignore lint/a11y/noStaticElementInteractions: only listens for focus leaving the editor
