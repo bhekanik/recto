@@ -55,7 +55,7 @@ import {
 	EMPTY_META,
 	normalizeMarkdown,
 } from "@/lib/markdown";
-import type { CaretPosition, Mode, VimSubMode } from "@/lib/modes/types";
+import type { Mode, VimSubMode } from "@/lib/modes/types";
 import { writingChecks } from "@/lib/proofing/load";
 import { useWritingCheck } from "@/lib/proofing/use-writing-check";
 import {
@@ -167,7 +167,6 @@ export function PaneEditor({
 	// and let a switch back flush the stale snapshot under the adopted node.
 	const [paneSnapshot, setPaneSnapshot] = useState<PaneSnapshot>(null);
 	const [pendingCaret, setPendingCaret] = useState<{
-		place: CaretPosition;
 		markdown: string;
 		offset: number;
 	} | null>(null);
@@ -284,12 +283,12 @@ export function PaneEditor({
 
 	const settledProjectionRef = useRef("");
 	const editor = editorForMode(leaf.mode);
-	const seededEditorRef = useRef<typeof editor | null>(null);
+	const filledEditorRef = useRef<typeof editor | null>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: another document, or an editor that goes or comes, starts a new opening
 	useEffect(() => {
 		paneSeededRef.current = false;
 		settledProjectionRef.current = "";
-		seededEditorRef.current = null;
+		filledEditorRef.current = null;
 		// The pane outlives the document it was showing, so anything captured
 		// from the previous one has to go: a snapshot of A's text seeded into B
 		// gets flushed under B's head, and A's caret offsets mean nothing here.
@@ -569,11 +568,11 @@ export function PaneEditor({
 		paneSeededRef.current = false;
 		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 		if (!handle) return;
-		if (seededEditorRef.current === editor) {
+		if (filledEditorRef.current === editor) {
 			showInPlace(handle, openingMarkdown);
 			return;
 		}
-		seededEditorRef.current = editor;
+		filledEditorRef.current = editor;
 		handle.seed(openingMarkdown, { programmatic: true });
 		restoreView(handle);
 	}, [
@@ -599,11 +598,15 @@ export function PaneEditor({
 		// (ADR-19 V2). Seeding raw documents.markdown here is exactly how an
 		// unstamped legacy body used to reach the editor.
 		if (!editorReady || !documentId || !sync || sync.markdown === null) return;
-		if (leaf.mode === "preview") return;
+		if (leaf.mode === "preview") {
+			filledEditorRef.current = null;
+			return;
+		}
 		const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 		if (!handle) return;
 
-		if (paneSeededRef.current) {
+		const isFilled = filledEditorRef.current === editor;
+		if (paneSeededRef.current && isFilled) {
 			if (followProjectionRef.current()) return;
 			let timer: ReturnType<typeof setTimeout>;
 			const stop = () => {
@@ -629,17 +632,15 @@ export function PaneEditor({
 
 		settledProjectionRef.current = sync.projectionGeneration;
 		// A local mode-switch owns the content of a pane that has a snapshot.
-		if (paneMarkdown === null) {
-			const recorded = registry.isShared(documentId)
-				? recordEverything()
-				: null;
-			const text = recorded ?? sync.markdown;
-			if (seededEditorRef.current === editor) showInPlace(handle, text);
-			else {
-				seededEditorRef.current = editor;
-				handle.seed(text, { programmatic: true });
-				restoreView(handle);
-			}
+		const recorded =
+			paneMarkdown ??
+			(registry.isShared(documentId) ? recordEverything() : null);
+		const text = recorded ?? sync.markdown;
+		if (isFilled) showInPlace(handle, text);
+		else {
+			filledEditorRef.current = editor;
+			handle.seed(text, { programmatic: true });
+			if (!pendingCaret) restoreView(handle);
 		}
 		paneSeededRef.current = true;
 	}, [
@@ -650,6 +651,7 @@ export function PaneEditor({
 		editor,
 		leaf.mode,
 		paneMarkdown,
+		pendingCaret,
 		registry,
 		recordEverything,
 		restoreView,
@@ -701,12 +703,8 @@ export function PaneEditor({
 	useEffect(() => {
 		if (!documentId || loading || isOpening) return;
 
-		const isSeeded = seededEditorRef.current === editor;
-		seededEditorRef.current = null;
 		const previousMode = lastModeRef.current;
-		const isInitial = previousMode === null;
-		const isModeSwitch = previousMode !== null && previousMode !== leaf.mode;
-		if (!isInitial && !isModeSwitch) return;
+		if (previousMode === leaf.mode && !pendingCaret) return;
 
 		if (leaf.mode === "preview") {
 			lastModeRef.current = leaf.mode;
@@ -718,21 +716,15 @@ export function PaneEditor({
 			if (cancelled) return true;
 			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
 			if (!handle) return false;
-			if (isModeSwitch && handle === richRef.current && !handle.getPmView())
+			if (previousMode && handle === richRef.current && !handle.getPmView())
 				return false;
 
-			if (isModeSwitch && !isSeeded) {
-				handle.seed(markdown, { programmatic: true });
-				if (pendingCaret) {
-					const { place, markdown: from, offset } = pendingCaret;
-					const isSameEditor =
-						previousMode !== "rich" &&
-						previousMode !== "preview" &&
-						leaf.mode !== "rich";
-					if (isSameEditor) handle.importCaret(place);
-					else handle.importMarkdownCaret?.(from, offset);
-					setPendingCaret(null);
-				}
+			if (pendingCaret) {
+				handle.importMarkdownCaret?.(
+					pendingCaret.markdown,
+					pendingCaret.offset,
+				);
+				setPendingCaret(null);
 			}
 
 			if (isActiveRef.current) focusEditor(handle, () => isActiveRef.current);
@@ -754,15 +746,7 @@ export function PaneEditor({
 			cancelled = true;
 			window.clearInterval(interval);
 		};
-	}, [
-		documentId,
-		loading,
-		isOpening,
-		editor,
-		leaf.mode,
-		markdown,
-		pendingCaret,
-	]);
+	}, [documentId, loading, isOpening, leaf.mode, pendingCaret]);
 
 	const switchModeRef = useRef((_to: Mode) => {});
 	const switchMode = useCallback(
@@ -807,12 +791,11 @@ export function PaneEditor({
 				markdown: liveMarkdown,
 				basisGeneration: sync?.projectionGeneration ?? "",
 			});
-			if (leaf.mode !== "preview") {
-				const place = outgoing.exportCaret();
+			const isShown = lastModeRef.current === leaf.mode;
+			if (leaf.mode !== "preview" && isShown && incoming !== editor) {
 				setPendingCaret({
-					place,
 					markdown: live,
-					offset: outgoing.getMarkdownCaret?.() ?? place.head,
+					offset: outgoing.getMarkdownCaret?.() ?? outgoing.exportCaret().head,
 				});
 			}
 			actions.setPaneMode(leaf.paneId, to);
@@ -820,6 +803,7 @@ export function PaneEditor({
 		},
 		[
 			actions,
+			editor,
 			getEditorHandle,
 			leaf.mode,
 			leaf.paneId,

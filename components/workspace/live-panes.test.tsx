@@ -1,9 +1,18 @@
 import { EditorView } from "@codemirror/view";
+import { Editor } from "@milkdown/core";
 import { TextSelection } from "@milkdown/prose/state";
 import { type ComponentProps, createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
@@ -872,6 +881,16 @@ describe("a document whose history is still loading", () => {
 		expect(view.state.selection.main.head).toBe(30);
 	});
 
+	it("restores the saved caret when Preview goes to Rich for the first time", async () => {
+		addDocument("a", SAVED);
+		show({ ...pane("1", "preview"), caret: 4 });
+		await vi.waitFor(() => expect(paneOf("1")?.textContent).toContain("Last."));
+		await wait(80);
+		switchModeTo("rich");
+		await takesTyping("1");
+		await vi.waitFor(() => expect(caretIn("1")).toBe(4));
+	});
+
 	it("restores the saved caret when Raw goes to Vim at once", async () => {
 		addOpening("a", SAVED);
 		show({ ...pane("1", "raw"), caret: 4 });
@@ -901,6 +920,93 @@ describe("a document whose history is still loading", () => {
 		await takesTyping("1");
 		await wait(100);
 		expect(textIn("1")).toBe(held);
+	});
+
+	function holdRich() {
+		let letGo = () => {};
+		const held = new Promise<void>((resolve) => {
+			letGo = resolve;
+		});
+		const make = Editor.make.bind(Editor);
+		const made = vi.spyOn(Editor, "make").mockImplementation(() => {
+			const editor = make();
+			const { create } = editor;
+			return Object.assign(editor, { create: () => held.then(create) });
+		});
+		onTestFinished(() => made.mockRestore());
+		return async () => {
+			letGo();
+			await wait(100);
+		};
+	}
+
+	it.each([
+		["another document", "1"],
+		["another document", "2"],
+		["another mode", "1"],
+	] as const)("keeps the newest text when an older one arrives while Rich is made for %s, with pane %s active", async (what, active) => {
+		const newest = "Beta. Newest.\n";
+		const doc = addDocument("b", "Beta.\n");
+		doc.history = { ...doc.history, getHeldText: () => newest };
+		addDocument("a", SAVED);
+		await open(pane("1", "raw"), pane("2", "raw", "b"));
+		editorsOf("2").registration.cmRef.current?.seed(newest, {
+			programmatic: true,
+		});
+		const letRichGo = holdRich();
+		studio.activePaneId = active;
+		if (what === "another mode") {
+			show(pane("1", "raw", "b"), pane("2", "raw", "b"));
+			await wait(80);
+			switchModeTo("rich");
+		} else show(pane("1", "rich", "b"), pane("2", "raw", "b"));
+		await wait(80);
+		doc.sync = {
+			...doc.sync,
+			markdown: "Beta. Older.\n",
+			projectionGeneration: "b:older",
+		};
+		show(...panes);
+		await wait(40);
+		expect(richIn("1")).toBeNull();
+		await letRichGo();
+		expect([textIn("1"), textIn("2")]).toEqual([newest, newest]);
+	});
+
+	it.each([
+		["raw", null],
+		["vim", null],
+		["raw", 4],
+	] as const)("shows the text of the history when %s comes back before Rich is made, with the caret at %s", async (mode, caret) => {
+		addDocument("b", "Beta.\n");
+		show(pane("1", mode, "b"));
+		await takesTyping("1", mode);
+		await wait(40);
+		const letRichGo = holdRich();
+		const { doc, finish } = addOpening("a", "First.\n\nEarly.\n");
+		const showIn = (next: Mode) =>
+			show({ ...pane("1", next), caret: caret ?? undefined });
+		showIn(mode);
+		await vi.waitFor(() =>
+			expect(codeIn("1")?.textContent).toContain("Early."),
+		);
+		await wait(40);
+		showIn("rich");
+		await wait(40);
+		const history = "First.\n\nFrom the history.\n";
+		finish({ markdown: history });
+		await wait(40);
+		switchModeTo(mode);
+		await takesTyping("1", mode);
+		await wait(60);
+		const view = codeViewIn("1");
+		expect(view.state.doc.toString()).toBe(history);
+		expect(view.state.selection.main.head).toBe(caret ?? 0);
+		view.dispatch({ changes: { from: history.length - 2, insert: "!" } });
+		const typed = history.replace("history.", "history!.");
+		await vi.waitFor(() => expect(doc.saved).toBe(typed));
+		await letRichGo();
+		expect(textIn("1")).toBe(typed);
 	});
 
 	it("keeps the header out of reach, and takes the title that arrives", async () => {
