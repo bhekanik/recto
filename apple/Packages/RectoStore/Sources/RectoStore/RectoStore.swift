@@ -115,13 +115,28 @@ private struct OrderedEditorIngressState: Sendable {
   var acknowledgements: [String: (markdown: String, title: String)] = [:]
   var headResetCutoffs: [String: Int] = [:]
   var adoptions: [String: [HeadAdoption]] = [:]
+  var serverDraftsTypedOver: [String: [Int: String]] = [:]
+
+  mutating func forget(_ documentLocalId: String) {
+    adoptions[documentLocalId] = nil
+    serverDraftsTypedOver[documentLocalId] = nil
+  }
 }
 
 private struct HeadAdoption: Sendable {
   var draftRevision: Int
   var replacedHeadNodeId: String
+  var replacedMarkdown: String
   var adoptedHeadNodeId: String
   var remotePointerRevision: Double?
+  var serverBodySeenAt: Double?
+
+  func followed(by next: HeadAdoption) -> HeadAdoption {
+    var merged = self
+    merged.draftRevision = next.draftRevision
+    merged.adoptedHeadNodeId = next.adoptedHeadNodeId
+    return merged
+  }
 }
 
 /// The local SQLite mirror (plan 023 §4.2).
@@ -431,6 +446,7 @@ public actor RectoStore {
     title: String? = nil,
     preserveQueuedDraftJob: Bool = false,
     retainNewerEditorIngress: Bool = false,
+    replacesDraft: Bool = false,
     expectedHeadNodeId: String,
     expectedDraftRevision: Int? = nil,
     overflowMove: OverflowMoveIntent? = nil,
@@ -487,7 +503,7 @@ public actor RectoStore {
             || preserveQueuedDraftJob)
           && !committedAcknowledgedIngress
           // A move replaces the drained draft wholesale, as a head move does.
-          && overflowMove == nil
+          && overflowMove == nil && !replacesDraft
         var retainedDraftJob: OutboxJob?
         if job != nil {
           let queuedDraft = try OutboxJob
@@ -729,17 +745,20 @@ public actor RectoStore {
     // Receipt lock precedes the SQL writer for both acceptance and acknowledgement.
     // Register only after commit succeeds, while acknowledgement is still excluded.
     try orderedEditorReceipts.withLock { receipts in
-      let revision = try writer.write { db in
+      let (revision, typedOver): (Int, String?) = try writer.write { db in
         guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId) else {
           throw StoreError.documentNotFound(documentLocalId)
         }
         if try Self.keepUneditedServerDraft(db, &document, markdown: markdown, selection: selection) {
-          return document.draftRevision
+          return (document.draftRevision, nil)
         }
+        var typedOver: String?
         if let textRevision, document.draftRevision > textRevision {
           try Self.setAsideUnseenServerText(
             db, &document, replacedBy: markdown, typedAfter: textRevision,
             adoptions: receipts.adoptions[documentLocalId] ?? [], now: now)
+        } else if document.holdsServerDraft {
+          typedOver = document.draftMarkdown
         }
         document.draftFromServer = false
         document.draftMarkdown = markdown
@@ -769,9 +788,12 @@ public actor RectoStore {
           payload: draftPayload,
           createdAt: now)
         try job.insert(db)
-        return document.draftRevision
+        return (document.draftRevision, typedOver)
       }
       receipts.adoptions[documentLocalId] = nil
+      if let typedOver {
+        receipts.serverDraftsTypedOver[documentLocalId, default: [:]][revision] = typedOver
+      }
       if let orderedReceipt { receipts.pending[documentLocalId, default: []].insert(orderedReceipt) }
       return revision
     }
@@ -785,18 +807,56 @@ public actor RectoStore {
       adoptions.last?.adoptedHeadNodeId == document.localHeadNodeId
     {
       guard !(document.displayMarkdown as NSString).isEqual(to: markdown) else { return }
-      let key = ["documentLocalId": document.localId, "nodeId": unseen.replacedHeadNodeId]
-      document.markdown =
-        try DocNodeRecord.fetchOne(db, key: key)?.materialized
-        ?? Self.materialize(
-          db, documentLocalId: document.localId, nodeId: unseen.replacedHeadNodeId)
+      document.markdown = unseen.replacedMarkdown
       document.localHeadNodeId = unseen.replacedHeadNodeId
       document.remotePointerRevision = unseen.remotePointerRevision
+      document.serverBodySeenAt = unseen.serverBodySeenAt
     } else if document.holdsServerDraft, let text = document.draftMarkdown {
-      try DocNodeRecord(
-        documentLocalId: document.localId, nodeId: ulid(), parentNodeId: document.localHeadNodeId,
-        patch: computePatch(document.markdown, text).encoded, origin: "server", createdAt: now
-      ).insert(db)
+      try keepServerText(
+        db, documentLocalId: document.localId, text: text, on: document.localHeadNodeId,
+        headMarkdown: document.markdown, now: now)
+    }
+  }
+
+  private static func keepServerText(
+    _ db: Database, documentLocalId: String, text: String, on headNodeId: String,
+    headMarkdown: String, now: Double
+  ) throws {
+    let patch = computePatch(headMarkdown, text).encoded
+    let isKept =
+      try DocNodeRecord
+      .filter(Column("documentLocalId") == documentLocalId)
+      .filter(Column("parentNodeId") == headNodeId)
+      .filter(Column("origin") == "server" && Column("synced") == false)
+      .filter(Column("patch") == patch)
+      .fetchCount(db) > 0
+    guard !isKept else { return }
+    try DocNodeRecord(
+      documentLocalId: documentLocalId, nodeId: ulid(), parentNodeId: headNodeId,
+      patch: patch, origin: "server", createdAt: now
+    ).insert(db)
+  }
+
+  public func keepReplacedServerText(
+    documentLocalId: String, text: String, headNodeId: String,
+    now: Double = Date().timeIntervalSince1970 * 1000
+  ) throws {
+    try writer.write { db in
+      try Self.keepServerText(
+        db, documentLocalId: documentLocalId, text: text, on: headNodeId,
+        headMarkdown: Self.materialize(db, documentLocalId: documentLocalId, nodeId: headNodeId),
+        now: now)
+    }
+  }
+
+  public nonisolated func takeServerDraftTypedOver(documentLocalId: String, by revision: Int)
+    -> String?
+  {
+    orderedEditorReceipts.withLock { receipts in
+      let typedOver = receipts.serverDraftsTypedOver[documentLocalId]?[revision]
+      receipts.serverDraftsTypedOver[documentLocalId] =
+        receipts.serverDraftsTypedOver[documentLocalId]?.filter { $0.key > revision }
+      return typedOver
     }
   }
 
@@ -879,18 +939,19 @@ public actor RectoStore {
   /// Clear a clean-head ingress only after the server accepted its exact body
   /// and, in derived mode, its exact title. A body-only acknowledgement leaves
   /// the marker for relaunch recovery if the async title worker dies.
+  @discardableResult
   public func acknowledgeEditorIngress(
     documentLocalId: String,
     markdown: String,
     title: String?
-  ) throws {
+  ) throws -> Bool {
     try orderedEditorReceipts.withLock { receipts in
       try writer.write { db in
         guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId),
           document.editorIngressRevision != nil,
           document.draftMarkdown.map({ ($0 as NSString).isEqual(to: markdown) }) == true,
           document.titleMode == .manual || (title != nil && document.title == title)
-        else { return }
+        else { return false }
         if receipts.pending[documentLocalId]?.isEmpty == false {
           receipts.acknowledgements[documentLocalId] = (markdown, document.title)
         }
@@ -898,7 +959,7 @@ public actor RectoStore {
           receipts.pending[documentLocalId]?.isEmpty != false else {
           document.editorIngressAcknowledged = true
           try document.update(db)
-          return
+          return false
         }
         document.draftMarkdown = nil
         document.draftSelectionAnchor = nil
@@ -907,6 +968,7 @@ public actor RectoStore {
         document.editorIngressAcknowledged = false
         document.draftRevision += 1
         try document.update(db)
+        return true
       }
     }
   }
@@ -978,14 +1040,18 @@ public actor RectoStore {
   /// followed by a separate delete can be interleaved by a live edit.
   @discardableResult
   public func deleteRemotelyRemovedDocument(localId: String) throws -> Bool {
-    try writer.write { db in
-      guard let document = try DocumentRecord.fetchOne(db, key: localId) else { return true }
-      guard !document.hasLocalDraft,
-        try OutboxJob.filter(Column("documentLocalId") == localId).fetchCount(db) == 0,
-        try !Self.hasUnsyncedOverflow(db, localId: localId)
-      else { return false }
-      _ = try DocumentRecord.deleteOne(db, key: localId)
-      return true
+    try orderedEditorReceipts.withLock { receipts in
+      let isGone = try writer.write { db in
+        guard let document = try DocumentRecord.fetchOne(db, key: localId) else { return true }
+        guard !document.hasLocalDraft,
+          try OutboxJob.filter(Column("documentLocalId") == localId).fetchCount(db) == 0,
+          try !Self.hasUnsyncedOverflow(db, localId: localId)
+        else { return false }
+        _ = try DocumentRecord.deleteOne(db, key: localId)
+        return true
+      }
+      if isGone { receipts.forget(localId) }
+      return isGone
     }
   }
 
@@ -1086,8 +1152,9 @@ public actor RectoStore {
 
         let adoption = HeadAdoption(
           draftRevision: document.draftRevision + 1, replacedHeadNodeId: document.localHeadNodeId,
-          adoptedHeadNodeId: remoteHeadNodeId,
-          remotePointerRevision: document.remotePointerRevision)
+          replacedMarkdown: document.markdown, adoptedHeadNodeId: remoteHeadNodeId,
+          remotePointerRevision: document.remotePointerRevision,
+          serverBodySeenAt: document.serverBodySeenAt)
         document.localHeadNodeId = remoteHeadNodeId
         document.remoteHeadNodeId = remoteHeadNodeId
         if let remoteUpdatedAt {
@@ -1116,8 +1183,11 @@ public actor RectoStore {
       }
       guard let adoption else { return false }
       receipts.headResetCutoffs[documentLocalId] = adoption.draftRevision
-      receipts.adoptions[documentLocalId] =
-        ((receipts.adoptions[documentLocalId] ?? []) + [adoption]).suffix(Self.rememberedAdoptions)
+      var adoptions = (receipts.adoptions[documentLocalId] ?? []) + [adoption]
+      if adoptions.count > Self.rememberedAdoptions {
+        adoptions.replaceSubrange(0...1, with: [adoptions[0].followed(by: adoptions[1])])
+      }
+      receipts.adoptions[documentLocalId] = adoptions
       return true
     }
   }
@@ -2105,9 +2175,12 @@ public actor RectoStore {
   /// Remove a document the server no longer has, everything keyed to it, and its
   /// queued jobs: nothing can send them any more.
   public func deleteDocumentRow(localId: String) throws {
-    try writer.write { db in
-      _ = try DocumentRecord.deleteOne(db, key: localId)
-      _ = try OutboxJob.filter(Column("documentLocalId") == localId).deleteAll(db)
+    try orderedEditorReceipts.withLock { receipts in
+      try writer.write { db in
+        _ = try DocumentRecord.deleteOne(db, key: localId)
+        _ = try OutboxJob.filter(Column("documentLocalId") == localId).deleteAll(db)
+      }
+      receipts.forget(localId)
     }
   }
 
@@ -2153,30 +2226,44 @@ public actor RectoStore {
   /// which is precisely how one account ends up reading another's documents.
   /// Either both happen or neither does.
   public func purgeAndSetMirrorOwner(_ userId: String?) throws {
+    // The device id is not the account's data; keeping it stops one Mac
+    // reappearing as a new device in the history panel after every sign-in.
+    try purge(keepingSettings: [Self.deviceOriginKey]) { db in
+      guard let userId else { return }
+      try SettingRecord(
+        key: Self.mirrorOwnerKey, json: userId,
+        updatedAt: Date().timeIntervalSince1970 * 1000, dirty: false
+      ).insert(db)
+    }
+  }
+
+  private func purge(keepingSettings kept: [String], then finish: (Database) throws -> Void = { _ in })
+    throws
+  {
     try orderedEditorReceipts.withLock { receipts in
-      try writer.write { db in
-        // documents cascades into doc_nodes/versions/comments/review_branches/ai_runs.
-        try db.execute(sql: "DELETE FROM documents")
-        try db.execute(sql: "DELETE FROM outbox")
-        try db.execute(sql: "DELETE FROM writing_stats")
-        // The device id is not the account's data; keeping it stops one Mac
-        // reappearing as a new device in the history panel after every sign-in.
-        try db.execute(
-          sql: "DELETE FROM settings WHERE key <> ?", arguments: [Self.deviceOriginKey])
-        try db.execute(sql: "DELETE FROM window_state")
-        try db.execute(sql: "DELETE FROM ai_runs")
-        if let userId {
-          try SettingRecord(
-            key: Self.mirrorOwnerKey, json: userId,
-            updatedAt: Date().timeIntervalSince1970 * 1000, dirty: false
-          ).insert(db)
+      try writer.writeWithoutTransaction { db in
+        let usual = try Int.fetchOne(db, sql: "PRAGMA secure_delete") ?? 0
+        try db.execute(sql: "PRAGMA secure_delete = ON")
+        defer {
+          try? db.execute(sql: "PRAGMA secure_delete = \(usual == 2 ? "FAST" : String(usual))")
         }
-        try Self.recordPurgeResidue(db)
+        try db.inTransaction {
+          while try Self.overwriteFreePages(db) {}
+          // documents cascades into doc_nodes/versions/comments/review_branches/ai_runs.
+          try db.execute(sql: "DELETE FROM documents")
+          try db.execute(sql: "DELETE FROM outbox")
+          try db.execute(sql: "DELETE FROM writing_stats")
+          try db.execute(
+            sql: "DELETE FROM settings WHERE key NOT IN (\(databaseQuestionMarks(count: kept.count)))",
+            arguments: StatementArguments(kept))
+          try db.execute(sql: "DELETE FROM window_state")
+          try db.execute(sql: "DELETE FROM ai_runs")
+          try finish(db)
+          try Self.recordPurgeResidue(db, .oldPagesInFiles)
+          return .commit
+        }
       }
-      receipts.pending.removeAll()
-      receipts.acknowledgements.removeAll()
-      receipts.headResetCutoffs.removeAll()
-      receipts.adoptions.removeAll()
+      receipts = OrderedEditorIngressState()
     }
     reclaimSpace()
   }
@@ -2200,28 +2287,10 @@ public actor RectoStore {
   /// (plan 023 §4.1(4)); the backend's `account.deleteEverything` action is a
   /// separate, later concern.
   public func purgeEverything() throws {
-    try orderedEditorReceipts.withLock { receipts in
-      try writer.write { db in
-        // documents cascades into doc_nodes/versions/comments/review_branches/ai_runs.
-        try db.execute(sql: "DELETE FROM documents")
-        try db.execute(sql: "DELETE FROM outbox")
-        try db.execute(sql: "DELETE FROM writing_stats")
-        // Every setting except the ownership marker, which has to outlive the
-        // purge so a later cold start can still tell whose database this is, and
-        // the device id, which belongs to the machine rather than the account.
-        try db.execute(
-          sql: "DELETE FROM settings WHERE key NOT IN (?, ?)",
-          arguments: [Self.mirrorOwnerKey, Self.deviceOriginKey])
-        try db.execute(sql: "DELETE FROM window_state")
-        try db.execute(sql: "DELETE FROM ai_runs")
-        try Self.recordPurgeResidue(db)
-      }
-      receipts.pending.removeAll()
-      receipts.acknowledgements.removeAll()
-      receipts.headResetCutoffs.removeAll()
-      receipts.adoptions.removeAll()
-    }
-    reclaimSpace()
+    // Every setting except the ownership marker, which has to outlive the
+    // purge so a later cold start can still tell whose database this is, and
+    // the device id, which belongs to the machine rather than the account.
+    try purge(keepingSettings: [Self.mirrorOwnerKey, Self.deviceOriginKey])
   }
 
   private static let purgeResidueKey = "purge-residue"
@@ -2231,21 +2300,40 @@ public actor RectoStore {
     case oldPagesInFiles
   }
 
-  private static func recordPurgeResidue(_ db: Database, _ residue: PurgeResidue = .freedPages) throws {
+  private static func recordPurgeResidue(_ db: Database, _ residue: PurgeResidue) throws {
     try SettingRecord(
       key: purgeResidueKey, json: residue.rawValue,
       updatedAt: Date().timeIntervalSince1970 * 1000, dirty: false
     ).save(db)
   }
 
+  private static let scrubbedPagesPerStep = 256
+
+  private static func overwriteFreePages(_ db: Database) throws -> Bool {
+    let free = try Int.fetchOne(db, sql: "PRAGMA freelist_count") ?? 0
+    guard free > 0 else {
+      try db.execute(sql: "DROP TABLE IF EXISTS purge_scrub")
+      return false
+    }
+    let pageSize = try Int.fetchOne(db, sql: "PRAGMA page_size") ?? 4096
+    try db.execute(sql: "CREATE TABLE IF NOT EXISTS purge_scrub (zeros BLOB NOT NULL)")
+    try db.execute(
+      sql: "INSERT INTO purge_scrub VALUES (zeroblob(?))",
+      arguments: [min(free, scrubbedPagesPerStep) * (pageSize - 4)])
+    return true
+  }
+
   private var residueRetry: Task<Void, Never>?
 
-  /// Reclaim the pages the purge freed, so the deleted text is not still
-  /// sitting in the file.
+  deinit { residueRetry?.cancel() }
+
+  /// Take the deleted text out of the files.
   ///
-  /// In WAL mode `VACUUM` writes the clean copy to the `-wal` file, and the old
-  /// pages stay in the main file. Only a truncating checkpoint replaces them and
-  /// empties the `-wal` file.
+  /// The purge overwrites the pages it frees, but in WAL mode the clean pages go
+  /// to the `-wal` file and the old ones stay in the main file. Only a truncating
+  /// checkpoint replaces them and empties the `-wal` file. An older build left
+  /// pages that still hold text; those are overwritten first, a few at a time, so
+  /// a save never waits for more than one step.
   ///
   /// Deliberately NOT `throws`. It runs after the purge transaction has
   /// committed, so reporting its failure as the failure of the identity
@@ -2258,40 +2346,54 @@ public actor RectoStore {
   private func reclaimSpace() {
     residueRetry?.cancel()
     residueRetry = nil
-    guard !clearPurgeResidue() else { return }
+    let first = clearPurgeResidue()
+    guard first != .finished else { return }
     residueRetry = Task { [weak self] in
-      var attempts = 1
-      while true {
-        try? await Task.sleep(for: .seconds(outboxBackoff(attempts: attempts)))
-        guard !Task.isCancelled, let self, await !self.clearPurgeResidue() else { return }
-        attempts += 1
+      var failures = first == .failed ? 1 : 0
+      while !Task.isCancelled {
+        if failures > 0 {
+          try? await Task.sleep(for: .seconds(outboxBackoff(attempts: failures)))
+        } else {
+          await Task.yield()
+        }
+        guard !Task.isCancelled, let step = await self?.clearPurgeResidue(), step != .finished
+        else { return }
+        failures = step == .failed ? failures + 1 : 0
       }
     }
   }
 
-  private func clearPurgeResidue() -> Bool {
+  private enum CleanUpStep {
+    case finished
+    case moreToDo
+    case failed
+  }
+
+  private func clearPurgeResidue() -> CleanUpStep {
     do {
       if let injected = maintenanceFailureForTesting { throw injected }
-      try writer.barrierWriteWithoutTransaction { db in
+      let holdsFreedPages = try writer.write { db in
         let residue = try SettingRecord.fetchOne(db, key: Self.purgeResidueKey)
-        if residue?.json != PurgeResidue.oldPagesInFiles.rawValue {
-          try db.execute(sql: "VACUUM")
-          try Self.recordPurgeResidue(db, .oldPagesInFiles)
-        }
+        guard let residue, residue.json != PurgeResidue.oldPagesInFiles.rawValue else { return false }
+        if try !Self.overwriteFreePages(db) { try Self.recordPurgeResidue(db, .oldPagesInFiles) }
+        return true
+      }
+      guard !holdsFreedPages else { return .moreToDo }
+      try writer.barrierWriteWithoutTransaction { db in
         try db.checkpoint(.truncate)
         _ = try SettingRecord.deleteOne(db, key: Self.purgeResidueKey)
       }
-      return true
+      return .finished
     } catch {
       logger.error(
         "clean-up after a purge failed; the transition itself committed: \(error.localizedDescription, privacy: .public)"
       )
-      return false
+      return .failed
     }
   }
 
   /// Forces `reclaimSpace()` to fail. There is no portable way to make SQLite
-  /// refuse a `VACUUM` on demand, and the property under test is precisely that
+  /// refuse a checkpoint on demand, and the property under test is precisely that
   /// a post-commit failure is not reported as a failed transition.
   private var maintenanceFailureForTesting: (any Error)?
 

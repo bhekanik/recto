@@ -67,6 +67,7 @@ public actor SyncEngine: SyncControlling {
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var exclusiveQueues: Set<String> = []
   private var settleRequests: Set<String> = []
+  private var sentBodies: [String: Set<Int>] = [:]
   /// Documents with a request open right now.
   private var sending: Set<String> = []
 
@@ -1362,6 +1363,12 @@ public actor SyncEngine: SyncControlling {
       guard let convexId = document.convexId else { return .stop }
       let request = commitRequest(convexId: convexId, job: job, payload: payload, document: document)
 
+      let remote = try await transport.getDocument(documentId: convexId)
+      try requireCurrent(generation)
+      if let remote, remote.currentNodeId == request.expectedHeadNodeId {
+        try await keepUnseenText(of: remote, replacedBy: request.markdown, document: document)
+      }
+      sentBodies[document.localId, default: []].insert(request.markdown.hashValue)
       let outcome = try await transport.commitEdit(request).outcome
       try requireCurrent(generation)
       switch outcome {
@@ -1370,7 +1377,10 @@ public actor SyncEngine: SyncControlling {
           documentLocalId: document.localId, nodeIds: [request.nodeId])
         // A commit the server already had is answered with the server's current
         // time, and the text there can be newer than ours by then.
-        let landedNow = pointerRevision == (document.remotePointerRevision ?? 0) + 1
+        let landedNow =
+          remote?.currentNodeId != request.nodeId
+          && pointerRevision == (document.remotePointerRevision ?? 0) + 1
+        sentBodies[document.localId] = [request.markdown.hashValue]
         try await store.setSyncState(
           documentLocalId: document.localId, .syncing, remoteHeadNodeId: headNodeId,
           remoteUpdatedAt: updatedAt, remotePointerRevision: pointerRevision,
@@ -1431,18 +1441,27 @@ public actor SyncEngine: SyncControlling {
 
     case .pointerMove:
       guard let convexId = document.convexId, let nodeId = payload.nodeId else { return .completed }
+      let markdown = payload.markdown ?? ""
+      let expectedRevision = document.remotePointerRevision ?? 0
+      let remote = try await transport.getDocument(documentId: convexId)
+      try requireCurrent(generation)
+      if let remote, remote.pointerRevision == expectedRevision {
+        try await keepUnseenText(of: remote, replacedBy: markdown, document: document)
+      }
+      try requireCurrent(generation)
+      sentBodies[document.localId, default: []].insert(markdown.hashValue)
       // The EVENT time, not now(): a retry of an old offline undo must not win
       // the server's last-write-wins check against a newer pointer move.
       let response = try await transport.updateCurrentNodeId(
         documentId: convexId, currentNodeId: nodeId,
-        markdown: payload.markdown ?? "",
+        markdown: markdown,
         wordCount: payload.wordCount ?? 0,
         updatedAt: payload.createdAt ?? job.createdAt,
         // Read at DRAIN time, not captured when the job was enqueued: earlier
         // jobs in this document's FIFO queue legitimately bump the revision, and
         // sending the enqueue-time value would make our own commit reject our
         // own undo.
-        expectedPointerRevision: document.remotePointerRevision ?? 0,
+        expectedPointerRevision: expectedRevision,
         title: payload.title,
         // An earlier send can land and lose its reply. The server knows the move
         // by this id and gives the same answer again.
@@ -1460,6 +1479,7 @@ public actor SyncEngine: SyncControlling {
         )
         return .completedAndBlock(reason: .pointerMoveRejected, reconcile: true)
       }
+      sentBodies[document.localId] = [markdown.hashValue]
       try await store.setSyncState(
         documentLocalId: document.localId, nil,
         remoteHeadNodeId: response.currentNodeId, remoteUpdatedAt: response.updatedAt,
@@ -1468,10 +1488,28 @@ public actor SyncEngine: SyncControlling {
 
     case .draftSave:
       guard let convexId = document.convexId else { return .stop }
+      let markdown = payload.markdown ?? document.displayMarkdown
+      var expectedUpdatedAt = document.remoteUpdatedAt ?? document.updatedAt
+      if expectedUpdatedAt > (document.serverBodySeenAt ?? -1),
+        let remote = try await transport.getDocument(documentId: convexId),
+        remote.currentNodeId == job.baseHeadNodeId
+      {
+        try requireCurrent(generation)
+        if remote.currentNodeId == document.localHeadNodeId,
+          (markdown as NSString).isEqual(to: document.markdown),
+          try await holdsUnseenText(remote, replacedBy: markdown, document: document)
+        {
+          return .completedAndBlock(reason: .draftHeadMoved, reconcile: true)
+        }
+        try await keepUnseenText(of: remote, replacedBy: markdown, document: document)
+        expectedUpdatedAt = remote.updatedAt
+      }
+      try requireCurrent(generation)
+      sentBodies[document.localId, default: []].insert(markdown.hashValue)
       let response = try await transport.updateMarkdown(
-        documentId: convexId, markdown: payload.markdown ?? document.displayMarkdown,
+        documentId: convexId, markdown: markdown,
         wordCount: payload.wordCount ?? document.wordCount,
-        expectedUpdatedAt: document.remoteUpdatedAt ?? document.updatedAt,
+        expectedUpdatedAt: expectedUpdatedAt,
         expectedHeadNodeId: job.baseHeadNodeId,
         title: payload.title)
       try requireCurrent(generation)
@@ -1494,10 +1532,14 @@ public actor SyncEngine: SyncControlling {
         // settle to `synced` with the final draft existing only in SQLite.
         return .retryAfterBackoff(reason: "draft CAS lost; baseline refreshed")
       }
-      try await store.acknowledgeEditorIngress(
+      sentBodies[document.localId] = [markdown.hashValue]
+      if try await store.acknowledgeEditorIngress(
         documentLocalId: document.localId,
-        markdown: payload.markdown ?? document.displayMarkdown,
+        markdown: markdown,
         title: payload.title)
+      {
+        emit(.documentChanged(localId: document.localId))
+      }
       return .completed
 
     case .rename:
@@ -1524,6 +1566,27 @@ public actor SyncEngine: SyncControlling {
       try await store.markWritingStatsClean(dates: [date])
       return .completed
     }
+  }
+
+  private func holdsUnseenText(
+    _ remote: RemoteDocument, replacedBy markdown: String, document: DocumentRecord
+  ) async throws -> Bool {
+    guard remote.updatedAt > (document.serverBodySeenAt ?? -1),
+      !(remote.markdown as NSString).isEqual(to: markdown),
+      sentBodies[document.localId]?.contains(remote.markdown.hashValue) != true
+    else { return false }
+    let head = try await store.materializedMarkdown(
+      documentLocalId: document.localId, nodeId: remote.currentNodeId)
+    return !(remote.markdown as NSString).isEqual(to: head)
+  }
+
+  private func keepUnseenText(
+    of remote: RemoteDocument, replacedBy markdown: String, document: DocumentRecord
+  ) async throws {
+    guard try await holdsUnseenText(remote, replacedBy: markdown, document: document) else { return }
+    try await store.keepReplacedServerText(
+      documentLocalId: document.localId, text: remote.markdown, headNodeId: remote.currentNodeId)
+    emit(.documentChanged(localId: document.localId))
   }
 
   private func commitRequest(

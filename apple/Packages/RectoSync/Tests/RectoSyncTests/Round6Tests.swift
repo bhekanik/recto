@@ -24,6 +24,7 @@ struct Round6SyncTests {
         localId: localId, convexId: remote.id, title: remote.title, markdown: remote.markdown,
         wordCount: Int(remote.wordCount), localHeadNodeId: remote.currentNodeId,
         remoteHeadNodeId: remote.currentNodeId, remoteUpdatedAt: remote.updatedAt,
+        serverBodySeenAt: remote.updatedAt,
         syncState: .synced, updatedAt: remote.updatedAt, createdAt: remote.createdAt))
     let nodes = try await transport.history(documentId: remote.id).nodes
     try await store.mergeRemoteNodes(

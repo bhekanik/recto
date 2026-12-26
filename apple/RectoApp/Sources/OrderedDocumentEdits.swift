@@ -33,6 +33,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     private(set) var textRevision: Int?
     var onAcceptanceChanged: ((Bool) -> Void)?
     var beforeDrain: (() async -> Void)?
+    var onDrained: (() -> Void)?
 
     private let store: RectoStore
     private let documentLocalId: String
@@ -222,6 +223,7 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             writerMessage($0, otherwise: "Recto couldn’t add your last change to the history. The text is saved on this Mac.")
         }
         guard pendingCount == 0 else { return }
+        onDrained?()
         let waiters = drainWaiters
         drainWaiters.removeAll()
         waiters.forEach { $0.resume() }

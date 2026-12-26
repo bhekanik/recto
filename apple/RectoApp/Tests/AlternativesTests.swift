@@ -86,7 +86,7 @@ struct AlternativesTests {
     }
 
     /// Runs `work` off the main actor and keeps the main actor busy until it ends.
-    private static func holdMain(_ work: @escaping @Sendable () async -> Void) {
+    static func holdMain(_ work: @escaping @Sendable () async -> Void) {
         let done = DispatchSemaphore(value: 0)
         Task.detached {
             await work()

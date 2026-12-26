@@ -72,7 +72,7 @@ public actor InMemoryTransport: RectoTransport {
   public private(set) var delayedCallsStarted = 0
   private var failingBodyReads: [String: Int] = [:]
   private var bodyReadWaiters: [CheckedContinuation<Void, Never>] = []
-  private var bodyReadsAreDelayed = false
+  private var bodyReadsToDelay = 0
   public private(set) var delayedBodyReadsStarted = 0
   public private(set) var cancelledBodyReads = 0
   public private(set) var documentStreamStarts = 0
@@ -125,17 +125,18 @@ public actor InMemoryTransport: RectoTransport {
     failingBodyReads[documentId] = count
   }
 
-  public func delayBodyReads() { bodyReadsAreDelayed = true }
+  public func delayBodyReads(count: Int = .max) { bodyReadsToDelay = count }
 
   public func releaseBodyReads() {
-    bodyReadsAreDelayed = false
+    bodyReadsToDelay = 0
     let waiters = bodyReadWaiters
     bodyReadWaiters.removeAll()
     for waiter in waiters { waiter.resume() }
   }
 
   private func awaitBodyReadGate() async {
-    guard bodyReadsAreDelayed else { return }
+    guard bodyReadsToDelay > 0 else { return }
+    bodyReadsToDelay -= 1
     delayedBodyReadsStarted += 1
     await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
@@ -480,6 +481,10 @@ public actor InMemoryTransport: RectoTransport {
     document.markdownHeadNodeId = expectedHeadNodeId
     if document.titleMode == .derived, let title { document.title = title }
     documents[documentId] = document
+    if faults.first == .dropAcknowledgement {
+      _ = takeFault()
+      throw TransportFault.offline
+    }
     notifyDocumentSubscribers()
     return UpdateMarkdownResponse(updatedAt: now, stale: false, headMoved: false)
   }
