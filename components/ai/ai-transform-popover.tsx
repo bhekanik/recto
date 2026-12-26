@@ -148,7 +148,7 @@ export function AiTransformPopover({
 					ref={closeRef}
 					autoFocus
 					aria-label="Close"
-					className="absolute top-3 right-3 z-20 text-[var(--color-ink-tertiary)] hover:text-[var(--color-ink-primary)]"
+					className="absolute top-3 right-3 z-20 grid size-6 place-items-center text-[var(--color-ink-tertiary)] hover:text-[var(--color-ink-primary)]"
 				>
 					<X aria-hidden className="size-4" />
 				</DialogClose>
@@ -175,7 +175,7 @@ export function AiTransformPopover({
 										}
 									}
 								}}
-								className="h-14 w-full bg-transparent text-[length:var(--text-ui)] leading-[var(--leading-ui)] text-[var(--color-ink-primary)] outline-none placeholder:text-[var(--color-ink-tertiary)]"
+								className="h-14 w-full bg-transparent pr-[var(--space-8)] text-[length:var(--text-ui)] leading-[var(--leading-ui)] text-[var(--color-ink-primary)] outline-none placeholder:text-[var(--color-ink-tertiary)]"
 							/>
 						</div>
 						<Command.List className="max-h-[22rem] overflow-y-auto p-[var(--space-1)]">
