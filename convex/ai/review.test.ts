@@ -112,6 +112,7 @@ describe("AI review comment categories", () => {
 				category: "Clarity",
 			}),
 			text: "my draft",
+			authorize: async () => {},
 			settle: async () => {},
 		});
 		expect(result.comments).toEqual([
@@ -127,6 +128,7 @@ describe("AI review comment categories", () => {
 				category: "Vibes",
 			}),
 			text: "my draft",
+			authorize: async () => {},
 			settle: async () => {},
 		});
 		expect(result.comments).toEqual([{ quote: "draft", body: "note" }]);
@@ -164,6 +166,7 @@ describe("AI review provider settlement", () => {
 		const request = reviewWithTools({
 			client,
 			text: "draft",
+			authorize: async () => {},
 			settle: async () => {
 				throw new Error("request_conflict");
 			},
@@ -229,6 +232,7 @@ describe("AI review provider settlement", () => {
 			reviewWithTools({
 				client,
 				text: "draft",
+				authorize: async () => {},
 				settle: async ({ callIndex }) => {
 					settled.push(callIndex);
 				},

@@ -501,7 +501,8 @@ credential resolution, metering and tracing in one place.
   `kind`, `keySource`, `documentId`, `platform`. Set `usage_metadata`
   (`input_tokens`, `output_tokens`, `total_cost` from OpenRouter's
   `usage.cost`).
-- Flush: `finally { await client.awaitPendingTraceBatches() }`. Env
+- Flush: manual mode, once per action in `finally`, and each request to
+  LangSmith needs a fresh permission check (ADR-48). Env
   `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`.
 - Content policy (BK): full inputs and outputs traced so traces can feed
   datasets and evals; disclosed in consent and privacy policy; tracing

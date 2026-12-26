@@ -65,17 +65,34 @@ describe("a Lab request", () => {
 		expect(outcome).toEqual({ status: "stale" });
 	});
 
-	it("refuses while an earlier Lab run is still going, and clears a finished one", async () => {
-		const running = deps({
-			latestRun: async () => ({ requestId: "old", status: "provider_started" }),
-		});
+	it.each([
+		{ status: "provider_started", acknowledged: true, claims: 0 },
+		{ status: "outcome_unknown", acknowledged: true, claims: 0 },
+		{ status: "succeeded", acknowledged: false, claims: 1 },
+	])("sends nothing while an earlier $status run cannot be cleared", async ({
+		status,
+		acknowledged,
+		claims,
+	}) => {
+		const acknowledge = vi.fn(async () => acknowledged);
 		const call = vi.fn();
-		expect(await runLabRequest(running, call)).toEqual({
+		const outcome = await runLabRequest(
+			deps({
+				latestRun: async () => ({ requestId: "old", status }),
+				acknowledge,
+			}),
+			call,
+		);
+		expect(outcome).toEqual({
 			status: "failed",
-			message: "Assist is still working on this document.",
+			message:
+				"Assist is still working on this document. If it never finishes, you can start again about half an hour after it began.",
 		});
+		expect(acknowledge).toHaveBeenCalledTimes(claims);
 		expect(call).not.toHaveBeenCalled();
+	});
 
+	it("clears a finished earlier Lab run", async () => {
 		const finished = deps({
 			latestRun: async () => ({ requestId: "old", status: "succeeded" }),
 		});
