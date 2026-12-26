@@ -53,9 +53,16 @@ public final class RectoTextStorage {
             if parsed != frontmatter { frontmatter = parsed }
             let detected = MarkdownLineEnding(detecting: markdown)
             if detected != lineEnding { lineEnding = detected }
-            reconcileEditor()
+            reconcileEditor(replacing: oldValue)
         }
     }
+
+    private var compositionHold: CompositionHold?
+
+    var editorText: String { compositionHold?.viewText ?? markdown }
+
+    @ObservationIgnored
+    private var onAcceptedEdit: ((String, Bool) -> Void)?
 
     /// The leading `---` block as data, or `nil`. Re-read on every change.
     public private(set) var frontmatter: Frontmatter?
@@ -127,6 +134,10 @@ public final class RectoTextStorage {
         guard patch.range.location != NSNotFound, patch.range.length >= 0,
               NSMaxRange(patch.range) <= ns.length else { return false }
         let updated = ns.replacingCharacters(in: patch.range, with: patch.replacement)
+        if compositionHold != nil || controller.textView?.hasMarkedText() == true {
+            markdown = updated
+            return true
+        }
         isApplyingExternalEdit = true
         defer { isApplyingExternalEdit = false }
         if controller.isAttached {
@@ -158,6 +169,11 @@ public final class RectoTextStorage {
     @discardableResult
     func editorDidMutate(_ mutation: MarkdownTextMutation) -> Bool {
         guard !isApplyingExternalEdit else { return false }
+        if compositionHold != nil {
+            guard let accepted = releaseComposition() else { return false }
+            onEdit?(accepted)
+            return true
+        }
         if let awaiting = editorTextAwaitingReconcile {
             editorTextAwaitingReconcile = nil
             // The engine reports a programmatic patch twice: from the text view's
@@ -167,7 +183,7 @@ public final class RectoTextStorage {
             // and the editor still holds what it held then. Finish the reconcile
             // rather than applying the edit to the normalised text a second time.
             if editorHasSameUTF16(as: awaiting) {
-                reconcileEditor()
+                reconcileEditor(replacing: awaiting)
                 return false
             }
         }
@@ -212,7 +228,12 @@ public final class RectoTextStorage {
             NotificationCenter.default.removeObserver(acceptedChangeObserver)
             self.acceptedChangeObserver = nil
         }
-        guard let textView else { return }
+        self.onAcceptedEdit = onAcceptedEdit
+        guard let textView else {
+            compositionHold?.end()
+            compositionHold = nil
+            return
+        }
         acceptedChangeObserver = NotificationCenter.default.addObserver(
             forName: NSText.didChangeNotification,
             object: textView,
@@ -267,10 +288,49 @@ public final class RectoTextStorage {
     /// `onTextMutation`, and this change did not come from the reader. Without
     /// the guard a sync or history assignment came back out of `onEdit` as
     /// local input — a duplicate undo entry, or a sync echo.
-    private func reconcileEditor() {
-        guard !isReconciling, controller.isAttached else { return }
+    private func reconcileEditor(replacing previous: String) {
+        guard !isReconciling, controller.isAttached, compositionHold == nil else { return }
+        if let textView = controller.textView, textView.hasMarkedText() {
+            hold(previous, in: textView)
+            return
+        }
+        patchEditor()
+    }
+
+    @discardableResult
+    private func patchEditor() -> Bool {
         isApplyingExternalEdit = true
         defer { isApplyingExternalEdit = false }
-        controller.applyText(markdown)
+        return controller.applyText(markdown)
+    }
+
+    private func hold(_ viewText: String, in textView: NSTextView) {
+        compositionHold = CompositionHold(viewText: viewText, textView: textView) { [weak self] in
+            guard let self, let accepted = releaseComposition() else { return }
+            onEdit?(accepted)
+            onAcceptedEdit?(markdown, currentEditIsStructural)
+        }
+    }
+
+    private func releaseComposition() -> MarkdownTextMutation? {
+        guard let compositionHold, let textView = controller.textView,
+              !textView.hasMarkedText() else { return nil }
+        compositionHold.end()
+        self.compositionHold = nil
+
+        let base = compositionHold.viewText
+        let composed = textView.string
+        var accepted: MarkdownTextMutation?
+        if !Self.hasSameUTF16(composed, base), !Self.hasSameUTF16(composed, markdown) {
+            let patch = CompositionHold.rebase(
+                MarkdownTextPatch.diff(from: base, to: composed), from: base, onto: markdown)
+            let mutation = MarkdownTextMutation(range: patch.range, replacement: patch.replacement)
+            if let normalized = lineEnding.applying(mutation, to: markdown) {
+                withoutReconciling { markdown = normalized.markdown }
+                accepted = normalized.mutation
+            }
+        }
+        if !patchEditor(), textView.isEditable { hold(textView.string, in: textView) }
+        return accepted
     }
 }

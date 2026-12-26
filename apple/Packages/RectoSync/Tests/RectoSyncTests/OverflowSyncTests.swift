@@ -16,6 +16,14 @@ private actor OverflowAPI: RectoAPI {
   var receipt: [String: String] = [:]
   var loseNextReply = false
   var holdNext = false
+  var limit = Int.max
+  var unreachable: Set<String> = []
+  var refusedOnce: Set<String> = []
+  var resubscribed: Set<String> = []
+  var subscribeFailures: Set<String> = []
+  func setLimit(_ bytes: Int) { limit = bytes }
+  func failSaves(_ id: String) { unreachable.insert(id) }
+  func dropNextSubscription(_ id: String) { subscribeFailures.insert(id) }
   var held: CheckedContinuation<Void, Never>?
   func holdReply() { holdNext = true }
   func releaseReply() { held?.resume(); held = nil }
@@ -41,7 +49,16 @@ private actor OverflowAPI: RectoAPI {
   }
   func subscribe<T: Decodable & Sendable>(_ name: String, args: [String: ConvexValue]) -> AsyncThrowingStream<T, any Error> {
     guard case .string(let id) = args["documentId"] else { return AsyncThrowingStream { $0.finish() } }
+    if subscribeFailures.remove(id) != nil {
+      return AsyncThrowingStream { $0.finish(throwing: RemoteCallError(code: nil, message: "Connection dropped")) }
+    }
+    resubscribed.insert(id)
+    let current: [String: Any]? = bodies[id].map { ["markdown": $0, "revision": revisions[id] ?? 0] }
     return AsyncThrowingStream { continuation in
+      if let current, let data = try? JSONSerialization.data(withJSONObject: current),
+        let value = try? JSONDecoder().decode(T.self, from: data) {
+        continuation.yield(value)
+      }
       receivers[id] = { data in
         do { continuation.yield(try JSONDecoder().decode(T.self, from: data)) }
         catch { continuation.finish(throwing: error) }
@@ -56,6 +73,11 @@ private actor OverflowAPI: RectoAPI {
     guard name == "overflow:save", case .string(let id) = args["documentId"],
       case .string(let body) = args["markdown"], case .number(let expected) = args["expectedRevision"],
       case .string(let mutation) = args["clientMutationId"] else { throw RemoteCallError(code: nil, message: "Invalid call") }
+    if unreachable.contains(id) {
+      if !refusedOnce.insert(id).inserted { await withCheckedContinuation { held = $0 } }
+      throw RemoteCallError(code: nil, message: "Offline")
+    }
+    if body.utf8.count > limit { throw RemoteCallError(code: "too_large", message: "Document is too large") }
     let revision = revisions[id] ?? 0
     if receipt[id] == mutation { return try decode(["saved": true, "revision": revision]) }
     guard Int(expected) == revision else { return try decode(["saved": false, "revision": revision, "markdown": bodies[id] ?? ""]) }
@@ -235,5 +257,54 @@ struct OverflowSyncTests {
     let count = await api.calls.count
     await sync.syncOnce()
     #expect(await api.calls.count == count)
+  }
+
+  @Test("a refused save drops its request and keeps the reason, so shortened notes sync")
+  func refusedThenShortened() async throws {
+    let store = try RectoStore.inMemory()
+    try await seed(store, id: "doc", convexId: "server")
+    let api = OverflowAPI()
+    await api.setLimit(10)
+    let sync = OverflowSync(store: store, api: api)
+    let long = try store.saveOverflow(localId: "doc", markdown: "far too long for the server", expectedGeneration: 0)
+    await sync.syncOnce()
+    let refused = try store.overflow(localId: "doc")
+    #expect(refused.pending == nil)
+    #expect(refused.isDirty)
+    #expect(refused.syncError == "Document is too large")
+
+    _ = try store.saveOverflow(localId: "doc", markdown: "short", expectedGeneration: long.generation)
+    await sync.syncOnce()
+    #expect(await api.bodies["server"] == "short")
+    #expect(try !store.overflow(localId: "doc").isDirty)
+    #expect(try store.overflow(localId: "doc").syncError == nil)
+  }
+
+  @Test("a recovered subscription clears its own error and leaves a failed save's error")
+  func recoveredSubscription() async throws {
+    let store = try RectoStore.inMemory()
+    try await seed(store, id: "clean", convexId: "clean-server")
+    try await seed(store, id: "unsaved", convexId: "unsaved-server")
+    _ = try store.saveOverflow(localId: "unsaved", markdown: "mine", expectedGeneration: 0)
+    let api = OverflowAPI()
+    try await api.setRemote("clean-server", markdown: "server notes", revision: 1)
+    try await api.setRemote("unsaved-server", markdown: "", revision: 0)
+    for id in ["clean-server", "unsaved-server"] { await api.dropNextSubscription(id) }
+    await api.failSaves("unsaved-server")
+    let sync = OverflowSync(store: store, api: api)
+    await sync.start()
+    await sync.openDocument(localId: "clean")
+    await sync.openDocument(localId: "unsaved")
+    for _ in 0..<80 {
+      if await api.resubscribed.count == 2, try store.overflow(localId: "clean").syncError == nil { break }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(try store.overflow(localId: "clean").markdown == "server notes")
+    #expect(try store.overflow(localId: "clean").syncError == nil)
+    #expect(try store.overflow(localId: "unsaved").isDirty)
+    #expect(try store.overflow(localId: "unsaved").syncError != nil)
+    await api.releaseReply()
+    await sync.stop()
   }
 }
