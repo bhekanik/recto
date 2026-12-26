@@ -113,20 +113,43 @@ struct WritingStateSessionTests {
     #expect(await again.currentState?.writing == added)
   }
 
-  @Test("a wording and a rewrite go in after the server acknowledges the text they were made from")
-  func changesAfterAcknowledgement() async throws {
+  @Test("a wording is stored whether or not the server has the text it was made from", arguments: [true, false])
+  func keepAroundAcknowledgement(acknowledged: Bool) async throws {
     let (directory, harness, localId, session) = try await openLocal(draft)
     defer { try? FileManager.default.removeItem(at: directory) }
+    let added = try await addPressure(session, to: draft)
+    let typed = draft + " More."
+    try await harness.type(typed, in: session, localId: localId, acknowledged: acknowledged)
 
-    try await harness.typeAndAcknowledge("Much of the tension in designs.", in: session, localId: localId)
-    let typed = "Much of the tension in designs."
-    _ = try await addPressure(session, to: typed)
+    let group = added.alternatives[0]
+    let choice = try #require(added.choosing(group.candidates[1].id, in: group.id, markdown: typed))
+    #expect(try await session.applyWriting(
+      expectedMarkdown: typed, replacing: choice.range, with: choice.text, writing: choice.state))
+    let kept = "Much of the pressure in design. More."
+    #expect(await session.currentState?.markdown == kept)
+    let stored = try #require(try await harness.store.document(localId: localId))
+    #expect(stored.displayMarkdown == kept)
+    #expect(stored.markdown == kept)
+    #expect(try await session.undo())
     #expect(await session.currentState?.markdown == typed)
+  }
 
-    let more = "Much of the tension in all designs."
-    try await harness.typeAndAcknowledge(more, in: session, localId: localId)
-    #expect(try await session.applyRewrite(expectedMarkdown: more, with: "Much tension.", origin: "ai:x") != nil)
-    #expect(try await harness.store.document(localId: localId)?.markdown == "Much tension.")
+  @Test("a rewrite is stored, with its title, whether or not the server has the text it was made from",
+    arguments: [true, false])
+  func rewriteAroundAcknowledgement(acknowledged: Bool) async throws {
+    let (directory, harness, localId, session) = try await openLocal(draft)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let typed = "# Old\n\nBody."
+    try await harness.type(typed, in: session, localId: localId, acknowledged: acknowledged)
+    let nodes = try await harness.store.nodes(documentLocalId: localId).count
+
+    #expect(try await session.applyRewrite(expectedMarkdown: typed, with: "# New\n\nBody.", origin: "ai:x") != nil)
+    let stored = try #require(try await harness.store.document(localId: localId))
+    #expect(stored.displayMarkdown == "# New\n\nBody.")
+    #expect(stored.title == "New")
+    #expect(try await harness.store.nodes(documentLocalId: localId).count == nodes + 1)
+    #expect(try await session.undo())
+    #expect(try await harness.store.document(localId: localId)?.displayMarkdown == typed)
   }
 
   @Test("a rewrite of text the web has since changed goes nowhere", arguments: [true, false])

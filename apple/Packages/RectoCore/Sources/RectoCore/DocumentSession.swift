@@ -838,7 +838,7 @@ public actor DocumentSession {
         var expectedRevision = document.draftRevision
         for (index, commit) in commits.enumerated() {
           let persisted = try await persist(
-            commit, base: head, expectedDraftRevision: expectedRevision,
+            commit, base: head, expectedDraftRevision: expectedRevision, replacesDraft: true,
             live: index == commits.count - 1 ? state : nil, at: timestamp)
           head = persisted.localHeadNodeId
           expectedRevision = persisted.draftRevision
@@ -871,7 +871,7 @@ public actor DocumentSession {
       else { return false }
       _ = try await persist(
         commit, base: document.localHeadNodeId, expectedDraftRevision: document.draftRevision,
-        origin: origin, at: timestamp)
+        origin: origin, replacesDraft: true, at: timestamp)
       controller = staged
       nodeId = commit.nodeId
       try await reload()

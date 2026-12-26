@@ -47,13 +47,14 @@ struct Harness {
     return try await library.createDocument(title: title).localId
   }
 
-  func typeAndAcknowledge(_ markdown: String, in session: DocumentSession, localId: String) async throws {
+  func type(_ markdown: String, in session: DocumentSession, localId: String, acknowledged: Bool) async throws {
     let revision = try store.saveEditorIngressSynchronously(
       documentLocalId: localId, markdown: markdown, selection: nil, wordCount: 1,
       clientMutationId: ulid(), draftPayload: "{}")
     try await session.applyPersistedLocalChange(
       markdown: markdown, selection: nil, structural: true, generation: revision,
       preserveAcceptedOrder: true)
+    guard acknowledged else { return }
     try await store.acknowledgeEditorIngress(
       documentLocalId: localId, markdown: markdown,
       title: try await store.document(localId: localId)?.title)

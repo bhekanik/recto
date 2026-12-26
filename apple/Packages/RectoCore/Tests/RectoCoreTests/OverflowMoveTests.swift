@@ -82,21 +82,22 @@ struct OverflowMoveTests {
     #expect(try f.notes() == "note")
   }
 
-  @Test("a stash and a restore go in after the server acknowledges the text on screen")
-  func movesAfterAcknowledgement() async throws {
+  @Test("a stash and a restore are stored whether or not the server has the text on screen", arguments: [true, false])
+  func movesAroundAcknowledgement(acknowledged: Bool) async throws {
     let f = try await open(draft: "Keep.", notes: "")
     defer { try? FileManager.default.removeItem(at: f.directory) }
-    try await f.harness.typeAndAcknowledge("Keep. Cut.", in: f.session, localId: f.localId)
+    try await f.harness.type("Keep. Cut.", in: f.session, localId: f.localId, acknowledged: acknowledged)
     #expect(try await f.session.moveToOverflow(
       expectedMarkdown: "Keep. Cut.", range: range(of: " Cut.", in: "Keep. Cut.")))
     #expect(try f.notes() == " Cut.")
 
-    try await f.harness.typeAndAcknowledge("Keep it.", in: f.session, localId: f.localId)
+    #expect(try await f.harness.store.document(localId: f.localId)?.displayMarkdown == "Keep.")
+    try await f.harness.type("Keep it.", in: f.session, localId: f.localId, acknowledged: acknowledged)
     let generation = try f.harness.store.overflow(localId: f.localId).generation
     #expect(try await f.session.moveFromOverflow(
       expectedMarkdown: "Keep it.", replacing: NSRange(location: 8, length: 0),
       notesText: " Cut.", notesLocation: 0, notesGeneration: generation))
-    #expect(try await f.draft() == "Keep it. Cut.")
+    #expect(try await f.harness.store.document(localId: f.localId)?.displayMarkdown == "Keep it. Cut.")
     #expect(try f.notes().isEmpty)
   }
 
