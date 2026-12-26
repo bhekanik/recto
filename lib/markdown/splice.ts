@@ -22,11 +22,7 @@ import { stringifyMdast } from "./serialize";
 import { charactersIn, readVisible, textOf } from "./visible-text";
 
 type Block = Range & { kind: string; start: number; code: string | null };
-type Unit = Range & {
-	isList: boolean;
-	endOfFirst: number;
-	startOfLast: number;
-};
+type Unit = Range & { isList: boolean };
 type Shown = Range & {
 	text: string;
 	marks: string;
@@ -361,19 +357,19 @@ function spliceIn(
 
 function definitionsIn(root: Readonly<Root>, markdown: string) {
 	const definitions: (Range & {
-		label: string;
+		identifier: string;
 		source: string;
 		isNote: boolean;
 	})[] = [];
 	const walk = (node: Nodes) => {
 		if (node.type === "definition" || node.type === "footnoteDefinition") {
-			const label = node.label ?? node.identifier;
+			const { identifier } = node;
 			const source =
 				node.type === "definition"
 					? markdown.slice(rangeOf(node).from, rangeOf(node).to)
-					: `[^${label}]: x`;
+					: `[^${identifier}]: x`;
 			const isNote = node.type === "footnoteDefinition";
-			definitions.push({ ...rangeOf(node), label, source, isNote });
+			definitions.push({ ...rangeOf(node), identifier, source, isNote });
 		}
 		if ("children" in node && !TEXT_BLOCKS.has(node.type))
 			for (const child of node.children) walk(child);
@@ -382,8 +378,13 @@ function definitionsIn(root: Readonly<Root>, markdown: string) {
 	return definitions;
 }
 
+/** `text` in the letters an `identifier` has, with no spaces or quote marks. */
 function labelled(text: string): string {
-	return text.toLowerCase().replace(/\s+/g, " ");
+	return text
+		.toLowerCase()
+		.toUpperCase()
+		.toLowerCase()
+		.replace(/[\s>]+/g, "");
 }
 
 function isApart(markdown: string, one: Range, other: Range): boolean {
@@ -399,16 +400,9 @@ function unitsIn(root: Readonly<Root>, markdown: string): Unit[] {
 		return { from: markdown.lastIndexOf("\n", from - 1) + 1, to };
 	};
 	const units = root.children.flatMap((node): Unit[] => {
-		const place = placeOf(node);
 		const isList = node.type === "list" || node.type === "footnoteDefinition";
-		const items = node.type === "list" ? node.children.map(placeOf) : [place];
-		const isTight = !BLANK_LINE.test(markdown.slice(place.from, place.to));
-		return (isTight ? items : [place]).map((unit) => ({
-			...unit,
-			isList,
-			endOfFirst: isTight ? unit.to : (items[0] ?? unit).to,
-			startOfLast: isTight ? unit.from : (items.at(-1) ?? unit).from,
-		}));
+		const places = node.type === "list" ? node.children : [node];
+		return places.map((place) => ({ ...placeOf(place), isList }));
 	});
 	const last = units.at(-1);
 	if (last) last.to = markdown.length;
@@ -440,12 +434,12 @@ function surroundingsOf(
 		(previous.isList || !isApart(markdown, previous, start));
 	const isFollowed =
 		next && stop && (next.isList || !isApart(markdown, stop, next));
-	const from = isWide ? 0 : isLed ? previous.startOfLast : start.from;
-	const to = isWide ? markdown.length : isFollowed ? next.endOfFirst : stop.to;
+	const from = isWide ? 0 : isLed ? previous.from : start.from;
+	const to = isWide ? markdown.length : isFollowed ? next.to : stop.to;
 	const slice = markdown.slice(from, to);
 	const known = labelled(slice + texts.join(""));
 	const sources = definitions
-		.filter(({ label }) => known.includes(`${labelled(label)}]`))
+		.filter(({ identifier }) => known.includes(`${labelled(identifier)}]`))
 		.map(({ source }) => source)
 		.join("\n\n");
 	const lead = from === 0 ? "" : "x\n\n";
@@ -543,17 +537,10 @@ function splice(
 		for (const unit of units.slice(last + 1)) {
 			unit.from += delta;
 			unit.to += delta;
-			unit.endOfFirst += delta;
-			unit.startOfLast += delta;
 		}
 		const joined = { from: start.from, to: stop.to + delta };
 		const isLeft = written.slice(joined.from, joined.to).trim() !== "";
-		const touched = {
-			...joined,
-			isList: true,
-			endOfFirst: joined.to,
-			startOfLast: joined.from,
-		};
+		const touched = { ...joined, isList: true };
 		units.splice(first, last - first + 1, ...(isLeft ? [touched] : []));
 	}
 	return { markdown: written, edits, split };
