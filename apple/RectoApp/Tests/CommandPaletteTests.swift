@@ -28,6 +28,7 @@ struct CommandRegistryTests {
         ("format-strike", .format, "Strikethrough", "⌥⌘X"),
         ("format-code", .format, "Inline code", "⌘E"),
         ("format-link", .format, "Link", ""),
+        ("format-paragraph", .format, "Normal text", "⌥⌘0"),
         ("format-h1", .format, "Heading 1", "⌥⌘1"),
         ("format-h2", .format, "Heading 2", "⌥⌘2"),
         ("format-h3", .format, "Heading 3", "⌥⌘3"),

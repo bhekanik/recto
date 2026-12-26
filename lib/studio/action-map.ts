@@ -326,6 +326,7 @@ function formatActions(): Record<FormatActionId, () => void> {
 		"format-strike": format("strike"),
 		"format-code": format("code"),
 		"format-link": format("link"),
+		"format-paragraph": format("paragraph"),
 		"format-h1": format("h1"),
 		"format-h2": format("h2"),
 		"format-h3": format("h3"),

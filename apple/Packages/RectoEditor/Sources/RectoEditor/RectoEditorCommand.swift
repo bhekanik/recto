@@ -6,6 +6,7 @@ public nonisolated enum RectoEditorCommand: Hashable, Sendable {
     case italic
     case strikethrough
     case inlineCode
+    case paragraph
     case heading(level: Int)
     case bulletList
     case orderedList
@@ -24,6 +25,7 @@ public nonisolated enum RectoEditorCommand: Hashable, Sendable {
         case .italic: "Italic"
         case .strikethrough: "Strikethrough"
         case .inlineCode: "Inline Code"
+        case .paragraph: "Normal Text"
         case let .heading(level): "Heading \(level)"
         case .bulletList: "Bullet List"
         case .orderedList: "Numbered List"
@@ -125,6 +127,8 @@ enum RectoCommandTransformer {
             return inline(markdown: source, selection: selection, delimiter: "~~", placeholder: "text", semanticSpans: semanticSpans)
         case .inlineCode:
             return codeSpan(markdown: source, selection: selection, semanticSpans: semanticSpans)
+        case .paragraph:
+            return rewriteLines(markdown: source, selection: selection, command: .paragraph)
         case let .heading(level):
             guard (1...6).contains(level) else { return nil }
             return rewriteLines(
@@ -723,6 +727,7 @@ enum RectoCommandTransformer {
     }
 
     private enum LineCommand {
+        case paragraph
         case heading(String)
         case list(String)
         case blockquote
@@ -782,15 +787,31 @@ enum RectoCommandTransformer {
         } else {
             false
         }
+        let removesHeading = switch command {
+        case let .heading(prefix):
+            !nonEmptyLines.isEmpty && nonEmptyLines.allSatisfy { line in
+                line.prefix.headingRange.map { range in
+                    (line.contents as NSString).substring(with: range)
+                        .trimmingCharacters(in: .whitespaces) == prefix.trimmingCharacters(in: .whitespaces)
+                } ?? false
+            }
+        case .paragraph, .list, .blockquote:
+            false
+        }
         var changes: [PrefixChange] = []
         for line in lines where !line.contents.isEmpty || line.range.length == 0 {
             let relative: PrefixChange
             switch command {
+            case .paragraph:
+                relative = PrefixChange(
+                    range: line.prefix.headingRange ?? NSRange(location: 0, length: 0),
+                    replacement: ""
+                )
             case let .heading(prefix):
                 relative = PrefixChange(
                     range: line.prefix.headingRange
                         ?? NSRange(location: NSMaxRange(line.prefix.listRange ?? NSRange(location: line.prefix.containerEnd, length: 0)), length: 0),
-                    replacement: prefix
+                    replacement: removesHeading ? "" : prefix
                 )
             case let .list(prefix):
                 relative = PrefixChange(
