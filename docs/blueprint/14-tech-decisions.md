@@ -35,6 +35,7 @@
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
 | [ADR-30](#adr-30--a-reviewer-continues-from-their-own-open-suggestions) | A reviewer continues from their own open suggestions | plan 010 |
+| [ADR-33](#adr-33--the-mac-reads-history-from-where-it-stopped) | The Mac reads history from where it stopped | D8, D10 |
 | [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed) | Accepting suggestions is a three-way merge of what the owner reviewed | plan 010 |
 | [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
 | [ADR-42](#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence) | Nightly sweeps run in bounded steps and delete only on complete evidence | — |
@@ -641,6 +642,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-19 | D8, D10 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`03-data-model.md`](./03-data-model.md) |
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
 | ADR-30 | — | [`03-data-model.md`](./03-data-model.md) |
+| ADR-33 | D8, D10 | [`03-data-model.md`](./03-data-model.md), [`../../apple/Packages/NATIVE_CORE.md`](../../apple/Packages/NATIVE_CORE.md) |
 | ADR-41 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-42 | — | [`03-data-model.md`](./03-data-model.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-43 | D1, D2, D11 | [`06-markdown-dialect.md`](./06-markdown-dialect.md), [`10-sync-persistence.md`](./10-sync-persistence.md) |
@@ -1263,6 +1265,40 @@ The Mac put the text of a Swift error on the screen. A writer could read `staleG
 
 ---
 
+## ADR-33 — The Mac reads history from where it stopped
+
+**Status:** Accepted (2026-12-26). Extends [ADR-44](#adr-44--history-loads-in-ranges-the-server-orders-the-list-reads-summaries) to the Mac app.
+
+### Context
+
+The Mac read history with `docNodes.listSince`. That query reads the whole history before it filters, so it fails past 8,192 nodes or 16 MiB, and every save ran it again. The Mac keeps the nodes on disk, so it does not need the whole history each time.
+
+### Decision
+
+**1. The Mac subscribes to the same ranges as the web.** `followHistory` in `RectoSync/History.swift` is a port of `lib/history/history-ranges.ts`. Nothing is applied while the ranges have a gap.
+
+**2. Each document keeps the position it has read to.** `documents.historyPosition` changes in the same transaction that stores the nodes, and never goes back.
+
+**3. Reading starts one minute before that position.** Two transactions can commit in a different order from their `_creationTime`, so a node can appear behind the position while the app is closed. A Convex mutation takes far less than a minute.
+
+**4. A node is stored only if its parent is known.** If a parent is missing, nothing from that read is stored and the Mac reads the whole history, page by page. A hole in the tree would look like a conflict, or give the wrong text.
+
+### Alternatives rejected
+
+- **Save the highest position and start exactly there.** Rejected: it loses the later commit described in point 3.
+- **Read every range on each open, as the web does.** Rejected: the web has no stored history. The Mac has.
+
+### Consequences
+
+- The first download of a document still reads its whole history, in pages. So does the first open after the update, because no position is saved yet.
+- `docNodes.listSince` stays on the server for the Mac app 0.1.9 and earlier.
+
+### References
+
+- `apple/Packages/RectoSync/Tests/RectoSyncTests/HistoryRangeTests.swift` · [`03-data-model.md`](./03-data-model.md) §3.2, §7
+
+---
+
 ## ADR-40 — Accepting suggestions is a three-way merge of what the owner reviewed
 
 **Status:** Accepted (2026-12-25). Replaces the accept rule of [`../../plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) Phase C.
@@ -1411,7 +1447,7 @@ While a new range loads, the hook keeps returning the last whole history. It dro
 
 ### Rollout
 
-The old queries stay, so the Mac app 0.1.8 and open web tabs keep working. `documents.list` reads the bodies until `migrationProgress` says that `backfillDocumentSummaries` is done. An hourly cron starts the backfill after the deploy, and resumes it if it makes no progress for 10 minutes.
+The old queries stay, so the Mac app 0.1.9 and earlier, and open web tabs, keep working. `documents.list` reads the bodies until `migrationProgress` says that `backfillDocumentSummaries` is done. An hourly cron starts the backfill after the deploy, and resumes it if it makes no progress for 10 minutes.
 
 The backfill has two parts. The first copies the list fields of every document and corrects a wrong owner. The second reads `documentOwners` and removes both rows of each document that is gone. Every summary has an owner row, so this finds every leftover. Each step reads at most 64 documents or about 4 MiB, and a step that repeats changes nothing. No body is moved or deleted. Each chain of steps has its own id, and a chain stops when a newer one starts.
 
@@ -1435,7 +1471,7 @@ If you deployed without step 1, run step 3 at once. Until it runs, the list show
 ### Consequences
 
 - One save at 2,000 nodes and 100 documents sends about 65 KB back, most of it the document's own 50 KB body. The history part does not grow with the history.
-- Opening still downloads the whole history: 21 MB for 5,000 nodes of a 200 KB document, in 11 steps.
+- Opening on the web still downloads the whole history: 21 MB for 5,000 nodes of a 200 KB document, in 11 steps.
 - `documents.list` returns one array, so it fails past 8,192 documents. A larger library needs a paginated list in the switcher.
 - A new write path that changes a title, word count or `updatedAt` must update the summary. `convex/documentSummaries.test.ts` compares the list with the documents after each kind of write.
 - `documents.updatedAt` and the summary are equal after every write, so the Mac app still learns about remote edits from the list.

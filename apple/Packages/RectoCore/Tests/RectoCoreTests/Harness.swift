@@ -60,7 +60,7 @@ struct Harness {
         wordCount: Int(remote.wordCount), localHeadNodeId: remote.currentNodeId,
         remoteHeadNodeId: remote.currentNodeId, remoteUpdatedAt: remote.updatedAt,
         syncState: .synced, updatedAt: remote.updatedAt, createdAt: remote.createdAt))
-    let nodes = try await transport.listNodes(documentId: remote.id, sinceCreatedAt: nil)
+    let nodes = try await transport.history(documentId: remote.id).nodes
     try await store.mergeRemoteNodes(
       documentLocalId: localId, nodes: nodes.map { $0.record(documentLocalId: localId) })
     return localId

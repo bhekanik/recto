@@ -77,7 +77,7 @@ private actor ForegroundBlockingTransport: RectoTransport {
     func rename(documentId: String, title: String) async throws { throw Failure.unexpectedCall }
     func remove(documentId: String) async throws { throw Failure.unexpectedCall }
     func recordWritingStat(date: String, words: Int) async throws { throw Failure.unexpectedCall }
-    func listNodes(documentId: String, sinceCreatedAt: Double?) async throws -> [RemoteNode] { [] }
+    func newestNodePosition(documentId: String) async throws -> Double { 0 }
     func getDocument(documentId: String) async throws -> RemoteDocument? {
         await bodyGate.blockIgnoringCancellation()
         return nil
@@ -89,8 +89,7 @@ private actor ForegroundBlockingTransport: RectoTransport {
         documentContinuation = continuation
         return stream
     }
-    func nodesStream(documentId: String, sinceCreatedAt: Double?)
-        -> AsyncThrowingStream<[RemoteNode], any Error> {
+    func nodePages(documentId: String, range: NodeRange) -> AsyncThrowingStream<NodePage, any Error> {
         AsyncThrowingStream { $0.finish() }
     }
     func loginFromCache() async -> Bool { true }

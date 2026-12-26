@@ -315,7 +315,7 @@ its answer:
 | `adoptRemote(headNodeId:whenIdle:)` (remote head is an ancestor **and** `pointerRevision` advanced) | a remote **undo**: they moved back deliberately, after everything we sent. Ancestry alone cannot tell this from server lag — the revision counter can |
 | `adoptRemote(headNodeId:whenIdle:)` | someone built on our work | adopts when idle, keeping the caret; defers while there is pending local work. The adopt itself is a CAS inside one transaction (`RectoStore.adoptRemoteHead`) on the observed head plus "still no draft and no queued job", because materializing the target suspends and a keystroke can land in that gap |
 | `diverged(local:remote:)` | neither head reaches the other | keeps **both** branches, sets `divergedRemoteHeadNodeId`, emits `.diverged` |
-| `awaitingNodes(remoteHeadNodeId:)` | their head is not in our DAG yet | pulls the branch with `docNodes.listSince` and re-resolves once — it does **not** wait for the subscription to deliver it, because one that hit a server error is closed until its backoff ends |
+| `awaitingNodes(remoteHeadNodeId:)` | their head is not in our DAG yet | reads the history after the saved position with `docNodes.listRange`, or all of it if a parent is still missing (ADR-33), and re-resolves once — it does **not** wait for the subscription to deliver it, because one that hit a server error is closed until its backoff ends |
 
 A user can also end a divergence from History, by going to the other branch.
 `navigate(to:)` then makes the same choice as "keep remote", with the same checks.

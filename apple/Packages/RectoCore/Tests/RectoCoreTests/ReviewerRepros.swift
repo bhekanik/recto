@@ -180,7 +180,7 @@ struct ReviewerRepros {
     // The child hangs off the SERVER's root — in the node row and in what was
     // actually sent — so the remote DAG materializes.
     let convexId = try #require(try await mac.store.document(localId: localId)?.convexId)
-    let remoteNodes = try await server.listNodes(documentId: convexId, sinceCreatedAt: nil)
+    let remoteNodes = try await server.history(documentId: convexId).nodes
     let remoteRoot = try #require(remoteNodes.first { $0.parentNodeId == nil })
     let child = try #require(remoteNodes.first { $0.parentNodeId != nil })
     #expect(child.parentNodeId == remoteRoot.nodeId)
@@ -203,7 +203,7 @@ struct ReviewerRepros {
     _ = try await server.commitFromOtherClient(
       documentId: seeded.documentId, parentNodeId: seeded.rootNodeId, markdown: "their text")
     // Pull their node so the resolver can see it.
-    let nodes = try await server.listNodes(documentId: seeded.documentId, sinceCreatedAt: nil)
+    let nodes = try await server.history(documentId: seeded.documentId).nodes
     try await mac.store.mergeRemoteNodes(
       documentLocalId: localId, nodes: nodes.map { $0.record(documentLocalId: localId) })
 
@@ -264,7 +264,7 @@ struct ReviewerRepros {
     #expect(remote.markdown == "their version", "the discarded branch never wins")
     #expect(try await mac.store.document(localId: localId)?.markdown == "their version")
     // The local branch is preserved on the server, just not as the head.
-    let remoteNodes = try await server.listNodes(documentId: seeded.documentId, sinceCreatedAt: nil)
+    let remoteNodes = try await server.history(documentId: seeded.documentId).nodes
     #expect(remoteNodes.count >= 4)
   }
 
@@ -302,8 +302,7 @@ struct ReviewerRepros {
 
     // The retry finished the adoption instead of acknowledging a half-done one.
     #expect(try await mac.store.node(documentLocalId: localId, nodeId: localRoot.nodeId) == nil)
-    let remoteNodes = try await server.listNodes(
-      documentId: created.documentId, sinceCreatedAt: nil)
+    let remoteNodes = try await server.history(documentId: created.documentId).nodes
     let child = try #require(remoteNodes.first { $0.parentNodeId != nil })
     #expect(child.parentNodeId == created.rootNodeId)
     #expect(

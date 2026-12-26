@@ -12,7 +12,8 @@ public enum ConvexFunction {
   public static let documentsUpdateMarkdown = "documents:updateMarkdown"
   public static let documentsRename = "documents:rename"
   public static let documentsRemove = "documents:remove"
-  public static let docNodesListSince = "docNodes:listSince"
+  public static let docNodesListRange = "docNodes:listRange"
+  public static let docNodesNewestPosition = "docNodes:newestPosition"
   public static let docNodesAppend = "docNodes:append"
   public static let writingStatsRecord = "writingStats:record"
   public static let writingStatsList = "writingStats:list"
@@ -57,7 +58,7 @@ public enum ConvexFunction {
   public static let all: [String] = [
     documentsList, documentsGet, documentsCreate, documentsCommitEdit,
     documentsUpdateCurrentNodeId, documentsUpdateMarkdown, documentsRename,
-    documentsRemove, docNodesListSince, docNodesAppend, writingStatsRecord,
+    documentsRemove, docNodesListRange, docNodesNewestPosition, docNodesAppend, writingStatsRecord,
     writingStatsList, exportDocx, versionsList, versionsCreate, versionsRemove, versionsRename,
     reviewAddShare, reviewListShares, reviewRevokeShare, reviewDocumentShareState, reviewListOpenBranches, reviewGetBranchDiff, reviewAcceptBranch, reviewAcceptHunks, reviewRejectBranch, reviewAddComment, reviewListComments, reviewSetCommentResolved, reviewRemoveComment,
     aiConsentGet, aiConsentAccept, aiConsentRevoke, aiCredentialsStatus, aiCredentialsSaveKey, aiCredentialsRemove, aiTransformRun, aiLabRun, aiLabAlternatives, aiLabReview, aiReviewRun, aiEmbedRun, aiRunsLatestRecoverable, aiRunsAcknowledge, embeddingsSearchByVector, embeddingsReplaceChunks,
@@ -232,7 +233,7 @@ public struct RemoteDocument: Decodable, Sendable, Equatable {
   }
 }
 
-/// A row from `docNodes.listSince`.
+/// A row from `docNodes.listRange`.
 public struct RemoteNode: Decodable, Sendable, Equatable {
   public struct Selection: Decodable, Sendable, Equatable {
     public let anchor: Double
