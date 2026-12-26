@@ -252,7 +252,7 @@ export function simplerWording(prose: string): FoundIssue[] {
 			rule: "simpler-wording",
 			category: "weasel",
 			message: replacements.length
-				? `“${phrase}” has a simpler alternative.`
+				? `“${phrase}” has a plainer wording. Plain words read faster.`
 				: `“${phrase}” adds nothing. Start with the point.`,
 			fixes: fitting.map((replacement) => ({
 				from,

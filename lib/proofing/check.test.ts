@@ -89,6 +89,28 @@ describe("style checks", () => {
 		expect(issues.map((issue) => issue.text)).toContain("very");
 	});
 
+	it.each([
+		"You can like someone without being particularly interested in them.",
+		"You no longer particularly enjoy it.",
+		"He doesn’t really know.",
+		"She felt lonely.",
+	])("leaves the word that carries the meaning in %j", async (text) => {
+		expect((await style(text)).issues).toEqual([]);
+	});
+
+	it("gives a reason and an example that fit the word", async () => {
+		const { issues } = await style(
+			"It has various forms. She really ran. She left quietly. It was opened.",
+		);
+		expect(issues.map(({ text, message }) => [text, message])).toEqual([
+			["various", expect.stringContaining("more than one")],
+			["really", expect.stringContaining("emphasis")],
+			["quietly", expect.stringContaining("One exact word")],
+			["was opened", expect.stringContaining("who did it")],
+		]);
+		expect(new Set(issues.map(({ example }) => example?.after)).size).toBe(4);
+	});
+
 	it("does not object to “it was” or “there are”", async () => {
 		const { issues } = await style(
 			"It was late. There are two doors here. The dog slept.",

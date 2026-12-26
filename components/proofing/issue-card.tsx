@@ -218,6 +218,12 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 				<PopoverDescription className="text-[length:var(--text-ui)] text-[var(--color-ink-primary)]">
 					{issue.message}
 				</PopoverDescription>
+				{issue.example && !isRewriting && (
+					<p className="text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]">
+						For example, “{issue.example.before}” becomes “{issue.example.after}
+						”
+					</p>
+				)}
 				{issue.fixes.length > 0 ? (
 					<div className="flex flex-wrap gap-1.5">
 						{issue.fixes.map((fix, index) => (

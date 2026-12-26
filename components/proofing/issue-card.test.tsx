@@ -157,6 +157,18 @@ describe("the correction card", () => {
 		expect(card()).toBeNull();
 	});
 
+	it("shows the example of a style note", async () => {
+		const example = {
+			before: "It was really cold.",
+			after: "It was freezing.",
+		};
+		publish([{ ...ADVERB, example }]);
+		await act(async () => pickCheck(ADVERB.id, "click"));
+		expect(document.body.textContent).toContain(
+			"For example, “It was really cold.” becomes “It was freezing.”",
+		);
+	});
+
 	it("moves on to the next issue when it was opened from the keyboard", async () => {
 		await act(async () => {
 			openNextIssue();

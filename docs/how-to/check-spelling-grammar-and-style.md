@@ -23,6 +23,7 @@ To work from the keyboard, press `⌥⌘;` (`Ctrl+Alt+;`). Recto goes to the nex
 
 A card has these other choices. `Undo` appears for a few seconds after you dismiss an issue or turn off a check.
 
+- A style card says why the word is marked and shows a short example. If the reason does not fit your sentence, choose `Dismiss`.
 - `Dismiss` hides this issue in this document, on this device.
 - `Add to dictionary` accepts the word in all your documents.
 - `Turn off this check` stops one grammar or style rule in all your documents.

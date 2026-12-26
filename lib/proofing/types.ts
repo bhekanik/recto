@@ -27,12 +27,15 @@ export type IssueFix = Range & {
 	edit?: Range & { text: string };
 };
 
+export type Example = { before: string; after: string };
+
 export type FoundIssue = Range & {
 	rule: string;
 	category: IssueCategory;
 	message: string;
 	fixes: IssueFix[];
 	severe?: boolean;
+	example?: Example;
 };
 
 export type Issue = FoundIssue & {
