@@ -652,14 +652,15 @@ export function openingRange(
 	source: string,
 ): { from: number; to: number } | undefined {
 	let index = proseStart(source);
+	if (source[index] === "\uFEFF") index += 1;
 	const lines = source.slice(index).split("\n");
 	for (const line of lines) {
 		if (line.trim().length === 0 || /^(#{1,6}\s|---\s*$)/.test(line)) {
 			index += line.length + 1;
 			continue;
 		}
-		const end = source.indexOf("\n\n", index);
-		const to = end === -1 ? source.length : end;
+		const length = source.slice(index).search(/\r?\n\r?\n/);
+		const to = length === -1 ? source.length : index + length;
 		return { from: index, to: source.slice(0, to).trimEnd().length };
 	}
 	return undefined;

@@ -285,6 +285,7 @@ Rules — **this is the single highest frontmatter risk and the rule is strict:*
   - The parser still gives a `yaml` node for a passage, so the saved bytes do not change. Everything that shows, counts, checks or exports the text goes through `splitFrontmatter`, `parseBody` or `bodyOf` (`lib/markdown/frontmatter.ts`). They remove a header and give any other block back as rules and paragraphs.
   - If the closing `---` is directly under the text of a passage, Markdown reads that text as a heading.
   - A passage with no blank line after the first `---` (`---`, `Note: buy milk`, `---`) is still a header, because Obsidian and Jekyll write their headers in that form with keys of their own.
+  - Both fences are `---`. Spaces and tabs may follow a fence, but not come before it, and a byte order mark may come before the first one. `...` does not end a header.
   - `packages/editor-fixtures/header.json` holds the cases. The web and the Swift readers use the same file.
 - **Editing UX (open decision):** in v1 the frontmatter block is edited **as a raw text block** (the YAML is shown and edited literally; we do not introduce a structured metadata panel). A structured panel that reads/writes individual keys is a **later option** and is flagged as an open decision in §8. Even a future panel must round-trip through `yaml.value` and must not reformat untouched keys.
 

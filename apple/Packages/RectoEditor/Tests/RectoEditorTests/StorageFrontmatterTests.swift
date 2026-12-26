@@ -114,11 +114,19 @@ struct StorageFrontmatterTests {
 
     @Test("reads a passage between two rules as text, as the web does")
     func matchesWebHeaderCases() throws {
-        for testCase in try Self.headerCases() {
+        // The engine hides a block that ends with `...`, so the header view must
+        // show it until docs/issues/mac-editor-hides-an-opening-passage.md closes.
+        let cases = try Self.headerCases().filter { !$0.markdown.contains("\n...\n") }
+        for testCase in cases {
             #expect(
                 (Frontmatter.parse(testCase.markdown) != nil) == testCase.isHeader,
                 "\(testCase.name)")
         }
+    }
+
+    @Test("shows the title of a block that ends with dots, which the engine hides")
+    func dotsStillEndABlock() {
+        #expect(Frontmatter.parse("---\ntitle: Hi\n...\n\nBody.\n")?.title == "Hi")
     }
 
     @Test("typing below an opening passage changes nothing in it", arguments: [Presentation.rich, .raw])

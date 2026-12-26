@@ -126,6 +126,55 @@
 			"isHeader": true,
 			"words": 2,
 			"title": "Body text."
+		},
+		{
+			"name": "a header after a byte order mark",
+			"markdown": "\uFEFF---\ntitle: Hi\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Hi"
+		},
+		{
+			"name": "a passage after a byte order mark",
+			"markdown": "\uFEFF---\n\nNote: buy milk\n\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "Note: buy milk"
+		},
+		{
+			"name": "three dots, which do not end a header",
+			"markdown": "---\ntitle: Hi\n...\n\nBody text.\n",
+			"isHeader": false,
+			"words": 5,
+			"title": "title: Hi\n..."
+		},
+		{
+			"name": "spaces and tabs after the rules",
+			"markdown": "---  \ntitle: Hi\n--- \t\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "Hi"
+		},
+		{
+			"name": "spaces before the first rule",
+			"markdown": "  ---\ntitle: Hi\n---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 4,
+			"title": "Body text."
+		},
+		{
+			"name": "spaces before the last rule",
+			"markdown": "---\ntitle: Hi\n  ---\n\nBody text.\n",
+			"isHeader": false,
+			"words": 4,
+			"title": "title: Hi"
+		},
+		{
+			"name": "an object as the title",
+			"markdown": "---\ntitle:\n  toString: 1\n---\n\nBody text.\n",
+			"isHeader": true,
+			"words": 2,
+			"title": "[object Object]"
 		}
 	]
 }

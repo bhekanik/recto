@@ -1,5 +1,6 @@
 import {
 	countWords,
+	deriveTitleFromMarkdown,
 	deriveTitleFromMdast,
 	splitFrontmatter,
 } from "@/lib/markdown";
@@ -18,9 +19,14 @@ export function readTextFacts(markdown: string): TextFacts {
 		first?.type === "yaml"
 			? splitFrontmatter(`---\n${first.value}\n---\n`).meta.title.trim()
 			: "";
+	const startsWithSpace = /^\s+---/.test(markdown);
 	const facts = {
 		wordCount: countWords(bodyOf(mdast, markdown)),
-		title: frontmatterTitle || deriveTitleFromMdast(proseOf(mdast, markdown)),
+		title:
+			frontmatterTitle ||
+			(startsWithSpace
+				? deriveTitleFromMarkdown(markdown)
+				: deriveTitleFromMdast(proseOf(mdast, markdown))),
 	};
 	latest = { markdown, facts };
 	return facts;

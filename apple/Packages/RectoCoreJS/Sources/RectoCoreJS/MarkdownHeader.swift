@@ -51,7 +51,8 @@ private final class JavaScriptHeaderParser: @unchecked Sendable {
                       if (typeof value === "string") return value;
                       if (value == null) return "";
                       if (value instanceof Date) return value.toISOString();
-                      if (!Array.isArray(value)) return String(value);
+                      if (!Array.isArray(value)) return typeof value === "object"
+                        ? Object.prototype.toString.call(value) : String(value);
                       if (activeArrays.has(value)) return "";
                       activeArrays.add(value);
                       try { return value.map(stringify).join(","); }

@@ -53,6 +53,19 @@ describe("Lab trim cuts", () => {
 		);
 	});
 
+	it.each([
+		["a byte order mark", "\uFEFF---\n\nNote: buy milk\n\n---\n\nBody.\n"],
+		[
+			"Windows line ends",
+			"---\r\n\r\nNote: buy milk\r\n\r\n---\r\n\r\nBody.\r\n",
+		],
+	])("finds the opening of a draft with %s", (_, source) => {
+		const opening = openingRange(source);
+		expect(opening && source.slice(opening.from, opening.to)).toBe(
+			"Note: buy milk",
+		);
+	});
+
 	it("reads the JSON object out of a reply, fenced or not", () => {
 		expect(
 			parseCuts('```json\n{"cuts":[{"text":"a","reason":"b"}]}\n```'),
