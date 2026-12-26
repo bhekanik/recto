@@ -203,6 +203,23 @@ function focusBlurLines(view: EditorView): DecorationSet {
 	);
 }
 
+/** Where `offset` in `markdown`, another form of the text shown here, falls in the text shown. */
+function placeInSource(
+	view: EditorView,
+	markdown: string,
+	offset: number,
+): number {
+	const text = view.state.doc.toString();
+	if (markdown === text) return clampOffset(offset, text.length);
+	const at = caretOffsetIn(
+		normalizeMarkdown(
+			markdown.slice(0, offset) + CARET_SENTINEL + markdown.slice(offset),
+		),
+		text,
+	);
+	return clampOffset(at ?? offset, text.length);
+}
+
 /** Glide the editor's scroller so the caret line sits in the middle. */
 function glideToCaret(view: EditorView): void {
 	const coords = view.coordsAtPos(view.state.selection.main.head);
@@ -709,15 +726,20 @@ export const CodeMirrorEditor = forwardRef<
 		importMarkdownCaret(markdown: string, offset: number) {
 			const view = viewRef.current;
 			if (!view) return;
-			const text = view.state.doc.toString();
-			const at =
-				caretOffsetIn(
-					normalizeMarkdown(
-						markdown.slice(0, offset) + CARET_SENTINEL + markdown.slice(offset),
-					),
-					text,
-				) ?? offset;
-			view.dispatch({ selection: { anchor: clampOffset(at, text.length) } });
+			view.dispatch({
+				selection: { anchor: placeInSource(view, markdown, offset) },
+			});
+		},
+		showRange(from: number, to: number) {
+			const view = viewRef.current;
+			if (!view) return;
+			const markdown = takeSnapshot().toCanonical();
+			const head = placeInSource(view, markdown, to);
+			view.dispatch({
+				selection: { anchor: placeInSource(view, markdown, from), head },
+				effects: EditorView.scrollIntoView(head, { y: "center" }),
+				annotations: [bridgeOrigin.of(1), Transaction.addToHistory.of(false)],
+			});
 		},
 		importCaret(caret: CaretPosition) {
 			const view = viewRef.current;

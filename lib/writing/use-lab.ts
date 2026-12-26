@@ -352,11 +352,7 @@ export function useLab({
 		(range: Range) => {
 			const handle = resolve()?.handle;
 			if (!handle) return;
-			handle.importCaret({
-				offset: range.to,
-				anchor: range.from,
-				head: range.to,
-			});
+			handle.showRange?.(range.from, range.to);
 			handle.focus();
 		},
 		[resolve],

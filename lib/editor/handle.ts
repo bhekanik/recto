@@ -29,6 +29,8 @@ export type EditorHandle = {
 	importCaret: (caret: CaretPosition) => void;
 	/** Put the caret where `offset` falls in `markdown`, another form of the text shown here. */
 	importMarkdownCaret?: (markdown: string, offset: number) => void;
+	/** Select this range of `getCanonicalMarkdown()` and bring its end to the middle of the page. */
+	showRange?: (from: number, to: number) => void;
 	focus: () => void;
 	isFocused: () => boolean;
 	getRootElement: () => HTMLElement | null;

@@ -18,7 +18,6 @@ import type { AiTransformSnapshot } from "@/lib/ai/use-ai-transform";
 import { useAiTransform } from "@/lib/ai/use-ai-transform";
 import { useRag } from "@/lib/ai/use-rag";
 import type { HistoryController } from "@/lib/history/use-document-history";
-import { caretAtOffset } from "@/lib/modes/caret";
 import type { Mode } from "@/lib/modes/types";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { toast } from "@/lib/ui/toast";
@@ -271,8 +270,7 @@ export function useAiFeatures({
 					workspace.activePaneId,
 				);
 				if (handle) {
-					const md = handle.getCanonicalMarkdown();
-					handle.importCaret(caretAtOffset(charStart, md.length));
+					handle.showRange?.(charStart, charStart);
 					handle.focus();
 					return;
 				}

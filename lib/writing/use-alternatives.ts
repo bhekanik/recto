@@ -137,9 +137,19 @@ export function useAlternatives({
 	}, [resolve, activeMode]);
 
 	/** Open the panel on a passage the Lab pointed at, not the caret's. */
-	const openAt = useCallback((range: Range, scope: Scope) => {
-		setTargets({ ranges: { [scope]: range }, initial: scope });
-	}, []);
+	const openAt = useCallback(
+		(range: Range, scope: Scope) => {
+			setTargets({ ranges: { [scope]: range }, initial: scope });
+			resolve()?.handle.showRange?.(range.from, range.from);
+		},
+		[resolve],
+	);
+
+	/** Bring the passage into view, for a panel that covers part of the draft. */
+	const showPassage = useCallback(() => {
+		const range = targets?.ranges[targets.initial];
+		if (range) resolve()?.handle.showRange?.(range.from, range.from);
+	}, [targets, resolve]);
 
 	const commit = useCallback(
 		(state: WritingState, markdown?: string) => {
@@ -364,6 +374,7 @@ export function useAlternatives({
 		writing,
 		open,
 		openAt,
+		showPassage,
 		close,
 		add,
 		addSuggested,

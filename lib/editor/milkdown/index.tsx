@@ -708,6 +708,32 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			};
 		}, [reportLastEdit]);
 
+		const placeInRichText = (
+			markdown: string,
+			offset: number,
+		): number | null => {
+			const editor = editorRef.current;
+			const parse = parserRef.current;
+			if (!editor || !parse) return null;
+			const { frontmatter, body } = splitFrontmatter(markdown);
+			const at = clampOffset(offset - frontmatter.length, body.length);
+			const placeOf = (place: number): number | null => {
+				let found: number | null = null;
+				parse(
+					body.slice(0, place) + CARET_SENTINEL + body.slice(place),
+				)?.descendants((node, pos) => {
+					const index = node.text?.indexOf(CARET_SENTINEL) ?? -1;
+					if (index >= 0) found = pos + index;
+					return found === null;
+				});
+				return found;
+			};
+			const found = placeOf(at) ?? placeOf(body.lastIndexOf("\n", at - 1) + 1);
+			if (found === null) return null;
+			const { doc } = editor.ctx.get(editorViewCtx).state;
+			return clampOffset(found, doc.content.size);
+		};
+
 		useImperativeHandle(ref, () => ({
 			reportLastEdit,
 			seed(markdown: string, opts?: { programmatic?: boolean }) {
@@ -782,33 +808,34 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			},
 			importMarkdownCaret(markdown: string, offset: number) {
 				const editor = editorRef.current;
-				const parse = parserRef.current;
-				if (!editor || !parse) return;
-				const { frontmatter, body } = splitFrontmatter(markdown);
-				const at = clampOffset(offset - frontmatter.length, body.length);
-				const placeOf = (place: number): number | null => {
-					let found: number | null = null;
-					parse(
-						body.slice(0, place) + CARET_SENTINEL + body.slice(place),
-					)?.descendants((node, pos) => {
-						const index = node.text?.indexOf(CARET_SENTINEL) ?? -1;
-						if (index >= 0) found = pos + index;
-						return found === null;
-					});
-					return found;
-				};
-				const lineStart = body.lastIndexOf("\n", at - 1) + 1;
-				const found = placeOf(at) ?? placeOf(lineStart);
-				if (found === null) return;
+				const found = placeInRichText(markdown, offset);
+				if (!editor || found === null) return;
 				const view = editor.ctx.get(editorViewCtx);
-				const { doc } = view.state;
-				const $at = doc.resolve(clampOffset(found, doc.content.size));
 				view.dispatch(
 					view.state.tr
-						.setSelection(TextSelection.near($at, -1))
+						.setSelection(TextSelection.near(view.state.doc.resolve(found), -1))
 						.setMeta(BRIDGE_META, true)
 						.setMeta("addToHistory", false),
 				);
+			},
+			showRange(from: number, to: number) {
+				const editor = editorRef.current;
+				if (!editor) return;
+				const markdown = readDocumentRef.current();
+				const start = placeInRichText(markdown, from);
+				const end = placeInRichText(markdown, to);
+				if (start === null || end === null) return;
+				const view = editor.ctx.get(editorViewCtx);
+				const { doc } = view.state;
+				view.dispatch(
+					view.state.tr
+						.setSelection(
+							TextSelection.between(doc.resolve(start), doc.resolve(end)),
+						)
+						.setMeta(BRIDGE_META, true)
+						.setMeta("addToHistory", false),
+				);
+				centerCaret(view);
 			},
 			isFocused() {
 				const editor = editorRef.current;

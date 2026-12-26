@@ -7,7 +7,6 @@ import { useDebouncedCallback } from "use-debounce";
 import type { CommentDraft } from "@/components/review/comments-panel";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { caretAtOffset } from "@/lib/modes/caret";
 import type { Mode } from "@/lib/modes/types";
 import {
 	type CommentAnchor,
@@ -131,8 +130,7 @@ export function useCommentHighlights({
 		debouncedPushComments();
 	}, [activeComments, syncedMarkdown, debouncedPushComments]);
 
-	// Scroll the active editor to a comment's anchor (offset-exact in CM; a
-	// best-effort caret in Milkdown), mirroring jumpToHeading.
+	// Bring a comment's anchor into view, with the caret at its start.
 	const jumpToComment = useCallback(
 		(anchor: CommentAnchor) => {
 			if (!activeDocId || !workspace) return;
@@ -144,7 +142,7 @@ export function useCommentHighlights({
 			const md = handle.getCanonicalMarkdown();
 			const range = locateAnchor(md, anchor);
 			if (!range) return; // orphaned — nothing to scroll to
-			handle.importCaret(caretAtOffset(range.from, md.length));
+			handle.showRange?.(range.from, range.from);
 			handle.focus();
 		},
 		[activeDocId, workspace, registry],

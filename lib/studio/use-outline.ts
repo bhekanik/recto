@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDebouncedCallback } from "use-debounce";
 
 import type { Id } from "@/convex/_generated/dataModel";
-import { caretAtOffset } from "@/lib/modes/caret";
 import { extractOutline, type OutlineHeading } from "@/lib/outline/extract";
 import { scrollRootToHeadingIndex } from "@/lib/outline/scroll-to-heading";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
@@ -97,12 +96,10 @@ export function useOutline({
 					) ?? document.querySelector<HTMLElement>(".recto-preview");
 			}
 			scrollRootToHeadingIndex(root, index);
-			// Best-effort caret: offset-exact for CodeMirror (raw/vim), a bonus for
-			// Milkdown where the offset space differs. Focusing scrolls CM to the caret.
+			// Focusing scrolls CM to the caret.
 			const h = outlineRef.current[index];
 			if (handle && h) {
-				const md = handle.getCanonicalMarkdown();
-				handle.importCaret(caretAtOffset(h.offset, md.length));
+				handle.importMarkdownCaret?.(handle.getCanonicalMarkdown(), h.offset);
 				handle.focus();
 			}
 		},

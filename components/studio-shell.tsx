@@ -9,7 +9,15 @@ import {
 	PanelRight,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useEffectEvent,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { flushSync } from "react-dom";
 import { AccountMenu } from "@/components/account-menu";
 import { AiConsentDialog } from "@/components/ai/ai-consent-dialog";
 import { AiReviewPanel } from "@/components/ai/ai-review-panel";
@@ -650,6 +658,11 @@ function StudioWorkspace() {
 		activeMode,
 		getController: () => activeHistoryRef.current,
 	});
+	const wordingsOpen = activeDocIsOwned && alternatives.targets !== null;
+	const showPassage = useEffectEvent(alternatives.showPassage);
+	useEffect(() => {
+		if (isMobile && wordingsOpen) showPassage();
+	}, [isMobile, wordingsOpen]);
 	const lab = useLab({
 		registry,
 		activeDocId,
@@ -1141,7 +1154,7 @@ function StudioWorkspace() {
 		setSideTool(tool);
 	};
 	const goFromPanel = (go: () => void) => {
-		if (isMobile) setSideTool(null);
+		if (isMobile) flushSync(() => setSideTool(null));
 		go();
 	};
 	const assistAvailability = !activeDocIsOwned
@@ -1181,7 +1194,6 @@ function StudioWorkspace() {
 			onRefresh={handleReindex}
 		/>
 	) : null;
-	const wordingsOpen = activeDocIsOwned && alternatives.targets !== null;
 	const chromeHidden = zen && !chromeRevealed;
 	const hasSaveFailed = Boolean(activeSync?.blockedWrite);
 	// Quiet chrome fades slowly out and quickly back, like the Mac app. The status
