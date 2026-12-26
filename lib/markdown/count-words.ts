@@ -1,22 +1,7 @@
 import type { Root } from "mdast";
-import remarkFrontmatter from "remark-frontmatter";
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import remarkStringify from "remark-stringify";
-import { unified } from "unified";
 import { visit } from "unist-util-visit";
 
-import { CANONICAL_STRINGIFY } from "./stringify-options";
-
-const parseProcessor = unified()
-	.use(remarkParse)
-	.use(remarkGfm)
-	.use(remarkFrontmatter)
-	.use(remarkStringify, CANONICAL_STRINGIFY);
-
-function parseForCount(markdown: string): Root {
-	return parseProcessor.parse(markdown) as Root;
-}
+import { parseBody } from "./frontmatter";
 
 /** Count prose words from MDAST text nodes (excludes syntax). */
 export function countWordsFromMdast(mdast: Root): number {
@@ -31,7 +16,7 @@ export function countWordsFromMdast(mdast: Root): number {
 export function countWords(markdownOrMdast: string | Root): number {
 	if (typeof markdownOrMdast === "string") {
 		if (markdownOrMdast.trim() === "") return 0;
-		return countWordsFromMdast(parseForCount(markdownOrMdast));
+		return countWordsFromMdast(parseBody(markdownOrMdast));
 	}
 	return countWordsFromMdast(markdownOrMdast);
 }

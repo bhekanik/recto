@@ -2,8 +2,11 @@
 
 import { useCallback } from "react";
 import type { Id } from "@/convex/_generated/dataModel";
+import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
+import { snapshotText } from "@/lib/editor/text-snapshot";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
+import { passageIn, spliceMarkdown } from "@/lib/markdown/splice";
 import type { Mode } from "@/lib/modes/types";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
@@ -92,14 +95,19 @@ export function useOverflowMoves({
 				next = captured.replace("");
 			}
 		} else {
+			const { typed } = snapshotText(handle);
 			const caret = handle.exportCaret();
 			const from = Math.min(caret.anchor, caret.head);
 			const to = Math.max(caret.anchor, caret.head);
-			passage = source.slice(from, to);
-			next = source.slice(0, from) + source.slice(to);
+			passage = passageIn(typed, { from, to });
+			next = spliceMarkdown(typed, { from, to }, "")?.markdown ?? null;
 		}
-		if (passage.trim().length === 0 || next === null) {
+		if (passage.trim().length === 0) {
 			toast("Select the text to stash in Overflow.", "info");
+			return;
+		}
+		if (next === null) {
+			toast(SELECTION_NOT_FOUND, "info");
 			return;
 		}
 		const notesNext = appendToNotes(notes.currentText(), passage);
@@ -138,18 +146,19 @@ export function useOverflowMoves({
 			controller.flush();
 			const head = controller.getHeadNodeId();
 			const source = handle.getCanonicalMarkdown();
-			const caret =
-				activeMode === "rich"
-					? (handle.getMarkdownCaret?.() ?? null)
-					: handle.exportCaret().head;
-			if (caret === null || caret < 0 || caret > source.length) {
+			const isRich = activeMode === "rich";
+			const shown = isRich ? source : snapshotText(handle).typed;
+			const caret = isRich
+				? (handle.getMarkdownCaret?.() ?? null)
+				: handle.exportCaret().head;
+			if (caret === null || caret < 0 || caret > shown.length) {
 				toast(
 					"Put the caret where the text belongs in the draft first.",
 					"info",
 				);
 				return;
 			}
-			const next = source.slice(0, caret) + text + source.slice(caret);
+			const next = shown.slice(0, caret) + text + shown.slice(caret);
 			if (
 				!commitDraft(
 					controller,

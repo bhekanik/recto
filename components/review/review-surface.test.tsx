@@ -151,4 +151,43 @@ describe("the review surface", () => {
 		expect(document.body.textContent).toContain("1 change needs your choice.");
 		await press("Accept change 1");
 	});
+
+	it("holds the focus while it is open, and gives it back when its opener is gone", async () => {
+		convex.branches = [];
+		const opener = document.body.appendChild(document.createElement("button"));
+		const list = document.body.appendChild(document.createElement("div"));
+		list.tabIndex = -1;
+		root = createRoot(document.body.appendChild(document.createElement("div")));
+		const render = (open: boolean) =>
+			act(async () =>
+				root?.render(
+					<ReviewSurface
+						documentId={"doc" as Id<"documents">}
+						open={open}
+						onClose={vi.fn()}
+						returnFocusTo={{ current: list }}
+					/>,
+				),
+			);
+		const pressTab = () =>
+			window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+
+		await render(false);
+		opener.focus();
+		await render(true);
+		const dialog = document.querySelector("[role=dialog]");
+		expect(document.activeElement).toBe(dialog);
+		for (let presses = 0; presses < 3; presses++) {
+			pressTab();
+			expect(dialog?.contains(document.activeElement)).toBe(true);
+			expect(document.activeElement).not.toBe(dialog);
+		}
+		opener.remove();
+		await render(false);
+		expect(document.activeElement).toBe(list);
+
+		await render(true);
+		await render(false);
+		expect(document.activeElement).toBe(list);
+	});
 });

@@ -33,7 +33,7 @@
 			"next": "keep",
 			"patch": "{\"from\":4,\"to\":9,\"insert\":\"\"}",
 			"applied": "keep",
-			"label": "Removed 5 chars"
+			"label": "Removed 5 characters"
 		},
 		{
 			"parent": "identical",
@@ -47,7 +47,7 @@
 			"next": "",
 			"patch": "{\"from\":0,\"to\":4,\"insert\":\"\"}",
 			"applied": "",
-			"label": "Removed 4 chars"
+			"label": "Removed 4 characters"
 		},
 		{
 			"parent": "a😀b",
@@ -75,7 +75,7 @@
 			"next": "",
 			"patch": "{\"from\":0,\"to\":5,\"insert\":\"\"}",
 			"applied": "",
-			"label": "Removed 5 chars"
+			"label": "Removed 5 characters"
 		},
 		{
 			"parent": "hello world",
@@ -89,7 +89,7 @@
 			"next": "hello",
 			"patch": "{\"from\":5,\"to\":11,\"insert\":\"\"}",
 			"applied": "hello",
-			"label": "Removed 6 chars"
+			"label": "Removed 6 characters"
 		},
 		{
 			"parent": "abc",
@@ -110,7 +110,7 @@
 			"next": "one\nthree\n",
 			"patch": "{\"from\":5,\"to\":9,\"insert\":\"\"}",
 			"applied": "one\nthree\n",
-			"label": "Removed 4 chars"
+			"label": "Removed 4 characters"
 		},
 		{
 			"parent": "prefix same suffix",
@@ -180,7 +180,7 @@
 			"next": "line\nend",
 			"patch": "{\"from\":4,\"to\":5,\"insert\":\"\"}",
 			"applied": "line\nend",
-			"label": "Removed 1 char"
+			"label": "Removed 1 character"
 		},
 		{
 			"parent": "start end",
@@ -208,7 +208,7 @@
 			"next": "one\n\n two",
 			"patch": "{\"from\":3,\"to\":3,\"insert\":\"\\n\\n\"}",
 			"applied": "one\n\n two",
-			"label": "Added 2 chars"
+			"label": "Added 2 characters"
 		},
 		{
 			"parent": "one two",

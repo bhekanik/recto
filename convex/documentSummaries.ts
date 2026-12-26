@@ -13,6 +13,16 @@ function findSummary(ctx: QueryCtx | MutationCtx, documentId: Id<"documents">) {
 		.unique();
 }
 
+export async function storedDocumentFacts(
+	ctx: QueryCtx,
+	documentId: Id<"documents">,
+): Promise<Pick<
+	Doc<"documents">,
+	"userId" | "title" | "wordCount" | "updatedAt"
+> | null> {
+	return (await findSummary(ctx, documentId)) ?? (await ctx.db.get(documentId));
+}
+
 function findOwner(ctx: QueryCtx | MutationCtx, documentId: Id<"documents">) {
 	return ctx.db
 		.query("documentOwners")

@@ -1,5 +1,7 @@
 import * as z from "zod/v4-mini";
 
+import { PASSAGE_TOO_LONG } from "@/convex/ai/errors";
+
 export const ASSIST_STILL_RUNNING =
 	"Assist is still working on this document. If it never finishes, you can start again about half an hour after it began.";
 
@@ -9,7 +11,8 @@ export const ASSIST_KEY_NEEDED_EVENT = "recto:assist-key-needed";
 /**
  * The server's refusals, in words the writer can act on (the Mac's
  * `AIClient.explain`). The server's own message never shows: it names requests,
- * providers and nodes.
+ * providers and nodes. The one exception is a text that is too long: there the
+ * server writes for the writer, because only it knows which text was too long.
  */
 export function explainAiCode(code: string | undefined): string {
 	switch (code) {
@@ -23,6 +26,8 @@ export function explainAiCode(code: string | undefined): string {
 			return "Your saved OpenRouter key can no longer be read. Add it again, then try again.";
 		case "ai_rate_limited":
 			return "Too many requests. Wait a minute and try again.";
+		case "ai_text_too_long":
+			return PASSAGE_TOO_LONG;
 		case "document_changed":
 			return "The document changed while the request started. Try again.";
 		case "document_not_found":
@@ -39,12 +44,18 @@ export function explainAiCode(code: string | undefined): string {
 	}
 }
 
-const refusalSchema = z.object({ data: z.object({ code: z.string() }) });
+const refusalSchema = z.object({
+	data: z.object({ code: z.string(), message: z.optional(z.string()) }),
+});
 
 export function aiErrorCode(error: unknown): string | undefined {
 	return refusalSchema.safeParse(error).data?.data.code;
 }
 
 export function explainAiError(error: unknown): string {
-	return explainAiCode(aiErrorCode(error));
+	const refusal = refusalSchema.safeParse(error).data?.data;
+	if (refusal?.code === "ai_text_too_long" && refusal.message) {
+		return refusal.message;
+	}
+	return explainAiCode(refusal?.code);
 }

@@ -98,6 +98,7 @@ export async function indexNode(
 	rowId: Id<"docNodes">,
 	node: HistoryNode,
 	text?: string,
+	{ isTextExact = false } = {},
 ): Promise<void> {
 	const child = await ctx.db
 		.query("docNodes")
@@ -107,7 +108,7 @@ export async function indexNode(
 		.first();
 	const known =
 		node.snapshot ??
-		(text !== undefined && agrees(text, node.patch)
+		(text !== undefined && (isTextExact || agrees(text, node.patch))
 			? text
 			: await rebuild(ctx, node));
 	if (known === null || child) {

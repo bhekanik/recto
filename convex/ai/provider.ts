@@ -2,6 +2,7 @@ import { Client } from "langsmith";
 import { wrapOpenAI } from "langsmith/wrappers/openai";
 import OpenAI from "openai";
 import { z } from "zod";
+import { isTextTooLong } from "./errors";
 
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 export const AI_CHAT_MODEL = "z-ai/glm-5.2";
@@ -48,7 +49,16 @@ export function parseProviderUsage(value: ProviderUsageInput): ProviderUsage {
 
 const PROVIDER_REFUSAL_STATUSES = new Set([500, 502, 503]);
 
+const BASE_REPLY_TOKENS = 2_048;
+export const MAX_REPLY_TOKENS = 24_576;
+
+export function replyTokensFor(bytes: number): number | null {
+	const tokens = BASE_REPLY_TOKENS + Math.ceil(bytes / 2);
+	return tokens > MAX_REPLY_TOKENS ? null : tokens;
+}
+
 export function providerOutcomeIsUnknown(error: Error): boolean {
+	if (isTextTooLong(error)) return false;
 	if (!(error instanceof OpenAI.APIError)) return true;
 	const refused =
 		PROVIDER_REFUSAL_STATUSES.has(error.status) ||

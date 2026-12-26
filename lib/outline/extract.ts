@@ -2,6 +2,7 @@ import type { PhrasingContent, Root } from "mdast";
 import { visit } from "unist-util-visit";
 
 import { isFlagHtml } from "@/lib/markdown/flags";
+import { bodyOf } from "@/lib/markdown/frontmatter";
 import { readTree } from "@/lib/markdown/parse";
 
 export type OutlineHeading = {
@@ -38,7 +39,7 @@ function phrasingToText(nodes: PhrasingContent[]): string {
 
 /** Extract a flat, in-document-order outline of headings from markdown. */
 export function extractOutline(markdown: string): OutlineHeading[] {
-	return extractOutlineFromMdast(readTree(markdown));
+	return extractOutlineFromMdast(bodyOf(readTree(markdown), markdown));
 }
 
 export function extractOutlineFromMdast(root: Root): OutlineHeading[] {
