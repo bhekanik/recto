@@ -101,6 +101,11 @@ describe("the metaphor walkthrough", () => {
 		["**overarching** pillars", "overarching pillars"],
 		["the city _actually_ kept", "the city actually kept"],
 		["the snake_case trap", "the snake_case trap"],
+		["the pillar&rsquo;s shadow", "the pillar’s shadow"],
+		["a [pillar](https://a.b/c_(d)) here", "a pillar here"],
+		["a pillar](https://a.b) here", "a pillar here"],
+		["a pillar \\| stone", "a pillar | stone"],
+		["a pillar<!--flag: rework--> here", "a pillar here"],
 	])("quotes %j without its formatting", (text, plain) => {
 		const shown: LabReview = {
 			...review,
@@ -113,6 +118,19 @@ describe("the metaphor walkthrough", () => {
 		expect(stop && phrases(shown, stop)).toEqual([plain]);
 	});
 
+	it("quotes a link by name without its reference", () => {
+		const phrase = "a [pillar][ref] and [mast]";
+		const shown: LabReview = {
+			...review,
+			text: `${phrase}.\n\n[ref]: https://a.b\n[mast]: https://a.b`,
+			findings: [
+				{ from: 0, to: phrase.length, reason: "", group: 0, worn: false },
+			],
+		};
+		const stop = metaphorStops(shown)[0];
+		expect(stop && phrases(shown, stop)).toEqual(["a pillar and mast"]);
+	});
+
 	it("names the words to rework in the flag", () => {
 		const stop = metaphorStops(review)[1];
 		expect(stop && reworkNote(review, stop)).toBe(
@@ -122,7 +140,8 @@ describe("the metaphor walkthrough", () => {
 });
 
 describe("the flag of a stop", () => {
-	const draft = "One pillar stands. Another pillar falls.\n\nA pillar waits.";
+	const draft =
+		"One pillar stands.\n\nAnother pillar falls.\n\nA pillar waits.";
 	const alike: LabReview = {
 		...review,
 		text: draft,

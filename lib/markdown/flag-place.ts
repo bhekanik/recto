@@ -1,30 +1,69 @@
-import { findFlagsInMdast, flagInsertion, stripFlagsFromMdast } from "./flags";
-import { parseMarkdown } from "./parse";
-import { treeOf } from "./tree-shape";
-import { lettersEnd, placesAfter, readVisibleText } from "./visible-text";
+import type { Nodes } from "mdast";
 
-function shapeWithoutFlags(markdown: string): { flags: number; shape: string } {
-	const root = parseMarkdown(markdown);
-	const flags = findFlagsInMdast(root, markdown).length;
-	stripFlagsFromMdast(root);
-	return { flags, shape: treeOf(root) };
+import { findFlags, flagInsertion } from "./flags";
+import { readTree } from "./parse";
+import { lettersOf, textOf } from "./visible-text";
+
+type Range = { from: number; to: number };
+type TextBlock = Range & { node: Nodes };
+
+const TEXT_BLOCKS = new Set(["paragraph", "heading", "tableCell", "code"]);
+
+function textBlocksOf(markdown: string): TextBlock[] {
+	const blocks: TextBlock[] = [];
+	const walk = (node: Nodes) => {
+		if (TEXT_BLOCKS.has(node.type)) {
+			const from = node.position?.start.offset;
+			const to = node.position?.end.offset;
+			if (from !== undefined && to !== undefined)
+				blocks.push({ node, from, to });
+		} else if ("children" in node) node.children.forEach(walk);
+	};
+	walk(readTree(markdown));
+	return blocks;
+}
+
+function lastBlockIn(
+	blocks: readonly TextBlock[],
+	{ from, to }: Range,
+): TextBlock | undefined {
+	return blocks.findLast((block) => block.from < to && block.to > from);
+}
+
+export function textBlockAt(markdown: string, range: Range): Range | undefined {
+	return lastBlockIn(textBlocksOf(markdown), range);
 }
 
 export function flagPlaceAfter(
 	markdown: string,
-	range: { from: number; to: number },
+	range: Range,
+	note: string,
 ): number | null {
-	const visible = readVisibleText(markdown);
-	const before = shapeWithoutFlags(markdown);
-	const place = placesAfter(visible, lettersEnd(visible, range)).find(
-		({ end }) => {
-			const after = shapeWithoutFlags(
-				markdown.slice(0, end) +
-					flagInsertion(markdown, end) +
-					markdown.slice(end),
-			);
-			return after.flags === before.flags + 1 && after.shape === before.shape;
-		},
-	);
-	return place?.end ?? null;
+	const node = lastBlockIn(textBlocksOf(markdown), range)?.node;
+	const at =
+		node && "children" in node
+			? node.children.at(-1)?.position?.end.offset
+			: undefined;
+	if (at === undefined) return null;
+	const flags = findFlags(markdown).length;
+	const flagged =
+		markdown.slice(0, at) +
+		flagInsertion(markdown, at, note) +
+		markdown.slice(at);
+	return findFlags(flagged).length === flags + 1 ? at : null;
+}
+
+export function lettersOfBlockAt(
+	markdown: string,
+	range: Range,
+): { letters: string; sameBefore: number } | null {
+	const blocks = textBlocksOf(markdown);
+	const block = lastBlockIn(blocks, range);
+	const letters = block ? lettersOf(textOf(block.node)) : "";
+	if (!block || !letters) return null;
+	const sameBefore = blocks.filter(
+		({ node, from }) =>
+			from < block.from && lettersOf(textOf(node)) === letters,
+	).length;
+	return { letters, sameBefore };
 }

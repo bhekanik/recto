@@ -915,9 +915,9 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					const element = node instanceof Element ? node : node.parentElement;
 					element?.scrollIntoView({ block: "center" });
 				},
-				flagPlace(mark) {
+				flagPlace(markdown, range) {
 					const view = getViewRef.current();
-					return view && metaphorFlagPlace(view.state.doc, mark);
+					return view && metaphorFlagPlace(view.state.doc, markdown, range);
 				},
 			},
 			getPmView() {

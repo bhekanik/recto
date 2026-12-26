@@ -21,7 +21,7 @@ export type WritingMark = {
 		| "lab-metaphor-quiet"
 		| "lab-passage";
 	text: string;
-	context?: { before: string; letters: string; after: string };
+	context?: { before: string; after: string };
 	/** A Lab cut's index, drawn as `data-lab-cut` so a click can name it. */
 	index?: number;
 };

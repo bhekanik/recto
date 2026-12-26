@@ -3,7 +3,6 @@ import type { FlagEditing } from "@/lib/editor/flags";
 import type { FormatCommand } from "@/lib/editor/format";
 import type { TextSnapshot } from "@/lib/editor/text-snapshot";
 import type { CaretPosition } from "@/lib/modes/types";
-import type { WritingMark } from "@/lib/writing/marks";
 
 export type EditorChange = {
 	structural?: boolean;
@@ -54,7 +53,11 @@ export type EditorHandle = {
 	flags?: FlagEditing;
 	metaphor?: {
 		reveal: () => void;
-		flagPlace: (mark: WritingMark) => number | null;
+		flagPlace: (
+			markdown: string,
+			range: { from: number; to: number },
+			note: string,
+		) => number | null;
 	};
 	/** Writing-check marks and fixes; absent where the text can't be edited. */
 	checks?: CheckSurface;

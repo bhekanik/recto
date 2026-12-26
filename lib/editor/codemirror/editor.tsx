@@ -769,10 +769,7 @@ export const CodeMirrorEditor = forwardRef<
 					effects: EditorView.scrollIntoView(range.from, { y: "center" }),
 				});
 			},
-			flagPlace(mark) {
-				const view = viewRef.current;
-				return view && flagPlaceAfter(view.state.doc.toString(), mark);
-			},
+			flagPlace: flagPlaceAfter,
 		},
 		setWritingMarks(marks: WritingMark[]) {
 			const view = viewRef.current;

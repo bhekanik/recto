@@ -16,6 +16,7 @@ public enum Flags {
     public static func clean(_ note: String) -> String {
         var clean = note.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "|", with: "/")
         clean = clean.replacingOccurrences(of: "-{2,}", with: "–", options: .regularExpression)
         if clean.hasSuffix("-") { clean = String(clean.dropLast()) + "–" }
         return clean

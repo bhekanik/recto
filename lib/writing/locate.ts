@@ -1,13 +1,12 @@
-import {
-	countUpTo,
-	lettersOf,
-	readVisibleText,
-} from "@/lib/markdown/visible-text";
 import type { WritingMark } from "./marks";
 
 export type TextRun = { text: string; pos: number };
 type Letters = { text: string; positions: number[] };
 
+const UNSEEN =
+	/\]\((?:[^()\n]|\([^()\n]*\))*\)|\]\[[^\]\n]*\]|<!--[\s\S]*?-->|&(?:#x?[\da-f]+|[a-z][a-z\d]*);|^[ \t>]*\d{1,9}[.)][ \t]/gim;
+const LETTER = /[\p{L}\p{N}]/u;
+const NOT_LETTERS = /[^\p{L}\p{N}]+/gu;
 const CONTEXT = 60;
 
 export function contextOf(
@@ -15,14 +14,14 @@ export function contextOf(
 	from: number,
 	to: number,
 ): NonNullable<WritingMark["context"]> {
-	const visible = readVisibleText(markdown);
-	const start = countUpTo(visible, from);
-	const end = countUpTo(visible, to);
 	return {
-		before: lettersOf(visible.text.slice(Math.max(0, start - CONTEXT), start)),
-		letters: lettersOf(visible.text.slice(start, end)),
-		after: lettersOf(visible.text.slice(end, end + CONTEXT)),
+		before: markdown.slice(Math.max(0, from - CONTEXT), from),
+		after: markdown.slice(to, to + CONTEXT),
 	};
+}
+
+function lettersIn(markdown: string): string {
+	return markdown.replace(UNSEEN, " ").replace(NOT_LETTERS, "");
 }
 
 function readLetters(runs: readonly TextRun[]): Letters {
@@ -31,7 +30,7 @@ function readLetters(runs: readonly TextRun[]): Letters {
 	for (const run of runs) {
 		let offset = 0;
 		for (const char of run.text) {
-			if (lettersOf(char)) {
+			if (LETTER.test(char)) {
 				text += char;
 				for (let unit = 0; unit < char.length; unit++)
 					positions.push(run.pos + offset + unit);
@@ -66,8 +65,10 @@ export function markLocator(
 ): (mark: WritingMark) => { from: number; to: number } | null {
 	const letters = readLetters(runs);
 	return (mark) => {
-		const { before = "", letters: wanted, after = "" } = mark.context ?? {};
+		const wanted = lettersIn(mark.text);
 		if (!wanted) return null;
+		const before = lettersIn(mark.context?.before ?? "");
+		const after = lettersIn(mark.context?.after ?? "");
 		let best = before || after ? 0 : -1;
 		let found = -1;
 		let at = letters.text.indexOf(wanted);

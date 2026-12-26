@@ -1,10 +1,7 @@
-import { cleanFlagNote, type Flag } from "@/lib/markdown/flags";
-import {
-	countUpTo,
-	lettersEnd,
-	placesAfter,
-	readVisibleText,
-} from "@/lib/markdown/visible-text";
+import { computePatch } from "@/lib/history/patch";
+import { textBlockAt } from "@/lib/markdown/flag-place";
+import { FLAG_GUARD, type Flag, flagToken } from "@/lib/markdown/flags";
+import { lettersOf, visibleText } from "@/lib/markdown/visible-text";
 import type { LabFinding, LabReview } from "./lab";
 import type { WritingMark } from "./marks";
 import { type Range, sentenceAt } from "./targets";
@@ -49,9 +46,8 @@ export function currentStop(review: LabReview): MetaphorStop | null {
 }
 
 export function phrases(review: LabReview, stop: MetaphorStop): string[] {
-	const visible = readVisibleText(review.text);
 	return stop.findings.map(({ from, to }) =>
-		visible.text.slice(countUpTo(visible, from), countUpTo(visible, to)).trim(),
+		visibleText(review.text, from, to),
 	);
 }
 
@@ -97,7 +93,8 @@ export function keepWalkOnAStop(review: LabReview): LabReview {
 }
 
 const REWORK = "Rework the metaphor: ";
-const EDGE_PUNCTUATION = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+const EDGE_PUNCTUATION = /^[^\p{L}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu;
+
 export function reworkNote(review: LabReview, stop: MetaphorStop): string {
 	const names = phrases(review, stop).map((phrase) =>
 		phrase.replace(EDGE_PUNCTUATION, ""),
@@ -117,34 +114,57 @@ export function flagOfStop(
 	stop: MetaphorStop,
 	flags: readonly Flag[],
 ): number {
-	const own = review.walk?.flags?.[stop.group];
-	const followed = flags.findIndex(
-		({ from, to, note }) =>
-			from === own?.from && to === own.to && note.startsWith(REWORK),
+	const followed = review.walk?.flags ?? {};
+	const ownerOf = ({ from, to }: Flag) =>
+		Object.keys(followed).find((group) => {
+			const range = followed[Number(group)];
+			return range?.from === from && range.to === to;
+		});
+	const own = flags.findIndex(
+		(flag) =>
+			ownerOf(flag) === String(stop.group) && flag.note.startsWith(REWORK),
 	);
-	if (followed !== -1) return followed;
+	if (own !== -1) return own;
 
-	const note = cleanFlagNote(reworkNote(review, stop));
 	const last = lastFinding(stop);
-	if (!last || !flags.some((flag) => flag.note === note)) return -1;
-	const visible = readVisibleText(review.text);
-	const end = lettersEnd(visible, last);
-	const places = placesAfter(visible, end);
-	return flags.findIndex((flag) => {
-		const count = countUpTo(visible, flag.from);
-		return (
-			flag.note === note &&
-			flag.from >= last.from &&
-			(places.some((place) => place.count === count) ||
-				(count >= end && count <= (places[0]?.count ?? end)))
-		);
-	});
+	const letters = lettersOf(reworkNote(review, stop));
+	const alike = flags.filter(
+		(flag) => lettersOf(flag.note) === letters && !ownerOf(flag),
+	);
+	if (!last || alike.length === 0) return -1;
+	const block = textBlockAt(review.text, last);
+	const found = alike.find(
+		({ from, to }) => block && block.from <= from && to <= block.to,
+	);
+	return found ? flags.indexOf(found) : -1;
+}
+
+export function onlyNewFlag(
+	before: string,
+	after: string,
+	note: string,
+): Range | undefined {
+	const { from, insert } = computePatch(before, after);
+	const token = flagToken(note);
+	const at = insert.indexOf(token);
+	if (at === -1 || insert.includes(token, at + 1)) return undefined;
+	const start = from + at;
+	return {
+		from: after[start - 1] === FLAG_GUARD ? start - 1 : start,
+		to: start + token.length,
+	};
+}
+
+export function forgetFlag(review: LabReview, stop: MetaphorStop): LabReview {
+	if (!review.walk?.flags) return review;
+	const { [stop.group]: _removed, ...flags } = review.walk.flags;
+	return { ...review, walk: { ...review.walk, flags } };
 }
 
 export function rememberFlag(
 	review: LabReview,
 	stop: MetaphorStop,
-	flag: Flag | undefined,
+	flag: Range | undefined,
 ): LabReview {
 	if (!review.walk || !flag) return review;
 	const { from, to } = flag;

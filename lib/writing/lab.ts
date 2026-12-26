@@ -1,4 +1,4 @@
-import { diffWordsWithSpace } from "diff";
+import { diffArrays, diffWordsWithSpace } from "diff";
 import { computePatch } from "@/lib/history/patch";
 import { countWords } from "@/lib/markdown";
 import { contextOf } from "./locate";
@@ -218,45 +218,103 @@ export type LabReview = {
 	walk?: MetaphorWalk;
 };
 
-const MAX_CHANGED_WORDS = 400;
+const MAX_CHANGES = 400;
+const BLOCK_BREAK = /(\n[ \t]*\n\s*)/;
+const WORD_BEFORE = /[\p{L}\p{N}][^\p{L}\p{N}]+$/u;
+const WORD_AFTER = /^[^\p{L}\p{N}]+[\p{L}\p{N}]/u;
+const NO_WORD = /^[^\p{L}\p{N}]*$/u;
 
-function unchangedParts(
-	text: string,
-	patch: ReturnType<typeof computePatch>,
-): (Range & { delta: number })[] {
-	const words = diffWordsWithSpace(
-		text.slice(patch.from, patch.to),
-		patch.insert,
-		{ maxEditLength: MAX_CHANGED_WORDS },
-	);
-	const parts: (Range & { delta: number })[] = [];
+type Kept = Range & { delta: number };
+
+function keptInBlock(before: string, after: string): Kept[] {
+	const kept: Kept[] = [];
 	let from = 0;
-	let delta = 0;
-	let at = patch.from;
-	for (const { value, added, removed } of words ?? []) {
-		if (added) {
-			if (at > from) parts.push({ from, to: at, delta });
-			from = at;
-			delta += value.length;
-		} else if (removed) {
-			if (at > from) parts.push({ from, to: at, delta });
-			at += value.length;
-			from = at;
-			delta -= value.length;
-		} else at += value.length;
+	let to = 0;
+	for (const part of diffWordsWithSpace(before, after, {
+		maxEditLength: MAX_CHANGES,
+	}) ?? []) {
+		const { length } = part.value;
+		if (!part.added && !part.removed)
+			kept.push({ from, to: from + length, delta: to - from });
+		if (!part.added) from += length;
+		if (!part.removed) to += length;
 	}
-	return words ? [...parts, { from, to: text.length, delta }] : [];
+	return kept;
+}
+
+function followThroughBlocks(
+	before: string,
+	after: string,
+): (range: Range) => Range | null {
+	const old = before.split(BLOCK_BREAK);
+	const now = after.split(BLOCK_BREAK);
+	const startsOf = (blocks: readonly string[]) => {
+		let at = 0;
+		return blocks.map((block) => {
+			at += block.length;
+			return at - block.length;
+		});
+	};
+	const oldStarts = startsOf(old);
+	const nowStarts = startsOf(now);
+	const same = new Map<number, number>();
+	const changed = new Map<number, number>();
+	let from = 0;
+	let to = 0;
+	let removed = 0;
+	for (const part of diffArrays(old, now, { maxEditLength: MAX_CHANGES }) ??
+		[]) {
+		const length = part.value.length;
+		if (part.removed) removed = length;
+		else if (part.added)
+			for (let i = 0; i < Math.min(removed, length); i++)
+				changed.set(from - removed + i, to + i);
+		else {
+			removed = 0;
+			for (let i = 0; i < length; i++) same.set(from + i, to + i);
+		}
+		if (!part.added) from += length;
+		if (!part.removed) to += length;
+	}
+	return (range) => {
+		const index = oldStarts.findLastIndex((start) => start <= range.from);
+		const start = oldStarts[index] ?? 0;
+		const block = old[index] ?? "";
+		if (range.to > start + block.length) return null;
+		const unchanged = same.get(index);
+		if (unchanged !== undefined) {
+			const delta = (nowStarts[unchanged] ?? 0) - start;
+			return { from: range.from + delta, to: range.to + delta };
+		}
+		const next = changed.get(index);
+		if (next === undefined) return null;
+		const at = range.from - start;
+		const end = range.to - start;
+		const kept = keptInBlock(block, now[next] ?? "").find(
+			(part) => part.from <= at && end <= part.to,
+		);
+		if (!kept) return null;
+		const left = block.slice(kept.from, at);
+		const known =
+			WORD_BEFORE.test(left) ||
+			WORD_AFTER.test(block.slice(end, kept.to)) ||
+			(kept.from === 0 && kept.delta === 0 && NO_WORD.test(left));
+		const delta = (nowStarts[next] ?? 0) - start + kept.delta;
+		return known ? { from: range.from + delta, to: range.to + delta } : null;
+	};
 }
 
 /**
  * Shift the review's ranges through the edit from its text to `markdown`. A
- * finding the edit cut across is dropped; an edit inside it keeps it.
+ * finding the edit cut across is dropped; an edit inside it keeps it. When the
+ * edit is several at once, a finding stays only where its block still has its
+ * words beside a word that was there before.
  */
 export function followReview(review: LabReview, markdown: string): LabReview {
 	if (review.text === markdown) return review;
 	const patch = computePatch(review.text, markdown);
 	const delta = patch.insert.length - (patch.to - patch.from);
-	let parts: (Range & { delta: number })[] | undefined;
+	let follow: ReturnType<typeof followThroughBlocks> | undefined;
 	const shift = (range: Range): Range | null => {
 		if (patch.to <= range.from)
 			return { from: range.from + delta, to: range.to + delta };
@@ -267,13 +325,8 @@ export function followReview(review: LabReview, markdown: string): LabReview {
 			range.to - range.from + delta > 0
 		)
 			return { from: range.from, to: range.to + delta };
-		parts ??= unchangedParts(review.text, patch);
-		const part = parts.find(
-			({ from, to }) => from <= range.from && range.to <= to,
-		);
-		return part
-			? { from: range.from + part.delta, to: range.to + part.delta }
-			: null;
+		follow ??= followThroughBlocks(review.text, markdown);
+		return follow(range);
 	};
 	const findings: LabFinding[] = [];
 	for (const finding of review.findings) {
@@ -300,16 +353,6 @@ export function passageScope(passage: string): Scope {
 	return /\s/.test(passage) ? "sentence" : "word";
 }
 
-export function markOf(markdown: string, { from, to }: Range): WritingMark {
-	return {
-		from,
-		to,
-		kind: "lab-finding",
-		text: markdown.slice(from, to),
-		context: contextOf(markdown, from, to),
-	};
-}
-
 /**
  * What the editors draw for the Lab: cuts faded (kept ones only clickable, to
  * cut them again) and findings underlined. `index` is the cut's, so a click
@@ -331,9 +374,15 @@ export function labMarksFor(
 	});
 	if (review) {
 		const { text } = review;
-		const mark = (range: Range, kind: WritingMark["kind"]): WritingMark => ({
-			...markOf(text, range),
+		const mark = (
+			{ from, to }: Range,
+			kind: WritingMark["kind"],
+		): WritingMark => ({
+			from,
+			to,
 			kind,
+			text: text.slice(from, to),
+			context: contextOf(text, from, to),
 		});
 		marks.push(
 			...(review.pass === "metaphors"

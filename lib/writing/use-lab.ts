@@ -27,7 +27,6 @@ import {
 	type LabProposal,
 	type LabReview,
 	labMarksFor,
-	markOf,
 	passageScope,
 	proposalFor,
 	type ReviewPass,
@@ -39,9 +38,11 @@ import {
 	currentStop,
 	decideStop,
 	flagOfStop,
+	forgetFlag,
 	lastFinding,
 	type MetaphorChoice,
 	NEW_WALK,
+	onlyNewFlag,
 	rememberFlag,
 	rememberFlags,
 	reworkNote,
@@ -558,7 +559,7 @@ export function useLab({
 			if (choice === "rework" && flagged === -1) {
 				const last = lastFinding(stop);
 				const at =
-					(last && handle.metaphor?.flagPlace(markOf(current.text, last))) ??
+					(last && handle.metaphor?.flagPlace(current.text, last, note)) ??
 					null;
 				flagged = at === null ? -1 : (handle.flags?.insertAt(at, note) ?? -1);
 				if (flagged === -1) {
@@ -572,8 +573,13 @@ export function useLab({
 			const followed = followReview(current, live() ?? current.text);
 			const next = decideStop(
 				choice === "rework"
-					? rememberFlag(followed, stop, findFlags(followed.text)[flagged])
-					: followed,
+					? rememberFlag(
+							followed,
+							stop,
+							onlyNewFlag(current.text, followed.text, note) ??
+								findFlags(followed.text)[flagged],
+						)
+					: forgetFlag(followed, stop),
 				choice,
 			);
 			setReview(next);

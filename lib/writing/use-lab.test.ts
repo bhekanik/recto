@@ -26,7 +26,7 @@ import {
 	setLabMeta,
 	writingPlugin,
 } from "@/lib/editor/milkdown/writing-plugin";
-import { LAB_MARKS_EVENT } from "@/lib/events";
+import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import { CANONICAL_STRINGIFY } from "@/lib/markdown";
 import { flagPlaceAfter } from "@/lib/markdown/flag-place";
 import { findFlags } from "@/lib/markdown/flags";
@@ -39,7 +39,23 @@ vi.mock("convex/react", () => ({
 	useConvex: () => ({ query: async () => null }),
 }));
 
+const parsed = vi.fn<(markdown: string) => void>();
+vi.mock("@/lib/markdown/parse", async (original) => {
+	const parse = await original<typeof import("@/lib/markdown/parse")>();
+	return {
+		parseMarkdown: (markdown: string) => {
+			parsed(markdown);
+			return parse.parseMarkdown(markdown);
+		},
+		readTree: (markdown: string) => {
+			parsed(markdown);
+			return parse.readTree(markdown);
+		},
+	};
+});
+
 const { useLab } = await import("./use-lab");
+const { MetaphorWalk } = await import("@/components/writing/metaphor-walk");
 
 beforeEach(() => {
 	// @ts-expect-error React's act environment flag is not in the DOM typings.
@@ -87,7 +103,8 @@ async function openRich(markdown: string): Promise<Surface> {
 			flags: milkdownFlagEditing(() => view),
 			metaphor: {
 				reveal() {},
-				flagPlace: (mark) => metaphorFlagPlace(view.state.doc, mark),
+				flagPlace: (markdown, range) =>
+					metaphorFlagPlace(view.state.doc, markdown, range),
 			},
 		},
 		type(words, text) {
@@ -119,7 +136,7 @@ function openCode(mode: Mode, doc: string): Surface {
 			flags: codeMirrorFlagEditing(() => view),
 			metaphor: {
 				reveal() {},
-				flagPlace: (mark) => flagPlaceAfter(read(), mark),
+				flagPlace: flagPlaceAfter,
 			},
 		},
 		type(words, insert) {
@@ -150,7 +167,10 @@ function mountLab({ handle, mode }: Surface) {
 	} as unknown as Parameters<typeof useLab>[0];
 	const Harness = () => {
 		lab.current = useLab(args);
-		return null;
+		const { review } = lab.current;
+		return review
+			? createElement(MetaphorWalk, { lab: lab.current, review })
+			: null;
 	};
 	act(() =>
 		createRoot(document.createElement("div")).render(createElement(Harness)),
@@ -165,13 +185,20 @@ async function findMetaphors(
 	lab: ReturnType<typeof mountLab>,
 	surface: Surface,
 	found: readonly string[],
+	skip: number | readonly number[] = 0,
 ) {
 	const text = surface.read();
+	const start = (phrase: string, group: number) => {
+		let from = text.indexOf(phrase);
+		const times = typeof skip === "number" ? skip : (skip[group] ?? 0);
+		for (let i = 0; i < times; i++) from = text.indexOf(phrase, from + 1);
+		return from;
+	};
 	runReview.mockResolvedValueOnce({
 		assessment: "",
 		findings: found.map((phrase, group) => ({
-			from: text.indexOf(phrase),
-			to: text.indexOf(phrase) + phrase.length,
+			from: start(phrase, group),
+			to: start(phrase, group) + phrase.length,
 			reason: "",
 			group,
 			worn: false,
@@ -195,78 +222,129 @@ const REFERENCE = "\n\n[ref]: https://a.b";
 
 const PLACES: [text: string, phrase: string, flagged: string, note?: string][] =
 	[
-		["A pillar. An anchor.", "pillar.", "A pillar.⚑ An anchor."],
-		["A pillar. An anchor.", "pillar", "A pillar.⚑ An anchor."],
-		["A pillar here. An anchor.", "pillar", "A pillar⚑ here. An anchor."],
+		["A pillar. An anchor.", "pillar.", "A pillar. An anchor.⚑"],
+		["A pillar here.\n\nAn anchor.", "pillar", "A pillar here.⚑\n\nAn anchor."],
 		[
-			'The "pillar" stays. An anchor.',
-			'"pillar"',
-			'The "pillar"⚑ stays. An anchor.',
-		],
-		[
-			"He said “pillar.” An anchor.",
+			"He said “pillar.”\n\nAn anchor.",
 			"“pillar.”",
-			"He said “pillar.”⚑ An anchor.",
+			"He said “pillar.”⚑\n\nAn anchor.",
 		],
-		["A **pillar**. An anchor.", "pillar", "A **pillar**.⚑ An anchor."],
-		[
-			"A **pillar** here. An anchor.",
-			"pillar",
-			"A **pillar**⚑ here. An anchor.",
-		],
+		["A **pillar**\n\nAn anchor.", "pillar", "A **pillar**⚑\n\nAn anchor."],
 		[
 			"A **pillar**ed wall. An anchor.",
 			"pillar",
-			"A **pillar**ed⚑ wall. An anchor.",
+			"A **pillar**ed wall. An anchor.⚑",
 		],
 		[
-			"A [pillar](https://a.b). An anchor.",
+			"A [pillar](https://a.b)\n\nAn anchor.",
 			"pillar",
-			"A [pillar](https://a.b).⚑ An anchor.",
+			"A [pillar](https://a.b)⚑\n\nAn anchor.",
 		],
 		[
 			"A [pillar](https://a.b/c_(d)). An anchor.",
 			"[pillar](https://a.b/c_(d)).",
-			"A [pillar](https://a.b/c_(d)).⚑ An anchor.",
+			"A [pillar](https://a.b/c_(d)). An anchor.⚑",
 		],
 		[
 			'A [pillar](https://a.b "a title") here. An anchor.',
 			"pillar",
-			'A [pillar](https://a.b "a title")⚑ here. An anchor.',
+			'A [pillar](https://a.b "a title") here. An anchor.⚑',
 		],
-		[`A [pillar]. An anchor.${REF}`, "pillar", `A [pillar].⚑ An anchor.${REF}`],
+		[
+			"A [pillar of ](https://a.b)stone. An anchor.",
+			"pillar",
+			"A [pillar of ](https://a.b)stone. An anchor.⚑",
+		],
+		[`A [pillar]. An anchor.${REF}`, "pillar", `A [pillar]. An anchor.⚑${REF}`],
 		[
 			`A [pillar][]. An anchor.${REF}`,
 			"[pillar][].",
-			`A [pillar][].⚑ An anchor.${REF}`,
+			`A [pillar][]. An anchor.⚑${REF}`,
 		],
 		[
 			`A [pillar][ref]. An anchor.${REFERENCE}`,
 			"[pillar][ref].",
-			`A [pillar][ref].⚑ An anchor.${REFERENCE}`,
-		],
-		["A pillar—wave. An anchor.", "pillar", "A pillar⚑—wave. An anchor."],
-		[
-			"A pillar.Then more. An anchor.",
-			"pillar",
-			"A pillar⚑.Then more. An anchor.",
+			`A [pillar][ref]. An anchor.⚑${REFERENCE}`,
 		],
 		[
 			"他是柱子。锚在这里。anchor",
 			"柱子",
-			"他是柱子⚑。锚在这里。anchor",
+			"他是柱子。锚在这里。anchor⚑",
 			"柱子",
+		],
+		[
+			"Un cafe\u0301.\n\nAn anchor.",
+			"cafe\u0301",
+			"Un cafe\u0301.⚑\n\nAn anchor.",
+			"cafe\u0301",
+		],
+		["# A pillar ##\n\nAn anchor.", "pillar", "# A pillar⚑ ##\n\nAn anchor."],
+		["A pillar\n===\n\nAn anchor.", "pillar", "A pillar⚑\n===\n\nAn anchor."],
+		[
+			"A pillar ![mast](https://a.b/c.png)\n\nAn anchor.",
+			"pillar",
+			"A pillar ![mast](https://a.b/c.png)⚑\n\nAn anchor.",
+		],
+		[
+			"A pillar\\\nof salt.\n\nAn anchor.",
+			"pillar",
+			"A pillar\\\nof salt.⚑\n\nAn anchor.",
+		],
+		[
+			"The pillar&rsquo;s shadow.\n\nAn anchor.",
+			"pillar&rsquo;s",
+			"The pillar&rsquo;s shadow.⚑\n\nAn anchor.",
+			"pillar’s",
+		],
+		[
+			"It&#39;s a pillar. It's an anchor.",
+			"pillar",
+			"It&#39;s a pillar. It's an anchor.⚑",
+		],
+		[
+			"A wall&mdash;pillar&amp;map waits.\n\nAn anchor.",
+			"pillar",
+			"A wall&mdash;pillar&amp;map waits.⚑\n\nAn anchor.",
+		],
+		[
+			"A pillar\\\\ waits.\n\nAn anchor.",
+			"pillar",
+			"A pillar\\\\ waits.⚑\n\nAn anchor.",
+		],
+		[
+			"A `pillar `waits.\n\nAn anchor.",
+			"pillar",
+			"A `pillar `waits.⚑\n\nAn anchor.",
 		],
 		[
 			"| A | B |\n| - | - |\n| pillar | anchor |",
 			"pillar",
 			"| A | B |\n| - | - |\n| pillar⚑ | anchor |",
 		],
+		[
+			"| A | B |\n| - | - |\n| pillar \\| stone | anchor |",
+			"pillar \\| stone",
+			"| A | B |\n| - | - |\n| pillar \\| stone⚑ | anchor |",
+			"pillar / stone",
+		],
 		["- A pillar\n- An anchor", "pillar", "- A pillar⚑\n- An anchor"],
+		[
+			"> A pillar\n> stands.\n\nAn anchor.",
+			"pillar",
+			"> A pillar\n> stands.⚑\n\nAn anchor.",
+		],
 	];
 
 const inRich = (text: string) =>
 	text
+		.replace("&rsquo;", "’")
+		.replace("&#39;", "'")
+		.replace("&mdash;", "—")
+		.replace("&amp;", "\\&")
+		.replace("\\\\", "\\")
+		.replace("⚑ ##", "⚑")
+		.replace(/^(.*)\n===/, "# $1")
+		.replace("pillar of ](https://a.b)", "pillar of](https://a.b) ")
 		.replace(/\[(pillar[^\]]*)\](?:\[\w*\])?(?=[^(:])/, "[$1](https://a.b)")
 		.replace(/\n\n\[.*\]: .*$/, "")
 		.replace("c_(d)", "c_\\(d\\)");
@@ -291,7 +369,8 @@ describe.each(MODES)("in %s, a metaphor flag", (mode) => {
 		act(() => lab().decideMetaphor("rework"));
 		expect(findFlags(surface.read())).toHaveLength(1);
 
-		await findMetaphors(lab, surface, [name, "anchor"]);
+		const again = [phrase, name].find((one) => surface.read().includes(one));
+		await findMetaphors(lab, surface, [again ?? "", "anchor"]);
 		act(() => lab().decideMetaphor("rework"));
 		expect(findFlags(surface.read())).toHaveLength(1);
 
@@ -302,35 +381,48 @@ describe.each(MODES)("in %s, a metaphor flag", (mode) => {
 	});
 
 	it.each([
-		["A [pillar of salt](https://a.b) here. An anchor.", "https://a.b"],
-		[
-			"A [pillar of salt] here. An anchor.\n\n[pillar of salt]: https://a.b",
-			"[pillar of salt]",
-		],
-		["A **pillar of salt that stands** here. An anchor.", "**"],
-	])("leaves the passage around it whole in %j", async (text, kept) => {
+		1, 2, 3, 4,
+	])("goes to paragraph %i of four that are the same", async (nth) => {
+		const same =
+			"The same long sentence about a quiet pillar of stone that stands by the river in the rain.";
+		const surface = await open(mode, [same, same, same, same].join("\n\n"));
+		const lab = mountLab(surface);
+		await findMetaphors(lab, surface, ["pillar"], nth - 1);
+		act(() => lab().decideMetaphor("rework"));
+		const paragraphs = surface.read().split("\n\n");
+		expect(paragraphs.map((one) => one.includes("<!--"))).toEqual(
+			[1, 2, 3, 4].map((one) => one === nth),
+		);
+	});
+
+	it.each([
+		"```\nA pillar stands.\n```\n\nAn anchor.",
+		"[pillar]: https://a.b\n\nAn anchor.",
+	])("is not offered in %j", async (text) => {
 		const surface = await open(mode, text);
+		const before = surface.read();
 		const lab = mountLab(surface);
 		await findMetaphors(lab, surface, ["pillar", "anchor"]);
 		act(() => lab().decideMetaphor("rework"));
-		expect(notes(surface)).toEqual([NOTE]);
-		expect(surface.read()).toContain(kept);
-		expect(surface.read().split(TOKEN)[0]).toMatch(/^A (\*\*|\[)pillar/);
-		act(() => lab().previousMetaphor());
-		act(() => lab().decideMetaphor("keep"));
-		expect([text, inRich(text)]).toContain(surface.read());
+		expect(surface.read()).toBe(before);
+		expect(lab().review?.walk?.decided).toEqual({});
 	});
 
-	it("keeps [sic] whole and is not added twice", async () => {
-		const surface = await open(mode, "A pillar [sic]. An anchor.");
+	it("is one of its own for each metaphor with the same words in a paragraph", async () => {
+		const text = "A pillar here. A pillar there. An anchor.";
+		const surface = await open(mode, text);
 		const lab = mountLab(surface);
-		for (const _run of [1, 2]) {
-			const found = surface.read().match(/pillar \\?\[sic\]\./)?.[0] ?? "";
-			await findMetaphors(lab, surface, [found, "anchor"]);
-			act(() => lab().decideMetaphor("rework"));
-			expect(findFlags(surface.read())).toHaveLength(1);
-			expect(surface.read()).toMatch(/sic\]\.<!--/);
-		}
+		const decide = (choice: "keep" | "rework") =>
+			act(() => lab().decideMetaphor(choice));
+		await findMetaphors(lab, surface, ["pillar", "pillar"], [0, 1]);
+		decide("rework");
+		decide("rework");
+		expect(notes(surface)).toEqual([NOTE, NOTE]);
+		act(() => lab().walkMetaphors());
+		decide("keep");
+		expect(notes(surface)).toEqual([NOTE]);
+		decide("keep");
+		expect(surface.read()).toBe(text);
 	});
 
 	it("is followed when it was there before and the words change", async () => {
@@ -364,18 +456,45 @@ describe.each(MODES)("in %s, a metaphor flag", (mode) => {
 		expect(lab().review?.walk).toMatchObject({ at: 1, decided: {} });
 		act(() => lab().decideMetaphor("rework"));
 		expect(surface.read()).toBe(
-			"He built some of stone. An anchor<!--flag: Rework the metaphor: anchor--> waits.",
+			"He built some of stone. An anchor waits.<!--flag: Rework the metaphor: anchor-->",
 		);
 	});
 
-	it("goes after the words on the screen when text was typed before them", async () => {
+	it("does not make a typing pause read the whole draft", async () => {
+		const text = Array.from(
+			{ length: 60 },
+			(_, i) => `Paragraph ${i} has a [pillar](https://a.b/${i}) of its own.`,
+		).join("\n\n");
+		const surface = await open(mode, text);
+		const lab = mountLab(surface);
+		await findMetaphors(lab, surface, ["pillar](https://a.b/3)", "pillar"]);
+		vi.useFakeTimers();
+		surface.type("Paragraph 0", "The first");
+		surface.read();
+		parsed.mockClear();
+		act(() => {
+			window.dispatchEvent(
+				new CustomEvent(EDITOR_CHANGE_EVENT, {
+					detail: { documentId: "document" },
+				}),
+			);
+			vi.advanceTimersByTime(1000);
+		});
+		vi.useRealTimers();
+		expect(lab().review?.text).toContain("The first has");
+		expect(parsed).toHaveBeenCalled();
+		for (const [markdown] of parsed.mock.calls)
+			expect(markdown.length).toBeLessThan(200);
+	});
+
+	it("goes after the paragraph on the screen when text was typed before them", async () => {
 		const surface = await open(mode, "He built a pillar. An anchor waits.");
 		const lab = mountLab(surface);
 		await findMetaphors(lab, surface, ["pillar", "anchor"]);
 		surface.type("He built", "Yesterday they all built");
 		act(() => lab().decideMetaphor("rework"));
 		expect(surface.read()).toBe(
-			`Yesterday they all built a pillar.${TOKEN} An anchor waits.`,
+			`Yesterday they all built a pillar. An anchor waits.${TOKEN}`,
 		);
 	});
 });
