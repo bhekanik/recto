@@ -158,6 +158,9 @@ const NEEDS_DOCUMENT: Unavailable = { reason: "No document is open." };
 const NEEDS_OWNER: Unavailable = {
 	reason: "Only the person who owns this document can do that.",
 };
+const NEEDS_SHARE: Unavailable = {
+	reason: "This document is no longer shared with you.",
+};
 const NEEDS_MAC: Unavailable = { reason: "It needs a Mac." };
 
 function StudioWorkspace() {
@@ -250,6 +253,7 @@ function StudioWorkspace() {
 		},
 	});
 	const activeSync = activeDocId ? getDocumentSync(activeDocId) : null;
+	const hasShareEnded = activeSync?.share?.hasEnded ?? false;
 	const ownedDocument = documents?.find((d) => d._id === activeDocId);
 	const allDocuments = useMemo(
 		() => documents && [...documents, ...(sharedWithMe ?? [])],
@@ -257,7 +261,9 @@ function StudioWorkspace() {
 	);
 	const activeTitle =
 		(ownedDocument ?? sharedWithMe?.find((d) => d._id === activeDocId))
-			?.title ?? "Untitled";
+			?.title ??
+		activeSync?.share?.title ??
+		"Untitled";
 
 	const activePaneId = workspace?.activePaneId;
 	const fallbackDocumentId =
@@ -299,7 +305,10 @@ function StudioWorkspace() {
 	const hasCurrentAiConsent =
 		aiConsent?.acceptedAt !== null && aiConsent !== undefined;
 	const effectiveAiEnabled =
-		settings.aiEnabled && hasCurrentAiConsent && !activeDocShared;
+		settings.aiEnabled &&
+		hasCurrentAiConsent &&
+		!activeDocShared &&
+		!hasShareEnded;
 	const toggleAiEnabled = useCallback(() => {
 		if (settings.aiEnabled) {
 			settings.setAiEnabled(false);
@@ -335,6 +344,7 @@ function StudioWorkspace() {
 	// caller can't see, and a role for any doc they can.
 	const canComment =
 		activeDocId !== null &&
+		!hasShareEnded &&
 		(activeShareState === undefined ||
 			activeShareState === null ||
 			Boolean(activeShareState.role));
@@ -386,11 +396,10 @@ function StudioWorkspace() {
 	const tools = useMemo(
 		() =>
 			SIDE_TOOLS.filter((id) => {
-				if (id === "outline" || id === "notes" || id === "check") return true;
-				if (id === "comments") return canComment;
-				return id === "assist" || activeDocIsOwned;
+				if (id === "history" || id === "overflow") return activeDocIsOwned;
+				return true;
 			}),
-		[canComment, activeDocIsOwned],
+		[activeDocIsOwned],
 	);
 	const sideTool =
 		activeDocId && settings.sideTool && tools.includes(settings.sideTool)
@@ -906,6 +915,7 @@ function StudioWorkspace() {
 			}
 			if (id === "add-comment" || id === "toggle-comments") {
 				if (noDocument) return noDocument;
+				if (hasShareEnded) return NEEDS_SHARE;
 				return canComment ? null : NEEDS_OWNER;
 			}
 			if (id === "toggle-assist") return noDocument;
@@ -952,6 +962,7 @@ function StudioWorkspace() {
 			paneCount,
 			canReview,
 			canComment,
+			hasShareEnded,
 			effectiveAiEnabled,
 			settings.focusDim,
 			settings.lint,

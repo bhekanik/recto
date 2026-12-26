@@ -1,11 +1,11 @@
 import RectoCore
 import RectoHistory
 import RectoStore
-import RectoSync
 import Testing
 
 @testable import Recto
 @testable import RectoAuth
+@testable import RectoSync
 
 private actor ForegroundCancellationGate {
     private var entered = false
@@ -64,7 +64,8 @@ private actor ForegroundBlockingTransport: RectoTransport {
         -> CommitEditResponse { throw Failure.unexpectedCall }
     func updateCurrentNodeId(
         documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
-        updatedAt: Double, expectedPointerRevision: Double?, title: String?
+        updatedAt: Double, expectedPointerRevision: Double?, title: String?,
+        clientMutationId: String?
     ) async throws -> UpdateCurrentNodeResponse { throw Failure.unexpectedCall }
     func updateMarkdown(
         documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
@@ -106,6 +107,7 @@ private actor ForegroundBlockingTransport: RectoTransport {
 private func makeForegroundRaceSystem() async throws -> (
     model: RectoApplicationModel,
     auth: RectoAuth,
+    sync: SyncEngine,
     transport: ForegroundBlockingTransport
 ) {
     let store = try RectoStore.inMemory()
@@ -140,7 +142,14 @@ private func makeForegroundRaceSystem() async throws -> (
     #expect(await transport.documentStreamStarts == 1)
     await transport.emitNewerSummary()
     await transport.bodyGate.waitUntilEntered()
-    return (model, auth, transport)
+    return (model, auth, sync, transport)
+}
+
+private func waitForTwoStops(of sync: SyncEngine, after lifecycle: Int) async throws {
+    for _ in 0..<500 where await sync.lifecycle < lifecycle + 2 {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(await sync.lifecycle == lifecycle + 2)
 }
 
 @Suite("root foreground interleaving")
@@ -148,17 +157,21 @@ struct RootForegroundInterleavingTests {
     @MainActor
     @Test("foreground never restarts sockets after sign-out overtakes its stop")
     func signOutOvertakesForegroundStop() async throws {
-        let (model, auth, transport) = try await makeForegroundRaceSystem()
+        let (model, auth, sync, transport) = try await makeForegroundRaceSystem()
+        let lifecycle = await sync.lifecycle
 
         let foreground = Task { await model.enterForeground() }
         await transport.bodyGate.waitUntilCancelled()
-        try await auth.signOut(discardingUnsynced: true)
-        #expect(auth.status == .signedOut)
+        let signOut = Task { try await auth.signOut(discardingUnsynced: true) }
+        try await waitForTwoStops(of: sync, after: lifecycle)
+        #expect(auth.status == .signedIn(userId: "user-A"))
         #expect(await transport.documentStreamStarts == 1)
 
         await transport.bodyGate.release()
         await foreground.value
+        try await signOut.value
 
+        #expect(auth.status == .signedOut)
         #expect(
             await transport.documentStreamStarts == 1,
             "foreground restarted a library socket after sign-out completed")
@@ -167,19 +180,24 @@ struct RootForegroundInterleavingTests {
     @MainActor
     @Test("foreground cannot restart the old lifecycle after an account switch")
     func accountSwitchOvertakesForegroundStop() async throws {
-        let (model, auth, transport) = try await makeForegroundRaceSystem()
+        let (model, auth, sync, transport) = try await makeForegroundRaceSystem()
+        let lifecycle = await sync.lifecycle
 
         let foreground = Task { await model.enterForeground() }
         await transport.bodyGate.waitUntilCancelled()
         auth.convexAuthProvider.activeSessionID = { "session-B" }
-        await auth.handleSessionSwitchForTesting(from: "user-A", toUserId: "user-B")
-        #expect(auth.status == .signedIn(userId: "user-B"))
-        for _ in 0..<100 where await transport.documentStreamStarts < 2 { await Task.yield() }
-        #expect(await transport.documentStreamStarts == 2)
+        let accountSwitch = Task {
+            await auth.handleSessionSwitchForTesting(from: "user-A", toUserId: "user-B")
+        }
+        try await waitForTwoStops(of: sync, after: lifecycle)
+        #expect(await transport.documentStreamStarts == 1)
 
         await transport.bodyGate.release()
         await foreground.value
+        await accountSwitch.value
 
+        #expect(auth.status == .signedIn(userId: "user-B"))
+        for _ in 0..<100 where await transport.documentStreamStarts < 2 { await Task.yield() }
         #expect(
             await transport.documentStreamStarts == 2,
             "foreground restarted a third socket after the new account started")
@@ -188,16 +206,19 @@ struct RootForegroundInterleavingTests {
     @MainActor
     @Test("account deletion fences foreground before its first suspended stop")
     func accountDeletionFencesForeground() async throws {
-        let (model, auth, transport) = try await makeForegroundRaceSystem()
+        let (model, auth, sync, transport) = try await makeForegroundRaceSystem()
+        let lifecycle = await sync.lifecycle
 
         let deletion = Task { await auth.handleAccountDeletedForTesting() }
         await transport.bodyGate.waitUntilCancelled()
         #expect(auth.isTransitioning)
-        await model.enterForeground()
+        let foreground = Task { await model.enterForeground() }
+        try await waitForTwoStops(of: sync, after: lifecycle)
         #expect(await transport.documentStreamStarts == 1)
 
         await transport.bodyGate.release()
         await deletion.value
+        await foreground.value
 
         #expect(auth.status == .signedOut)
         #expect(await transport.documentStreamStarts == 1)

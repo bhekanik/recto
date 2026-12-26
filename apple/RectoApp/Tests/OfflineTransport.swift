@@ -11,7 +11,8 @@ actor OfflineTransport: RectoTransport {
         -> CommitEditResponse { throw Failure.unexpectedCall }
     func updateCurrentNodeId(
         documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
-        updatedAt: Double, expectedPointerRevision: Double?, title: String?
+        updatedAt: Double, expectedPointerRevision: Double?, title: String?,
+        clientMutationId: String?
     ) async throws -> UpdateCurrentNodeResponse { throw Failure.unexpectedCall }
     func updateMarkdown(
         documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,

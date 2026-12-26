@@ -11,7 +11,7 @@ import {
 import type { AiTransformRequest } from "@/components/ai/ai-transform-popover";
 import type { AssistView } from "@/components/ai/assist-panel";
 import type { Id } from "@/convex/_generated/dataModel";
-import { AI_TRANSFORM_SUMMON_EVENT, setAiEnabledMirror } from "@/lib/ai/summon";
+import { AI_TRANSFORM_SUMMON_EVENT, assistFlag } from "@/lib/ai/summon";
 import { useAiReview } from "@/lib/ai/use-ai-review";
 import type { AiTransformSnapshot } from "@/lib/ai/use-ai-transform";
 import { useAiTransform } from "@/lib/ai/use-ai-transform";
@@ -98,7 +98,7 @@ export function useAiFeatures({
 	// Keep the out-of-tree selection toolbar's AI button in sync with the EFFECTIVE
 	// flag so it hides on a shared document.
 	useEffect(() => {
-		setAiEnabledMirror(effectiveAiEnabled);
+		assistFlag.set(effectiveAiEnabled);
 	}, [effectiveAiEnabled]);
 
 	const aiTransform = useAiTransform({

@@ -84,7 +84,13 @@ extension RectoStore {
   /// Moved text is removed only where it is found exactly, never by similarity.
   /// If the writer has edited it since, the notes keep their version: the text
   /// may then be in both the draft and the notes, but it is never lost.
-  static func shiftOverflowMoves(_ db: Database, documentLocalId: String, leaving: [String], entering: [String]) throws {
+  ///
+  /// With `onlyAdding` nothing leaves the notes. The branch that wins a conflict
+  /// may never have held the text that the other branch moved into them.
+  static func shiftOverflowMoves(
+    _ db: Database, documentLocalId: String, leaving: [String], entering: [String],
+    onlyAdding: Bool = false
+  ) throws {
     let nodeIds = leaving + entering
     guard !nodeIds.isEmpty else { return }
     let moves = try OverflowMoveRecord
@@ -101,7 +107,7 @@ extension RectoStore {
       guard var move = byNode[nodeId], move.applied else { continue }
       switch move.kind {
       case .stash:
-        guard removeRun(&move, from: &row.markdown) else { continue }
+        guard !onlyAdding, removeRun(&move, from: &row.markdown) else { continue }
       case .restore:
         insertRun(&move, into: &row.markdown, exact: move.notesGeneration == startGeneration)
       }
@@ -115,6 +121,7 @@ extension RectoStore {
       case .stash:
         insertRun(&move, into: &row.markdown, exact: move.notesGeneration == startGeneration)
       case .restore:
+        if onlyAdding { continue }
         // Edited since: the draft regains the text and the notes keep theirs.
         _ = removeRun(&move, from: &row.markdown)
       }

@@ -34,6 +34,15 @@ struct MaterializeTests {
     return (indexNodes(nodes), fixture)
   }
 
+  @Test("a cycle in the parents ends the ancestor walk")
+  func cycleEnds() {
+    let index = indexNodes([
+      DocNode(nodeId: "a", parentNodeId: "b", patch: "{}", createdAt: 1),
+      DocNode(nodeId: "b", parentNodeId: "a", patch: "{}", createdAt: 2),
+    ])
+    #expect(ancestorChain("a", index) == ["a", "b"])
+  }
+
   @Test("every node in a 120-node branch materializes to the web's markdown")
   func materializesBranch() throws {
     let (index, fixture) = try loadIndex()

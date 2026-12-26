@@ -46,15 +46,27 @@ public actor SyncEngine: SyncControlling {
   /// call, so a task that was awaiting the transport when an account switch ran
   /// can resume afterwards and write the OLD account's data. Every task checks
   /// this after each external await and before each store write.
-  private var lifecycle = 0
+  private(set) var lifecycle = 0
 
   /// Documents a window has open. Held separately from the subscription tasks
   /// so `stop()` / `resume()` can tear the sockets down and bring the same set
   /// back up.
   private var openDocumentIds: Set<String> = []
   private var nodeSubscriptions: [String: Task<Void, Never>] = [:]
+  private var closingSubscriptions: [UUID: Task<Void, Never>] = [:]
   private var libraryTask: Task<Void, Never>?
+  private var libraryRetry: Task<Void, Never>?
+  private var barrierSweep: Task<Void, Never>?
   private var retryTasks: [Int64: Task<Void, Never>] = [:]
+  private var rehydration: Task<Void, Never>?
+  private var overflowStart: Task<Void, Never>?
+  private var isLoggingIn = false
+  private var stopsInProgress = 0
+  private var directCalls = 0
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+  private var exclusiveQueues: Set<String> = []
+  /// Documents with a request open right now.
+  private var sending: Set<String> = []
 
   /// A per-device provenance id, stored in `docNodes.origin`. The web keeps its
   /// own in localStorage; here it lives in the settings table so it survives a
@@ -94,27 +106,61 @@ public actor SyncEngine: SyncControlling {
 
   // MARK: - Lifecycle
 
-  /// Start (or restart) the library subscription and the drain loop.
+  /// Start the library subscription and the drain loop. On an engine that already
+  /// runs this only asks for a drain: `resume()` is what rebuilds the sockets.
   ///
-  /// Call on launch, on every auth transition, and on foreground: a Convex
-  /// subscription that hit a server error is a completed publisher and never
-  /// comes back on its own (N0a).
+  /// Call on launch, on every auth transition, and on foreground.
   public func start() async {
+    guard !isRunning else {
+      requestDrain()
+      return
+    }
     isRunning = true
+    openSockets()
+  }
+
+  private var isQuiescing: Bool { isLoggingIn || stopsInProgress > 0 }
+
+  private var isStopped: Bool { !isRunning && lifecycle > 0 }
+
+  private func openSockets() {
+    guard isRunning, !isQuiescing else { return }
     let generation = lifecycle
-    libraryTask?.cancel()
-    libraryTask = Task { [weak self] in await self?.runLibrarySubscription() }
-    for localId in openDocumentIds { subscribeToNodes(localId: localId) }
-    Task { [weak self] in await self?.rehydrateIncompleteDocuments(generation: generation) }
-    Task { [weak self] in await self?.reconcileAbandonedBarriers(generation: generation) }
-    await overflow?.start()
-    for localId in openDocumentIds { await overflow?.openDocument(localId: localId) }
-    guard lifecycle == generation, isRunning else { return }
+    openSubscriptions()
+    rehydration = Task { [weak self] in
+      await self?.rehydrateIncompleteDocuments(generation: generation)
+    }
+    overflowStart = Task { [overflow] in
+      guard !Task.isCancelled else { return }
+      await overflow?.start()
+    }
     requestDrain()
   }
 
-  /// Tear down every subscription. The outbox is untouched — that is the point
-  /// of it.
+  private func waitForSignal() async {
+    await withCheckedContinuation { waiters.append($0) }
+  }
+
+  private func signal() {
+    let resumed = waiters
+    waiters = []
+    for waiter in resumed { waiter.resume() }
+  }
+
+  private func beginDirectCall() async -> Int? {
+    guard !isStopped else { return nil }
+    let generation = lifecycle
+    while isQuiescing { await waitForSignal() }
+    guard isCurrent(generation), !isStopped else { return nil }
+    directCalls += 1
+    return generation
+  }
+
+  private func endDirectCall() {
+    directCalls -= 1
+    signal()
+  }
+
   /// Tear down every socket. `openDocumentIds` and the outbox survive — that is
   /// what lets `resume()` bring the same documents back after a suspend.
   public func stop() async {
@@ -122,30 +168,53 @@ public actor SyncEngine: SyncControlling {
     // the generation check before it writes.
     lifecycle += 1
     isRunning = false
+    stopsInProgress += 1
 
-    var pending: [Task<Void, Never>] = []
-    if let libraryTask { pending.append(libraryTask) }
-    pending.append(contentsOf: nodeSubscriptions.values)
+    var pending = takeSubscriptions()
     pending.append(contentsOf: retryTasks.values)
-    if let drainTask { pending.append(drainTask) }
     if let backoffWake { pending.append(backoffWake) }
-
-    libraryTask = nil
-    nodeSubscriptions.removeAll()
     retryTasks.removeAll()
-    drainTask = nil
     backoffWake = nil
-
     for task in pending { task.cancel() }
+    drainTask?.cancel()
+
     // Awaiting is the point: cancellation does not abort a network call, and
     // returning early lets a stale task resume after the caller has purged and
     // switched accounts.
-    await overflow?.stop()
     for task in pending { await task.value }
+    await drainTask?.value
+    await overflow?.stop()
+    while directCalls > 0 { await waitForSignal() }
+
+    stopsInProgress -= 1
+    signal()
+    openSockets()
+    while stopsInProgress > 0 { await waitForSignal() }
   }
 
-  /// The socket reconnected, the network changed, or the app came to the
-  /// foreground.
+  private func openSubscriptions() {
+    let generation = lifecycle
+    libraryTask?.cancel()
+    libraryTask = Task { [weak self] in
+      await self?.runLibrarySubscription(generation: generation)
+    }
+    for localId in openDocumentIds { subscribeToNodes(localId: localId) }
+    sweepBarriers(failures: 0)
+  }
+
+  private func takeSubscriptions() -> [Task<Void, Never>] {
+    let tasks =
+      [libraryTask, libraryRetry, barrierSweep, rehydration, overflowStart].compactMap { $0 }
+      + nodeSubscriptions.values + closingSubscriptions.values
+    libraryTask = nil
+    libraryRetry = nil
+    barrierSweep = nil
+    rehydration = nil
+    overflowStart = nil
+    nodeSubscriptions.removeAll()
+    return tasks
+  }
+
   /// The socket reconnected, the network changed, or the app came to the
   /// foreground.
   ///
@@ -171,41 +240,83 @@ public actor SyncEngine: SyncControlling {
   /// The only safe moment to swap the FFI callback is when nothing can be
   /// calling it. Used for auth-error recovery; ordinary expiry never comes
   /// through here.
-  private func reauthenticateQuiesced() async {
-    let subscriptions = Array(nodeSubscriptions.values) + [libraryTask].compactMap { $0 }
-    libraryTask = nil
-    nodeSubscriptions.removeAll()
+  private func reauthenticateQuiesced(generation: Int) async {
+    isLoggingIn = true
+    let subscriptions = takeSubscriptions()
     for task in subscriptions { task.cancel() }
     for task in subscriptions { await task.value }
 
     await overflow?.stop()
-    _ = await transport.loginFromCache()
+    while directCalls > 0 { await waitForSignal() }
+    if isCurrent(generation) { _ = await transport.loginFromCache() }
 
-    guard isRunning else { return }
-    await overflow?.start()
-    libraryTask = Task { [weak self] in await self?.runLibrarySubscription() }
-    for localId in openDocumentIds { subscribeToNodes(localId: localId) }
+    isLoggingIn = false
+    signal()
+    openSockets()
   }
 
   // MARK: - Library subscription
 
-  private func runLibrarySubscription() async {
-    do {
-      for try await summaries in await transport.documentsStream() {
-        try await mirrorLibrary(summaries)
-        emit(.libraryChanged)
+  private func runLibrarySubscription(generation: Int) async {
+    var failures = 0
+    while isCurrent(generation), !Task.isCancelled {
+      do {
+        for try await summaries in await transport.documentsStream() {
+          guard isCurrent(generation), !Task.isCancelled else { return }
+          failures = 0
+          await applyLibrary(summaries, generation: generation)
+        }
+      } catch {
+        logger.error(
+          "documents.list subscription ended: \(error.localizedDescription, privacy: .public)")
       }
+      failures += 1
+      try? await Task.sleep(for: .seconds(outboxBackoff(attempts: failures)))
+    }
+  }
+
+  private func applyLibrary(_ summaries: [RemoteDocumentSummary], generation: Int) async {
+    libraryRetry?.cancel()
+    await libraryRetry?.value
+    guard isCurrent(generation), !Task.isCancelled else { return }
+    let applied = await mirrorAndAnnounce(summaries, generation: generation)
+    guard !applied, isCurrent(generation), !Task.isCancelled else { return }
+    libraryRetry = Task { [weak self] in
+      var failures = 0
+      var applied = false
+      while !applied {
+        failures += 1
+        try? await Task.sleep(for: .seconds(outboxBackoff(attempts: failures)))
+        guard !Task.isCancelled, let self else { return }
+        applied = await self.mirrorAndAnnounce(summaries, generation: generation)
+      }
+    }
+  }
+
+  private func mirrorAndAnnounce(
+    _ summaries: [RemoteDocumentSummary], generation: Int
+  ) async -> Bool {
+    defer { emit(.libraryChanged) }
+    do {
+      try await mirrorLibrary(summaries, generation: generation)
+      return true
     } catch {
       logger.error(
-        "documents.list subscription ended: \(error.localizedDescription, privacy: .public)")
+        "library read incomplete: \(error.localizedDescription, privacy: .public)")
+      return false
     }
   }
 
   /// Apply a `documents.list` result. Public so a caller can force a refresh
   /// without waiting for the subscription to tick.
   public func mirrorLibrary(_ summaries: [RemoteDocumentSummary]) async throws {
-    let generation = lifecycle
-    await rehydrateIncompleteDocuments(generation: generation)
+    guard let generation = await beginDirectCall() else { return }
+    defer { endDirectCall() }
+    try await mirrorLibrary(summaries, generation: generation)
+  }
+
+  private func mirrorLibrary(_ summaries: [RemoteDocumentSummary], generation: Int) async throws {
+    var firstFailure = await rehydrateIncompleteDocuments(generation: generation)
     guard isCurrent(generation) else { return }
 
     let known = try await store.documents()
@@ -218,58 +329,82 @@ public actor SyncEngine: SyncControlling {
 
     for summary in summaries {
       guard isCurrent(generation) else { return }
-      let local: DocumentRecord
-      if let matched = byConvexId[summary.id] {
-        local = matched
-      } else if let documentUuid = summary.documentUuid,
-        let pendingCreate = byLocalId[documentUuid],
-        pendingCreate.convexId == nil,
-        let serverRootNodeId = try await serverRootNodeId(for: summary)
-      {
-        try await finishCreate(
-          document: pendingCreate, convexId: summary.id, serverRootNodeId: serverRootNodeId)
-        local = try await store.document(localId: pendingCreate.localId) ?? pendingCreate
-      } else {
-        try await hydrate(convexId: summary.id, generation: generation)
-        continue
-      }
-      let titleChanged = local.title != summary.title || local.titleMode != summary.titleMode
-      let titleMetadataMayHaveChanged =
-        titleChanged || summary.updatedAt > (local.remoteTitleUpdatedAt ?? -1)
-      let bodyMayHaveChanged = summary.updatedAt > (local.remoteUpdatedAt ?? -1)
-      guard titleMetadataMayHaveChanged || bodyMayHaveChanged else { continue }
-
-      if titleMetadataMayHaveChanged {
-        // Title only. `local` was read before this loop and a session may have
-        // written a draft or a new head since; a whole-record save would revert it.
-        _ = try await store.updateRemoteTitle(
-          documentLocalId: local.localId, title: summary.title, titleMode: summary.titleMode,
-          remoteUpdatedAt: summary.updatedAt)
-      }
-      // `documents.list` carries no body. A newer `updatedAt` on a document we
-      // already have can be another device's draft save, which only `get`
-      // reveals — and which stays invisible forever if we just bump the
-      // timestamp and move on.
-      if bodyMayHaveChanged {
-        try await adoptServerBodyIfTrusted(localId: local.localId, generation: generation)
+      do {
+        try await mirror(
+          summary, matched: byConvexId[summary.id],
+          pendingCreate: summary.documentUuid.flatMap { byLocalId[$0] }, generation: generation)
+      } catch {
+        firstFailure = firstFailure ?? error
       }
     }
 
-    // A document that vanished from the server is gone — unless this device
-    // still holds work that exists nowhere else.
     let remoteIds = Set(summaries.map(\.id))
-    for local in known where local.convexId.map({ !remoteIds.contains($0) }) ?? false {
+    for local in known {
+      guard let convexId = local.convexId, !remoteIds.contains(convexId) else { continue }
       guard isCurrent(generation) else { return }
-      // One transaction: the write-ahead path persists a draft BEFORE its outbox
-      // job, so a queue check alone can delete the user's only copy, and a
-      // separate check followed by a separate delete can be interleaved by a
-      // live edit.
-      if try await !store.deleteRemotelyRemovedDocument(localId: local.localId) {
-        logger.info(
-          "keeping \(local.localId, privacy: .public): removed remotely but it still holds local work"
-        )
-        emit(.unsyncedWorkOnRemovedDocument(localId: local.localId))
+      do {
+        try await removeIfGone(localId: local.localId, convexId: convexId, generation: generation)
+      } catch {
+        firstFailure = firstFailure ?? error
       }
+    }
+    if let firstFailure { throw firstFailure }
+  }
+
+  private func mirror(
+    _ summary: RemoteDocumentSummary, matched: DocumentRecord?, pendingCreate: DocumentRecord?,
+    generation: Int
+  ) async throws {
+    let local: DocumentRecord
+    if let matched {
+      local = matched
+    } else if let pendingCreate, pendingCreate.convexId == nil,
+      let serverRootNodeId = try await serverRootNodeId(for: summary)
+    {
+      guard isCurrent(generation) else { return }
+      try await finishCreate(
+        document: pendingCreate, convexId: summary.id, serverRootNodeId: serverRootNodeId)
+      local = try await store.document(localId: pendingCreate.localId) ?? pendingCreate
+    } else {
+      try await hydrate(convexId: summary.id, generation: generation)
+      return
+    }
+    let titleChanged = local.title != summary.title || local.titleMode != summary.titleMode
+    let titleMetadataMayHaveChanged =
+      titleChanged || summary.updatedAt > (local.remoteTitleUpdatedAt ?? -1)
+    let bodyMayHaveChanged = summary.updatedAt > (local.serverBodySeenAt ?? -1)
+
+    if titleMetadataMayHaveChanged {
+      // Title only. `local` was read before this loop and a session may have
+      // written a draft or a new head since; a whole-record save would revert it.
+      _ = try await store.updateRemoteTitle(
+        documentLocalId: local.localId, title: summary.title, titleMode: summary.titleMode,
+        remoteUpdatedAt: summary.updatedAt)
+    }
+    // `documents.list` carries no body. A newer `updatedAt` on a document we
+    // already have can be another device's draft save, which only `get`
+    // reveals — and which stays invisible forever if we just bump the
+    // timestamp and move on.
+    if bodyMayHaveChanged {
+      try await adoptServerBodyIfTrusted(localId: local.localId, generation: generation)
+    }
+  }
+
+  /// A document that vanished from the server is gone — unless this device
+  /// still holds work that exists nowhere else.
+  private func removeIfGone(localId: String, convexId: String, generation: Int) async throws {
+    guard try await transport.getDocument(documentId: convexId) == nil, isCurrent(generation),
+      !Task.isCancelled
+    else { return }
+    // One transaction: the write-ahead path persists a draft BEFORE its outbox
+    // job, so a queue check alone can delete the user's only copy, and a
+    // separate check followed by a separate delete can be interleaved by a
+    // live edit.
+    if try await !store.deleteRemotelyRemovedDocument(localId: localId) {
+      logger.info(
+        "keeping \(localId, privacy: .public): removed remotely but it still holds local work"
+      )
+      emit(.unsyncedWorkOnRemovedDocument(localId: localId))
     }
   }
 
@@ -278,7 +413,7 @@ public actor SyncEngine: SyncControlling {
       .first { $0.parentNodeId == nil }?.nodeId
   }
 
-  /// Pull the body and adopt it as a pending draft — but only when the server
+  /// Pull the body and adopt it as a server draft — but only when the server
   /// vouches for which node it belongs to.
   ///
   /// `documents.markdownHeadNodeId` is that stamp. Absent means the provenance is
@@ -291,37 +426,22 @@ public actor SyncEngine: SyncControlling {
       isCurrent(generation)
     else { return }
 
+    let recorded = try await store.recordServerCopy(
+      documentLocalId: localId, headNodeId: remote.currentNodeId, body: remote.body,
+      pointerRevision: remote.pointerRevision)
     // `updateCurrentNodeId` moves the document row WITHOUT writing `docNodes`,
     // so a remote undo or redo never fires the node subscription. Recording the
     // head and stopping here left the local head on the old branch forever.
-    let headMoved = remote.currentNodeId != document.localHeadNodeId
-
-    guard let stamp = remote.markdownHeadNodeId, stamp == remote.currentNodeId else {
-      // Unstamped or stamped for another branch: record the timestamps, never
-      // the text.
-      if headMoved {
-        // Reconcile FIRST: it compares the freshly fetched revision against the
-        // one still on the row, and recording it here would erase that signal.
-        try await reconcileHead(localId: localId)
-      } else {
-        try await store.setSyncState(
-          documentLocalId: localId, document.syncState, remoteHeadNodeId: remote.currentNodeId,
-          remoteUpdatedAt: remote.updatedAt, remotePointerRevision: remote.pointerRevision)
-      }
+    //
+    // Nothing is recorded in that case: the reconciliation compares the revision
+    // it fetches against the one still on the row, and recording it here would
+    // erase that signal.
+    guard let recorded else {
+      try await reconcileHead(localId: localId, generation: generation)
       return
     }
-
-    let adopted = try await store.adoptServerDraft(
-      documentLocalId: localId, markdown: remote.markdown, wordCount: Int(remote.wordCount),
-      title: remote.title,
-      stampedHeadNodeId: stamp, remoteUpdatedAt: remote.updatedAt)
-    if adopted { emit(.documentChanged(localId: localId)) }
-    if headMoved {
-      try await reconcileHead(localId: localId)
-    } else {
-      try await store.setSyncState(
-        documentLocalId: localId, document.syncState, remoteHeadNodeId: remote.currentNodeId,
-        remoteUpdatedAt: remote.updatedAt, remotePointerRevision: remote.pointerRevision)
+    if recorded.draftRevision != document.draftRevision {
+      emit(.documentChanged(localId: localId))
     }
   }
 
@@ -330,7 +450,7 @@ public actor SyncEngine: SyncControlling {
   /// Both fetches complete before anything is written, and the row and its DAG
   /// go in together: a document whose head node never arrived can never
   /// materialize, and `mirrorLibrary` would skip re-pulling it because the title
-  /// and `remoteUpdatedAt` already match.
+  /// and `serverBodySeenAt` already match.
   func hydrate(convexId: String, into existingLocalId: String? = nil, generation: Int? = nil)
     async throws
   {
@@ -355,6 +475,7 @@ public actor SyncEngine: SyncControlling {
       localHeadNodeId: remote.currentNodeId,
       remoteHeadNodeId: remote.currentNodeId,
       remoteUpdatedAt: remote.updatedAt,
+      serverBodySeenAt: remote.updatedAt,
       remoteTitleUpdatedAt: remote.updatedAt,
       remotePointerRevision: remote.pointerRevision,
       remoteMarkdownHeadNodeId: remote.markdownHeadNodeId,
@@ -364,8 +485,8 @@ public actor SyncEngine: SyncControlling {
 
     // The row's `markdown` must be whatever the HEAD materializes to. The
     // server's stored body is only the head's text when it is stamped with the
-    // head; otherwise it belongs to some other branch and is carried as a
-    // pending draft rather than promoted into the head.
+    // head; text ahead of the head is carried as a server draft rather than
+    // promoted into it, and text of another branch is not carried at all.
     // The row's `markdown` must be whatever the HEAD materializes to. If the
     // chain cannot be replayed the document is incomplete, not "close enough" —
     // adopting an unstamped body here is exactly the untrusted promotion this
@@ -382,6 +503,7 @@ public actor SyncEngine: SyncControlling {
       !(remote.markdown as NSString).isEqual(to: materialized)
     {
       document.draftMarkdown = remote.markdown
+      document.draftFromServer = true
     }
     try await store.hydrate(
       document: document, nodes: nodes.map { $0.record(documentLocalId: localId) })
@@ -389,18 +511,23 @@ public actor SyncEngine: SyncControlling {
 
   /// Re-pull any row whose head node is missing — an interrupted hydration that
   /// would otherwise be a document that cannot be opened.
-  func rehydrateIncompleteDocuments(generation: Int) async {
-    guard let incomplete = try? await store.incompleteDocumentIds(), !incomplete.isEmpty else {
-      return
-    }
+  @discardableResult
+  func rehydrateIncompleteDocuments(generation: Int) async -> (any Error)? {
+    guard let incomplete = try? await store.incompleteDocumentIds() else { return nil }
+    var firstFailure: (any Error)?
     for localId in incomplete {
       guard let document = try? await store.document(localId: localId),
         let convexId = document.convexId
       else { continue }
-      guard isCurrent(generation) else { return }
+      guard isCurrent(generation) else { return nil }
       logger.info("rehydrating incomplete document \(localId, privacy: .public)")
-      try? await hydrate(convexId: convexId, into: localId, generation: generation)
+      do {
+        try await hydrate(convexId: convexId, into: localId, generation: generation)
+      } catch {
+        firstFailure = firstFailure ?? error
+      }
     }
+    return firstFailure
   }
 
   // MARK: - Per-document node subscription
@@ -420,23 +547,47 @@ public actor SyncEngine: SyncControlling {
 
   public func closeDocument(localId: String) async {
     openDocumentIds.remove(localId)
-    nodeSubscriptions[localId]?.cancel()
-    nodeSubscriptions[localId] = nil
+    endNodeSubscription(localId: localId)
     await overflow?.closeDocument(localId: localId)
   }
 
-  private func subscribeToNodes(localId: String) {
-    guard isRunning, nodeSubscriptions[localId] == nil else { return }
-    nodeSubscriptions[localId] = Task { [weak self] in
-      await self?.runNodeSubscription(localId: localId)
+  private func endNodeSubscription(localId: String) {
+    guard let task = nodeSubscriptions.removeValue(forKey: localId) else { return }
+    task.cancel()
+    let id = UUID()
+    closingSubscriptions[id] = task
+    Task { [weak self] in
+      await task.value
+      await self?.forgetClosedSubscription(id)
     }
   }
 
-  private func runNodeSubscription(localId: String) async {
-    guard let document = try? await store.document(localId: localId),
-      let convexId = document.convexId
-    else { return }
+  private func forgetClosedSubscription(_ id: UUID) { closingSubscriptions[id] = nil }
 
+  private func subscribeToNodes(localId: String) {
+    guard isRunning, !isQuiescing, nodeSubscriptions[localId] == nil else { return }
+    let generation = lifecycle
+    nodeSubscriptions[localId] = Task { [weak self] in
+      await self?.runNodeSubscription(localId: localId, generation: generation)
+    }
+  }
+
+  private func runNodeSubscription(localId: String, generation: Int) async {
+    var failures = 0
+    while isCurrent(generation), !Task.isCancelled {
+      guard let document = try? await store.document(localId: localId),
+        let convexId = document.convexId
+      else { return }
+      if await followNodes(localId: localId, convexId: convexId, generation: generation) {
+        failures = 0
+      }
+      failures += 1
+      try? await Task.sleep(for: .seconds(outboxBackoff(attempts: failures)))
+    }
+  }
+
+  private func followNodes(localId: String, convexId: String, generation: Int) async -> Bool {
+    var applied = false
     // Deliberately no `sinceCreatedAt` cursor: `mergeRemoteNodes` is idempotent,
     // a reconnect re-delivers the whole result anyway, and a cursor would drop a
     // node whose `createdAt` came from a device with a skewed clock.
@@ -444,93 +595,109 @@ public actor SyncEngine: SyncControlling {
       for try await nodes in await transport.nodesStream(
         documentId: convexId, sinceCreatedAt: nil)
       {
+        guard isCurrent(generation), !Task.isCancelled else { return applied }
         try await store.mergeRemoteNodes(
           documentLocalId: localId, nodes: nodes.map { $0.record(documentLocalId: localId) })
-        try await reconcileHead(localId: localId)
+        try await reconcileHead(localId: localId, generation: generation)
         emit(.documentChanged(localId: localId))
+        applied = true
       }
     } catch {
       logger.error(
         "docNodes subscription for \(localId, privacy: .public) ended: \(error.localizedDescription, privacy: .public)"
       )
     }
+    return applied
   }
 
   /// Compare the local head with the server's and apply §4.4.
-  ///
-  /// `pullMissingNodes` is false on the second pass, after a pull, so a server
-  /// head that stays unreachable cannot recurse forever.
-  public func reconcileHead(localId: String, pullMissingNodes: Bool = true) async throws {
-    guard let document = try await store.document(localId: localId),
-      let convexId = document.convexId,
-      let remote = try await transport.getDocument(documentId: convexId)
-    else { return }
+  public func reconcileHead(localId: String) async throws {
+    guard let generation = await beginDirectCall() else { return }
+    defer { endDirectCall() }
+    try await reconcileHead(localId: localId, generation: generation)
+  }
 
-    let hasPendingWork =
-      try await !store.pendingJobs(documentLocalId: localId).isEmpty
-      || document.draftMarkdown != nil
-    let nodesById = indexNodes(try await store.nodes(documentLocalId: localId).map(\.docNode))
+  private func reconcileHead(localId: String, generation: Int) async throws {
+    var hasPulledNodes = false
+    while isCurrent(generation) {
+      guard let document = try await store.document(localId: localId),
+        let convexId = document.convexId,
+        let remote = try await transport.getDocument(documentId: convexId),
+        isCurrent(generation)
+      else { return }
 
-    // A reconcile must never clear `.failed`. The failure is about the outbox,
-    // not about where the heads are, and a node subscription tick arriving after
-    // a failed drain would otherwise reset the badge to "pending" and hide a
-    // stuck queue. The queue itself is asked, immediately before each write —
-    // `document` was read before several awaits and its `syncState` is already
-    // stale by the time we get here.
-    func settled(_ candidate: SyncState) async -> SyncState {
-      let failing = (try? await store.hasFailedJobs(documentLocalId: localId)) ?? false
-      return failing ? .failed : candidate
-    }
+      let hasPendingWork =
+        try await !store.pendingJobs(documentLocalId: localId).isEmpty
+        || document.hasLocalDraft
+      let nodesById = indexNodes(try await store.nodes(documentLocalId: localId).map(\.docNode))
 
-    // Compared against what we had observed BEFORE this fetch: a bumped
-    // revision means the server's pointer position is newer than anything we
-    // produced, so an ancestor head is a remote undo rather than server lag.
-    // The wire decodes an absent revision as 0 and v4 normalised local `nil` to
-    // 0, so both sides mean the same thing and equality means "already seen".
-    let remotePointerIsNewer = remote.pointerRevision > (document.remotePointerRevision ?? 0)
+      // Compared against what we had observed BEFORE this fetch: a bumped
+      // revision means the server's pointer position is newer than anything we
+      // produced, so an ancestor head is a remote undo rather than server lag.
+      // The wire decodes an absent revision as 0 and v4 normalised local `nil` to
+      // 0, so both sides mean the same thing and equality means "already seen".
+      let remotePointerIsNewer = remote.pointerRevision > (document.remotePointerRevision ?? 0)
 
-    switch ConflictResolver.resolve(
-      localHead: document.localHeadNodeId, remoteHead: remote.currentNodeId,
-      nodesById: nodesById, hasPendingWork: hasPendingWork,
-      remotePointerIsNewer: remotePointerIsNewer)
-    {
-    case .inSync:
-      try await store.setQueueBlocked(documentLocalId: localId, reason: nil)
-      try await store.setSyncState(
-        documentLocalId: localId, await settled(hasPendingWork ? .pending : .synced),
-        remoteHeadNodeId: remote.currentNodeId, remoteUpdatedAt: remote.updatedAt,
-        remotePointerRevision: remote.pointerRevision, divergedRemoteHeadNodeId: .some(nil))
+      let head: RectoStore.ReconciledHead
+      var pointerRevision: Double? = remote.pointerRevision
+      let resolution = ConflictResolver.resolve(
+        localHead: document.localHeadNodeId, remoteHead: remote.currentNodeId,
+        nodesById: nodesById, hasPendingWork: hasPendingWork,
+        remotePointerIsNewer: remotePointerIsNewer)
+      switch resolution {
+      case .inSync:
+        head = .inSync
 
-    case .awaitingNodes(let remoteHead):
-      // Fetch the missing branch rather than waiting for the subscription to
-      // deliver it. A Convex subscription that hit a server error is a completed
-      // publisher that never returns (N0a), so a document whose convergence
-      // depended on one would simply stop converging.
-      guard pullMissingNodes else {
-        logger.error(
-          "remote head \(remoteHead, privacy: .public) is still unreachable for \(localId, privacy: .public)"
-        )
-        // An unreachable head is not a decision, and a provisional barrier held
-        // on one holds the queue for as long as the branch stays missing.
-        try await releaseProvisionalBarrier(localId: localId)
-        return
-      }
-      let missing = try await transport.listNodes(documentId: convexId, sinceCreatedAt: nil)
-      try await store.mergeRemoteNodes(
-        documentLocalId: localId, nodes: missing.map { $0.record(documentLocalId: localId) })
-      try await reconcileHead(localId: localId, pullMissingNodes: false)
+      case .awaitingNodes(let remoteHead):
+        // Fetch the missing branch rather than waiting for the subscription to
+        // deliver it. A Convex subscription that hit a server error is a completed
+        // publisher (N0a), so the branch would wait for the resubscribe backoff.
+        guard !hasPulledNodes else {
+          logger.error(
+            "remote head \(remoteHead, privacy: .public) is still unreachable for \(localId, privacy: .public)"
+          )
+          // An unreachable head is not a decision, and a provisional barrier held
+          // on one holds the queue for as long as the branch stays missing.
+          if try await store.releaseProvisionalBarrier(documentLocalId: localId) {
+            requestDrain()
+          }
+          return
+        }
+        let missing = try await transport.listNodes(documentId: convexId, sinceCreatedAt: nil)
+        guard isCurrent(generation) else { return }
+        try await store.mergeRemoteNodes(
+          documentLocalId: localId, nodes: missing.map { $0.record(documentLocalId: localId) })
+        hasPulledNodes = true
+        continue
 
-    case .uploadAncestors:
-      // The server is behind us; the outbox already holds the work. Nothing to
-      // adopt and nothing to overwrite.
-      try await store.setSyncState(
-        documentLocalId: localId, await settled(.pending),
-        remoteHeadNodeId: remote.currentNodeId, remoteUpdatedAt: remote.updatedAt,
-        remotePointerRevision: remote.pointerRevision)
-      try await releaseProvisionalBarrier(localId: localId)
+      case .uploadAncestors:
+        // The server is behind us; the outbox already holds the work. Nothing to
+        // adopt and nothing to overwrite.
+        head = .pending
 
-    case .adoptRemote(let headNodeId, let whenIdle):
-      guard whenIdle else {
+      case .adoptRemote(let headNodeId, let whenIdle):
+        if whenIdle {
+          let markdown = try await store.materializedMarkdown(
+            documentLocalId: localId, nodeId: headNodeId)
+          guard isCurrent(generation) else { return }
+          // Materializing suspended; a keystroke may have persisted a draft and
+          // queued a job in the gap. The adopt is a CAS on the head we observed plus
+          // "still no local work", evaluated inside the write transaction.
+          if try await store.adoptRemoteHead(
+            documentLocalId: localId,
+            observedLocalHeadNodeId: document.localHeadNodeId,
+            remoteHeadNodeId: headNodeId,
+            markdown: markdown,
+            wordCount: Int(remote.wordCount),
+            remoteUpdatedAt: remote.updatedAt,
+            remotePointerRevision: remote.pointerRevision,
+            serverDraft: remote.markdownHeadNodeId == headNodeId ? remote.markdown : nil)
+          {
+            emit(.documentChanged(localId: localId))
+            emit(.syncStateChanged(localId: localId, state: .synced))
+            return
+          }
+        }
         // The user is mid-edit. Record where the server is and adopt once the
         // outbox drains; moving the caret now is plan 022 in a new costume.
         //
@@ -538,71 +705,46 @@ public actor SyncEngine: SyncControlling {
         // thing that tells a deliberate remote undo from server lag, and
         // consuming it here — before the adoption it justifies has happened —
         // makes every later reconciliation read this ancestor as lag.
-        try await store.setSyncState(
-          documentLocalId: localId, await settled(.pending), remoteHeadNodeId: headNodeId,
-          remoteUpdatedAt: remote.updatedAt)
-        // The tail has to be able to drain, or the document can never become
-        // idle and this adoption never happens.
-        try await releaseProvisionalBarrier(localId: localId)
-        return
-      }
-      let markdown = try await store.materializedMarkdown(
-        documentLocalId: localId, nodeId: headNodeId)
-      // Materializing suspended; a keystroke may have persisted a draft and
-      // queued a job in the gap. The adopt is a CAS on the head we observed plus
-      // "still no local work", evaluated inside the write transaction.
-      let adopted = try await store.adoptRemoteHead(
-        documentLocalId: localId,
-        observedLocalHeadNodeId: document.localHeadNodeId,
-        remoteHeadNodeId: headNodeId,
-        markdown: markdown,
-        wordCount: Int(remote.wordCount),
-        remoteUpdatedAt: remote.updatedAt,
-        remotePointerRevision: remote.pointerRevision)
-      guard adopted else {
-        // The CAS lost: a keystroke landed while the target was materializing.
-        // Nothing was adopted, so the ordering signal is still unspent.
-        try await store.setSyncState(
-          documentLocalId: localId, await settled(.pending), remoteHeadNodeId: headNodeId,
-          remoteUpdatedAt: remote.updatedAt)
-        try await releaseProvisionalBarrier(localId: localId)
-        return
-      }
-      try await store.setQueueBlocked(documentLocalId: localId, reason: nil)
-      emit(.documentChanged(localId: localId))
-      emit(.syncStateChanged(localId: localId, state: .synced))
+        head = .pending
+        pointerRevision = nil
 
-    case .diverged(let local, let remoteHead):
-      // Both branches stay in the DAG. The UI offers keep local / keep remote /
-      // edit merged; resolving it here would silently pick a winner.
-      try await store.setSyncState(
-        documentLocalId: localId, .diverged, remoteHeadNodeId: remoteHead,
-        remoteUpdatedAt: remote.updatedAt, remotePointerRevision: remote.pointerRevision,
-        divergedRemoteHeadNodeId: remoteHead)
-      // The barrier is written by `setSyncState(.diverged)` in the same
-      // transaction as the divergence itself.
-      emit(.diverged(localId: localId, local: local, remote: remoteHead))
-      emit(.syncStateChanged(localId: localId, state: .diverged))
+      case .diverged:
+        // Both branches stay in the DAG. The UI offers keep local / keep remote /
+        // edit merged; resolving it here would silently pick a winner.
+        head = .diverged
+      }
+
+      guard isCurrent(generation) else { return }
+      guard
+        let recorded = try await store.recordReconciledHead(
+          observed: document, head, remoteHeadNodeId: remote.currentNodeId,
+          body: remote.body, remotePointerRevision: pointerRevision)
+      else { continue }
+
+      if recorded.draftRevision != document.draftRevision {
+        emit(.documentChanged(localId: localId))
+      }
+
+      if case .diverged(let local, let remoteHead) = resolution {
+        emit(.diverged(localId: localId, local: local, remote: remoteHead))
+        emit(.syncStateChanged(localId: localId, state: .diverged))
+      } else if recorded.syncState != document.syncState {
+        emit(.syncStateChanged(localId: localId, state: recorded.syncState))
+      }
+      // The tail has to be able to drain, or the document can never become idle
+      // and a deferred adoption never happens.
+      if let barrier = document.queueBlockedReason, recorded.queueBlockedReason == nil {
+        logger.info(
+          "released the \(barrier, privacy: .public) barrier on \(localId, privacy: .public) after reconciling"
+        )
+        requestDrain()
+      }
+      return
     }
   }
 
-  /// Drop a barrier this reconciliation now owns.
-  ///
-  /// Only a PROVISIONAL reason (`QueueBlockReason.isProvisional`) is released,
-  /// and only if it is still the reason on the row: a divergence, a removal and
-  /// an in-flight resolution all wait for something other than this pass.
-  private func releaseProvisionalBarrier(localId: String) async throws {
-    guard let raw = try await store.document(localId: localId)?.queueBlockedReason,
-      QueueBlockReason(rawValue: raw)?.isProvisional == true
-    else { return }
-    logger.info(
-      "releasing the \(raw, privacy: .public) barrier on \(localId, privacy: .public) after reconciling"
-    )
-    try await store.setQueueBlocked(documentLocalId: localId, reason: nil)
-    requestDrain()
-  }
-
-  /// Reconcile documents left holding a provisional barrier.
+  /// Reconcile documents left holding a provisional barrier, or left unsettled
+  /// with an empty queue.
   ///
   /// The barrier and the job's deletion commit together, and the reconciliation
   /// that owns the barrier runs afterwards. A crash in that window leaves a
@@ -610,24 +752,50 @@ public actor SyncEngine: SyncControlling {
   /// nothing else would look at it again. `start()` calls this; the app can too,
   /// after a forced relaunch.
   public func reconcileAbandonedBarriers() async {
-    await reconcileAbandonedBarriers(generation: lifecycle)
+    guard let generation = await beginDirectCall() else { return }
+    defer { endDirectCall() }
+    await reconcileAbandonedBarriers(generation: generation)
   }
 
-  private func reconcileAbandonedBarriers(generation: Int) async {
+  private func sweepBarriers(failures: Int) {
+    guard isRunning, !isQuiescing else { return }
+    let generation = lifecycle
+    let previous = barrierSweep
+    previous?.cancel()
+    barrierSweep = Task { [weak self] in
+      await previous?.value
+      var failures = failures
+      while !Task.isCancelled {
+        if failures > 0 {
+          try? await Task.sleep(for: .seconds(outboxBackoff(attempts: failures)))
+        }
+        guard !Task.isCancelled, let self,
+          await !self.reconcileAbandonedBarriers(generation: generation)
+        else { return }
+        failures += 1
+      }
+    }
+  }
+
+  @discardableResult
+  private func reconcileAbandonedBarriers(generation: Int) async -> Bool {
     guard
-      let blocked = try? await store.documentsBlocked(byReasons: QueueBlockReason.provisional),
-      !blocked.isEmpty
-    else { return }
+      (try? await store.restoreAbandonedResolutions(except: exclusiveQueues)) != nil,
+      let blocked = try? await store.documentsNeedingReconciliation()
+    else { return false }
+    var reconciled = true
     for localId in blocked {
-      guard isCurrent(generation) else { return }
+      guard isCurrent(generation) else { return true }
       logger.info(
         "reconciling \(localId, privacy: .public), left blocked by an unfinished transition")
       do {
-        try await reconcileHead(localId: localId)
+        try await reconcileHead(localId: localId, generation: generation)
       } catch {
         storeFailed(error, while: "reconciling the abandoned barrier on \(localId)")
+        reconciled = false
       }
     }
+    return reconciled
   }
 
   // MARK: - Outbox drain
@@ -635,7 +803,7 @@ public actor SyncEngine: SyncControlling {
   /// Ask for a drain. Coalesced: a burst of keystrokes produces one pass.
   public func requestDrain() {
     drainRequested = true
-    guard isRunning else { return }
+    guard isRunning, !isQuiescing else { return }
     _ = ensureDrainTask()
   }
 
@@ -650,9 +818,13 @@ public actor SyncEngine: SyncControlling {
   }
 
   /// Drain everything and return when the queue is empty or stuck. Joins the
-  /// running drain instead of starting another. Used by `DocumentSession.flush()`
-  /// and by the tests.
+  /// running drain instead of starting another, and waits for a login or a stop
+  /// to end first. Does nothing on a stopped engine. Used by the tests.
   public func drainNow() async {
+    guard !isStopped else { return }
+    let generation = lifecycle
+    while isQuiescing { await waitForSignal() }
+    guard isCurrent(generation), !isStopped else { return }
     drainRequested = true
     await ensureDrainTask().value
   }
@@ -662,9 +834,8 @@ public actor SyncEngine: SyncControlling {
       drainTask = nil
       scheduleBackoffWake()
     }
-    while drainRequested {
+    while drainRequested, !Task.isCancelled {
       drainRequested = false
-      if Task.isCancelled { return }
       await drainPass()
     }
   }
@@ -716,27 +887,32 @@ public actor SyncEngine: SyncControlling {
   private func scheduleBackoffWake() {
     backoffWake?.cancel()
     backoffWake = nil
-    guard isRunning else { return }
-    Task { [weak self] in await self?.armBackoffWake() }
+    guard isRunning, !isQuiescing else { return }
+    let generation = lifecycle
+    backoffWake = Task { [weak self] in
+      guard let delay = await self?.nextBackoff(generation: generation) else { return }
+      try? await Task.sleep(for: .seconds(delay))
+      guard !Task.isCancelled else { return }
+      await self?.endBackoffWake(generation: generation)
+    }
   }
+
+  private static let maxNodeRowBytes = 950_000
 
   /// How many wakes have actually been armed. A spin shows up here as an
   /// unbounded count where the design allows at most one per backed-off head.
   private(set) var armedBackoffWakes = 0
 
-  private func armBackoffWake() async {
-    guard isRunning, backoffWake == nil else { return }
-    guard let earliest = (try? await store.earliestNextAttempt()) ?? nil else { return }
-    let delay = max((earliest - Date().timeIntervalSince1970 * 1000) / 1000, 0)
+  private func nextBackoff(generation: Int) async -> Double? {
+    guard let earliest = (try? await store.earliestNextAttempt()) ?? nil,
+      isCurrent(generation), !Task.isCancelled
+    else { return nil }
     armedBackoffWakes += 1
-    backoffWake = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(delay))
-      guard !Task.isCancelled else { return }
-      await self?.clearBackoffWake()
-    }
+    return max((earliest - Date().timeIntervalSince1970 * 1000) / 1000, 0)
   }
 
-  private func clearBackoffWake() {
+  private func endBackoffWake(generation: Int) {
+    guard isCurrent(generation), !Task.isCancelled else { return }
     backoffWake = nil
     requestDrain()
   }
@@ -746,6 +922,10 @@ public actor SyncEngine: SyncControlling {
   /// True when this task still belongs to the current lifecycle. Checked after
   /// every external await and before every store write.
   private func isCurrent(_ generation: Int) -> Bool { generation == lifecycle }
+
+  private func requireCurrent(_ generation: Int) throws {
+    guard isCurrent(generation) else { throw CancellationError() }
+  }
 
   private func storeFailed(_ error: any Error, while action: String) {
     logger.error(
@@ -789,6 +969,12 @@ public actor SyncEngine: SyncControlling {
   /// exactly one and a pipelined replay would be answered `diverged`.
   @discardableResult
   func drainOneJob(localId: String) async -> Bool {
+    guard !exclusiveQueues.contains(localId) else { return false }
+    sending.insert(localId)
+    defer {
+      sending.remove(localId)
+      signal()
+    }
     let generation = lifecycle
     let job: OutboxJob?
     let document: DocumentRecord?
@@ -800,13 +986,24 @@ public actor SyncEngine: SyncControlling {
       return false
     }
     guard isCurrent(generation) else { return false }
-    guard let job, let jobId = job.id else { return false }
-
     guard let document else {
-      // The row is gone: a queued delete already did its work and anything else
-      // is moot.
-      try? await store.completeJob(id: jobId)
-      return true
+      do {
+        return try await store.deleteOrphanedJobs(documentLocalId: localId)
+      } catch {
+        storeFailed(error, while: "deleting the queue of the removed \(localId)")
+        return false
+      }
+    }
+    // The pass listed this document earlier. A conflict can have been recorded
+    // since, and its queue belongs to the branch the user has yet to choose.
+    guard document.queueBlockedReason == nil else { return false }
+    guard let job, let jobId = job.id else {
+      do {
+        return try await skipRefusedText(localId: localId, generation: generation)
+      } catch {
+        storeFailed(error, while: "skipping refused text in \(localId)")
+        return false
+      }
     }
 
     // A row that cannot be decoded, or that is missing a field its kind needs,
@@ -817,12 +1014,14 @@ public actor SyncEngine: SyncControlling {
       payload = try OutboxPayload.decode(job.payload)
       try payload.validate(for: job.kind, baseHeadNodeId: job.baseHeadNodeId)
     } catch {
-      await parkUnsendableJob(job: job, jobId: jobId, reason: String(describing: error))
+      await parkUnsendableJob(
+        job: job, jobId: jobId, reason: String(describing: error), generation: generation)
       return false
     }
 
     do {
-      let outcome = try await send(job, payload: payload, document: document)
+      let outcome = try await send(
+        job, payload: payload, document: document, generation: generation)
       guard isCurrent(generation) else { return false }
       switch outcome {
       case .completed:
@@ -832,12 +1031,20 @@ public actor SyncEngine: SyncControlling {
         // One transaction: the job goes and the barrier lands together.
         try await store.completeJobAndBlockQueue(
           id: jobId, documentLocalId: localId, reason: reason.rawValue)
-        if reconcile { try await reconcileHead(localId: localId) }
+        guard reconcile else { return true }
+        await reconcileHeldQueue(localId: localId, generation: generation)
         return true
       case .divergedCommit(let nodeId, let remoteHeadNodeId, let remotePointerRevision):
-        try await store.recordCommitDivergence(
-          documentLocalId: localId, jobId: jobId, syncedNodeId: nodeId,
-          remoteHeadNodeId: remoteHeadNodeId, remotePointerRevision: remotePointerRevision)
+        guard
+          try await store.recordCommitDivergence(
+            documentLocalId: localId, jobId: jobId, syncedNodeId: nodeId,
+            remoteHeadNodeId: remoteHeadNodeId, remotePointerRevision: remotePointerRevision)
+        else {
+          try await store.completeJobAndBlockQueue(
+            id: jobId, documentLocalId: localId, reason: QueueBlockReason.commitRejected.rawValue)
+          await reconcileHeldQueue(localId: localId, generation: generation)
+          return true
+        }
         emit(
           .diverged(
             localId: localId, local: document.localHeadNodeId, remote: remoteHeadNodeId))
@@ -848,16 +1055,143 @@ public actor SyncEngine: SyncControlling {
         logger.info(
           "outbox job \(jobId) will be retried in \(delay)s: \(reason, privacy: .public)")
         try await store.deferJob(id: jobId, retryAfter: delay)
-        scheduleRetry(jobId: jobId, after: delay)
+        scheduleRetry(jobId: jobId, after: delay, generation: generation)
         return false
       case .stop:
         return false
       }
     } catch {
       guard isCurrent(generation) else { return false }
-      await handleSendFailure(job: job, jobId: jobId, error: error)
+      await handleSendFailure(job: job, jobId: jobId, error: error, generation: generation)
+      return (error as? ServerRefusal)?.code == .tooLarge
+    }
+  }
+
+  private func reconcileHeldQueue(localId: String, generation: Int) async {
+    do {
+      try await reconcileHead(localId: localId, generation: generation)
+    } catch {
+      storeFailed(error, while: "reconciling \(localId) after its queue was held")
+      sweepBarriers(failures: 1)
+    }
+  }
+
+  private func skipRefusedText(localId: String, generation: Int) async throws -> Bool {
+    let queued = try await store.pendingJobs(documentLocalId: localId)
+    guard let refused = queued.first,
+      refused.lastError?.hasPrefix("\(ServerRefusal.Code.tooLarge.rawValue):") == true,
+      let document = try await store.document(localId: localId)
+    else { return false }
+    let rewritten: (queue: [OutboxJob], reparented: [DocNodeRecord])?
+    switch refused.kind {
+    case .commitEdit, .appendNode:
+      rewritten = try await skippingNode(refused, in: queued, document: document)
+    case .pointerMove:
+      rewritten = skippingPointerMove(in: queued).map { ($0, []) }
+    case .draftSave:
+      let isSuperseded = queued.dropFirst().contains {
+        [.draftSave, .commitEdit, .pointerMove].contains($0.kind)
+      }
+      rewritten = isSuperseded ? (Array(queued.dropFirst()), []) : nil
+    default:
       return false
     }
+    guard let (queue, reparented) = rewritten ?? movingIndependentJobsAhead(in: queued).map({ ($0, []) }),
+      isCurrent(generation),
+      try await store.rewriteRefusedQueue(
+        documentLocalId: localId, observedQueue: queued, queue: queue, reparented: reparented)
+    else { return false }
+    emit(.documentChanged(localId: localId))
+    return true
+  }
+
+  private func movingIndependentJobsAhead(in queued: [OutboxJob]) -> [OutboxJob]? {
+    let independent = queued.filter {
+      ($0.kind == .rename || $0.kind == .remove) && $0.lastError == nil
+    }
+    guard !independent.isEmpty else { return nil }
+    return independent + queued.filter { job in !independent.contains { $0.id == job.id } }
+  }
+
+  private func skippingPointerMove(in queued: [OutboxJob]) -> [OutboxJob]? {
+    let rest = Array(queued.dropFirst())
+    guard let index = rest.firstIndex(where: { $0.kind == .commitEdit || $0.kind == .pointerMove })
+    else { return nil }
+    var next = [rest[index]]
+    if rest[index].kind == .commitEdit {
+      let commit = rest[index]
+      guard let payload = try? OutboxPayload.decode(commit.payload) else { return nil }
+      next[0].kind = .appendNode
+      next[0].baseHeadNodeId = nil
+      next.append(
+        OutboxJob(
+          documentLocalId: commit.documentLocalId, kind: .pointerMove, clientMutationId: ulid(),
+          baseHeadNodeId: payload.nodeId,
+          payload: OutboxPayload(
+            title: payload.title, nodeId: payload.nodeId,
+            createdAt: payload.createdAt ?? commit.createdAt, markdown: payload.markdown,
+            wordCount: payload.wordCount
+          ).encoded,
+          createdAt: commit.createdAt))
+    }
+    return rest[..<index].filter { $0.kind != .draftSave } + next + rest[(index + 1)...]
+  }
+
+  private func skippingNode(
+    _ refused: OutboxJob, in queued: [OutboxJob], document: DocumentRecord
+  ) async throws -> (queue: [OutboxJob], reparented: [DocNodeRecord])? {
+    let localId = document.localId
+    let refusal = try OutboxPayload.decode(refused.payload)
+    guard let refusedId = refusal.nodeId, let parentId = refusal.parentNodeId,
+      document.localHeadNodeId != refusedId
+    else { return nil }
+
+    let parentText = try await store.materializedMarkdown(
+      documentLocalId: localId, nodeId: parentId)
+    var records = Dictionary(
+      uniqueKeysWithValues: try await store.nodes(documentLocalId: localId).map { ($0.nodeId, $0) })
+    let nodesById = records.mapValues(\.docNode)
+    var queue: [OutboxJob] = []
+    var reparented: [DocNodeRecord] = []
+    for var job in queued.dropFirst() {
+      guard var payload = try? OutboxPayload.decode(job.payload) else {
+        queue.append(job)
+        continue
+      }
+      switch job.kind {
+      case .commitEdit, .appendNode:
+        guard payload.parentNodeId == refusedId, let nodeId = payload.nodeId,
+          let text = payload.markdown, var record = records[nodeId]
+        else { break }
+        let patch = computePatch(parentText, text)
+        let writing = try materializeWriting(nodeId, nodesById)
+        let derived = try materializeWriting(parentId, nodesById)
+          .mapped(through: patch, into: JSString(text))
+        payload.parentNodeId = parentId
+        payload.patch = patch.encoded
+        if writing != derived { payload.writing = writing.encoded }
+        if job.kind == .commitEdit { job.baseHeadNodeId = parentId }
+        record.parentNodeId = parentId
+        record.patch = patch.encoded
+        record.writing = payload.writing
+        records[nodeId] = record
+        reparented.append(record)
+      case .pointerMove where payload.nodeId == refusedId:
+        payload.nodeId = parentId
+        payload.markdown = parentText
+        payload.wordCount = plainTextWordCount(parentText)
+        payload.title = nil
+        job.baseHeadNodeId = parentId
+      case .draftSave where job.baseHeadNodeId == refusedId:
+        continue
+      default:
+        break
+      }
+      job.payload = payload.encoded
+      queue.append(job)
+    }
+
+    return (queue, reparented)
   }
 
   /// Park a job that can never succeed.
@@ -865,75 +1199,79 @@ public actor SyncEngine: SyncControlling {
   /// Deleting it would destroy work; retrying it forever would block everything
   /// behind it. It goes into a terminal failed state with the reason recorded,
   /// and the UI is told so it can offer an export.
-  private func parkUnsendableJob(job: OutboxJob, jobId: Int64, reason: String) async {
+  private func parkUnsendableJob(
+    job: OutboxJob, jobId: Int64, reason: String, generation: Int
+  ) async {
     logger.error(
       "outbox job \(jobId) is unsendable and has been parked: \(reason, privacy: .public)")
-    try? await store.parkJob(id: jobId, reason: reason)
-    try? await store.setSyncState(documentLocalId: job.documentLocalId, .failed)
+    do {
+      try await store.parkJob(id: jobId, reason: reason)
+    } catch {
+      storeFailed(error, while: "parking job \(jobId)")
+    }
+    guard isCurrent(generation) else { return }
     emit(.jobUnsendable(localId: job.documentLocalId, reason: reason))
     emit(.syncStateChanged(localId: job.documentLocalId, state: .failed))
-  }
-
-  /// Release a document whose conflict has been resolved (or which reconciled
-  /// back to a non-diverged state).
-  public func releaseDocument(localId: String) async {
-    try? await store.setQueueBlocked(documentLocalId: localId, reason: nil)
   }
 
   /// Hold this document's queue and wait for any in-flight send to finish.
   ///
   /// A queue rewrite must not race the row currently being sent: the send would
-  /// come back and delete a row the rewrite had already replaced. Returns
-  /// whether the caller should release the block afterwards — a document that was
-  /// already blocked by a divergence stays blocked until it is resolved.
+  /// come back and delete a row the rewrite had already replaced. Always pair it
+  /// with `endExclusiveQueue`; after a crash the next sweep does that part.
   ///
   /// Not a `with…` closure on purpose: the work happens on the session actor, and
   /// handing an actor-isolated closure to this actor is not something Swift 6
   /// will let us do safely.
-  @discardableResult
-  public func beginExclusiveQueue(localId: String) async -> Bool {
-    let wasBlocked =
-      ((try? await store.document(localId: localId))?.queueBlockedReason) != nil
-    try? await store.setQueueBlocked(documentLocalId: localId, reason: "resolving")
-    // One owned drain task, so awaiting it is enough to know nothing is in
-    // flight for any document.
-    await drainTask?.value
-    return !wasBlocked
+  public func beginExclusiveQueue(localId: String) async throws {
+    exclusiveQueues.insert(localId)
+    do {
+      try await store.setQueueBlocked(
+        documentLocalId: localId, reason: QueueBlockReason.resolving.rawValue)
+    } catch {
+      exclusiveQueues.remove(localId)
+      throw error
+    }
+    // Only this document's own request. A request without a connection stays open
+    // until the network returns, and another document's must not hold this one.
+    while sending.contains(localId) { await waitForSignal() }
   }
 
-  public func endExclusiveQueue(localId: String, release: Bool) async {
-    guard release else { return }
-    try? await store.setQueueBlocked(documentLocalId: localId, reason: nil)
+  public func endExclusiveQueue(localId: String) async {
+    exclusiveQueues.remove(localId)
+    do {
+      _ = try await store.restoreAbandonedResolutions(except: exclusiveQueues)
+    } catch {
+      storeFailed(error, while: "restoring the queue of \(localId)")
+    }
+    sweepBarriers(failures: 0)
   }
 
   /// The queue for this document drained. Reconcile BEFORE claiming `synced`: an
   /// adoption deferred earlier because work was pending has nothing else that
   /// would ever retry it, so the remote head could stay unapplied indefinitely.
   private func settleWhenQueueIsEmpty(localId: String) async {
+    let generation = lifecycle
     do {
       guard let document = try await store.document(localId: localId),
-        document.syncState == .pending || document.syncState == .syncing,
+        [.pending, .syncing, .failed].contains(document.syncState),
         try await store.pendingJobs(documentLocalId: localId).isEmpty
       else { return }
-      try await reconcileHead(localId: localId)
-
-      guard let settled = try await store.document(localId: localId),
-        settled.syncState == .pending || settled.syncState == .syncing,
-        try await store.pendingJobs(documentLocalId: localId).isEmpty,
-        // Only once the heads actually agree. A rejected pointer move leaves them
-        // apart, and calling that "synced" is the lie the badge exists to avoid.
-        settled.remoteHeadNodeId == nil || settled.remoteHeadNodeId == settled.localHeadNodeId
+      try await reconcileHead(localId: localId, generation: generation)
+      guard isCurrent(generation),
+        try await store.markSyncedIfSettled(documentLocalId: localId)
       else { return }
-      try await store.setSyncState(documentLocalId: localId, .synced)
       emit(.syncStateChanged(localId: localId, state: .synced))
     } catch {
       storeFailed(error, while: "settling the sync state for \(localId)")
+      guard isCurrent(generation) else { return }
+      sweepBarriers(failures: 1)
     }
   }
 
-  private func send(_ job: OutboxJob, payload: OutboxPayload, document: DocumentRecord)
-    async throws -> JobOutcome
-  {
+  private func send(
+    _ job: OutboxJob, payload: OutboxPayload, document: DocumentRecord, generation: Int
+  ) async throws -> JobOutcome {
     switch job.kind {
     case .createDocument:
       // A retry that already has a Convex id finishes the adoption rather than
@@ -948,6 +1286,7 @@ public actor SyncEngine: SyncControlling {
       let response = try await transport.createDocument(
         title: payload.title ?? document.title,
         documentUuid: document.localId)
+      try requireCurrent(generation)
       try await finishCreate(
         document: document, convexId: response.documentId,
         serverRootNodeId: response.rootNodeId)
@@ -957,28 +1296,42 @@ public actor SyncEngine: SyncControlling {
       guard let convexId = document.convexId else { return .stop }
       let request = commitRequest(convexId: convexId, job: job, payload: payload, document: document)
 
-      switch try await transport.commitEdit(request).outcome {
+      let outcome = try await transport.commitEdit(request).outcome
+      try requireCurrent(generation)
+      switch outcome {
       case .committed(let headNodeId, let updatedAt, let pointerRevision):
         try await store.markNodesSynced(
           documentLocalId: document.localId, nodeIds: [request.nodeId])
+        // A commit the server already had is answered with the server's current
+        // time, and the text there can be newer than ours by then.
+        let landedNow = pointerRevision == (document.remotePointerRevision ?? 0) + 1
         try await store.setSyncState(
           documentLocalId: document.localId, .syncing, remoteHeadNodeId: headNodeId,
           remoteUpdatedAt: updatedAt, remotePointerRevision: pointerRevision,
-          divergedRemoteHeadNodeId: .some(nil))
+          divergedRemoteHeadNodeId: .some(nil), serverHoldsOurText: landedNow)
         return .completed
 
       case .diverged(let remoteHeadNodeId, let remotePointerRevision):
+        guard !remoteHeadNodeId.isEmpty else {
+          throw RemoteCallError(
+            code: nil, message: "documents.commitEdit reported a conflict without the other head.")
+        }
         // The ancestry has to be local before anything is decided, and pulling
         // it is safe with the job still queued.
-        try await pullRemoteNodes(document: document)
-        guard !remoteHeadNodeId.isEmpty, remoteHeadNodeId != document.localHeadNodeId else {
+        try await pullRemoteNodes(document: document, generation: generation)
+        try requireCurrent(generation)
+        guard remoteHeadNodeId != document.localHeadNodeId else {
           // The server's head is where we already are — nothing is contended.
           // `markNodesSynced` still has to happen: the node did land.
           try await store.markNodesSynced(
             documentLocalId: document.localId, nodeIds: [request.nodeId])
-          try await store.setSyncState(
-            documentLocalId: document.localId, document.syncState,
-            remotePointerRevision: remotePointerRevision)
+          return .completedAndBlock(reason: .commitRejected, reconcile: true)
+        }
+        let nodesById = indexNodes(
+          try await store.nodes(documentLocalId: document.localId).map(\.docNode))
+        if isAncestor(request.nodeId, of: remoteHeadNodeId, in: nodesById) {
+          try await store.markNodesSynced(
+            documentLocalId: document.localId, nodeIds: [request.nodeId])
           return .completedAndBlock(reason: .commitRejected, reconcile: true)
         }
         // A DURABLE divergence, decided here rather than by the generic
@@ -998,7 +1351,12 @@ public actor SyncEngine: SyncControlling {
       // pointer alone. `docNodes.append` is idempotent on (documentId, nodeId).
       guard let convexId = document.convexId else { return .stop }
       let request = commitRequest(convexId: convexId, job: job, payload: payload, document: document)
+      guard request.patch.utf8.count + (request.snapshot?.utf8.count ?? 0) <= Self.maxNodeRowBytes
+      else {
+        throw ServerRefusal(code: .tooLarge, message: "This step is too large to sync.")
+      }
       try await transport.appendNode(documentId: convexId, node: request)
+      try requireCurrent(generation)
       try await store.markNodesSynced(
         documentLocalId: document.localId, nodeIds: [request.nodeId])
       return .completed
@@ -1017,7 +1375,11 @@ public actor SyncEngine: SyncControlling {
         // sending the enqueue-time value would make our own commit reject our
         // own undo.
         expectedPointerRevision: document.remotePointerRevision ?? 0,
-        title: payload.title)
+        title: payload.title,
+        // An earlier send can land and lose its reply. The server knows the move
+        // by this id and gives the same answer again.
+        clientMutationId: job.clientMutationId)
+      try requireCurrent(generation)
       guard response.applied else {
         // Deliberately do NOT record the response's revision here. `reconcileHead`
         // compares the freshly fetched revision against the one still on the
@@ -1031,9 +1393,9 @@ public actor SyncEngine: SyncControlling {
         return .completedAndBlock(reason: .pointerMoveRejected, reconcile: true)
       }
       try await store.setSyncState(
-        documentLocalId: document.localId, document.syncState,
+        documentLocalId: document.localId, nil,
         remoteHeadNodeId: response.currentNodeId, remoteUpdatedAt: response.updatedAt,
-        remotePointerRevision: response.pointerRevision)
+        remotePointerRevision: response.pointerRevision, serverHoldsOurText: true)
       return .completed
 
     case .draftSave:
@@ -1044,11 +1406,7 @@ public actor SyncEngine: SyncControlling {
         expectedUpdatedAt: document.remoteUpdatedAt ?? document.updatedAt,
         expectedHeadNodeId: job.baseHeadNodeId,
         title: payload.title)
-      // The refreshed baseline goes in either way — it is what the next CAS
-      // uses — but it is not an acknowledgement of the text.
-      try await store.setSyncState(
-        documentLocalId: document.localId, document.syncState,
-        remoteUpdatedAt: response.updatedAt)
+      try requireCurrent(generation)
       guard !response.headMoved else {
         // This draft belongs to a branch that is no longer the head. Writing it
         // would leave `documents.markdown` detached from `currentNodeId`, and
@@ -1056,6 +1414,11 @@ public actor SyncEngine: SyncControlling {
         // lost: the draft row stays local and the next commit carries it.
         return .completedAndBlock(reason: .draftHeadMoved, reconcile: true)
       }
+      // The refreshed baseline goes in either way — it is what the next CAS
+      // uses — but on a stale answer it does not acknowledge the text.
+      try await store.setSyncState(
+        documentLocalId: document.localId, nil,
+        remoteUpdatedAt: response.updatedAt, serverHoldsOurText: !response.stale)
       guard !response.stale else {
         // `stale` with the head unmoved means the server wrote NOTHING: some
         // other write bumped `updatedAt` and this CAS lost. Deleting the job
@@ -1082,12 +1445,14 @@ public actor SyncEngine: SyncControlling {
         // A delete response can be lost after the server commits. Replaying it
         // then returns not_found, which proves the requested final state.
       }
+      try requireCurrent(generation)
       try await store.deleteDocumentRow(localId: document.localId)
-      return .completedAndBlock(reason: .removed)
+      return .completed
 
     case .writingStats:
       guard let date = payload.date, let words = payload.words else { return .completed }
       try await transport.recordWritingStat(date: date, words: words)
+      try requireCurrent(generation)
       try await store.markWritingStatsClean(dates: [date])
       return .completed
     }
@@ -1140,19 +1505,25 @@ public actor SyncEngine: SyncControlling {
         }
         return changed ? payload.encoded : raw
       })
+    guard openDocumentIds.contains(document.localId) else { return }
+    endNodeSubscription(localId: document.localId)
+    subscribeToNodes(localId: document.localId)
   }
 
   /// Pull whatever the other client wrote. "Is their head above mine or beside
   /// it?" cannot be answered without their nodes, and guessing loses a branch.
-  private func pullRemoteNodes(document: DocumentRecord) async throws {
+  private func pullRemoteNodes(document: DocumentRecord, generation: Int) async throws {
     guard let convexId = document.convexId else { return }
     let remoteNodes = try await transport.listNodes(documentId: convexId, sinceCreatedAt: nil)
+    try requireCurrent(generation)
     try await store.mergeRemoteNodes(
       documentLocalId: document.localId,
       nodes: remoteNodes.map { $0.record(documentLocalId: document.localId) })
   }
 
-  private func handleSendFailure(job: OutboxJob, jobId: Int64, error: any Error) async {
+  private func handleSendFailure(
+    job: OutboxJob, jobId: Int64, error: any Error, generation: Int
+  ) async {
     let attempts = job.attempts + 1
     let description = String(describing: error)
     let refusal = error as? ServerRefusal
@@ -1162,7 +1533,8 @@ public actor SyncEngine: SyncControlling {
     // queue; deleting it would destroy the text. It is parked, with the reason.
     if let refusal, refusal.isTerminal {
       await parkUnsendableJob(
-        job: job, jobId: jobId, reason: "\(refusal.code.rawValue): \(refusal.message)")
+        job: job, jobId: jobId, reason: "\(refusal.code.rawValue): \(refusal.message)",
+        generation: generation)
       return
     }
 
@@ -1176,30 +1548,36 @@ public actor SyncEngine: SyncControlling {
           || description.localizedCaseInsensitiveContains("auth")))
     {
       // Sockets down first: this is the one path that replaces the bridge.
-      await reauthenticateQuiesced()
+      await reauthenticateQuiesced(generation: generation)
     }
+    guard isCurrent(generation) else { return }
 
     let delay = outboxBackoff(attempts: attempts)
-    try? await store.failJob(id: jobId, error: description, retryAfter: delay)
-    try? await store.setSyncState(
-        documentLocalId: job.documentLocalId, .failed)
+    do {
+      try await store.failJob(id: jobId, error: description, retryAfter: delay)
+    } catch {
+      storeFailed(error, while: "recording the failure of job \(jobId)")
+    }
+    guard isCurrent(generation) else { return }
     emit(.syncStateChanged(localId: job.documentLocalId, state: .failed))
     logger.error("outbox job \(jobId) failed (attempt \(attempts)): \(description, privacy: .public)")
 
     // Wake the loop when the backoff elapses instead of waiting for a keystroke.
-    scheduleRetry(jobId: jobId, after: delay)
+    scheduleRetry(jobId: jobId, after: delay, generation: generation)
   }
 
-  private func scheduleRetry(jobId: Int64, after delay: Double) {
+  private func scheduleRetry(jobId: Int64, after delay: Double, generation: Int) {
+    guard isCurrent(generation), !Task.isCancelled else { return }
     retryTasks[jobId]?.cancel()
     retryTasks[jobId] = Task { [weak self] in
       try? await Task.sleep(for: .seconds(delay))
       guard !Task.isCancelled else { return }
-      await self?.finishRetryWait(jobId: jobId)
+      await self?.finishRetryWait(jobId: jobId, generation: generation)
     }
   }
 
-  private func finishRetryWait(jobId: Int64) {
+  private func finishRetryWait(jobId: Int64, generation: Int) {
+    guard isCurrent(generation), !Task.isCancelled else { return }
     retryTasks[jobId] = nil
     requestDrain()
   }
