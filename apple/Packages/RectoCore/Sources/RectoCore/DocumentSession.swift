@@ -724,7 +724,7 @@ public actor DocumentSession {
   ) throws -> (
     draft: RectoStore.PendingDraft, writing: WritingState, words: Int, title: String?
   ) {
-    let origin = origin ?? self.origin
+    let origin = ownerOrigin(origin ?? self.origin)
     let writing = try nodeWriting(for: commit, live: live)
     let words = countWords(commit.markdown)
     let title = includeDerivedTitle ? derivedTitle(for: commit.markdown) : nil
@@ -815,11 +815,8 @@ public actor DocumentSession {
     expectedMarkdown: String, replacing range: NSRange? = nil, with replacement: String = "",
     writing: WritingState, selection: NodeSelection? = nil
   ) async throws -> Bool {
-    try await withTransition {
-      try requireWritable()
-      try await performFlush(claimingServerDraft: shows(expectedMarkdown))
+    try await changeStoredText(expectedMarkdown) {
       guard let document, var staged = controller else { throw SessionError.notOpen }
-      guard Self.sameText(document.displayMarkdown, expectedMarkdown) else { return false }
       var next = expectedMarkdown
       if let range {
         guard NSMaxRange(range) <= (expectedMarkdown as NSString).length else { return false }
@@ -841,7 +838,7 @@ public actor DocumentSession {
         var expectedRevision = document.draftRevision
         for (index, commit) in commits.enumerated() {
           let persisted = try await persist(
-            commit, base: head, expectedDraftRevision: expectedRevision,
+            commit, base: head, expectedDraftRevision: expectedRevision, replacesDraft: true,
             live: index == commits.count - 1 ? state : nil, at: timestamp)
           head = persisted.localHeadNodeId
           expectedRevision = persisted.draftRevision
@@ -860,6 +857,62 @@ public actor DocumentSession {
       await sync?.requestDrain()
       return true
     }
+  }
+
+  public func applyRewrite(
+    expectedMarkdown: String, with markdown: String, origin: String
+  ) async throws -> String? {
+    var nodeId: String?
+    try await changeStoredText(expectedMarkdown) {
+      guard let document, var staged = controller else { throw SessionError.notOpen }
+      let timestamp = now()
+      guard let commit = staged.record(
+        markdown: markdown, selection: nil, structural: true, now: timestamp).last
+      else { return false }
+      _ = try await persist(
+        commit, base: document.localHeadNodeId, expectedDraftRevision: document.draftRevision,
+        origin: origin, replacesDraft: true, at: timestamp)
+      controller = staged
+      nodeId = commit.nodeId
+      try await reload()
+      editorTitleLaneOwnsDraft = self.document?.editorIngressRevision != nil
+      publish()
+      await sync?.requestDrain()
+      return true
+    }
+    return nodeId
+  }
+
+  @discardableResult
+  private func changeStoredText(
+    _ expectedMarkdown: String, _ change: () async throws -> Bool
+  ) async throws -> Bool {
+    try await withTransition {
+      try requireWritable()
+      do {
+        return try await attemptChange(expectedMarkdown, change)
+      } catch let error as StoreError {
+        switch error {
+        case .staleGeneration, .headMoved, .parentMismatch: break
+        default: throw error
+        }
+        try await rebuildControllerFromStore()
+        return try await attemptChange(expectedMarkdown, change)
+      }
+    }
+  }
+
+  private func attemptChange(
+    _ expectedMarkdown: String, _ change: () async throws -> Bool
+  ) async throws -> Bool {
+    try await catchUpWithStore()
+    guard shows(expectedMarkdown) else {
+      publish()
+      return false
+    }
+    try await performFlush(claimingServerDraft: true)
+    guard shows(expectedMarkdown) else { return false }
+    return try await change()
   }
 
   // MARK: - Overflow moves
@@ -894,11 +947,8 @@ public actor DocumentSession {
   private func performOverflowMove(
     expectedMarkdown: String, range: NSRange, replacement: String, intent: OverflowMoveIntent
   ) async throws -> Bool {
-    try await withTransition {
-      try requireWritable()
-      try await performFlush(claimingServerDraft: shows(expectedMarkdown))
+    try await changeStoredText(expectedMarkdown) {
       guard let document, var staged = controller else { throw SessionError.notOpen }
-      guard (document.displayMarkdown as NSString).isEqual(to: expectedMarkdown) else { return false }
       let next = (expectedMarkdown as NSString).replacingCharacters(in: range, with: replacement)
       let caret = range.location + (replacement as NSString).length
       let timestamp = now()
@@ -998,12 +1048,7 @@ public actor DocumentSession {
   private func moving(_ move: () async throws -> Bool) async throws -> Bool {
     try await withTransition {
       try requireWritable()
-      try await followStore()
-      if let document, !document.holdsServerDraft, let draft = document.draftMarkdown,
-        controller.map({ !Self.sameText($0.draft, draft) }) == true
-      {
-        try await rebuildControllerFromStore()
-      }
+      try await catchUpWithStore()
       for _ in 0..<Self.maxMoveAttempts {
         guard !Task.isCancelled else { return false }
         let conflict = document?.divergedRemoteHeadNodeId
@@ -1337,6 +1382,15 @@ public actor DocumentSession {
     }
   }
 
+  private func catchUpWithStore() async throws {
+    try await followStore()
+    if let document, !document.holdsServerDraft, let draft = document.draftMarkdown,
+      controller.map({ !Self.sameText($0.draft, draft) }) == true
+    {
+      try await rebuildControllerFromStore()
+    }
+  }
+
   private func reload() async throws {
     document = try await store.document(localId: documentLocalId)
     nodesById = indexNodes(try await store.nodes(documentLocalId: documentLocalId).map(\.docNode))
@@ -1387,8 +1441,7 @@ public actor DocumentSession {
   }
 
   private func isSuggestion(_ nodeId: String) -> Bool {
-    guard let origin = nodesById[nodeId]?.origin else { return false }
-    return origin.hasPrefix("review:") || origin.hasPrefix("ai:review:")
+    nodesById[nodeId].map { isSuggestionOrigin($0.origin) } ?? false
   }
 
   private func scheduleIdleCommit(generation: Int) {

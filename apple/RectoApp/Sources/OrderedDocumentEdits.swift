@@ -119,9 +119,10 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
 
     @discardableResult
     func accept(
-        markdown: String, selection: NodeSelection? = nil, structural: Bool = false, origin: String? = nil
+        markdown: String, selection: NodeSelection? = nil, structural: Bool = false, origin: String? = nil,
+        takenBeforeFreeze: Bool = false
     ) -> Bool {
-        guard isAccepting else { return false }
+        guard isAccepting || takenBeforeFreeze && worker != nil else { return false }
         do {
             let wordCount = countWords(markdown)
             let receipt = tracksHistoryReceipts ? UUID() : nil
@@ -180,9 +181,9 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
     }
 
     func freezeAndDrain() async {
-        await beforeDrain?()
         isAccepting = false
         onAcceptanceChanged?(false)
+        await beforeDrain?()
         await waitUntilDrained()
     }
 

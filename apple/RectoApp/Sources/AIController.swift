@@ -446,6 +446,7 @@ final class AIController {
         let shown = storage().markdown
         opening = Task {
             await model.keepAlternative()
+            guard !Task.isCancelled else { return }
             guard let range = range.carried(from: shown, to: storage().markdown) else {
                 errorMessage = "The document changed after you selected the text. Select it again."
                 return
@@ -460,11 +461,16 @@ final class AIController {
             errorMessage = "Select the text to rewrite."
             return
         }
-        selection = Selection(range: range, text: (markdown as NSString).substring(with: range), markdown: markdown)
-        withConsent { [weak self] in self?.sheet = .transform }
+        let opened = Selection(range: range, text: (markdown as NSString).substring(with: range), markdown: markdown)
+        selection = opened
+        withConsent { [weak self] in
+            guard let self, selection == opened else { return }
+            sheet = .transform
+        }
     }
 
     private func stopTransform() {
+        opening?.cancel()
         opening = nil
         selection = nil
         transformRun = nil
@@ -491,23 +497,20 @@ final class AIController {
             let next = (try? await SharedRectoCore.core().normalize(replaced)) ?? replaced
             let warnings = (try? await SharedRectoCore.core().transformWarnings(
                 original: selection.text, rewritten: output, presetId: presetId)) ?? []
-            let known = Set(await model.historyNodes().map(\.nodeId))
             guard transformRun == run else { return }
             guard !Self.isSame(replaced, selection.markdown), !Self.isSame(next, selection.markdown) else {
                 transformState = .unchanged
                 return
             }
-            let storage = storage()
-            guard model.preview == nil, Self.isSame(storage.markdown, selection.markdown) else {
-                throw AIClient.Failure.message("The document changed during the rewrite. Nothing was applied.")
-            }
-            storage.markdown = next
-            guard model.accept(RectoEditorEdit(markdown: next, structural: true), from: storage, origin: "ai:\(label)") else {
+            let committed: String?
+            do {
+                committed = try await model.applyRewrite(next, of: selection.markdown, origin: "ai:\(label)")
+            } catch {
                 throw AIClient.Failure.message("Recto couldn’t put the rewrite in the draft. Your text hasn’t changed.")
             }
-            await model.save()
-            let version = await model.historyNodes()
-                .last { !known.contains($0.nodeId) && $0.origin == "ai:\(label)" }?.nodeId
+            guard let version = committed else {
+                throw AIClient.Failure.message("The document changed during the rewrite. Nothing was applied.")
+            }
             guard transformRun == run else { return await takeBack(version) }
             rewriteVersion = version
             let pending = settings.aiTransformMode == .pending
@@ -532,15 +535,12 @@ final class AIController {
     /// Reject: the AI edit is its own node, so undo takes it back.
     func reject() async {
         let version = rewriteVersion
-        let applied = if case .done = transformState { true } else { false }
         keep()
-        if applied { await takeBack(version) }
+        if let version { await takeBack(version) }
     }
 
-    private func takeBack(_ version: String?) async {
-        var undone: Bool? = false
-        if let version { undone = await model.takeBack(version) }
-        if undone == false {
+    private func takeBack(_ version: String) async {
+        if await model.takeBack(version) == false {
             errorMessage = "The draft changed after the rewrite, so Recto didn’t undo it. The earlier text is in History."
         }
     }

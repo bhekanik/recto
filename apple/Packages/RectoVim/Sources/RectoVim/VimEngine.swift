@@ -347,8 +347,9 @@ public final class VimEngine {
         functions.restoreState.call(withArguments: [json])
     }
 
-    public func clearState() {
-        functions.clearState.call(withArguments: [])
+    @discardableResult
+    public func clearState() throws -> VimResult {
+        try decode("clearState", functions.clearState.call(withArguments: []))
     }
 
     // MARK: - Bridge

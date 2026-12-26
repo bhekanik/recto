@@ -151,8 +151,13 @@ struct VimPresentationHostTests {
         let (file, third, thirdWindow, pressFile) = try await open("file\n", isAccountText: false)
         defer { thirdWindow.close() }
 
+        pressFile("/private")
+        #expect(third.controller.status?.prompt != nil)
+
         memory.forget()
         #expect(memory.saved.isEmpty)
+        #expect(third.controller.status?.prompt == nil)
+        #expect(third.controller.status?.mode == "normal")
         for state in [first, second, third] {
             #expect(state.controller.saveState().map { !$0.contains("private") } ?? true)
         }

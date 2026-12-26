@@ -72,4 +72,26 @@ struct CompositionTests {
         #expect(view.string == expected)
         #expect(recorder.edits == (ending == .cancel ? [] : [expected]))
     }
+
+    @Test("a word composed on a line the web changes twice lands between its own neighbours")
+    func composedOnAChangedLine() throws {
+        let storage = RectoTextStorage(documentId: UUID().uuidString, markdown: "A tiny plan here.")
+        let harness = WindowHarness(
+            RectoEditorView(
+                storage: storage, styler: MarkdownStyler(presentation: .rich, theme: .twilight), onEdit: { _ in }),
+            size: CGSize(width: 640, height: 320))
+        defer { harness.tearDown() }
+        let view = try #require(harness.editorTextView)
+        _ = harness.window.makeFirstResponder(view)
+        view.setSelectedRange(NSRange(location: 7, length: 0))
+        view.setMarkedText(
+            "\u{306B}", selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        storage.markdown = "A small plan there."
+        harness.layout()
+        view.insertText("\u{65E5} ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        harness.layout()
+        #expect(storage.markdown == "A small \u{65E5} plan there.")
+        #expect(view.string == storage.markdown)
+    }
 }

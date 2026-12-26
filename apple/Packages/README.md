@@ -376,7 +376,7 @@ engine.noremap("jk", to: "<Esc>", context: .insert)
 engine.setOption("ignorecase", true)
 let saved = engine.saveState()      // named registers + marks, as JSON
 engine.restoreState(saved)
-engine.clearState()                 // forget all of it, and search, macros and `.`
+try engine.clearState()             // forget all of it, and search, macros, `.`, prompts and the mode
 ```
 
 `saveState` is deliberately not the whole vim state: mode, pending keys and

@@ -23,7 +23,7 @@ private struct SeededNumbers: RandomNumberGenerator {
 struct WebTextFuzzTests {
   enum Step: CaseIterable {
     case key, twoKeys, paste, rewrite, look, pause, flush, undo, redo, jump, sync, sync2, offline, lostReply
-    case webDraft, webDraft2, webCommit, webUndo, keepMine, keepTheirs, relaunch
+    case webDraft, webDraft2, webCommit, webUndo, keepMine, keepTheirs, relaunch, wording, assist
   }
 
   @Test("no word typed on either side goes without a copy in the history", arguments: 1...250)
@@ -58,6 +58,23 @@ struct WebTextFuzzTests {
             document.holdsServerDraft && screen.textRevision == document.draftRevision
           words.append(word)
           screen = try await mac.type(word, structural: !replacesSeenWebText, shown: screen)
+        case .wording:
+          let end = NSRange(location: (screen.markdown as NSString).length, length: 0)
+          if try await mac.session.applyWriting(
+            expectedMarkdown: screen.markdown, replacing: end, with: " " + word, writing: WritingState())
+          {
+            words.append(word)
+            #expect(try await mac.document().displayMarkdown == screen.markdown + " " + word)
+          }
+          screen = try await mac.settledState()
+        case .assist:
+          if try await mac.session.applyRewrite(
+            expectedMarkdown: screen.markdown, with: screen.markdown + " " + word, origin: "ai:x") != nil
+          {
+            words.append(word)
+            #expect(try await mac.document().displayMarkdown == screen.markdown + " " + word)
+          }
+          screen = try await mac.settledState()
         case .look: screen = try await mac.settledState()
         case .pause: mac.clock.advance(by: 600)
         case .flush: try await mac.session.flush()
