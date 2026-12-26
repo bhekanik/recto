@@ -749,33 +749,32 @@ describe("wordings of marked text in Rich", () => {
 	} as const;
 
 	const IMAGE = "![cat](https://x.y/a.png)";
-	const SENTENCES: Record<string, { around: [string, string]; words: string }> =
-		{
-			"a heading's sentence": {
-				around: ["Start.\n\n# ", "\n\nLast."],
-				words: "Old wave.",
-			},
-			"a list item with a flag": {
-				around: ["Start.\n\n- One.\n- ", "\n- Last."],
-				words: "Old<!--flag: rework--> wave.",
-			},
-			"a numbered item with an image": {
-				around: ["Start.\n\n1. ", "\n\nLast."],
-				words: `Old ${IMAGE} wave.`,
-			},
-			"a quote with a footnote": {
-				around: ["Start.\n\n> ", "\n\n[^1]: Note."],
-				words: "Old[^1] wave.",
-			},
-			"a list in a quote": {
-				around: ["Start.\n\n> - ", "\n> - Last."],
-				words: "Old wave.",
-			},
-			"a heading with HTML": {
-				around: ["Start.\n\n## ", "\n\nLast."],
-				words: "Old <kbd>big</kbd> wave.",
-			},
-		};
+	const SENTENCES = {
+		"a heading's sentence": {
+			around: ["Start.\n\n# ", "\n\nLast."],
+			words: "Old wave.",
+		},
+		"a list item with a flag": {
+			around: ["Start.\n\n- One.\n- ", "\n- Last."],
+			words: "Old<!--flag: rework--> wave.",
+		},
+		"a numbered item with an image": {
+			around: ["Start.\n\n1. ", "\n\nLast."],
+			words: `Old ${IMAGE} wave.`,
+		},
+		"a quote with a footnote": {
+			around: ["Start.\n\n> ", "\n\n[^1]: Note."],
+			words: "Old[^1] wave.",
+		},
+		"a list in a quote": {
+			around: ["Start.\n\n> - ", "\n> - Last."],
+			words: "Old wave.",
+		},
+		"a heading with HTML": {
+			around: ["Start.\n\n## ", "\n\nLast."],
+			words: "Old <kbd>big</kbd> wave.",
+		},
+	} as const;
 
 	const REWRITTEN_BY_RICH = ["a reference link", "a table"];
 
