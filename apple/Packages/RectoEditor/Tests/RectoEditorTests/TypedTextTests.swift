@@ -30,9 +30,78 @@ struct TypedTextTests {
             base: "Keep. Very wordy. End.", typed: "Keep. Very wordy. End.\nNew line.",
             web: "Keep. Wordy. End.\n", expected: "Keep. Wordy. End.\nNew line."),
         Merge(base: "Hi 👋 there", typed: "Hi 👋🏽 there", web: "Hi 👋 here", expected: "Hi 👋🏽 here"),
+        Merge(
+            base: "A small plan here.", typed: "The tiny big plan here.", web: "A tiny plan here.",
+            expected: "The tiny big plan here."),
+        Merge(
+            base: "A small plan here.", typed: "The tiny plan here.", web: "A tiny big plan here.",
+            expected: "The tiny big plan here."),
+        Merge(base: "A small plan.", typed: "A tiny big plan.", web: "A small big plan.", expected: "A tiny big plan."),
+        Merge(base: "a  b", typed: "x mid y", web: "a mid b", expected: "x mid y"),
+        Merge(base: "one   two", typed: "ONE mid TWO", web: "one mid two", expected: "ONE mid TWO"),
+        Merge(base: "a \tb", typed: "x mid\ty", web: "a mid\tb", expected: "x mid\ty"),
+        Merge(base: "We saw  cat.", typed: "We saw a huge dog.", web: "We saw huge cat.", expected: "We saw a huge dog."),
+        Merge(base: "x a f-f f-f e", typed: "x a f-X Y-Z e", web: "b a f-f Y-f e", expected: "b a f-X Y-Z e"),
+        Merge(base: "one two three", typed: "P Q R S", web: "P R S", expected: "P Q R S"),
+        Merge(base: "a cat", typed: "a big cat", web: "a dog", expected: "a big dog"),
+        Merge(base: "a cat", typed: "a dog", web: "a big cat", expected: "a big dog"),
+        Merge(base: "one two", typed: "X, two", web: "one Y", expected: "X, Y"),
+        Merge(base: "foo bar", typed: "foo, bar", web: "foo big bar", expected: "foo, big bar"),
+        Merge(base: "red green", typed: "big new green", web: "new big green", expected: "new big green"),
+        Merge(base: "Hello there", typed: "Hello there.", web: "Hello there More", expected: "Hello there. More"),
+        Merge(
+            base: "One.", typed: "One.\nThis is the start.", web: "One.\nThe end is near.",
+            expected: "One.\nThe end is near.\nThis is the start."),
+        Merge(base: "Hi 👋 there", typed: "Hi 🎉 there", web: "Hi bye", expected: "Hi bye 🎉"),
+        Merge(base: "東京", typed: "x京", web: "東y", expected: "x y"),
+        Merge(base: "one\r\ntwo", typed: "one\r\nMID\r\ntwo", web: "ONE\r\ntwo", expected: "ONE\r\nMID\r\ntwo"),
     ])
     func merges(example: Merge) {
         #expect(replay(example.typed, over: example.base, onto: example.web) == example.expected)
+    }
+
+    @Test("a word at the edge of a passage that both long drafts share stays whole", arguments: [
+        ("👋", "👋🏽", "🎉"), ("cafe", "cafe\u{301}", "tea"), ("word", "wording", "plan"), ("word", "reword", "plan"),
+    ])
+    func passageEdges(old: String, web: String, typed: String) {
+        func draft(_ first: String, _ word: String, _ last: String, padding: Int) -> String {
+            let start = (0..<620).map { "p\($0) " }.joined()
+            return "\(first) \(start)\(String(repeating: "x", count: padding)) \(word) tail \(last) " + (0..<200).map { "s\($0) " }.joined()
+        }
+        for padding in [1_003] + Array(1_100...1_123) {
+            let shown = draft("START", old, "END", padding: padding)
+            let current = draft("WEB", web, "WEBEND", padding: padding)
+            #expect((shown as NSString).range(of: " \(old) ").carried(from: shown, to: current) == nil, "padding \(padding)")
+            #expect(replay(draft("START", typed, "END", padding: padding), over: shown, onto: current)
+                == draft("WEB", "\(web) \(typed)", "WEBEND", padding: padding), "padding \(padding)")
+        }
+    }
+
+    @Test("a long draft without words does not hold up the writer", arguments: ["--- | --- | ---\n", ".", "   \n", "👋"])
+    func noWords(pattern: String) {
+        let base = String(repeating: pattern, count: 100_000 / pattern.utf8.count)
+        let held = (1...20).map { String(repeating: "m", count: $0) + base }
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let merged = RectoTextStorage.replaying(held, typedOver: base, onto: "A" + base + "Z")
+        let milliseconds = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1_000_000
+        #expect(milliseconds < 500)
+        #expect(merged.allSatisfy { $0.contains("m") && $0.contains("A") && $0.hasSuffix("Z") })
+    }
+
+    @Test("a selection is lost when nobody can know which words it covers", arguments: [
+        ("The very very good plan.", "very very", "The very good plan."),
+        ("cat cat dog", "cat cat", "cat dog"),
+        ("hey cat cat", "cat cat", "hey cat"),
+        ("hey cat cat dog", "cat cat", "hey cat dog"),
+        ("hey cat cat bye", "cat cat ", "hey cat bye"),
+        ("We met cat, cat today.", "We met cat, cat", "We met cat today."),
+        ("前東京東京後", "東京東京", "前東京後"),
+        ("hi 👋 👋 bye", "👋 👋", "hi 👋 bye"),
+        ("the cat cat sat", "cat ", "the cat sat"),
+        ("the cat sat", "cat", "the cat cat sat"),
+    ])
+    func unknownSelection(old: String, selected: String, new: String) {
+        #expect((old as NSString).range(of: selected).carried(from: old, to: new) == nil)
     }
 
     @Test("text typed in a long draft stays in its place, and the draft is there one time", arguments: Script.allCases, [1, 2])
@@ -128,6 +197,116 @@ struct TypedTextTests {
             let after = found[place...].first { $0.hasPrefix("w") }
             #expect(before == untouched.last { $0 < start }.map { "w\($0)" }, "\(word) in \(context)")
             #expect(after == untouched.first { $0 >= start }.map { "w\($0)" }, "\(word) in \(context)")
+        }
+    }
+
+    @Test("a selection carried through random changes covers the same whole words", arguments: 1...400)
+    func randomSelections(seed: Int) {
+        var numbers = SeededNumbers(state: UInt64(seed) &* 15_485_863)
+        let style = Style.allCases[seed % Style.allCases.count]
+        let repeats = seed % 3 == 0
+        let count = seed % 40 == 0 ? 900 : Int.random(in: 2...14, using: &numbers)
+        let base = (0..<count).map { Piece(word: style.word(repeats ? Int.random(in: 0..<2, using: &numbers) : $0), gap: style.gaps.randomElement(using: &numbers)!) }
+        let first = Int.random(in: 0..<count, using: &numbers)
+        let selected = first..<Int.random(in: first..<min(count, first + 4), using: &numbers) + 1
+        var changed = base.enumerated().map { (index: Int?.some($0.offset), piece: $0.element) }
+        for change in 0..<Int.random(in: 1...3, using: &numbers) {
+            let at = Int.random(in: 0...changed.count, using: &numbers)
+            if Bool.random(using: &numbers), at < changed.count {
+                changed.removeSubrange(at..<min(changed.count, at + Int.random(in: 1...2, using: &numbers)))
+            }
+            if Bool.random(using: &numbers) {
+                let word = style.word(repeats ? change % 2 : 5_000 + change)
+                changed.insert((nil, Piece(word: word, gap: style.gaps.randomElement(using: &numbers)!)), at: min(at, changed.count))
+            }
+        }
+        let old = text(base)
+        let new = text(changed.map(\.piece))
+        func range(_ pieces: ArraySlice<Piece>, in all: [Piece]) -> NSRange {
+            let start = text(Array(all[..<pieces.startIndex])).utf16.count
+            return NSRange(location: start, length: text(Array(pieces)).utf16.count - pieces.last!.gap.utf16.count)
+        }
+        let selection = range(base[selected], in: base)
+        let moved = selection.carried(from: old, to: new)
+        let context = "seed \(seed): \(selection) of \(old.debugDescription) in \(new.debugDescription) is \(String(describing: moved))"
+        if let moved {
+            guard moved.location >= 0, moved.upperBound <= new.utf16.count else {
+                Issue.record("\(context)")
+                return
+            }
+            #expect(Array((new as NSString).substring(with: moved).utf16) == Array((old as NSString).substring(with: selection).utf16), "\(context)")
+            for edge in [moved.location, moved.upperBound] where edge < new.utf16.count {
+                #expect((new as NSString).rangeOfComposedCharacterSequence(at: edge).location == edge, "\(context)")
+            }
+        }
+        guard !repeats else { return }
+        let place = changed.firstIndex { $0.index == selected.lowerBound }
+        let isWhole = place.map { changed[$0...].prefix(selected.count).map(\.index) == selected.map { $0 } } ?? false
+        #expect(moved == (isWhole ? range(changed.map(\.piece)[place!..<place! + selected.count], in: changed.map(\.piece)) : nil), "\(context)")
+    }
+
+    @Test("a random merge loses no word, repeats none and splits none", arguments: 1...600)
+    func randomSharedWords(seed: Int) {
+        var numbers = SeededNumbers(state: UInt64(seed) &* 32_452_843)
+        let style = Style.allCases[seed % Style.allCases.count]
+        let count = seed % 60 == 0 ? 900 : Int.random(in: 1...10, using: &numbers)
+        let base = (0..<count).map { Piece(word: style.word($0), gap: style.gaps.randomElement(using: &numbers)!) }
+        let shared = (0..<count).map { _ in Int.random(in: 0..<3, using: &numbers) == 0 }
+
+        func side(_ name: Int) -> (pieces: [Piece], removed: Set<Int>, added: Set<String>) {
+            var pieces: [Piece] = []
+            var removed: Set<Int> = []
+            var added: Set<String> = []
+            for (index, piece) in base.enumerated() {
+                let change = count > 20 && index % 97 > 2 ? 9 : Int.random(in: 0..<6, using: &numbers)
+                guard change < 3 else { pieces.append(piece); continue }
+                var words = (0..<Int.random(in: 0..<3, using: &numbers)).map { style.word(name + index * 3 + $0) }
+                if shared[index] { words.insert(style.word(20_000 + index), at: Int.random(in: 0...words.count, using: &numbers)) }
+                pieces += words.map { Piece(word: $0, gap: piece.gap) }
+                added.formUnion(words)
+                if change == 0 { pieces.append(piece) } else { removed.insert(index) }
+            }
+            return (pieces, removed, added)
+        }
+        let mine = side(5_000)
+        let web = side(10_000)
+        let merged = replay(text(mine.pieces), over: text(base), onto: text(web.pieces))
+        let expected = base.indices.filter { !mine.removed.contains($0) && !web.removed.contains($0) }.map { base[$0].word }
+            + mine.added.union(web.added)
+        let context = "seed \(seed): \(text(base).debugDescription), typed \(text(mine.pieces).debugDescription), web \(text(web.pieces).debugDescription), merged \(merged.debugDescription)"
+        #expect(style.words(in: merged).sorted() == expected.sorted(), "\(context.prefix(1_500))")
+    }
+
+    enum Style: CaseIterable {
+        case prose, emoji, combining, chinese, windowsLines, mixed
+
+        var gaps: [String] {
+            switch self {
+            case .prose: [" ", " ", ", ", ". ", "\n\n", " (", ") ", "  "]
+            case .emoji: [" ", "", "\n"]
+            case .combining: [" ", ". ", "-"]
+            case .chinese: ["", "", "。", "\n"]
+            case .windowsLines: [" ", "\r\n", "\r\n\r\n"]
+            case .mixed: [" ", "\r\n", " | "]
+            }
+        }
+
+        func word(_ number: Int) -> String {
+            let style: Style = self == .mixed ? [.prose, .emoji, .combining][number % 3] : self
+            return switch style {
+            case .prose, .windowsLines, .mixed: "w\(number)"
+            case .emoji: String(UnicodeScalar(0x1F400 + number % 60)!) + String(UnicodeScalar(0x1F3FB + number / 60 % 5)!)
+                + String(repeating: "\u{200D}🚀", count: number / 300)
+            case .combining: "e\u{301}\(number)a\u{308}"
+            case .chinese: String(UnicodeScalar(0x4E00 + number)!)
+            }
+        }
+
+        func words(in text: String) -> [String] {
+            switch self {
+            case .emoji, .chinese: text.filter { !$0.isWhitespace && !$0.isPunctuation }.map(String.init)
+            default: text.split { $0.isWhitespace || $0.isPunctuation || $0 == "|" }.map(String.init)
+            }
         }
     }
 
