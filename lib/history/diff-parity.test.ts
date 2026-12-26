@@ -1,20 +1,21 @@
 import { describe, expect, it } from "vitest";
 // The per-hunk accept feature is SERVER-AUTHORITATIVE: the client (lib/history/diff.ts)
 // renders hunks and sends only hunk INDICES; the server (convex/history.ts) reconstructs
-// the merged markdown from those indices. Convex modules can't import from lib/, so
-// `diffRuns` / `groupHunks` / `applyAcceptedHunks` are DUPLICATED in convex/history.ts.
+// the merged markdown from those indices.
+// `groupHunks` / `applyAcceptedHunks` are DUPLICATED in convex/history.ts, and the server
+// diffs with lib/review/merge.ts `previewRuns` while released Mac builds port `diffRuns`.
 // If the two copies ever silently diverge — different runs, different hunk grouping, or
 // different merged output — the owner's live document gets the WRONG text merged in.
 //
-// This is a guard test: it imports the three functions from BOTH copies (aliased
+// This is a guard test: it imports the three functions from BOTH sides (aliased
 // `convex*` / `lib*`) and asserts they agree on every output, for a representative +
 // adversarial corpus, at both granularities, across ALL hunk-accept subsets. It must
 // FAIL if the implementations diverge in runs, hunk grouping, or merged output.
 import {
 	applyAcceptedHunks as convexApplyAcceptedHunks,
-	diffRuns as convexDiffRuns,
 	groupHunks as convexGroupHunks,
 } from "../../convex/history";
+import { previewRuns } from "../review/merge";
 import {
 	applyAcceptedHunks as libApplyAcceptedHunks,
 	diffRuns as libDiffRuns,
@@ -112,7 +113,7 @@ describe("diff implementation parity: convex/history.ts vs lib/history/diff.ts",
 		expect(typeof libApplyAcceptedHunks, "lib.applyAcceptedHunks").toBe(
 			"function",
 		);
-		expect(typeof convexDiffRuns, "convex.diffRuns").toBe("function");
+		expect(typeof previewRuns, "previewRuns").toBe("function");
 		expect(typeof convexGroupHunks, "convex.groupHunks").toBe("function");
 		expect(typeof convexApplyAcceptedHunks, "convex.applyAcceptedHunks").toBe(
 			"function",
@@ -126,7 +127,7 @@ describe("diff implementation parity: convex/history.ts vs lib/history/diff.ts",
 			it(`agrees on diffRuns + groupHunks + every accept-subset — ${label}`, () => {
 				// 1) Runs must be identical.
 				const libRuns = libDiffRuns(a, b, g);
-				const cvxRuns = convexDiffRuns(a, b, g);
+				const cvxRuns = previewRuns(a, b, g)?.runs ?? [];
 				expectRunsEqual(libRuns, cvxRuns, `${label}: diffRuns`);
 
 				// 2) Hunk grouping must be identical (indices + run-index spans).

@@ -1,6 +1,18 @@
 import type { GenericMutationCtx, GenericQueryCtx } from "convex/server";
-import { getDocumentSize, v } from "convex/values";
+import { ConvexError, getDocumentSize, type Infer, v } from "convex/values";
 import { z } from "zod";
+import { computePatch, encodePatch } from "../lib/history/patch";
+import {
+	type BranchMerge,
+	mergeBranch,
+	reviewHunks,
+	textEdits,
+} from "../lib/review/merge";
+import {
+	decodeWritingState,
+	mapWritingState,
+	materializeWriting,
+} from "../lib/writing/state";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query } from "./_generated/server";
@@ -11,17 +23,17 @@ import { syncBlobReferences } from "./blobReferences";
 import {
 	MARKDOWN_TOO_LARGE_MESSAGE,
 	MAX_MARKDOWN_LENGTH,
+	nextDocumentUpdatedAt,
 	requireDocumentTextFits,
 	requireOwnedDocument,
 	requirePatch,
 	requireUserId,
+	requireWritingFits,
 	utf8Length,
 } from "./documents";
 import {
 	applyAcceptedHunks,
 	applyPatch,
-	type DiffGranularity,
-	diffRuns,
 	groupHunks,
 	materialize,
 	type ServerNode,
@@ -40,9 +52,8 @@ const selectionValidator = v.union(
 
 /**
  * Synthetic attribution for AI-authored review feedback (plan 011). MUST stay in
- * sync with `lib/ai/review.ts` (`AI_REVIEWER_AUTHOR_ID` / `AI_CHAT_MODEL`) —
- * Convex function modules can't import from `lib/` (the bundle is self-contained),
- * so these are duplicated literals, not imports. The AI branch's `reviewerUserId`
+ * sync with `lib/ai/review.ts` (`AI_REVIEWER_AUTHOR_ID` / `AI_CHAT_MODEL`):
+ * these are duplicated literals, not imports. The AI branch's `reviewerUserId`
  * is this synthetic id (there is no Clerk user for the AI), and its nodes carry an
  * `ai:review:<model>` origin so `listOpenBranches` can label + count them.
  */
@@ -116,7 +127,7 @@ function roughWordCount(markdown: string): number {
 /**
  * Prettify a model id's last path segment into a short display label —
  * `"z-ai/glm-5.2"` → `"GLM 5.2"`. Duplicated from `modelLabel` in lib/ai/review.ts
- * (Convex modules can't import from lib/), kept identical so the AI reviewer's name
+ * and kept identical so the AI reviewer's name
  * matches between the review surface and the AI review panel.
  */
 function aiModelLabel(model: string): string {
@@ -423,10 +434,12 @@ export const documentShareState = query({
 
 /**
  * Reviewer suggestion append. APPEND-ONLY, access-gated at "suggester".
- * Inserts an immutable docNode (idempotent on (documentId, nodeId), origin
- * `review:<reviewerUserId>`) and opens-or-advances the caller's reviewBranches
- * row. NEVER patches the documents row — this is the isolation boundary that
- * keeps the owner's markdown / currentNodeId untouched (plan 010).
+ * Inserts an immutable docNode (origin `review:<reviewerUserId>`) and
+ * opens-or-advances the caller's own open reviewBranches row; any other
+ * `branchId` is ignored. Re-sending a node the caller already appended returns
+ * the first answer and changes nothing. NEVER patches the documents row — this
+ * is the isolation boundary that keeps the owner's markdown / currentNodeId
+ * untouched (plan 010).
  */
 export const reviewerAppend = mutation({
 	args: {
@@ -446,73 +459,76 @@ export const reviewerAppend = mutation({
 			"suggester",
 		);
 
-		// Idempotent append — exactly like docNodes.append, tagged review:<userId>.
-		let mustInsertNode = false;
-		let nodeText = "";
-		const existing = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document_node", (q) =>
-				q.eq("documentId", args.documentId).eq("nodeId", args.nodeId),
-			)
-			.unique();
-		if (!existing) {
-			// A suggester writes client-supplied node data into the OWNER's docNodes
-			// table — validate it before it can corrupt the owner's tree or DoS the
-			// owner's review surface on materialize (security hardening).
-
-			// (a) parentNodeId must reference an existing node IN THIS document.
-			const parent = await ctx.db
-				.query("docNodes")
-				.withIndex("by_document_node", (q) =>
-					q.eq("documentId", args.documentId).eq("nodeId", args.parentNodeId),
-				)
-				.unique();
-			if (!parent) throw new Error("Parent node not found");
-
-			// (c) Bound patch + snapshot length (same cap as documents.updateMarkdown).
-			if (utf8Length(args.patch) > MAX_MARKDOWN_LENGTH) {
-				throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
-			}
-			if (
-				args.snapshot !== undefined &&
-				utf8Length(args.snapshot) > MAX_MARKDOWN_LENGTH
-			) {
-				throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
-			}
-
-			// (b) Patch must be well-formed: parse-safe JSON with integer from/to within
-			// the parent's materialized markdown bounds and a string insert. Keep
-			// applyPatch strict — reject here so a bad patch never lands in the table.
-			const rows = await ctx.db
-				.query("docNodes")
-				.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-				.collect();
-			const parentMarkdown = materialize(parent.nodeId, rows.map(toServerNode));
-			requirePatch(args.patch);
-			nodeText = applyPatch(parentMarkdown, args.patch);
-
-			// Inserted below, once the branch it belongs to is known — the node
-			// carries `branchId` so account deletion can decide per branch rather
-			// than per (document, reviewer) (ADR-21).
-			mustInsertNode = true;
-		}
-
-		// Open-or-advance this reviewer's branch row (status "open").
-		const now = Date.now();
-		let branch = args.branchId ? await ctx.db.get(args.branchId) : null;
-		if (branch && branch.documentId !== args.documentId) branch = null;
-
-		if (!branch) {
-			// One open branch per (document, reviewer) for v1 — reuse if present.
-			branch = await ctx.db
+		const ownOrigin = `review:${userId}`;
+		const ownOpenBranch = () =>
+			ctx.db
 				.query("reviewBranches")
 				.withIndex("by_document_reviewer", (q) =>
 					q.eq("documentId", args.documentId).eq("reviewerUserId", userId),
 				)
 				.filter((q) => q.eq(q.field("status"), "open"))
 				.first();
+
+		const existing = await ctx.db
+			.query("docNodes")
+			.withIndex("by_document_node", (q) =>
+				q.eq("documentId", args.documentId).eq("nodeId", args.nodeId),
+			)
+			.unique();
+		if (existing) {
+			if (existing.origin !== ownOrigin) {
+				throw new Error("Node id is already in use");
+			}
+			const branchId = existing.branchId ?? (await ownOpenBranch())?._id;
+			if (!branchId) throw new Error("Branch not found");
+			return { nodeId: args.nodeId, branchId };
 		}
 
+		// A suggester writes client-supplied node data into the OWNER's docNodes
+		// table — validate it before it can corrupt the owner's tree or DoS the
+		// owner's review surface on materialize (security hardening).
+
+		// (a) parentNodeId must reference an existing node IN THIS document.
+		const parent = await ctx.db
+			.query("docNodes")
+			.withIndex("by_document_node", (q) =>
+				q.eq("documentId", args.documentId).eq("nodeId", args.parentNodeId),
+			)
+			.unique();
+		if (!parent) throw new Error("Parent node not found");
+
+		// (b) Bound patch + snapshot length (same cap as documents.updateMarkdown).
+		if (utf8Length(args.patch) > MAX_MARKDOWN_LENGTH) {
+			throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
+		}
+		if (
+			args.snapshot !== undefined &&
+			utf8Length(args.snapshot) > MAX_MARKDOWN_LENGTH
+		) {
+			throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
+		}
+
+		// (c) Patch must be parse-safe, within the parent's materialized markdown
+		// bounds, and leave well-formed text: the Mac refuses a node that does not.
+		const rows = await ctx.db
+			.query("docNodes")
+			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
+			.collect();
+		const parentMarkdown = materialize(parent.nodeId, rows.map(toServerNode));
+		requirePatch(args.patch);
+		const nodeText = applyPatch(parentMarkdown, args.patch);
+		if (!nodeText.isWellFormed() || args.snapshot?.isWellFormed() === false) {
+			throw new Error("Malformed patch");
+		}
+
+		const now = Date.now();
+		const named = args.branchId ? await ctx.db.get(args.branchId) : null;
+		const branch =
+			named?.documentId === args.documentId &&
+			named.reviewerUserId === userId &&
+			named.status === "open"
+				? named
+				: await ownOpenBranch();
 		const branchId = branch
 			? branch._id
 			: await ctx.db.insert("reviewBranches", {
@@ -531,27 +547,25 @@ export const reviewerAppend = mutation({
 			});
 		}
 
-		// The node insert waited for the branch id. Both writes are in the same
-		// transaction, so a node can never exist without the branch it names.
-		if (mustInsertNode) {
-			const nodeRowId = await ctx.db.insert("docNodes", {
-				documentId: args.documentId,
-				nodeId: args.nodeId,
-				parentNodeId: args.parentNodeId,
-				patch: args.patch,
-				snapshot: args.snapshot,
-				selection: args.selection,
-				origin: `review:${userId}`,
-				// Indexed attribution, alongside the `review:<userId>` origin string
-				// the review surface already reads. Account deletion has to find one
-				// reviewer's suggestion nodes across every document they ever
-				// suggested on, and a prefix match is not an index (ADR-21).
-				authorUserId: userId,
-				branchId,
-				createdAt: args.createdAt,
-			});
-			await indexNode(ctx, doc.userId, nodeRowId, args, nodeText);
-		}
+		const node: NewDocNode = {
+			documentId: args.documentId,
+			nodeId: args.nodeId,
+			parentNodeId: args.parentNodeId,
+			patch: args.patch,
+			snapshot: args.snapshot,
+			selection: args.selection,
+			origin: ownOrigin,
+			// Indexed attribution, alongside the `review:<userId>` origin string
+			// the review surface already reads. Account deletion has to find one
+			// reviewer's suggestion nodes across every document they ever
+			// suggested on, and a prefix match is not an index (ADR-21).
+			authorUserId: userId,
+			branchId,
+			createdAt: now,
+		};
+		assertDocNodeFits(node);
+		const nodeRowId = await ctx.db.insert("docNodes", node);
+		await indexNode(ctx, doc.userId, nodeRowId, args, nodeText);
 
 		return { nodeId: args.nodeId, branchId };
 	},
@@ -890,9 +904,272 @@ export const applyAiReview = internalMutation({
 	},
 });
 
+type ReviewRefusalCode =
+	| "review_changed"
+	| "review_closed"
+	| "review_conflict"
+	| "review_history_missing"
+	| "review_too_many_changes";
+
+function refuseReview(code: ReviewRefusalCode, message: string): never {
+	throw new ConvexError({ code, message });
+}
+
+async function requireBranch(
+	ctx: QueryCtx | MutationCtx,
+	args: { documentId: Id<"documents">; branchId: Id<"reviewBranches"> },
+): Promise<Doc<"reviewBranches">> {
+	const branch = await ctx.db.get(args.branchId);
+	if (!branch || branch.documentId !== args.documentId) {
+		throw new Error("Branch not found");
+	}
+	return branch;
+}
+
+function requireOpenBranch(branch: Doc<"reviewBranches">): void {
+	if (branch.status === "open") return;
+	refuseReview(
+		"review_closed",
+		`These suggestions were already ${branch.status}. Nothing was changed.`,
+	);
+}
+
+function forkNodeId(
+	branch: Doc<"reviewBranches">,
+	rows: Doc<"docNodes">[],
+): string | null {
+	const byId = new Map(rows.map((row) => [row.nodeId, row]));
+	let node = byId.get(branch.headNodeId);
+	while (node && node.parentNodeId !== null) {
+		const parent = byId.get(node.parentNodeId);
+		if (
+			parent &&
+			!parent.origin.startsWith("review:") &&
+			!parent.origin.startsWith(AI_REVIEW_ORIGIN_PREFIX)
+		) {
+			return parent.nodeId;
+		}
+		node = parent;
+	}
+	return node?.nodeId ?? null;
+}
+
+type OwnerText = {
+	atHead: string;
+	markdown: string;
+};
+
+function ownerText(doc: Doc<"documents">, nodes: ServerNode[]): OwnerText {
+	const atHead = materialize(doc.currentNodeId, nodes);
+	const draftAhead = doc.markdownHeadNodeId === doc.currentNodeId;
+	return { atHead, markdown: draftAhead ? doc.markdown : atHead };
+}
+
+type LoadedMerge = {
+	rows: Doc<"docNodes">[];
+	owner: OwnerText;
+	merge: BranchMerge;
+};
+
+async function loadMerge(
+	ctx: QueryCtx | MutationCtx,
+	doc: Doc<"documents">,
+	branch: Doc<"reviewBranches">,
+): Promise<LoadedMerge | null> {
+	const rows = await ctx.db
+		.query("docNodes")
+		.withIndex("by_document", (q) => q.eq("documentId", doc._id))
+		.collect();
+	const nodes = rows.map(toServerNode);
+	const fork = forkNodeId(branch, rows);
+	if (fork === null) return null;
+	let owner: OwnerText;
+	let base: string;
+	let suggested: string;
+	try {
+		owner = ownerText(doc, nodes);
+		base = materialize(fork, nodes);
+		suggested = materialize(branch.headNodeId, nodes);
+	} catch {
+		return null;
+	}
+	return { rows, owner, merge: mergeBranch(base, owner.markdown, suggested) };
+}
+
+async function requireMerge(
+	ctx: MutationCtx,
+	doc: Doc<"documents">,
+	branch: Doc<"reviewBranches">,
+): Promise<LoadedMerge> {
+	const loaded = await loadMerge(ctx, doc, branch);
+	if (loaded) return loaded;
+	refuseReview(
+		"review_history_missing",
+		"The version these suggestions were written on is missing from this draft's history, so they can't be merged safely. Reject them and ask for a new review.",
+	);
+}
+
+const reviewedValidator = v.object({
+	branchHeadNodeId: v.string(),
+	headNodeId: v.string(),
+	updatedAt: v.number(),
+});
+type Reviewed = Infer<typeof reviewedValidator>;
+
+function reviewedNow(
+	doc: Doc<"documents">,
+	branch: Doc<"reviewBranches">,
+): Reviewed {
+	return {
+		branchHeadNodeId: branch.headNodeId,
+		headNodeId: doc.currentNodeId,
+		updatedAt: doc.updatedAt,
+	};
+}
+
+function requireReviewed(
+	reviewed: Reviewed | undefined,
+	doc: Doc<"documents">,
+	branch: Doc<"reviewBranches">,
+): void {
+	if (!reviewed) return;
+	const now = reviewedNow(doc, branch);
+	if (
+		reviewed.branchHeadNodeId === now.branchHeadNodeId &&
+		reviewed.headNodeId === now.headNodeId &&
+		reviewed.updatedAt === now.updatedAt
+	) {
+		return;
+	}
+	refuseReview(
+		"review_changed",
+		"The draft or the suggestions changed after you opened this review. Nothing was changed. Check the updated changes and accept again.",
+	);
+}
+
+async function appendOwnerNode(
+	ctx: MutationCtx,
+	doc: Doc<"documents">,
+	fields: Pick<
+		NewDocNode,
+		"nodeId" | "parentNodeId" | "origin" | "createdAt"
+	> & {
+		before: string;
+		after: string;
+		writing?: string;
+	},
+): Promise<Doc<"docNodes">> {
+	const { before, after, ...rest } = fields;
+	const slim: NewDocNode = {
+		...rest,
+		documentId: doc._id,
+		patch: encodePatch(computePatch(before, after)),
+		selection: null,
+	};
+	const full: NewDocNode = { ...slim, snapshot: after };
+	const node = getDocumentSize(full) > MAX_CONVEX_DOCUMENT_BYTES ? slim : full;
+	assertDocNodeFits(node);
+	const rowId = await ctx.db.insert("docNodes", node);
+	await indexNode(ctx, doc.userId, rowId, node, after);
+	const row = await ctx.db.get(rowId);
+	if (!row) throw new Error("Node not found");
+	return row;
+}
+
+function carriedWriting(
+	parentNodeId: string,
+	rows: Doc<"docNodes">[],
+	before: string,
+	after: string,
+): string | undefined {
+	const byId = new Map(rows.map((row) => [row.nodeId, row]));
+	let explicit = byId.get(parentNodeId);
+	while (explicit && !explicit.writing) {
+		explicit = byId.get(explicit.parentNodeId ?? "");
+	}
+	if (!explicit?.writing || !decodeWritingState(explicit.writing)) return;
+	let state = materializeWriting(parentNodeId, byId);
+	if (state.alternatives.length === 0 && state.ghosts.length === 0) return;
+	let markdown = before;
+	for (const edit of textEdits(before, after).reverse()) {
+		markdown =
+			markdown.slice(0, edit.from) + edit.insert + markdown.slice(edit.to);
+		state = mapWritingState(state, edit, markdown);
+	}
+	const writing = JSON.stringify(state);
+	requireWritingFits(writing);
+	return writing;
+}
+
+async function applyAccepted(
+	ctx: MutationCtx,
+	doc: Doc<"documents">,
+	branch: Doc<"reviewBranches">,
+	{ rows, owner }: LoadedMerge,
+	markdown: string,
+): Promise<{ newNodeId: string | null; markdown: string }> {
+	requireDocumentTextFits(markdown, doc.overflowMarkdown);
+	const now = Date.now();
+	await ctx.db.patch(branch._id, { status: "accepted", updatedAt: now });
+	if (markdown === owner.markdown) return { newNodeId: null, markdown };
+
+	let parentNodeId = doc.currentNodeId;
+	let history = rows;
+	if (owner.markdown !== owner.atHead) {
+		const draft = await appendOwnerNode(ctx, doc, {
+			nodeId: crypto.randomUUID(),
+			parentNodeId,
+			origin: "autosave",
+			createdAt: now,
+			before: owner.atHead,
+			after: owner.markdown,
+			writing: carriedWriting(parentNodeId, rows, owner.atHead, owner.markdown),
+		});
+		parentNodeId = draft.nodeId;
+		history = [...rows, draft];
+	}
+	const newNodeId = crypto.randomUUID();
+	await appendOwnerNode(ctx, doc, {
+		nodeId: newNodeId,
+		parentNodeId,
+		origin: "review-accept",
+		createdAt: now,
+		before: owner.markdown,
+		after: markdown,
+		writing: carriedWriting(parentNodeId, history, owner.markdown, markdown),
+	});
+
+	await ctx.db.patch(doc._id, {
+		currentNodeId: newNodeId,
+		markdown,
+		wordCount: roughWordCount(markdown),
+		updatedAt: nextDocumentUpdatedAt(doc.updatedAt),
+		// A pointer move: bump the revision so a client holding the pre-accept
+		// revision cannot pass the CAS and overwrite the accepted head, and
+		// stamp the body as the materialization of the new head.
+		pointerRevision: (doc.pointerRevision ?? 0) + 1,
+		markdownHeadNodeId: newNodeId,
+	});
+	await syncBlobReferences(ctx, doc.userId, "document", doc._id, [
+		markdown,
+		doc.overflowMarkdown ?? "",
+	]);
+	return { newNodeId, markdown };
+}
+
 /**
- * Owner-only. Materialize the branch head and the owner's current node so
- * the review surface can word-diff them (branch-head vs. live-current).
+ * Owner-only. The owner's current text and the result of merging the branch into
+ * it (ADR-40), so the diff on screen is what accepting writes.
+ *
+ * `branchMarkdown` is the MERGED text, not the reviewer's copy: released Mac
+ * builds diff these two strings themselves and send back hunk indices of
+ * `diffRuns(currentMarkdown, branchMarkdown)`. `conflictHunks` lists, per
+ * granularity, the hunks that would replace the owner's own edits. `word` is null
+ * when there are too many changes to review word by word: {@link acceptHunks}
+ * refuses that view and the client shows lines. `hasConflicts` says whether
+ * {@link acceptBranch} refuses. `mergeable` is false when the history the merge
+ * needs is gone; both texts are then the owner's and accepting refuses.
+ * `reviewed` goes back with either accept.
  */
 export const getBranchDiff = query({
 	args: {
@@ -901,132 +1178,79 @@ export const getBranchDiff = query({
 	},
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
-		const branch = await ctx.db.get(args.branchId);
-		if (!branch || branch.documentId !== args.documentId) {
-			throw new Error("Branch not found");
+		const branch = await requireBranch(ctx, args);
+		const reviewed = reviewedNow(doc, branch);
+		const loaded = await loadMerge(ctx, doc, branch);
+		if (!loaded) {
+			return {
+				branchMarkdown: doc.markdown,
+				currentMarkdown: doc.markdown,
+				conflictHunks: { word: [], line: [] },
+				hasConflicts: false,
+				mergeable: false,
+				reviewed,
+			};
 		}
-
-		const rows = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const nodes = rows.map(toServerNode);
-
-		const branchMarkdown = materialize(branch.headNodeId, nodes);
-		const currentMarkdown = materialize(doc.currentNodeId, nodes);
-		return { branchMarkdown, currentMarkdown };
+		const { owner, merge } = loaded;
+		const conflictsIn = (granularity: "word" | "line"): number[] | null =>
+			reviewHunks(owner.markdown, merge, granularity)?.conflicts ?? null;
+		return {
+			branchMarkdown: merge.markdown,
+			currentMarkdown: owner.markdown,
+			conflictHunks: { word: conflictsIn("word"), line: conflictsIn("line") },
+			hasConflicts: merge.conflicts.length > 0,
+			mergeable: true,
+			reviewed,
+		};
 	},
 });
 
 /**
- * Owner-only ACCEPT — additive merge forward, mirroring versions.restore.
- * Materialize the branch head, append a NEW node parented at the owner's CURRENT
- * tip (so concurrent owner edits are preserved), write that markdown, advance
- * currentNodeId. Old history is untouched. Marks the branch "accepted".
+ * Owner-only ACCEPT of a whole branch: a three-way merge (ADR-40) of what the
+ * reviewer changed onto the owner's current text, appended as a node on the
+ * owner's tip. Refuses while any change conflicts with the owner's own edits;
+ * those are chosen one by one through {@link acceptHunks}. `newNodeId` is null
+ * when the owner's text already had every change.
  */
 export const acceptBranch = mutation({
 	args: {
 		documentId: v.id("documents"),
 		branchId: v.id("reviewBranches"),
+		reviewed: v.optional(reviewedValidator),
 	},
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
-		const branch = await ctx.db.get(args.branchId);
-		if (!branch || branch.documentId !== args.documentId) {
-			throw new Error("Branch not found");
+		const branch = await requireBranch(ctx, args);
+		requireOpenBranch(branch);
+		requireReviewed(args.reviewed, doc, branch);
+		const loaded = await requireMerge(ctx, doc, branch);
+		if (loaded.merge.conflicts.length > 0) {
+			refuseReview(
+				"review_conflict",
+				"Some suggestions change text you also edited. Nothing was changed. Review each change and accept the ones you want.",
+			);
 		}
-
-		const rows = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const nodes = rows.map(toServerNode);
-
-		const markdown = materialize(branch.headNodeId, nodes);
-		requireDocumentTextFits(markdown, doc.overflowMarkdown);
-		const parentNodeId = doc.currentNodeId;
-		const parentMarkdown = materialize(parentNodeId, nodes);
-		const newNodeId = crypto.randomUUID();
-		const now = Date.now();
-
-		const nodeRowId = await ctx.db.insert("docNodes", {
-			documentId: args.documentId,
-			nodeId: newNodeId,
-			parentNodeId,
-			patch: JSON.stringify({
-				from: 0,
-				to: parentMarkdown.length,
-				insert: markdown,
-			}),
-			snapshot: markdown,
-			selection: null,
-			origin: "review-accept",
-			createdAt: now,
-		});
-		await syncBlobReferences(ctx, doc.userId, "node", nodeRowId, [
-			JSON.stringify({
-				from: 0,
-				to: parentMarkdown.length,
-				insert: markdown,
-			}),
-			markdown,
-		]);
-
-		await ctx.db.patch(args.documentId, {
-			currentNodeId: newNodeId,
-			markdown,
-			wordCount: roughWordCount(markdown),
-			updatedAt: now,
-			// A pointer move: bump the revision so a client holding the pre-accept
-			// revision cannot pass the CAS and overwrite the accepted head, and
-			// stamp the body as the materialization of the new head.
-			pointerRevision: (doc.pointerRevision ?? 0) + 1,
-			markdownHeadNodeId: newNodeId,
-		});
-		await syncBlobReferences(ctx, doc.userId, "document", args.documentId, [
-			markdown,
-			doc.overflowMarkdown ?? "",
-		]);
-
-		await ctx.db.patch(branch._id, { status: "accepted", updatedAt: now });
-		return { newNodeId, markdown };
+		return await applyAccepted(ctx, doc, branch, loaded, loaded.merge.markdown);
 	},
 });
 
 const diffGranularityValidator = v.union(v.literal("word"), v.literal("line"));
 
 /**
- * Owner-only PARTIAL ACCEPT — accept a SUBSET of a branch's diff hunks.
+ * Owner-only PARTIAL ACCEPT: write only the chosen hunks of the diff between the
+ * owner's current text and the merged text, the same two strings and so the same
+ * hunk indices as {@link getBranchDiff}. Every other hunk keeps the owner's text.
  *
- * Same additive-merge-forward shape as {@link acceptBranch}, but instead of taking
- * the branch head verbatim it reconstructs a partial-merge markdown: it recomputes
- * the `current → branch-head` word/line diff SERVER-SIDE (the SAME `diff` package
- * the review surface renders with) and applies ONLY the hunks in `acceptedHunks`
- * (by stable hunk index). Accepted hunks take the branch's proposed text; every
- * other hunk keeps the owner's current text (the change is discarded). The result
- * is appended as a NEW node parented at the owner's CURRENT tip (preserving any
- * concurrent owner edits) and the documents row is advanced — identical isolation
- * + additive-history guarantees to acceptBranch.
+ * SERVER-AUTHORITATIVE: the client sends hunk INDICES and the granularity it
+ * displayed, never markdown, so it cannot splice arbitrary content.
  *
- * SERVER-AUTHORITATIVE: the client sends only hunk INDICES (+ the granularity it
- * displayed), never markdown — the server is the sole writer of merged text into
- * the owner's doc, so a malicious/buggy client can't splice arbitrary content.
+ * A conflicting hunk replaces words the owner wrote, so its index must also be in
+ * `acceptedConflicts`. A client that does not know about conflicts never sends
+ * that, and is refused instead of overwriting the owner's edit.
  *
- * RESOLUTION SEMANTICS (documented design choice): a partial accept RESOLVES the
- * whole branch — accepted hunks merge forward, every un-accepted hunk is discarded,
- * and the branch is marked `accepted` (it leaves the review surface). This mirrors
- * the existing one-shot accept/reject lifecycle and avoids a "branch stays half
- * open against a moved target" state that would need continuous re-diffing. To
- * apply more of a reviewer's edits later, re-share / re-run the reviewer.
- *
- * Per-edit AI suggestions (Phase B) ride this for free: each AI `quote→replacement`
- * lands at a distinct location, so the branch diff surfaces each as its own hunk —
- * the owner accepts/rejects each AI edit independently via `acceptedHunks`.
- *
- * Edge case: an empty `acceptedHunks` (reject everything) is a valid no-merge that
- * still resolves the branch — equivalent to rejectBranch but recorded as accepted-
- * of-nothing. The reconstructed markdown then equals the owner's current text and
- * the documents row is left untouched (no spurious new node / version churn).
+ * A partial accept RESOLVES the whole branch: the other hunks are discarded and
+ * the branch is marked `accepted`. An empty `acceptedHunks` writes no text and
+ * still resolves it.
  */
 export const acceptHunks = mutation({
 	args: {
@@ -1035,113 +1259,63 @@ export const acceptHunks = mutation({
 		granularity: diffGranularityValidator,
 		/** Stable hunk indices to accept (see history.groupHunks). */
 		acceptedHunks: v.array(v.number()),
+		acceptedConflicts: v.optional(v.array(v.number())),
+		reviewed: v.optional(reviewedValidator),
 	},
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
-		const branch = await ctx.db.get(args.branchId);
-		if (!branch || branch.documentId !== args.documentId) {
-			throw new Error("Branch not found");
+		const branch = await requireBranch(ctx, args);
+		requireOpenBranch(branch);
+		requireReviewed(args.reviewed, doc, branch);
+		const loaded = await requireMerge(ctx, doc, branch);
+		const { owner, merge } = loaded;
+
+		const review = reviewHunks(owner.markdown, merge, args.granularity);
+		if (!review) {
+			refuseReview(
+				"review_too_many_changes",
+				"There are too many changes to review word by word. Nothing was changed. Switch to the line diff and choose the changes there.",
+			);
 		}
-
-		const rows = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const nodes = rows.map(toServerNode);
-
-		const branchMarkdown = materialize(branch.headNodeId, nodes);
-		const parentNodeId = doc.currentNodeId;
-		const parentMarkdown = materialize(parentNodeId, nodes);
-
-		// Recompute the diff the owner reviewed (current → branch) at the same
-		// granularity, then merge ONLY the accepted hunks. Server is the sole author
-		// of the merged text (data safety) — the client supplied no markdown.
-		const granularity: DiffGranularity = args.granularity;
-		const runs = diffRuns(parentMarkdown, branchMarkdown, granularity);
-		const hunks = groupHunks(runs);
-		const hunkCount = hunks.length;
-
-		// Reject silently-stale selections: an index out of range means the client's
-		// diff drifted from the server's (a concurrent owner edit re-shaped the diff).
+		const { runs, conflicts } = review;
+		const hunkCount = groupHunks(runs).length;
+		// An index out of range means the client's diff drifted from the server's.
 		// Fail closed rather than apply the wrong hunk.
 		for (const idx of args.acceptedHunks) {
 			if (!Number.isInteger(idx) || idx < 0 || idx >= hunkCount) {
-				throw new Error(
+				refuseReview(
+					"review_changed",
 					"Stale hunk selection — reopen the diff and try again.",
 				);
 			}
 		}
 
-		const merged = applyAcceptedHunks(runs, args.acceptedHunks);
-
-		// Same ~1 MiB cap as every other write into the owner's doc.
-		requireDocumentTextFits(merged, doc.overflowMarkdown);
-
-		const now = Date.now();
-
-		// Nothing actually merged (rejected everything, or the accepted hunks net to
-		// the current text) → don't churn a new node; just resolve the branch. This
-		// keeps the documents row + history untouched, mirroring rejectBranch's
-		// no-op-on-data guarantee.
-		if (merged === parentMarkdown) {
-			await ctx.db.patch(branch._id, { status: "accepted", updatedAt: now });
-			return {
-				newNodeId: null,
-				markdown: parentMarkdown,
-				acceptedCount: args.acceptedHunks.length,
-				hunkCount,
-			};
+		const accepted = new Set(args.acceptedHunks);
+		const chosen = new Set(args.acceptedConflicts);
+		const unchosen = conflicts.filter(
+			(index) => accepted.has(index) && !chosen.has(index),
+		);
+		if (unchosen.length > 0) {
+			const numbers = unchosen.map((index) => index + 1).join(", ");
+			refuseReview(
+				"review_conflict",
+				`Nothing was changed. These changes replace text you also edited: ${numbers}. Leave them out, or choose the reviewer's version of each.`,
+			);
 		}
 
-		const newNodeId = crypto.randomUUID();
-		const nodeRowId = await ctx.db.insert("docNodes", {
-			documentId: args.documentId,
-			nodeId: newNodeId,
-			parentNodeId,
-			patch: JSON.stringify({
-				from: 0,
-				to: parentMarkdown.length,
-				insert: merged,
-			}),
-			snapshot: merged,
-			selection: null,
-			origin: "review-accept",
-			createdAt: now,
-		});
-		await syncBlobReferences(ctx, doc.userId, "node", nodeRowId, [
-			JSON.stringify({
-				from: 0,
-				to: parentMarkdown.length,
-				insert: merged,
-			}),
-			merged,
-		]);
-
-		await ctx.db.patch(args.documentId, {
-			currentNodeId: newNodeId,
-			markdown: merged,
-			wordCount: roughWordCount(merged),
-			updatedAt: now,
-			pointerRevision: (doc.pointerRevision ?? 0) + 1,
-			markdownHeadNodeId: newNodeId,
-		});
-		await syncBlobReferences(ctx, doc.userId, "document", args.documentId, [
-			merged,
-			doc.overflowMarkdown ?? "",
-		]);
-
-		await ctx.db.patch(branch._id, { status: "accepted", updatedAt: now });
-		return {
-			newNodeId,
-			markdown: merged,
-			acceptedCount: args.acceptedHunks.length,
-			hunkCount,
-		};
+		const result = await applyAccepted(
+			ctx,
+			doc,
+			branch,
+			loaded,
+			applyAcceptedHunks(runs, accepted),
+		);
+		return { ...result, acceptedCount: accepted.size, hunkCount };
 	},
 });
 
 /**
- * Owner-only REJECT — status flag only, NO node deletion. The retention
+ * Owner-only REJECT of an open branch — status flag only, NO node deletion. The retention
  * cron (convex/retention.ts, plan 014) finishes the job once the branch has
  * been closed past the 30-day window: the abandoned branch nodes are pruned and
  * this `reviewBranches` row is GC'd.
@@ -1153,10 +1327,8 @@ export const rejectBranch = mutation({
 	},
 	handler: async (ctx, args) => {
 		await requireOwnedDocument(ctx, args.documentId);
-		const branch = await ctx.db.get(args.branchId);
-		if (!branch || branch.documentId !== args.documentId) {
-			throw new Error("Branch not found");
-		}
+		const branch = await requireBranch(ctx, args);
+		requireOpenBranch(branch);
 		await ctx.db.patch(branch._id, {
 			status: "rejected",
 			updatedAt: Date.now(),

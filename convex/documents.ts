@@ -34,7 +34,7 @@ export function utf8Length(value: string): number {
 export const MARKDOWN_TOO_LARGE_MESSAGE =
 	"Document exceeds the ~1 MiB size limit; split it into multiple documents.";
 
-function nextDocumentUpdatedAt(previous: number): number {
+export function nextDocumentUpdatedAt(previous: number): number {
 	return Math.max(Date.now(), previous + 1);
 }
 
