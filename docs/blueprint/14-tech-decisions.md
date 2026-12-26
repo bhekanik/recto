@@ -1191,13 +1191,15 @@ A reviewer who reopened a shared draft saw only the owner's text. Their next sug
 
 **1. The server returns the reviewer's own open suggestions.** `getReviewerDocument` adds `suggestions` for a `suggester` who has an open branch. It never returns another reviewer's branch. The older fields keep their meaning, so a page from before the release still works.
 
-The server returns `suggestions` only if the version they start from was the owner's text at some time since the share. Without this rule, a reviewer who knew the id of an older version could write a suggestion on it and read that version back. A version counts as shown in one of three ways:
+The server returns `suggestions` only if the version they start from was the owner's current text while the reviewer had access. Without this rule, a reviewer who knew the id of an older version could write a suggestion on it and read that version back. A version counts as shown in one of four ways:
 
 - It is the current version now.
 - It was the current version when the share was made. The share row stores it as `headNodeId`. A role change does not move it.
-- The owner wrote it, or wrote on it, after the share, and the row is not marked `offHead`.
+- It was the current version when the reviewer's suggestion on it was saved. The branch stores it as `shownNodeId`. This also counts after a share was ended and made again, because the reviewer saw that text the first time.
+- The owner wrote it, or wrote on it, after the share, and neither row is marked `offHead`.
 
-`offHead` marks text that was stored but never became the current text. Two writes do this: `docNodes.append` (recovered drafts) and a `commitEdit` that diverged. Every other write of an owner version moves the document in the same transaction: `documents.create`, `ensureRoot`, a normal `commitEdit`, and accepting suggestions. Restoring a version and choosing a wording go through `commitEdit`. Both fields are optional. Shares and rows from before this change do not have them, so a stray text that was stored after an old share still counts as shown.
+`offHead` marks text that was stored but never became the current text. Three writes do this: `docNodes.append` (recovered drafts), a `commitEdit` that diverged, and accepting suggestions while the owner has unsaved text, which stores that text just before the accepted version. Every other write of an owner version moves the document in the same transaction: `documents.create`, `ensureRoot`, a normal `commitEdit`, and the accepted version itself. Restoring a version and choosing a wording go through `commitEdit`. The mark stays when the owner later chooses such a text, so `shownNodeId` decides for suggestions that were written on it. All three fields are optional. Shares, branches and rows from before this change do not have them, so a stray text that was stored after an old share still counts as shown.
+
 The rule is on the read. A page that was open before the owner's latest edit can still save. `reviewerAppend` also refuses a suggestion written on another reviewer's or the assistant's version.
 
 **2. Text that merges cleanly is shown merged.** If the owner has written since, and nothing conflicts, the reviewer sees the owner's newer text with their suggestions in it. Their next suggestion is written on the owner's current node, so the merge in ADR-40 still starts from an owner node. If something conflicts, or the two texts differ by more than 250 edits, the reviewer continues on their own version and the owner decides. The limit keeps the read short for heavily rewritten drafts.
@@ -1214,7 +1216,7 @@ The rule is on the read. A page that was open before the owner's latest edit can
 ### Consequences
 
 - When a suggestion conflicts with the owner's newer text, the reviewer does not see that newer text until the owner accepts or rejects.
-- If the owner goes back to a version from before the share and then forward again without an edit, suggestions written on that older version are not shown to the reviewer when they reopen the draft. The owner still has them until the reviewer's next suggestion.
+- If the owner goes back to an older version or a recovered draft, and moves away from it before the reviewer's first suggestion on it is saved, the reviewer does not see that suggestion when they reopen the draft. The owner still has it until the reviewer's next suggestion.
 - Two open tabs of the same reviewer still replace each other's suggestions: see [`../issues/reviewer-suggestions-in-two-tabs.md`](../issues/reviewer-suggestions-in-two-tabs.md).
 
 ### References

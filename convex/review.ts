@@ -648,6 +648,9 @@ export const reviewerAppend = mutation({
 			nodeCount,
 			byteCount,
 			updatedAt: now,
+			...(parent.nodeId === doc.currentNodeId && {
+				shownNodeId: parent.nodeId,
+			}),
 		};
 		const branchId = branch
 			? branch._id
@@ -1152,7 +1155,7 @@ async function appendOwnerNode(
 	doc: Doc<"documents">,
 	fields: Pick<
 		NewDocNode,
-		"nodeId" | "parentNodeId" | "origin" | "createdAt"
+		"nodeId" | "parentNodeId" | "origin" | "createdAt" | "offHead"
 	> & {
 		before: string;
 		after: string;
@@ -1244,6 +1247,7 @@ async function applyAccepted(
 			parentNodeId,
 			origin: "autosave",
 			createdAt: now,
+			offHead: true,
 			before: owner.atHead,
 			after: owner.markdown,
 			writing: await carriedWriting(
@@ -1491,6 +1495,7 @@ async function wasOwnerTextSince(
 ): Promise<boolean> {
 	if (nodeId === currentNodeId) return true;
 	const node = await path.node(nodeId);
+	if (node?.offHead) return false;
 	const wasCurrent = (row: Doc<"docNodes">) =>
 		!row.offHead && !isReviewNode(row);
 	if (node && node._creationTime >= since && wasCurrent(node)) return true;
@@ -1510,6 +1515,7 @@ async function openSuggestions(args: {
 	if (fork === null) return null;
 	const wasShown =
 		fork === args.sharedHeadNodeId ||
+		fork === branch.shownNodeId ||
 		(await wasOwnerTextSince(accessSince, fork, doc.currentNodeId, path));
 	if (!wasShown) return null;
 	const suggested = await path.text(branch.headNodeId);
@@ -1542,7 +1548,7 @@ async function openSuggestions(args: {
  * source: it materializes the owner's CURRENT node and returns the title +
  * markdown + the base nodeId the reviewer branch will fork from. A `suggester`
  * with an open branch also gets `suggestions`, their own work to continue, but
- * only if it starts from text the owner has shown since the share: any other
+ * only if it starts from text the owner has shown them (ADR-30): any other
  * starting point would hand back text the caller was never given.
  *
  * Null when the caller has no access, so a page that is open when a share ends

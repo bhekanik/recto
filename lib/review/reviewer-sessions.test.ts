@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import schema from "@/convex/schema";
+import { diffRuns, groupHunks } from "@/lib/history/diff";
 import { computePatch, encodePatch } from "@/lib/history/patch";
 
 const modules = {
@@ -167,6 +168,41 @@ async function setup() {
 		});
 		return readOwner();
 	};
+	const savesDraft = async (markdown: string) => {
+		const doc = await t.run((ctx) => ctx.db.get(documentId));
+		if (!doc) throw new Error("No document");
+		const saved = await owner.mutation(api.documents.updateMarkdown, {
+			documentId,
+			markdown,
+			wordCount: 1,
+			expectedUpdatedAt: doc.updatedAt,
+			expectedHeadNodeId: head,
+		});
+		expect(saved.stale).toBe(false);
+	};
+	const acceptsReviewersVersion = async () => {
+		const [branch] = await branches();
+		if (!branch) throw new Error("No open branch");
+		const seen = await diff(branch._id);
+		const hunks = groupHunks(
+			diffRuns(seen.currentMarkdown, seen.branchMarkdown, "line"),
+		);
+		await owner.mutation(api.review.acceptHunks, {
+			documentId,
+			branchId: branch._id,
+			granularity: "line",
+			acceptedHunks: hunks.map((hunk) => hunk.index),
+			acceptedConflicts: seen.conflictHunks.line ?? [],
+			reviewed: seen.reviewed,
+		});
+		return readOwner();
+	};
+	const parentOf = async (nodeId: string) => {
+		const rows = await t.run((ctx) => ctx.db.query("docNodes").collect());
+		const parent = rows.find((row) => row.nodeId === nodeId)?.parentNodeId;
+		if (!parent) throw new Error("No parent");
+		return parent;
+	};
 	const reject = async () => {
 		const [branch] = await branches();
 		if (!branch) throw new Error("No open branch");
@@ -195,6 +231,9 @@ async function setup() {
 		branches,
 		diff,
 		accept,
+		savesDraft,
+		acceptsReviewersVersion,
+		parentOf,
 		reject,
 	};
 }
@@ -276,6 +315,35 @@ describe("a reviewer who comes back", () => {
 		expect((await s.open(REVIEWER)).markdown).toContain("No one");
 		await s.ownerWrites(`${BEFORE_SHARE}\n\nA new start.`);
 		expect((await s.open(REVIEWER)).markdown).toContain("No one");
+	});
+
+	it("keeps suggestions written on an older version the owner had gone back to", async () => {
+		const s = await setup();
+		const shared = s.ownerHead();
+		const recovered = await s.recoversDraft(shared, TEXT, "A recovered draft.");
+
+		for (const [nodeId, text] of [
+			[s.nodeBeforeShare, BEFORE_SHARE],
+			[recovered, "A recovered draft."],
+		] as const) {
+			await s.ownerUndoesTo(nodeId, text);
+			await (await s.open(REVIEWER)).replace(text, `${text} My addition.`);
+			await s.ownerUndoesTo(shared, TEXT);
+			expect((await s.open(REVIEWER)).markdown).toContain("My addition.");
+			await s.reject();
+		}
+	});
+
+	it("returns no unsaved owner text that an accepted suggestion replaced", async () => {
+		const s = await setup();
+		await s.share(OTHER.email, "suggester");
+		await (await s.open(REVIEWER)).replace("Nobody told the gulls.", "Hush.");
+		await s.savesDraft(TEXT.replace("Nobody told the gulls.", "A secret."));
+		expect(await s.acceptsReviewersVersion()).toContain("Hush.");
+
+		const replaced = await s.parentOf(s.ownerHead());
+		await s.append(OTHER, replaced, "x\n".repeat(260));
+		expect(JSON.stringify(await s.read(OTHER))).not.toContain("A secret.");
 	});
 
 	it("starts from the owner's text after a rejection", async () => {

@@ -72,23 +72,27 @@ const wholeHistory = {
 	},
 	suggestions(
 		doc: Doc<"documents">,
-		head: string,
+		branch: Doc<"reviewBranches">,
 		rows: Row[],
 		owned: string,
 		share: Doc<"documentShares">,
 	) {
+		const head = branch.headNodeId;
 		const fork = wholeHistory.fork(head, rows);
 		if (fork === null) return null;
+		const isOffHead = rows.some((row) => row.nodeId === fork && row.offHead);
 		const shown =
 			fork === doc.currentNodeId ||
 			fork === share.headNodeId ||
-			rows.some(
-				(row) =>
-					(row.nodeId === fork || row.parentNodeId === fork) &&
-					row._creationTime >= share._creationTime &&
-					!row.offHead &&
-					!isReview(row),
-			);
+			fork === branch.shownNodeId ||
+			(!isOffHead &&
+				rows.some(
+					(row) =>
+						(row.nodeId === fork || row.parentNodeId === fork) &&
+						row._creationTime >= share._creationTime &&
+						!row.offHead &&
+						!isReview(row),
+				));
 		if (!shown) return null;
 		try {
 			const suggested = materialize(head, rows);
@@ -191,7 +195,13 @@ async function sharedDocument() {
 			markdown: owned,
 			baseNodeId: doc.currentNodeId,
 		});
-		const suggestions = wholeHistory.suggestions(doc, head, all, owned, shared);
+		const suggestions = wholeHistory.suggestions(
+			doc,
+			branch,
+			all,
+			owned,
+			shared,
+		);
 		expect(seen?.suggestions).toEqual(suggestions);
 
 		const merge = wholeHistory.merge(doc, head, all);
