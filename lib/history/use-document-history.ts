@@ -1813,9 +1813,15 @@ export function useDocumentHistory(args: {
 		const isServerText = onScreen === serverText;
 		confirmHead(serverPointerRevision ?? 0, serverHead);
 		// The server's text can be what was refused, so it is not sent again when
-		// the screen shows other text.
-		if (headText === null && isServerText) {
-			holdDraft(serverHead, null, onScreen);
+		// the screen shows other text. The server keeps it, but only while it names
+		// the head; if not, it goes to History from here.
+		const isKeptByServer = serverMarkdownHeadNodeId === serverHead;
+		if (
+			headText === null &&
+			serverText !== undefined &&
+			(isServerText || !isKeptByServer)
+		) {
+			holdDraft(serverHead, null, serverText);
 		} else {
 			controller?.setCurrent(serverHead, headText);
 		}
@@ -1856,6 +1862,7 @@ export function useDocumentHistory(args: {
 		publishProjection,
 		serverCurrentNodeId,
 		serverMarkdown,
+		serverMarkdownHeadNodeId,
 		serverPointerRevision,
 		serverUpdatedAt,
 		setBlockedWrite,

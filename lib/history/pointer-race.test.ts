@@ -6304,6 +6304,10 @@ describe("two windows were both typed in", () => {
 						pointerRevision: (doc?.pointerRevision ?? 0) + 1,
 					});
 				});
+			const nameTextAs = async (markdownHeadNodeId: string | undefined) =>
+				await t.run(
+					async (ctx) => await ctx.db.patch(documentId, { markdownHeadNodeId }),
+				);
 			const send = (call: MutationCall) =>
 				owner.mutation(makeFunctionReference<"mutation">(call.name), {
 					...call.args,
@@ -6339,6 +6343,7 @@ describe("two windows were both typed in", () => {
 				commitElsewhere,
 				saveAhead,
 				damageHead,
+				nameTextAs,
 				send,
 				answerAll,
 				history,
@@ -6416,6 +6421,30 @@ describe("two windows were both typed in", () => {
 				"Start.\n",
 				"Start. Theirs.\n",
 				"Mine.\n",
+			]);
+		});
+
+		it.each([
+			["no version", true, () => undefined],
+			["no version, and the head has no row", false, () => undefined],
+			["another version", true, (nodeId: string) => nodeId],
+			["another version, and the head has no row", false, (id: string) => id],
+		])("keeps the server's text once in History when that text names %s", async (_name, hasRow, named) => {
+			const server = await backend();
+			const window = await refused(server);
+			await server.damageHead(hasRow, "Real text.\n");
+			await server.nameTextAs(named(server.nodeId));
+			dagRows = await server.rows();
+			window.s.render(await server.asSeen());
+			await settle();
+			window.s.run(() => window.s.history.resolveBlockedWrite());
+			await finish(window, server, MINE);
+			expect(await server.history()).toEqual([
+				"",
+				"Start.\n",
+				...(hasRow ? ["(cannot be read)"] : []),
+				"Real text.\n",
+				MINE,
 			]);
 		});
 
