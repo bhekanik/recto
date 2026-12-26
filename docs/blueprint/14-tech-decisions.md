@@ -1249,6 +1249,10 @@ The Mac put the text of a Swift error on the screen. A writer could read `staleG
 
 **4. A failed choice shows its reason in the conflict banner.** The two choices stay on screen. A choice made before the other version reaches this Mac used to do nothing. It now says that the other version is missing.
 
+**5. Assist never shows the server's own message.** Its messages name requests, providers and nodes. `AIClient.explain` maps each code to the words that the web uses, and an unknown code gets a general message. A problem with the OpenRouter key shows in the key sheet, where the writer can replace the key.
+
+**6. A move in the history that did not happen says so.** New text can arrive while the move is prepared. The text then stays, and the banner tells the writer to try again.
+
 ### Alternatives rejected
 
 - **Show the server's message for a refused change.** It names fields and byte counts, and it can change without a Mac release.
