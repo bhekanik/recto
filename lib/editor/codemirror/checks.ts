@@ -19,6 +19,7 @@ const checksField = StateField.define<DecorationSet>({
 	create: () => Decoration.none,
 	update(marks, transaction) {
 		let next = marks.map(transaction.changes);
+		const { doc } = transaction.state;
 		for (const effect of transaction.effects) {
 			if (effect.is(dropCheck))
 				next = next.update({
@@ -30,10 +31,11 @@ const checksField = StateField.define<DecorationSet>({
 				effect.value
 					.filter((issue) => issue.from < issue.to)
 					.map((issue) =>
-						Decoration.mark({ class: checkClass(issue), issue }).range(
-							issue.from,
-							issue.to,
-						),
+						Decoration.mark({
+							class: checkClass(issue),
+							issue,
+							after: doc.sliceString(issue.to, issue.to + 1),
+						}).range(issue.from, issue.to),
 					),
 				true,
 			);
@@ -43,12 +45,15 @@ const checksField = StateField.define<DecorationSet>({
 	provide: (field) => EditorView.decorations.from(field),
 });
 
-function marksIn(view: EditorView): CheckMark[] {
-	const marks: CheckMark[] = [];
+type FoundMark = CheckMark & { after: string };
+
+function marksIn(view: EditorView): FoundMark[] {
+	const marks: FoundMark[] = [];
 	const cursor = view.state.field(checksField).iter();
 	while (cursor.value) {
 		marks.push({
 			issue: cursor.value.spec.issue as Issue,
+			after: cursor.value.spec.after as string,
 			from: cursor.from,
 			to: cursor.to,
 		});
@@ -105,14 +110,20 @@ export function codeMirrorChecks(
 			const mark = view && find(view, issue.id);
 			if (!view || !mark || view.state.readOnly) return false;
 			if (view.state.sliceDoc(mark.from, mark.to) !== issue.text) return false;
-			const from = mark.from + fix.from - issue.from;
-			const to = mark.from + fix.to - issue.from;
+			const edit = fix.edit ?? fix;
+			const from = mark.from + edit.from - issue.from;
+			const to = mark.from + edit.to - issue.from;
 			if (from < 0 || to > view.state.doc.length) return false;
+			if (
+				from === to &&
+				view.state.sliceDoc(mark.to, mark.to + 1) !== mark.after
+			)
+				return false;
 			if (from < mark.from && view.state.sliceDoc(from, mark.from) !== " ")
 				return false;
 			view.dispatch({
-				changes: { from, to, insert: fix.text },
-				selection: { anchor: from + fix.text.length },
+				changes: { from, to, insert: edit.text },
+				selection: { anchor: from + edit.text.length },
 				effects: dropCheck.of(issue.id),
 				userEvent: "input",
 				scrollIntoView: true,

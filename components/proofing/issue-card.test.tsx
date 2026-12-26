@@ -171,7 +171,9 @@ describe("the correction card", () => {
 			card()?.querySelector<HTMLButtonElement>(".bg-primary")?.click();
 		});
 		window.removeEventListener("recto:toast", listen);
-		expect(said).toEqual(["Those words changed, so nothing was replaced."]);
+		expect(said).toEqual([
+			"Nothing was replaced. Edit these words in the draft.",
+		]);
 	});
 
 	it("adds an unknown word to the dictionary", async () => {

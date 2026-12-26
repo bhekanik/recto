@@ -22,7 +22,10 @@ export type EnglishVariety = (typeof ENGLISH_VARIETIES)[number];
 export const READING_AUDIENCES = ["general", "informed", "expert"] as const;
 export type ReadingAudience = (typeof READING_AUDIENCES)[number];
 
-export type IssueFix = Range & { text: string };
+export type IssueFix = Range & {
+	text: string;
+	edit?: Range & { text: string };
+};
 
 export type FoundIssue = Range & {
 	rule: string;

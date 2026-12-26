@@ -1,4 +1,4 @@
-import type { Node as PMNode } from "@milkdown/prose/model";
+import type { Mark, Node as PMNode } from "@milkdown/prose/model";
 import { Plugin, PluginKey, TextSelection } from "@milkdown/prose/state";
 import {
 	Decoration,
@@ -15,6 +15,10 @@ import {
 	nextMark,
 	pickableAt,
 } from "@/lib/editor/checks";
+import {
+	narrowReplacements,
+	type Replacement,
+} from "@/lib/markdown/safe-replacement";
 import type { Issue } from "@/lib/proofing/types";
 
 type Run = { at: number; pos: number; length: number };
@@ -26,6 +30,18 @@ export type DocumentText = {
 
 const ALWAYS_ESCAPED = /[\\`*_[\]<>#~|&]/;
 const LINE_MARKER = /^(?:[-+=]|\d+[.)])/;
+
+function firstIndex(runs: readonly Run[], isPast: (run: Run) => boolean) {
+	let low = 0;
+	let high = runs.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		const run = runs[middle];
+		if (run && isPast(run)) high = middle;
+		else low = middle + 1;
+	}
+	return low;
+}
 
 export function readDocument(doc: PMNode): DocumentText {
 	const runs: Run[] = [];
@@ -103,8 +119,8 @@ export function readDocument(doc: PMNode): DocumentText {
 
 	const at = (offset: number, asEnd: boolean): number | null => {
 		const run = asEnd
-			? runs.findLast((candidate) => candidate.at < offset)
-			: runs.find((candidate) => candidate.at + candidate.length > offset);
+			? runs[firstIndex(runs, ({ at }) => at >= offset) - 1]
+			: runs[firstIndex(runs, ({ at, length }) => at + length > offset)];
 		if (!run) return null;
 		return asEnd
 			? run.pos + Math.min(offset - run.at, run.length)
@@ -119,12 +135,56 @@ export function readDocument(doc: PMNode): DocumentText {
 }
 
 type Edit = { from: number; to: number; original: string };
-type MarkSpec = { issue: Issue; edits: Edit[] };
+type MarkSpec = { issue: Issue; edits: Edit[]; text: string; after: string };
 
 const checksKey = new PluginKey<DecorationSet>("RECTO_CHECKS");
 
 function slice(doc: PMNode, from: number, to: number): string {
 	return doc.textBetween(from, to, "\n", "\ufffc");
+}
+
+function nextCharacter(doc: PMNode, at: number): string {
+	return slice(doc, at, Math.min(at + 1, doc.content.size));
+}
+
+type StyledReplacement = Replacement & { marks: readonly Mark[] };
+
+function lostMarks(doc: PMNode, change: StyledReplacement): Mark[] {
+	const { from, to, text, marks } = change;
+	const kept = [
+		...(text ? marks : []),
+		...(doc.resolve(from).nodeBefore?.marks ?? []),
+		...(doc.resolve(to).nodeAfter?.marks ?? []),
+	];
+	const lost: Mark[] = [];
+	doc.nodesBetween(from, to, (node) => {
+		if (node.isText)
+			lost.push(...node.marks.filter((mark) => !mark.isInSet(kept)));
+	});
+	return lost;
+}
+
+function styledReplacement(
+	doc: PMNode,
+	at: number,
+	original: string,
+	replacement: string,
+): StyledReplacement | null {
+	const options = narrowReplacements(original, replacement).map(
+		({ from, to, text }): StyledReplacement => ({
+			from: at + from,
+			to: at + to,
+			text,
+			marks: doc.resolve(at + from).nodeAfter?.marks ?? [],
+		}),
+	);
+	return (
+		options.find((option) => lostMarks(doc, option).length === 0) ??
+		options.find((option) =>
+			lostMarks(doc, option).every((mark) => mark.type.name !== "link"),
+		) ??
+		null
+	);
 }
 
 function decorate(
@@ -148,21 +208,26 @@ function decorate(
 				original: slice(doc, start, end),
 			};
 		});
-		const spec: MarkSpec = { issue, edits };
+		const spec: MarkSpec = {
+			issue,
+			edits,
+			text: slice(doc, from, to),
+			after: nextCharacter(doc, to),
+		};
 		return [Decoration.inline(from, to, { class: checkClass(issue) }, spec)];
 	});
 	return DecorationSet.create(doc, decorations);
 }
 
-type FoundMark = CheckMark & { edits: Edit[] };
+type FoundMark = CheckMark & Omit<MarkSpec, "issue">;
 
 function marksIn(view: EditorView): FoundMark[] {
 	const set = checksKey.getState(view.state) ?? DecorationSet.empty;
 	return set
 		.find()
 		.map((decoration) => {
-			const { issue, edits } = decoration.spec as MarkSpec;
-			return { issue, edits, from: decoration.from, to: decoration.to };
+			const spec = decoration.spec as MarkSpec;
+			return { ...spec, from: decoration.from, to: decoration.to };
 		})
 		.sort((a, b) => a.from - b.from || a.to - b.to);
 }
@@ -240,9 +305,27 @@ export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
 			if (from < 0 || to > doc.content.size) return false;
 			if (edit.original.includes("\ufffc")) return false;
 			if (slice(doc, from, to) !== edit.original) return false;
-			if (fix.text) tr.insertText(fix.text, from, to);
-			else tr.delete(from, to);
-			tr.setSelection(TextSelection.create(tr.doc, from + fix.text.length));
+			if (
+				from === to &&
+				(slice(doc, mark.from, mark.to) !== mark.text ||
+					nextCharacter(doc, mark.to) !== mark.after)
+			)
+				return false;
+			const change =
+				from === to
+					? { from, to, text: fix.text, marks: doc.resolve(from).marks() }
+					: styledReplacement(doc, from, edit.original, fix.text);
+			if (!change) return false;
+			if (change.text)
+				tr.replaceWith(
+					change.from,
+					change.to,
+					view.state.schema.text(change.text, change.marks),
+				);
+			else tr.delete(change.from, change.to);
+			tr.setSelection(
+				TextSelection.create(tr.doc, change.from + change.text.length),
+			);
 			const marks = (checksKey.getState(view.state) ?? DecorationSet.empty).map(
 				tr.mapping,
 				tr.doc,

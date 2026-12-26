@@ -81,7 +81,7 @@ export function isTechnicalToken(
 	const head = start < 0 ? "" : markdown.slice(start, from);
 	const tail = /^\S*/.exec(markdown.slice(to))?.[0] ?? "";
 	return (
-		/[\p{L}\p{N}][./@_\\]$/u.test(head) ||
+		/[\p{L}\p{N}][./@_\\]+$/u.test(head) ||
 		/^[./@_\\]+[\p{L}\p{N}]/u.test(tail) ||
 		(word.endsWith(".") && /^[\p{L}\p{N}]/u.test(tail)) ||
 		/[@#/]$/.test(head)

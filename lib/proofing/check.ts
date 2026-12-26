@@ -1,3 +1,4 @@
+import { safeReplacements } from "@/lib/markdown/safe-replacement";
 import { measureReadability } from "./readability";
 import { checkStyle } from "./style";
 import {
@@ -94,6 +95,7 @@ export function combineIssues(
 		kept.push(issue);
 	}
 	const counts = new Map<string, number>();
+	const makeSafe = safeReplacements(markdown);
 	return kept
 		.toSorted((a, b) => a.from - b.from || a.to - b.to)
 		.map((issue) => {
@@ -103,9 +105,12 @@ export function combineIssues(
 			counts.set(key, nth + 1);
 			return {
 				...issue,
-				fixes: issue.fixes.filter(
-					(fix) => !markdown.slice(fix.from, fix.to).includes("<!--"),
-				),
+				fixes: issue.fixes.flatMap((fix) => {
+					if (markdown.slice(fix.from, fix.to).includes("<!--")) return [];
+					const edit = makeSafe(fix);
+					if (!edit) return [];
+					return edit === fix ? fix : { ...fix, edit };
+				}),
 				text,
 				key,
 				id: nth ? `${key}-${nth}` : key,

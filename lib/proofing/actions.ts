@@ -9,7 +9,7 @@ const UNDO_TAG = "writing-check-undo";
 
 export function fixIssue(issue: Issue, fix: IssueFix): boolean {
 	if (applyFixes([{ issue, fix }]) > 0) return true;
-	toast("Those words changed, so nothing was replaced.", "info");
+	toast("Nothing was replaced. Edit these words in the draft.", "info");
 	return false;
 }
 
@@ -21,7 +21,7 @@ export function fixAll(issues: readonly Issue[]): void {
 	toast(
 		fixed === changes.length
 			? `${fixed} changed.`
-			: `${fixed} of ${changes.length} changed. The other words were edited.`,
+			: `${fixed} of ${changes.length} changed. Edit the others in the draft.`,
 		"info",
 	);
 }
