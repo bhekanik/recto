@@ -93,6 +93,8 @@ const MARKED = [
 	["escaped letters", "Set max⟦\\_retry⟧\\_count and retry.\n"],
 	["text after an escaped backslash", "Path a\\\\⟦b⟧ and b.\n"],
 	["an escaped backslash", "Path a⟦\\\\⟧b and b.\n"],
+	["the first of two escaped backslashes", "Two ⟦\\\\⟧\\\\ slashes.\n"],
+	["the last of two escaped backslashes", "Two \\\\⟦\\\\⟧ slashes.\n"],
 	["text after a backslash in code", "Use `a\\\\b\\_⟦c⟧` and c.\n"],
 	["a backtick in code", "Press `` a ⟦`⟧ b `` now.\n"],
 	["a backtick at the start of code", "Press `` ⟦`a⟧ b `` now.\n"],
