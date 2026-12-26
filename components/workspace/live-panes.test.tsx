@@ -1060,6 +1060,37 @@ describe("a document whose history is still loading", () => {
 		);
 	});
 
+	it.each([
+		"rich",
+		"raw",
+		"vim",
+		"preview",
+	] as const)("gives %s the focus when another document takes typing", async (mode) => {
+		addDocument("b", "Beta.\n");
+		show(pane("1", mode, "b"));
+		if (mode !== "preview") await takesTyping("1", mode);
+		await wait(150);
+		(document.activeElement as HTMLElement | null)?.blur();
+		const { finish } = addOpening("a", SAVED);
+		show(pane("1", mode));
+		await wait(200);
+		const text = () =>
+			mode === "preview"
+				? paneOf("1")?.querySelector("article")?.closest("[tabindex]")
+				: mode === "rich"
+					? richIn("1")
+					: codeIn("1");
+		finish();
+		if (mode !== "preview") await takesTyping("1", mode);
+		await vi.waitFor(() => {
+			expect(text()).toBeTruthy();
+			expect(
+				document.activeElement === text() ||
+					text()?.contains(document.activeElement),
+			).toBe(true);
+		});
+	});
+
 	it("keeps the text and gives another try when the history cannot load", async () => {
 		const retry = vi.fn();
 		addOpening("a", SAVED, retry);

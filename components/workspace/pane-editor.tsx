@@ -907,7 +907,8 @@ export function PaneEditor({
 			focusedDocumentRef.current = documentId;
 			return;
 		}
-		if (!editorReady || focusedDocumentRef.current === documentId) return;
+		if (loading || isOpening) return;
+		if (focusedDocumentRef.current === documentId) return;
 
 		const run = (): boolean => {
 			const focused = document.activeElement;
@@ -933,7 +934,7 @@ export function PaneEditor({
 			if (run()) window.clearInterval(interval);
 		}, 16);
 		return () => window.clearInterval(interval);
-	}, [documentId, editorReady, isActive, leaf.mode, focusPreview]);
+	}, [documentId, loading, isOpening, isActive, leaf.mode, focusPreview]);
 
 	// Writing is primary: any chrome interaction hands focus back to the editor.
 	useEffect(() => {
