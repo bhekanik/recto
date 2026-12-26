@@ -25,6 +25,8 @@ import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import type { WorkspaceState } from "@/lib/workspace/types";
 
+const SAVE_WAIT_MS = 5_000;
+
 type AiPopoverState = {
 	open: boolean;
 	selection: AiTransformSnapshot | null;
@@ -120,6 +122,24 @@ export function useAiFeatures({
 		getDocMarkdown: getActiveMarkdown,
 		getSourceNodeId: () => getController()?.currentNodeId ?? null,
 	});
+	const activeDocIdRef = useRef(activeDocId);
+	activeDocIdRef.current = activeDocId;
+	const isSavingForReviewRef = useRef(false);
+	const runReview = aiReview.run;
+	const reviewSavedText = useCallback(async () => {
+		if (isSavingForReviewRef.current) return;
+		if (getController()?.getHeldText() != null) {
+			isSavingForReviewRef.current = true;
+			getController()?.flush();
+			const deadline = Date.now() + SAVE_WAIT_MS;
+			do {
+				await new Promise((resolve) => window.setTimeout(resolve, 100));
+			} while (getController()?.hasQueuedWrites() && Date.now() < deadline);
+			isSavingForReviewRef.current = false;
+			if (activeDocIdRef.current !== activeDocId) return;
+		}
+		await runReview();
+	}, [activeDocId, getController, runReview]);
 	const [assistView, setAssistView] = useState<AssistView>("menu");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: another document starts from the menu
 	useEffect(() => setAssistView("menu"), [activeDocId]);
@@ -259,7 +279,7 @@ export function useAiFeatures({
 		aiTransform,
 		aiPopover,
 		setAiPopover,
-		aiReview,
+		aiReview: { ...aiReview, run: reviewSavedText },
 		assistView,
 		setAssistView,
 		summonAiTransform,

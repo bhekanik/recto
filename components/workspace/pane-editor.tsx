@@ -463,8 +463,9 @@ export function PaneEditor({
 	const recordEverything = useCallback((): string | null => {
 		if (!documentId) return null;
 		getEditorHandle()?.reportLastEdit?.();
-		sync?.flushHistory();
-		return getDocumentHistory(documentId)?.getRecordedText() ?? null;
+		sync?.flushHistory({ typedOnly: true });
+		const history = getDocumentHistory(documentId);
+		return history?.getHeldText() ?? history?.getRecordedText() ?? null;
 	}, [documentId, sync, getDocumentHistory, getEditorHandle]);
 
 	showRecordedRef.current = () => {

@@ -367,6 +367,7 @@ export function useReviewerHistory(args: {
 		() => controllerRef.current?.currentMarkdown ?? null,
 		[],
 	);
+	const noHeldText = useCallback(() => null, []);
 	const noPendingDraft = useCallback(() => false, []);
 	const hasUnstoredWork = useCallback(
 		() => backupRef.current?.isUnstored ?? false,
@@ -418,6 +419,7 @@ export function useReviewerHistory(args: {
 		materializeAt,
 		getHeadNodeId,
 		getRecordedText,
+		getHeldText: noHeldText,
 		hasPendingWrites: saveState.isPending || hasDraft,
 		hasQueuedWrites: () => saveState.isPending || hasDraft,
 		blockedWrite,
