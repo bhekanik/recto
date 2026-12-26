@@ -17,7 +17,7 @@ import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { findFlags } from "@/lib/markdown/flags";
-import { keepsMarkup } from "@/lib/markdown/same-markup";
+import { keepsMarkup, showsMoreMarks } from "@/lib/markdown/same-markup";
 import { passageIn } from "@/lib/markdown/splice";
 import type { Mode } from "@/lib/modes/types";
 import type { Issue } from "@/lib/proofing/types";
@@ -449,8 +449,10 @@ export function useLab({
 					from: read.from,
 					to: read.from + text.length,
 				});
-				return keepsMarkup(draft, read, closed) &&
-					replacing(emptyWritingState(), draft, read, closed)
+				const result = replacing(emptyWritingState(), draft, read, closed);
+				return result &&
+					keepsMarkup(draft, read, closed) &&
+					!showsMoreMarks(draft, result.markdown)
 					? [closed]
 					: [];
 			});

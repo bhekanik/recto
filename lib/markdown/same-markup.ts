@@ -2,7 +2,7 @@ import type { Nodes, Root } from "mdast";
 import { visit } from "unist-util-visit";
 
 import { readTree } from "./parse";
-import { parsePassage } from "./visible-text";
+import { parsePassage, textOf } from "./visible-text";
 
 type Range = { from: number; to: number };
 
@@ -47,4 +47,12 @@ export function keepsMarkup(
 		markupIn(parsePassage(before, markdown)) ===
 			markupIn(parsePassage(after, markdown))
 	);
+}
+
+function marksShownIn(markdown: string): number {
+	return textOf(readTree(markdown)).match(/[*_~]/g)?.length ?? 0;
+}
+
+export function showsMoreMarks(before: string, after: string): boolean {
+	return marksShownIn(after) > marksShownIn(before);
 }

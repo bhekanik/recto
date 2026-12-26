@@ -951,10 +951,10 @@ describe("a click on a marked word", () => {
 		expect(commitWriting).toHaveBeenCalledWith(expect.any(String), written);
 	});
 
-	it("shows and makes no rewrite that breaks the code after it", async () => {
+	it("shows and makes no rewrite that breaks or leaves a mark", async () => {
 		const { lab, answer, commitWriting } = await rewriteIn(
 			"It has various forms. Use `code` now.",
-			["It has `forms.", "It has forms."],
+			["It has `forms.", "*It has forms.", "It has forms."],
 		);
 		expect(answer.texts).toEqual(["It has forms."]);
 		expect(lab().applyRewrite(answer, "It has `forms.")).toBe(false);

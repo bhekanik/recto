@@ -83,20 +83,35 @@ describe("rewrites", () => {
 		).toBe("It isn't.");
 	});
 
-	it("drops one that repeats the sentence before or after the passage", () => {
+	it("cuts off a sentence that belongs to the draft around the passage", () => {
 		const source =
-			"**We looked at it. It has various papers. It never explains** why. More.";
+			"**We looked at it. It has various papers. It never explains** why (yet). More.";
 		const passage = "It has various papers.";
 		const reply = JSON.stringify({
 			alternatives: [
-				"It has papers. It never explains** why.",
-				"We looked at it. It has papers.",
-				"It has papers. More came.",
+				"It has papers. It never explains** why (yet).",
+				"It has many papers.** It never explains why (yet). More.",
+				"**We looked at it. It has some papers.",
+				"It has various papers. It never explains** why (yet).",
 			],
 		});
 		expect(
 			parseRewrites(reply, passage, source, source.indexOf(passage)),
-		).toEqual({ rewrites: ["It has papers. More came."] });
+		).toEqual({
+			rewrites: [
+				"It has papers.",
+				"It has many papers.**",
+				"It has some papers.",
+			],
+		});
+	});
+
+	it("keeps a rewrite that only shares short words with the next sentence", () => {
+		const source = "It has various papers. It did.";
+		const reply = JSON.stringify({ alternatives: ["It has papers. It did."] });
+		expect(parseRewrites(reply, "It has various papers.", source, 0)).toEqual({
+			rewrites: ["It has papers. It did."],
+		});
 	});
 });
 
