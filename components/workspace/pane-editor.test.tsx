@@ -17,6 +17,7 @@ import type { CaretPosition, Mode } from "@/lib/modes/types";
 import type { PaneLeaf, PaneViewState } from "@/lib/workspace/types";
 
 const DOC = "d" as Id<"documents">;
+const NEXT_DOC = "e" as Id<"documents">;
 
 class FakeEditor {
 	text = "";
@@ -162,12 +163,14 @@ const { FOCUS_EDITOR_EVENT, SWITCH_MODE_EVENT } = await import("@/lib/events");
 
 let root: Root;
 let modes: Mode[];
+let shownDocument: Id<"documents">;
 
 beforeAll(() => {
 	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 });
 
 beforeEach(() => {
+	shownDocument = DOC;
 	studio.rich.length = 0;
 	studio.raw.length = 0;
 	studio.previewed.length = 0;
@@ -229,7 +232,7 @@ async function render() {
 				const leaf: PaneLeaf = {
 					type: "pane",
 					paneId,
-					documentId: DOC,
+					documentId: shownDocument,
 					mode,
 					viewState: studio.viewState,
 				};
@@ -472,4 +475,55 @@ it("says when a draft is no longer shared, and keeps its name and text", async (
 	expect(notice().join("")).toContain("no longer shared with you");
 	expect(document.body.textContent).toContain("Harbour");
 	expect(raw(0).text).toBe("Quiet.\n");
+});
+
+async function showNextDocument(saved: string) {
+	shownDocument = NEXT_DOC;
+	changeElsewhere(saved);
+	await render();
+}
+
+it("puts the cursor in a document opened in the active pane", async () => {
+	const { rich } = await open("one\n", "rich");
+	await showNextDocument("two\n");
+	expect(rich(1).text).toBe("two\n");
+	expect(rich(1).focused).toBeGreaterThan(0);
+});
+
+it("waits for a slow editor before it puts the cursor in it", async () => {
+	const { rich } = await open("one\n", "rich");
+	studio.isViewLive = false;
+	await showNextDocument("two\n");
+	expect(rich(1).focused).toBe(0);
+	studio.isViewLive = true;
+	await render();
+	expect(rich(1).focused).toBeGreaterThan(0);
+});
+
+it("leaves the cursor in a field the writer moved to", async () => {
+	const { rich } = await open("one\n", "rich");
+	document.body.appendChild(document.createElement("textarea")).focus();
+	await showNextDocument("two\n");
+	expect(rich(1).focused).toBe(0);
+});
+
+it("waits for an open dialog to close before it takes the cursor", async () => {
+	const { rich } = await open("one\n", "rich");
+	const dialog = document.body.appendChild(document.createElement("div"));
+	dialog.setAttribute("role", "dialog");
+	dialog.appendChild(document.createElement("input")).focus();
+	await showNextDocument("two\n");
+	expect(rich(1).focused).toBe(0);
+	dialog.remove();
+	await render();
+	expect(rich(1).focused).toBeGreaterThan(0);
+});
+
+it("leaves the cursor alone when another pane's document changes", async () => {
+	const { rich } = await open("one\n", "rich");
+	await activate("2");
+	const before = rich(0).focused;
+	await showNextDocument("two\n");
+	expect(rich(0).focused).toBe(before);
+	expect(rich(1).focused).toBe(0);
 });

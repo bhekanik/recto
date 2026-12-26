@@ -124,6 +124,16 @@ function focusEditor(handle: EditorHandle, isStillActive: () => boolean): void {
 	});
 }
 
+function isTextFieldOutside(
+	element: Element | null,
+	area: HTMLElement | null,
+): boolean {
+	return Boolean(
+		element?.matches("input, textarea, [contenteditable=true]") &&
+			!area?.contains(element),
+	);
+}
+
 function isShowing(handle: EditorHandle, markdown: string): boolean {
 	const live = handle.getCanonicalMarkdown();
 	return live === markdown || live === normalizeMarkdown(markdown);
@@ -831,6 +841,40 @@ export function PaneEditor({
 		if (leaf.mode === "preview" && PreviewPane && isActiveRef.current)
 			focusPreview();
 	}, [leaf.mode, PreviewPane, focusPreview]);
+
+	const focusedDocumentRef = useRef<typeof documentId>(null);
+	useEffect(() => {
+		if (!documentId || !isActive) {
+			focusedDocumentRef.current = documentId;
+			return;
+		}
+		if (!editorReady || focusedDocumentRef.current === documentId) return;
+
+		const run = (): boolean => {
+			const focused = document.activeElement;
+			if (focused?.closest('[role="dialog"]')) return false;
+			if (!isTextFieldOutside(focused, editorAreaRef.current)) {
+				const isPreviewing = leaf.mode === "preview";
+				const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
+				if (isPreviewing) {
+					if (!previewRef.current?.querySelector("article")) return false;
+					focusPreview();
+				} else {
+					if (!handle) return false;
+					if (handle === richRef.current && !handle.getPmView()) return false;
+					focusEditor(handle, () => isActiveRef.current);
+				}
+			}
+			focusedDocumentRef.current = documentId;
+			return true;
+		};
+
+		if (run()) return;
+		const interval = window.setInterval(() => {
+			if (run()) window.clearInterval(interval);
+		}, 16);
+		return () => window.clearInterval(interval);
+	}, [documentId, editorReady, isActive, leaf.mode, focusPreview]);
 
 	// Writing is primary: any chrome interaction hands focus back to the editor.
 	useEffect(() => {
