@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dismissIssues } from "@/lib/proofing/dismissed";
 import {
+	accountSettingsKey,
 	forgetAccount,
 	SETTINGS_DIRTY_STORAGE_KEY,
-	SETTINGS_OWNER_STORAGE_KEY,
 } from "./account-data";
 import { SETTINGS_STORAGE_KEY } from "./appearance";
 import {
@@ -450,93 +450,95 @@ describe("a second account on the same browser", () => {
 		dictionary: ["Valkyrie"],
 		checksOff: ["PassiveVoice"],
 	};
-
-	function leaveSettingsOfAnotherAccount() {
-		window.localStorage.setItem(SETTINGS_OWNER_STORAGE_KEY, "writer-b");
-		window.localStorage.setItem(
-			SETTINGS_DIRTY_STORAGE_KEY,
-			JSON.stringify(["dictionary"]),
+	const theirs = { ...DEFAULTS, dictionary: ["Odin"] };
+	const keep = (userId: string, settings: StudioSettings, unsent: string[]) =>
+		storageBacking.set(
+			accountSettingsKey(userId),
+			JSON.stringify({ json: serializeSynced(settings), unsent }),
 		);
-		dismissIssues("their-document", ["issue"]);
-	}
+	const itemsWith = (word: string) =>
+		[...storageBacking].flatMap(([key, value]) =>
+			value.includes(word) ? [key] : [],
+		);
+	const stubReload = () =>
+		vi.spyOn(window.location, "reload").mockImplementation(() => {});
 
-	const dismissed = () =>
-		window.localStorage.getItem("recto:dismissed-checks:their-document");
-
-	it("sends none of the first writer's words to a new account", () => {
-		leaveSettingsOfAnotherAccount();
-		state.remote = null;
-		render(mine);
+	it("stores a writer's words only under that writer's own key", () => {
+		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
+		render(DEFAULTS);
 		flushDebounce();
 
-		expect(sentJson(0)).toMatchObject({
-			theme: "aurora",
-			dictionary: [],
-			checksOff: [],
-		});
-		expect(latest.dictionary).toEqual([]);
-		expect(dismissed()).toBeNull();
+		expect(itemsWith("Valkyrie")).toEqual([accountSettingsKey("writer-a")]);
+		expect(itemsWith("PassiveVoice")).toEqual([accountSettingsKey("writer-a")]);
 	});
 
-	it("keeps them out of an account whose settings have no dictionary yet", () => {
-		leaveSettingsOfAnotherAccount();
-		state.remote = { json: JSON.stringify({ theme: "dawn" }), updatedAt: 5 };
+	it.each([
+		["a new account", null, []],
+		[
+			"an account whose settings have no dictionary yet",
+			{ json: JSON.stringify({ theme: "dawn" }), updatedAt: 5 },
+			[],
+		],
+		[
+			"an account with its own words",
+			{ json: serializeSynced(theirs), updatedAt: 5 },
+			["Odin"],
+		],
+	])("gives and sends none of them to %s", (_who, remote, words) => {
+		keep("writer-b", mine, ["dictionary"]);
+		const left = storageBacking.get(accountSettingsKey("writer-b"));
+		state.remote = remote;
 		render(mine);
 		flushDebounce();
 
-		expect(latest).toMatchObject({
-			theme: "dawn",
-			dictionary: [],
-			checksOff: [],
-		});
+		expect(latest).toMatchObject({ dictionary: words, checksOff: [] });
 		for (const [{ json }] of saveMock.mock.calls)
 			expect(json).not.toContain("Valkyrie");
-		expect(window.localStorage.getItem(SETTINGS_STORAGE_KEY)).not.toContain(
-			"Valkyrie",
-		);
+		expect(storageBacking.get(accountSettingsKey("writer-b"))).toBe(left);
 	});
 
 	it("keeps the words and unsent changes of a writer who signs in again", () => {
-		window.localStorage.setItem(SETTINGS_OWNER_STORAGE_KEY, "writer-a");
-		window.localStorage.setItem(
-			SETTINGS_DIRTY_STORAGE_KEY,
-			JSON.stringify(["dictionary"]),
-		);
+		keep("writer-a", mine, ["dictionary"]);
 		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
-		render(mine);
+		render(DEFAULTS);
 		flushDebounce();
 
 		expect(latest.dictionary).toEqual(["Valkyrie"]);
 		expect(sentJson(0).dictionary).toEqual(["Valkyrie"]);
 	});
 
-	it("reloads when the signed-in account changes in an open tab", () => {
-		const reload = vi
-			.spyOn(window.location, "reload")
-			.mockImplementation(() => {});
-		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
-		render(DEFAULTS);
-		state.userId = "writer-b";
-		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 6 };
+	it("does not send one writer's unsent theme for another", () => {
+		keep("writer-b", mine, ["theme"]);
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
 		render(DEFAULTS);
 		flushDebounce();
 
-		expect(reload).toHaveBeenCalled();
+		expect(latest.theme).toBe(DEFAULTS.theme);
 		expect(saveMock).not.toHaveBeenCalled();
-		expect(window.localStorage.getItem(SETTINGS_OWNER_STORAGE_KEY)).toBe(
-			"writer-a",
-		);
-		reload.mockRestore();
 	});
 
-	it("cancels the waiting save before it reloads for another account", () => {
-		const reload = vi
-			.spyOn(window.location, "reload")
-			.mockImplementation(() => {});
+	it("ignores words left in the settings that all accounts share", () => {
+		storageBacking.set(
+			SETTINGS_DIRTY_STORAGE_KEY,
+			JSON.stringify(["dictionary"]),
+		);
+		state.remote = null;
+		render(mine);
+		flushDebounce();
+
+		expect(latest.dictionary).toEqual([]);
+		expect(sentJson(0).dictionary).toEqual([]);
+		expect(itemsWith("Valkyrie")).toEqual([]);
+	});
+
+	it("reloads and sends nothing when the account changes in an open tab", () => {
+		const reload = stubReload();
 		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
 		render(DEFAULTS);
 		act(() => setSettingsExternally?.(mine));
+		const before = storageBacking.get(accountSettingsKey("writer-a"));
 		state.userId = "writer-b";
+		state.remote = { json: serializeSynced(theirs), updatedAt: 6 };
 		render(DEFAULTS);
 		act(() => {
 			window.dispatchEvent(new Event("beforeunload"));
@@ -546,74 +548,31 @@ describe("a second account on the same browser", () => {
 
 		expect(reload).toHaveBeenCalled();
 		expect(saveMock).not.toHaveBeenCalled();
+		expect(itemsWith("Valkyrie")).toEqual([accountSettingsKey("writer-a")]);
+		expect(storageBacking.get(accountSettingsKey("writer-a"))).toBe(before);
 		reload.mockRestore();
 	});
 
-	it.each([
-		["deletes the account", null],
-		["signs in as someone else", "writer-b"],
-	])("writes and sends nothing after another tab %s", (_what, owner) => {
-		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
-		render(mine);
+	it("saves again after the browser's storage was cleared", () => {
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
 		storageBacking.clear();
-		if (owner) storageBacking.set(SETTINGS_OWNER_STORAGE_KEY, owner);
-		const left = [...storageBacking];
-
-		act(() =>
-			setSettingsExternally?.({ ...latest, dictionary: ["Valkyrie", "Odin"] }),
-		);
+		act(() => setSettingsExternally?.(mine));
 		flushDebounce();
 
-		expect([...storageBacking]).toEqual(left);
-		expect(saveMock).not.toHaveBeenCalled();
+		expect(sentJson(0).dictionary).toEqual(["Valkyrie"]);
+		expect(itemsWith("Valkyrie")).toEqual([accountSettingsKey("writer-a")]);
 	});
 
-	it("drops words loaded for an account that another tab has deleted since", () => {
-		window.localStorage.setItem(SETTINGS_OWNER_STORAGE_KEY, "writer-b");
-		state.userId = null;
-		render(mine);
-		forgetAccount();
-		state.userId = "writer-a";
-		state.remote = null;
-		render(mine);
-		flushDebounce();
-
-		expect(latest.dictionary).toEqual([]);
-		expect(sentJson(0).dictionary).toEqual([]);
-	});
-
-	it("reloads when another tab already gave the device to this account", () => {
-		const reload = vi
-			.spyOn(window.location, "reload")
-			.mockImplementation(() => {});
-		window.localStorage.setItem(SETTINGS_OWNER_STORAGE_KEY, "writer-b");
-		state.userId = null;
-		render(mine);
-		window.localStorage.setItem(SETTINGS_OWNER_STORAGE_KEY, "writer-a");
-		state.userId = "writer-a";
-		state.remote = null;
-		render(mine);
-		flushDebounce();
-
-		expect(reload).toHaveBeenCalled();
-		expect(saveMock).not.toHaveBeenCalled();
-		reload.mockRestore();
-	});
-
-	it("saves no dismissed issue once the device has another owner", () => {
+	it("leaves nothing behind when the account is deleted, and keeps the other's", () => {
+		keep("writer-b", theirs, []);
+		dismissIssues("writer-b:document", ["issue"]);
+		const others = [...storageBacking.keys()];
 		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
 		render(mine);
-		dismissIssues("their-document", ["issue"]);
-		storageBacking.clear();
-		dismissIssues("their-document", ["another"]);
-		expect(dismissed()).toBeNull();
-	});
+		dismissIssues("writer-a:document", ["issue"]);
+		forgetAccount("writer-a");
 
-	it("leaves nothing behind when the account is deleted", () => {
-		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
-		render(mine);
-		dismissIssues("their-document", ["issue"]);
-		forgetAccount();
-		expect([...storageBacking.keys()]).toEqual([]);
+		expect([...storageBacking.keys()]).toEqual(others);
 	});
 });

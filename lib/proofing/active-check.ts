@@ -9,6 +9,7 @@ export type ActiveCheck = {
 	documentId: string;
 	issues: readonly Issue[];
 	dismissed: number;
+	dismissalsKey: string | null;
 	stats: DraftStats | null;
 	engine: EngineState;
 	surface: CheckSurface | null;

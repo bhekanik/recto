@@ -14,11 +14,11 @@ import { useDebouncedCallback } from "use-debounce";
 
 import { api } from "@/convex/_generated/api";
 import {
-	claimDevice,
-	SETTINGS_DIRTY_STORAGE_KEY,
+	readAccountSettings,
+	takeUnsentWithoutAccount,
+	writeAccountSettings,
 } from "@/lib/studio/account-data";
 import { SETTINGS_STORAGE_KEY } from "@/lib/studio/appearance";
-import { readDeviceOwner } from "@/lib/studio/device-owner";
 import {
 	changedSyncedKeys,
 	mergeSyncedJson,
@@ -35,9 +35,10 @@ import {
  *
  * The rules, in order of precedence:
  *
- *  1. **localStorage is always written**, signed in or not. It holds every
- *     setting including the device-local ones, it is what the pre-paint
- *     appearance script reads, and it is the only store when offline.
+ *  1. **localStorage is always written**, signed in or not. It is what the
+ *     pre-paint appearance script reads, and the only store when offline. The
+ *     writer's own words are left out of the shared copy and kept under a key
+ *     that names the account.
  *  2. **On first hydration the server wins.** A device that has never signed in
  *     on this account seeds the server from its own localStorage; after that,
  *     signing in on a new machine adopts the writer's settings rather than
@@ -73,7 +74,10 @@ const MAX_RETRY_ATTEMPTS = 6;
 
 function writeLocalStorage(settings: StudioSettings): void {
 	try {
-		window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+		window.localStorage.setItem(
+			SETTINGS_STORAGE_KEY,
+			JSON.stringify(withoutPersonalWords(settings)),
+		);
 	} catch {
 		// Private mode / quota — settings simply won't persist on this device.
 	}
@@ -81,35 +85,8 @@ function writeLocalStorage(settings: StudioSettings): void {
 
 const SYNCED_KEY_SET = new Set<string>(SYNCED_KEYS);
 
-function readDirtyKeys(): SyncedKey[] {
-	try {
-		const raw = window.localStorage.getItem(SETTINGS_DIRTY_STORAGE_KEY);
-		if (!raw) return [];
-		const parsed: unknown = JSON.parse(raw);
-		if (!Array.isArray(parsed)) return [];
-		return parsed.filter((key): key is SyncedKey =>
-			typeof key === "string" ? SYNCED_KEY_SET.has(key) : false,
-		);
-	} catch {
-		return [];
-	}
-}
-
-function writeDirtyKeys(keys: Iterable<SyncedKey>): void {
-	try {
-		const list = [...keys];
-		if (list.length === 0) {
-			window.localStorage.removeItem(SETTINGS_DIRTY_STORAGE_KEY);
-		} else {
-			window.localStorage.setItem(
-				SETTINGS_DIRTY_STORAGE_KEY,
-				JSON.stringify(list),
-			);
-		}
-	} catch {
-		// Same posture as the settings blob itself: unavailable storage costs
-		// durability across a reload, not correctness in this session.
-	}
+function syncedKeysIn(keys: readonly string[]): SyncedKey[] {
+	return keys.filter((key): key is SyncedKey => SYNCED_KEY_SET.has(key));
 }
 
 export function useSettingsSync(
@@ -167,47 +144,45 @@ export function useSettingsSync(
 	 */
 	const resendRef = useRef<() => void>(() => {});
 
-	const [loadedOwner] = useState(readDeviceOwner);
-	const ownerRef = useRef(loadedOwner);
 	const accountRef = useRef<string | null>(null);
 	const userIdRef = useRef(userId);
 	userIdRef.current = userId;
-	const ownsDevice = useCallback(
-		() => readDeviceOwner() === ownerRef.current,
-		[],
-	);
+	const storedRef = useRef("");
 
-	const storeDirtyKeys = useCallback(() => {
-		if (ownsDevice()) writeDirtyKeys(dirtyRef.current.keys());
-	}, [ownsDevice]);
+	const storeAccount = useCallback(() => {
+		const account = accountRef.current;
+		if (!account || userIdRef.current !== account) return;
+		const stored = {
+			json: serializeSynced(settingsRef.current),
+			unsent: [...dirtyRef.current.keys()],
+		};
+		const signature = JSON.stringify(stored);
+		if (signature === storedRef.current) return;
+		storedRef.current = signature;
+		writeAccountSettings(account, stored);
+	}, []);
 
 	const markDirty = useCallback(
 		(keys: Iterable<SyncedKey>) => {
 			revisionRef.current += 1;
 			for (const key of keys) dirtyRef.current.set(key, revisionRef.current);
-			storeDirtyKeys();
+			storeAccount();
 		},
-		[storeDirtyKeys],
+		[storeAccount],
 	);
 
 	useEffect(() => {
-		if (ownsDevice()) writeLocalStorage(settings);
-	}, [settings, ownsDevice]);
-
-	// Unsent work from a previous session. Restored before the first push so a
-	// reload mid-outage does not quietly drop the change.
-	useEffect(() => {
-		const restored = readDirtyKeys();
-		if (restored.length > 0) markDirty(restored);
-	}, [markDirty]);
+		writeLocalStorage(settings);
+		storeAccount();
+	}, [settings, storeAccount]);
 
 	const flush = useCallback(async (): Promise<void> => {
 		if (savingRef.current) return;
-		if (userIdRef.current !== accountRef.current || !ownsDevice()) return;
+		if (userIdRef.current !== accountRef.current) return;
 		const json = serializeSynced(settingsRef.current, unknownRef.current);
 		if (json === serverJsonRef.current) {
 			dirtyRef.current.clear();
-			storeDirtyKeys();
+			storeAccount();
 			return;
 		}
 
@@ -232,7 +207,7 @@ export function useSettingsSync(
 						dirtyRef.current.delete(key);
 					}
 				}
-				storeDirtyKeys();
+				storeAccount();
 				setAttempts((count) => (count === 0 ? count : 0));
 				// Keys the writer changed while this request was in flight are still
 				// dirty. Nothing else will notice — there is no new change to react
@@ -263,7 +238,7 @@ export function useSettingsSync(
 		} finally {
 			savingRef.current = false;
 		}
-	}, [save, setSettings, ownsDevice, storeDirtyKeys]);
+	}, [save, setSettings, storeAccount]);
 
 	const push = useDebouncedCallback(() => {
 		void flush();
@@ -272,25 +247,20 @@ export function useSettingsSync(
 
 	useEffect(() => {
 		if (!userId || userId === accountRef.current) return;
-		const holdsOthersWords =
-			ownerRef.current !== null && ownerRef.current !== userId;
-		if (
-			accountRef.current ||
-			(holdsOthersWords && readDeviceOwner() === userId)
-		) {
+		if (accountRef.current) {
 			push.cancel();
 			window.location.reload();
 			return;
 		}
 		accountRef.current = userId;
-		const { wasAnotherAccount } = claimDevice(userId);
-		ownerRef.current = readDeviceOwner();
-		if (!wasAnotherAccount && !holdsOthersWords) return;
-		dirtyRef.current.clear();
-		storeDirtyKeys();
-		settingsRef.current = withoutPersonalWords(settingsRef.current);
-		setSettings(withoutPersonalWords);
-	}, [userId, setSettings, push, storeDirtyKeys]);
+		const stored = readAccountSettings(userId);
+		const ownerless = takeUnsentWithoutAccount();
+		const shared = withoutPersonalWords(settingsRef.current);
+		const own = stored ? mergeSyncedJson(shared, stored.json) : shared;
+		settingsRef.current = own;
+		setSettings(own);
+		markDirty(syncedKeysIn(stored?.unsent ?? ownerless));
+	}, [userId, setSettings, push, markDirty]);
 
 	// Hydrate once, then adopt changes made on other devices.
 	useEffect(() => {

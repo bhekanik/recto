@@ -47,6 +47,7 @@ let active: ReturnType<typeof useActiveCheck>;
 
 function Pane({ mode, isActive }: { mode: "rich" | "raw"; isActive: boolean }) {
 	useWritingCheck({
+		userId: "writer",
 		documentId: "doc",
 		settings: SETTINGS,
 		isActive,

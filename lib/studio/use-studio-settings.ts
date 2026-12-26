@@ -30,6 +30,7 @@ import {
 	DEFAULTS,
 	READING_SCALE_STEP,
 	THEME_IDS,
+	withoutPersonalWords,
 } from "@/lib/studio/settings-schema";
 import { useSettingsSync } from "@/lib/studio/use-settings-sync";
 
@@ -68,7 +69,7 @@ function loadSettings(): StudioSettings {
 	try {
 		const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
 		if (!raw) return DEFAULTS;
-		return coerceSettings(JSON.parse(raw), DEFAULTS);
+		return withoutPersonalWords(coerceSettings(JSON.parse(raw), DEFAULTS));
 	} catch {
 		return DEFAULTS;
 	}

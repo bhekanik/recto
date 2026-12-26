@@ -92,6 +92,7 @@ const publish = (issues: Issue[], stats: DraftStats | null = STATS) =>
 		issues,
 		stats,
 		dismissed: 0,
+		dismissalsKey: "writer:document",
 		engine: "ready",
 		surface,
 		beforeFix: () => {},
@@ -283,7 +284,7 @@ describe("the writing check panel", () => {
 		await press("Dismiss");
 		window.removeEventListener("recto:toast", listen);
 		const saved = () =>
-			window.localStorage.getItem("recto:dismissed-checks:doc");
+			window.localStorage.getItem("recto:dismissed-checks:writer:document");
 		expect(saved()).toContain(FIRST.key);
 		offers[0]?.();
 		expect(saved()).toBeNull();

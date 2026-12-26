@@ -8,13 +8,14 @@ import { EDITOR_CHANGE_EVENT } from "@/lib/events";
 import type { StudioSettings } from "@/lib/studio/settings-schema";
 import { publishCheck } from "./active-check";
 import { holdChecker, requestCheck } from "./client";
-import { useDismissed } from "./dismissed";
+import { dismissalsKey, useDismissed } from "./dismissed";
 import type { CheckOptions, CheckResult } from "./types";
 import { resolveVariety } from "./variety";
 
 const DEBOUNCE_MS = 400;
 
 type Args = {
+	userId: string | null | undefined;
 	documentId: string | null;
 	settings: Pick<
 		StudioSettings,
@@ -38,6 +39,7 @@ type Args = {
 type Checked = { source: CheckSource; result: CheckResult };
 
 export function useWritingCheck({
+	userId,
 	documentId,
 	settings,
 	isActive,
@@ -80,7 +82,8 @@ export function useWritingCheck({
 	);
 
 	const [checked, setChecked] = useState<Checked | null>(null);
-	const dismissed = useDismissed(documentId);
+	const listKey = dismissalsKey(userId, documentId);
+	const dismissed = useDismissed(listKey);
 
 	const live = useRef({ options, getSurface, getAllSurfaces, beforeFix });
 	live.current = { options, getSurface, getAllSurfaces, beforeFix };
@@ -163,6 +166,7 @@ export function useWritingCheck({
 			documentId,
 			issues,
 			dismissed: hiddenCount,
+			dismissalsKey: listKey,
 			stats: checked?.result.stats ?? null,
 			engine: checked?.result.engine ?? "loading",
 			surface: live.current.getSurface(),
@@ -172,6 +176,7 @@ export function useWritingCheck({
 		isActive,
 		running,
 		documentId,
+		listKey,
 		editor,
 		issues,
 		hiddenCount,

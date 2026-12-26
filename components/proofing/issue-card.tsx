@@ -209,7 +209,7 @@ export function IssueCard({
 						variant="ghost"
 						onClick={() => {
 							setAside((other) => other === issue);
-							dismissWithUndo(check.documentId, [issue]);
+							dismissWithUndo(check.dismissalsKey, [issue]);
 							goOn();
 						}}
 					>

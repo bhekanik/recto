@@ -1,6 +1,6 @@
 "use client";
 
-import { useClerk } from "@clerk/nextjs";
+import { useAuth, useClerk } from "@clerk/nextjs";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
 	ChevronsUpDown,
@@ -505,6 +505,9 @@ function StudioWorkspace() {
 	}, [createDocument]);
 
 	const { signOut } = useClerk();
+	const { userId } = useAuth();
+	const accountRef = useRef(userId);
+	if (userId) accountRef.current = userId;
 	const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
 	const handleSignOut = useCallback(async () => {
 		await signOut();
@@ -518,7 +521,7 @@ function StudioWorkspace() {
 	 * whose account is gone.
 	 */
 	const handleAccountDeleted = useCallback(async () => {
-		forgetAccount();
+		if (accountRef.current) forgetAccount(accountRef.current);
 		try {
 			await signOut();
 		} finally {

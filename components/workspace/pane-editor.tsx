@@ -179,7 +179,7 @@ export function PaneEditor({
 	// One POST to Convex's HTTP endpoint, which stores the bytes and records who
 	// owns them before answering. Splitting those two steps across the network
 	// is what left files unattributed (ADR-21).
-	const { getToken } = useAuth();
+	const { getToken, userId } = useAuth();
 	const showRecordedRef = useRef(() => {});
 	const activePaneIdRef = useRef(activePaneId);
 	activePaneIdRef.current = activePaneId;
@@ -301,6 +301,7 @@ export function PaneEditor({
 	);
 
 	const { needsBrowserSpelling } = useWritingCheck({
+		userId,
 		documentId,
 		settings,
 		isActive,

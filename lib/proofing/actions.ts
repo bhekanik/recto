@@ -37,11 +37,12 @@ export function dictionaryWord(issue: Issue): string | null {
 }
 
 export function dismissWithUndo(
-	documentId: string,
+	listKey: string | null,
 	issues: readonly Issue[],
 ): void {
+	if (!listKey) return;
 	const keys = issues.map((issue) => issue.key);
-	dismissIssues(documentId, keys);
+	dismissIssues(listKey, keys);
 	toast(
 		issues.length === 1
 			? "Suggestion dismissed."
@@ -49,7 +50,7 @@ export function dismissWithUndo(
 		"info",
 		{
 			tag: UNDO_TAG,
-			action: { label: "Undo", run: () => undoDismiss(documentId, keys) },
+			action: { label: "Undo", run: () => undoDismiss(listKey, keys) },
 		},
 	);
 }

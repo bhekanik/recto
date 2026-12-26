@@ -246,7 +246,7 @@ function GroupRow({
 					variant="ghost"
 					onClick={() => {
 						leaveRow();
-						dismissWithUndo(check.documentId, issues);
+						dismissWithUndo(check.dismissalsKey, issues);
 					}}
 				>
 					{many ? `Dismiss all ${issues.length}` : "Dismiss"}
@@ -605,7 +605,7 @@ export function CheckPanel({
 						size="xs"
 						variant="ghost"
 						onClick={() => {
-							restoreDismissed(check.documentId);
+							if (check.dismissalsKey) restoreDismissed(check.dismissalsKey);
 							statusRef.current?.focus();
 						}}
 					>
