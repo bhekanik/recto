@@ -56,6 +56,9 @@ export const append = mutation({
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
 		requireWritingFits(args.writing);
+		if (args.parentNodeId === args.nodeId) {
+			refuse("invalid_argument", "A node cannot be its own parent");
+		}
 
 		const existing = await ctx.db
 			.query("docNodes")
