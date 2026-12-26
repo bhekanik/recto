@@ -663,9 +663,7 @@ struct CloudDocumentView: View {
 
     /// The web's `handleCheckpoint`: name it, then tag the current node.
     private func checkpoint(_ model: CloudDocumentModel) {
-        guard let label = TextPrompt.ask(
-            "Name this version", defaultValue: "Version \(Date().formatted(date: .abbreviated, time: .shortened))")
-        else { return }
+        guard let label = TextPrompt.askVersionName() else { return }
         let tagger = history ?? DocumentHistoryModel(document: model)
         tagger.followVersions(chrome.cloud)
         Task {
