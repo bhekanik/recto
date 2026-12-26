@@ -16,7 +16,7 @@ const AMPERSAND = /^&(?:amp|#38|#x26);$/i;
 
 type Place = { from: number; to: number };
 
-export type Shown = Place & { text: string };
+type Shown = Place & { text: string };
 
 export type MarkedShown = Shown & { marks: string };
 

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { CORPUS_CASES } from "./corpus/cases";
 import { normalizeMarkdown, parseMarkdown, stringifyMdast } from "./index";
+import { readTree } from "./parse";
 import { rangeFinder } from "./same-range";
 import { writtenBlocks } from "./serialize";
 import { lettersOf } from "./visible-text";
@@ -60,6 +61,11 @@ function isSameText(shown: string, range: Range, wanted: string, match: Range) {
 					replaced(shown, selected, marker) === replaced(wanted, match, marker),
 			),
 	);
+}
+
+function rangesIn(ranges: Range[], shown: string, wanted: string) {
+	const find = rangeFinder(shown, wanted);
+	return ranges.map((range) => find(range));
 }
 
 describe("rangeFinder", () => {
@@ -165,6 +171,37 @@ describe("rangeFinder", () => {
 				read.filter((place) => isBlock.has(JSON.stringify(place))),
 			).toEqual(written);
 		}
+	});
+
+	it("gives the same range with a warm and a cold cache", () => {
+		const pick = randomFrom(11);
+		const more = [
+			"Text[^1].\n\n[^1]: | a_b | b |\n    | - | - |\n    | 1 | two_word |\n",
+			"Para 1 *em*.\n\nPara 2 [ref_target][id] and *word*.\n\n[id]: https://x.example\n",
+		];
+		const different: string[] = [];
+		for (const typed of [...DRAFTS, ...more, ...more, ...more]) {
+			const ranges = Array.from({ length: 40 }, () => {
+				const from = pick(typed.length);
+				return { from, to: from + 1 + pick(typed.length - from) };
+			});
+			const read = () => {
+				const tidied = normalizeMarkdown(typed);
+				return { tidied, matches: rangesIn(ranges, typed, tidied) };
+			};
+			const { tidied, matches } = read();
+			for (const other of ["a", "b", "c"]) {
+				readTree(other);
+				rangeFinder(other, `${other}\n`);
+			}
+			rangesIn(ranges, typed, tidied).forEach((match, index) => {
+				if (JSON.stringify(match) !== JSON.stringify(matches[index]))
+					different.push(
+						JSON.stringify([typed, ranges[index], matches[index], match]),
+					);
+			});
+		}
+		expect(different).toEqual([]);
 	});
 
 	it("never refuses a whole word outside an address", () => {

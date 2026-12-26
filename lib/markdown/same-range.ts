@@ -367,9 +367,26 @@ export function rangeFinder(shown: string, wanted: string): RangeFinder {
 
 function newFinder(shown: string, wanted: string): RangeFinder {
 	const drafts = {
-		shown: writtenFrom(wanted, shown) ?? parsed(shown),
-		wanted: writtenFrom(shown, wanted) ?? parsed(wanted),
+		shown: writtenFrom(wanted, shown),
+		wanted: writtenFrom(shown, wanted),
 	};
+	const isParsed = !drafts.shown && !drafts.wanted;
+	const find = finderIn({
+		shown: drafts.shown ?? parsed(shown),
+		wanted: drafts.wanted ?? parsed(wanted),
+	});
+	let slow: RangeFinder | undefined = isParsed ? find : undefined;
+	return (range, mayShrink) => {
+		const match = find(range, mayShrink);
+		if (match || slow === find) return match;
+		slow ??= finderIn({ shown: parsed(shown), wanted: parsed(wanted) });
+		return slow(range, mayShrink);
+	};
+}
+
+function finderIn(drafts: { shown: Draft; wanted: Draft }): RangeFinder {
+	const { text: shown } = drafts.shown;
+	const { text: wanted } = drafts.wanted;
 	const aligned = new Map<Nodes, boolean>();
 	const known = new Map<Nodes, Pair[]>();
 

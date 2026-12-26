@@ -11,8 +11,8 @@ type Mark = Range & {
 	content: Range;
 	wrap: (content: string) => string;
 };
-export type Edit = Range & { insert: string };
-export type Splice = {
+type Edit = Range & { insert: string };
+type Splice = {
 	markdown: string;
 	edits: [before: Edit, passage: Edit, after: Edit];
 };
