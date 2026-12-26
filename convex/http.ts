@@ -2,7 +2,12 @@ import { httpRouter } from "convex/server";
 import { z } from "zod";
 import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
-import { errorCode, errorMessage, httpStatusForAiError } from "./ai/errors";
+import {
+	type AiErrorCode,
+	errorCode,
+	errorMessage,
+	httpStatusForAiError,
+} from "./ai/errors";
 import { executePreparedTransform, prepareTransform } from "./ai/transform";
 import { MAX_UPLOAD_BYTES, UPLOAD_TOO_LARGE_MESSAGE } from "./files";
 
@@ -138,22 +143,25 @@ const transformHttpBodySchema = z.object({
 
 const aiTransform = httpAction(async (ctx, request) => {
 	const origin = request.headers.get("Origin");
+	const refuse = (code: AiErrorCode, error: string, status: number) =>
+		json({ error, code }, status, origin);
 	const identity = await ctx.auth.getUserIdentity();
-	if (!identity) return json({ error: "Unauthenticated" }, 401, origin);
+	if (!identity) return refuse("unauthenticated", "Unauthenticated", 401);
 	let raw: unknown;
 	try {
 		raw = await request.json();
 	} catch {
-		return json({ error: "Invalid JSON" }, 400, origin);
+		return refuse("invalid_argument", "Invalid JSON", 400);
 	}
 	const parsed = transformHttpBodySchema.safeParse(raw);
 	if (!parsed.success)
-		return json({ error: "Invalid AI transform request" }, 400, origin);
+		return refuse("invalid_argument", "Invalid AI transform request", 400);
 	const body = parsed.data;
 	const documentId = await ctx.runQuery(internal.ai.runs.normalizeDocumentId, {
 		value: body.documentId,
 	});
-	if (!documentId) return json({ error: "Document not found" }, 404, origin);
+	if (!documentId)
+		return refuse("document_not_found", "Document not found", 404);
 
 	let prepared: Awaited<ReturnType<typeof prepareTransform>>;
 	try {
