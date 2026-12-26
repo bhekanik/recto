@@ -10,6 +10,7 @@ import {
 	type CodeMirrorEditorHandle,
 } from "@/lib/editor/codemirror/editor";
 import { computePatch, encodePatch } from "@/lib/history/patch";
+import type { Mode } from "@/lib/modes/types";
 import type { OverflowNotes } from "@/lib/overflow/use-overflow-notes";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import type { WorkspaceState } from "@/lib/workspace/types";
@@ -19,9 +20,13 @@ const answers = new Map<string, unknown>();
 const comments: unknown[] = [];
 const unanswered = () => new Promise(() => {});
 const convex = { query: async () => null };
+const acknowledge = async () => ({ acknowledged: true, status: "succeeded" });
 const auth = { getToken: async () => "token", isSignedIn: true };
 vi.mock("convex/react", () => ({
-	useMutation: () => unanswered,
+	useMutation: (mutation: never) =>
+		getFunctionName(mutation) === "ai/runs:acknowledge"
+			? acknowledge
+			: unanswered,
 	useAction: () => unanswered,
 	useConvex: () => convex,
 	useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }),
@@ -35,6 +40,11 @@ vi.mock("convex/react", () => ({
 			]),
 		),
 }));
+const toast = vi.hoisted(() => {
+	vi.stubEnv("NEXT_PUBLIC_CONVEX_SITE_URL", "https://recto.test");
+	return vi.fn();
+});
+vi.mock("@/lib/ui/toast", () => ({ toast }));
 vi.mock("@clerk/nextjs", () => ({
 	useAuth: () => auth,
 }));
@@ -66,6 +76,7 @@ function nodeOf(nodeId: string, parentNodeId: string | null, text: object) {
 }
 
 async function openDraft(first: string, writing?: WritingState) {
+	let activeMode: Mode = "raw";
 	const editor = createRef<CodeMirrorEditorHandle>();
 	const getEditorHandle = () => editor.current;
 	const registry = {
@@ -104,7 +115,7 @@ async function openDraft(first: string, writing?: WritingState) {
 			registry,
 			activeDocId: DOCUMENT,
 			activePaneId: PANE,
-			activeMode: "raw" as const,
+			activeMode,
 			getController,
 		};
 		return {
@@ -189,6 +200,10 @@ async function openDraft(first: string, writing?: WritingState) {
 			const anchor = typed().indexOf(text);
 			view().dispatch({ selection: { anchor, head: anchor + text.length } });
 		},
+		switchTo: async (next: Mode) => {
+			activeMode = next;
+			await show("root", first, 1);
+		},
 		receive: async (markdown: string) => {
 			answers.set("0:open", {
 				nodes: [
@@ -261,6 +276,31 @@ describe("commands on selected text in Markdown mode", () => {
 		expect(
 			draft.canonical().slice(selection?.range.from, selection?.range.to),
 		).toBe(CANONICAL);
+	});
+
+	it.each([
+		"review: fix tone",
+		"review:",
+	])("does not record a rewrite with the instruction %j as a suggestion", async (instruction) => {
+		vi.stubGlobal("fetch", async () => new Response("Keep me."));
+		const draft = await openTyped();
+		await draft.run(({ ai }) => ai.summonAiTransform());
+		const snapshot = draft.use().ai.aiPopover.selection;
+		if (!snapshot) throw new Error("Nothing is selected");
+		await draft.run(({ ai }) =>
+			ai.aiTransform.transform({
+				instruction,
+				instructionLabel: instruction,
+				snapshot,
+			}),
+		);
+		vi.unstubAllGlobals();
+		expect(draft.recorded()).toContain("Keep me. Tail.");
+		const origins = draft.use().history.nodes.map(({ origin }) => origin);
+		expect(origins).toContain(`ai: ${instruction}`);
+		expect(
+			origins.filter((origin) => origin?.startsWith("ai:review:")),
+		).toEqual([]);
 	});
 
 	it("comments on the selected text and shows it again", async () => {
@@ -364,6 +404,107 @@ describe("a wording shown in place", () => {
 			await alternatives.keep();
 		});
 		expect(draft.canonical()).toBe(text);
+	});
+
+	it.each([
+		"put back",
+		"chosen again as it was",
+	])("shows the newer head, not the text under it, when it is %s", async (how) => {
+		const draft = await previewHuge();
+		const { history } = draft.use();
+		vi.spyOn(history, "getHeadNodeId").mockReturnValue("newer");
+		vi.spyOn(history, "materializeAt").mockReturnValue(LATER);
+		await draft.run(async ({ alternatives }) => {
+			if (how === "put back") return alternatives.restore();
+			alternatives.show("big", "passage");
+			await alternatives.keep();
+		});
+		expect(draft.canonical()).toBe(LATER);
+	});
+
+	it("adds nothing when another device changed the passage", async () => {
+		const draft = await previewHuge();
+		const changed = "It was one cabin. The end.\n";
+		await draft.receive(changed);
+		const from = FIRST.indexOf("big");
+		await draft.run(({ alternatives }) =>
+			alternatives.add("vast", "word", { from, to: from + "huge".length }),
+		);
+		const { alternatives } = draft.use().alternatives.writing();
+		expect(alternatives.filter(({ detached }) => !detached)).toEqual([]);
+	});
+
+	it("keeps what another device left out and added while text is typed", async () => {
+		const draft = await previewHuge();
+		const [group] = WORDINGS.alternatives;
+		if (!group) throw new Error("There are no wordings");
+		const end = draft.typed().trimEnd().length;
+		await act(async () => draft.type(end, end, " More."));
+		const { history } = draft.use();
+		const vast = { id: "vast", text: "vast", author: "human" as const };
+		const newer: WritingState = {
+			...WORDINGS,
+			ghosts: [{ id: "end", location: FIRST.indexOf("The end."), length: 8 }],
+			alternatives: [{ ...group, candidates: [...group.candidates, vast] }],
+		};
+		Object.assign(history, {
+			nodes: [
+				nodeOf("newer", null, {
+					snapshot: FIRST,
+					writing: JSON.stringify(newer),
+				}),
+			],
+			getHeadNodeId: () => "newer",
+			materializeAt: () => FIRST,
+		});
+		const saved = vi.spyOn(history, "commitWriting");
+		await draft.run(({ alternatives }) => alternatives.keep());
+		const text = draft.canonical();
+		expect(text).toBe("It was a huge house. The end. More.\n");
+		const state: WritingState = JSON.parse(saved.mock.calls[0]?.[0] ?? "null");
+		expect(
+			state.ghosts.map((at) =>
+				text.slice(at.location, at.location + at.length),
+			),
+		).toEqual(["The end."]);
+		expect(state.alternatives).toHaveLength(1);
+		expect(state.alternatives[0]).toMatchObject({
+			activeId: "huge",
+			detached: false,
+			candidates: [...group.candidates, vast],
+		});
+	});
+
+	it("says so when it is not kept because the writer went to Preview", async () => {
+		const draft = await previewHuge();
+		toast.mockClear();
+		let kept: Promise<void> | undefined;
+		await act(async () => {
+			kept = draft.use().alternatives.keep();
+			await draft.switchTo("preview");
+		});
+		await act(async () => await kept);
+		expect(draft.recorded()).toBe(FIRST);
+		expect(toast).toHaveBeenCalledWith(
+			expect.stringContaining("the wording was not kept"),
+			"info",
+		);
+	});
+
+	it("stays in the panel when another device moved its passage", async () => {
+		const draft = await openDraft(FIRST);
+		await act(async () => draft.select("big"));
+		await draft.run(({ alternatives }) => alternatives.open());
+		await draft.receive(`Preface.\n\n${FIRST}`);
+		const range = draft.use().alternatives.targets?.ranges.word;
+		if (!range) throw new Error("There is no word to compare");
+		await draft.run(({ alternatives }) =>
+			alternatives.add("huge", "word", range),
+		);
+		const { targets, writing } = draft.use().alternatives;
+		const [group] = writing().alternatives;
+		expect(group?.location).toBe(`Preface.\n\n${FIRST}`.indexOf("big"));
+		expect(targets?.ranges.word?.from).toBe(group?.location);
 	});
 
 	it("is not kept over a passage another device changed", async () => {
