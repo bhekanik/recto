@@ -3,6 +3,7 @@
 import { useAuth } from "@clerk/nextjs";
 import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { DraftConflictNotice } from "@/components/sync/draft-conflict-notice";
 import { ShareEndedNotice } from "@/components/sync/share-ended-notice";
@@ -604,6 +605,17 @@ export function PaneEditor({
 			scrollTop: Math.min(1, Math.max(0, scrollTop)),
 		});
 	};
+	const editorAreaRef = useRef<HTMLDivElement>(null);
+	const savePlaceRef = useRef(savePlace);
+	savePlaceRef.current = savePlace;
+	useEffect(() => {
+		const onPageHide = () => {
+			if (editorAreaRef.current?.contains(document.activeElement))
+				flushSync(() => savePlaceRef.current());
+		};
+		window.addEventListener("pagehide", onPageHide);
+		return () => window.removeEventListener("pagehide", onPageHide);
+	}, []);
 
 	const lastModeRef = useRef<Mode | null>(null);
 	const waitingModeRef = useRef<Mode | null>(null);
@@ -908,7 +920,11 @@ export function PaneEditor({
 				<EditorSkeleton />
 			) : (
 				// biome-ignore lint/a11y/noStaticElementInteractions: only listens for focus leaving the editor
-				<div className="relative h-full min-h-[30vh]" onBlur={savePlace}>
+				<div
+					ref={editorAreaRef}
+					className="relative h-full min-h-[30vh]"
+					onBlur={savePlace}
+				>
 					<div
 						className={paneClass(leaf.mode === "rich")}
 						inert={leaf.mode !== "rich"}

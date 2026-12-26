@@ -386,6 +386,21 @@ it("saves how far the page around the editor was scrolled", async () => {
 	});
 });
 
+it("saves the place when the page closes while the writer is in the editor", async () => {
+	const { rich } = await open("One two.\n", "rich");
+	makeScrollable(rich(0));
+	rich(0).scroller.scrollTop = 250;
+	window.dispatchEvent(new Event("pagehide"));
+	expect(studio.viewState.scrollTop).toBe(0);
+
+	rich(0).surface.focus();
+	window.dispatchEvent(new Event("pagehide"));
+	expect(studio.viewState).toEqual({
+		selection: { anchor: 7, head: 7 },
+		scrollTop: 0.25,
+	});
+});
+
 it("says when a draft is no longer shared, and keeps its name and text", async () => {
 	const share = { title: "Harbour", hasEnded: false };
 	const { raw } = await open("Quiet.\n", "raw", "preview");

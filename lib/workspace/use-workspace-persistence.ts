@@ -15,6 +15,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { FOCUS_PANE_EVENT } from "@/lib/events";
 import type { Mode } from "@/lib/modes/types";
+import { writeAccountItem } from "@/lib/studio/account-storage";
 import { createDefaultWorkspace } from "./defaults";
 import { getDeviceId, WEB_DEVICE_CLASS } from "./device";
 import {
@@ -53,8 +54,31 @@ function emitFocusPane(paneId: string): void {
 export const WORKSPACE_DEBOUNCE_MS = 500;
 export const VIEW_STATE_DEBOUNCE_MS = 2000;
 
+/** The layout this browser changed last, kept until the server has it. */
+export const unsavedLayoutKey = (userId: string) =>
+	`recto:unsaved-layout:${userId}`;
+
+function readUnsavedLayout(userId: string): string | null {
+	try {
+		return window.localStorage.getItem(unsavedLayoutKey(userId));
+	} catch {
+		return null;
+	}
+}
+
+function layoutJson(state: WorkspaceState): string {
+	const payload = serializeWorkspace(state.paneTree);
+	return JSON.stringify({
+		paneTree: payload.paneTree,
+		openDocumentIds: payload.openDocumentIds,
+		activePaneId: state.activePaneId,
+		perPaneViewState: payload.perPaneViewState,
+	});
+}
+
 type UseWorkspacePersistenceArgs = {
 	enabled: boolean;
+	userId: string | null;
 	/** Own and shared documents; null until both lists have loaded. */
 	validDocumentIds: Set<string> | null;
 };
@@ -95,6 +119,7 @@ function parseStoredLayout(json: string): StoredLayout | null {
 
 export function useWorkspacePersistence({
 	enabled,
+	userId,
 	validDocumentIds,
 }: UseWorkspacePersistenceArgs) {
 	// Read on mount, not at module scope: this hook renders on the server first,
@@ -128,19 +153,16 @@ export function useWorkspacePersistence({
 		async (state: WorkspaceState) => {
 			const currentDeviceId = deviceIdRef.current;
 			if (!currentDeviceId) return;
-			const payload = serializeWorkspace(state.paneTree);
+			const json = layoutJson(state);
 			await saveWorkspace({
 				deviceId: currentDeviceId,
 				deviceClass: WEB_DEVICE_CLASS,
-				json: JSON.stringify({
-					paneTree: payload.paneTree,
-					openDocumentIds: payload.openDocumentIds,
-					activePaneId: state.activePaneId,
-					perPaneViewState: payload.perPaneViewState,
-				}),
+				json,
 			});
+			if (userId && readUnsavedLayout(userId) === json)
+				writeAccountItem(userId, unsavedLayoutKey(userId), null);
 		},
-		[saveWorkspace],
+		[saveWorkspace, userId],
 	);
 
 	const debouncedPersist = useDebouncedCallback((state: WorkspaceState) => {
@@ -156,6 +178,8 @@ export function useWorkspacePersistence({
 
 	const scheduleSave = useCallback(
 		(state: WorkspaceState, kind: "structure" | "viewState" = "structure") => {
+			if (userId)
+				writeAccountItem(userId, unsavedLayoutKey(userId), layoutJson(state));
 			if (kind === "viewState") {
 				debouncedViewStatePersist(state);
 			} else {
@@ -163,7 +187,7 @@ export function useWorkspacePersistence({
 				debouncedPersist(state);
 			}
 		},
-		[debouncedPersist, debouncedViewStatePersist],
+		[userId, debouncedPersist, debouncedViewStatePersist],
 	);
 
 	const flushSave = useCallback(async () => {
@@ -179,13 +203,17 @@ export function useWorkspacePersistence({
 		if (deviceWorkspace === null && legacyWorkspace === undefined) return;
 		if (hydratedRef.current) return;
 
+		const unsaved = userId ? readUnsavedLayout(userId) : null;
+		const kept = unsaved === null ? null : parseStoredLayout(unsaved);
 		const stored: StoredLayout | null =
-			deviceWorkspace !== null
+			kept ??
+			(deviceWorkspace !== null
 				? parseStoredLayout(deviceWorkspace.json)
-				: (legacyWorkspace ?? null);
+				: (legacyWorkspace ?? null));
 
 		const finish = (state: WorkspaceState) => {
 			setWorkspace(state);
+			if (kept) scheduleSave(state);
 			hydratedRef.current = true;
 			setHydrated(true);
 		};
@@ -219,7 +247,14 @@ export function useWorkspacePersistence({
 			: (leaves[0]?.paneId ?? createDefaultWorkspace().activePaneId);
 
 		finish({ paneTree: tree, activePaneId });
-	}, [enabled, deviceWorkspace, legacyWorkspace, validDocumentIds]);
+	}, [
+		enabled,
+		userId,
+		deviceWorkspace,
+		legacyWorkspace,
+		validDocumentIds,
+		scheduleSave,
+	]);
 
 	useEffect(() => {
 		const onVisibility = () => {

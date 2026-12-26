@@ -502,6 +502,7 @@ const saveWorkspace = debounce((ws: WorkspaceSnapshot) => {
 ```
 
 - Cursor/scroll churn (which is constant during normal use) is debounced harder / or flushed only on idle and on focus/structure changes — restoring the cursor to a *recent* position is enough; it does not need to be the last keystroke's pixel. The debounce constants are owned by [`10-sync-persistence.md`](./10-sync-persistence.md).
+- The web also writes each change to this browser at once (`recto:unsaved-layout:<userId>`) and removes it when the server has the same layout. If the page closes before the save, the next open uses that copy and saves it. A page that closes while the writer is in the editor records the place first.
 - A flush on `beforeunload`/visibility-hidden best-effort persists the final layout so a quick close still resumes correctly.
 
 ### 4.3 Keep the row tiny (Convex ~1 MiB ceiling)
