@@ -148,7 +148,7 @@ struct RecoveryTests {
     let session = try await context.session(
       schedulesTimers: true,
       countWords: { text in
-        if text == "one web", armed.withLock({ defer { $0 = false }; return $0 }) {
+        if text == "one web", armed.withLock({ flag in defer { flag = false }; return flag }) {
           if raced {
             type()
           } else {
