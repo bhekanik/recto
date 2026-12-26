@@ -358,8 +358,8 @@ export default defineSchema({
 		// account deletion does not use branch status because partial acceptance
 		// cannot prove which suggestion content became the owner's.
 		branchId: v.optional(v.id("reviewBranches")),
-		// Stored without becoming the document's current text: a recovered draft or
-		// a diverged save. No reviewer was shown it (ADR-30).
+		// Stored without becoming the document's current text: a recovered draft, a
+		// diverged save, or unsaved text that accepting suggestions replaced (ADR-30).
 		offHead: v.optional(v.literal(true)),
 	})
 		.index("by_document", ["documentId"])
@@ -401,6 +401,8 @@ export default defineSchema({
 		reviewerUserId: v.string(),
 		baseNodeId: v.string(), // owner's currentNodeId when the branch opened
 		headNodeId: v.string(), // latest reviewer node on this branch
+		// The owner's version this branch last started from while it was current.
+		shownNodeId: v.optional(v.string()),
 		status: v.union(
 			v.literal("open"),
 			v.literal("accepted"),

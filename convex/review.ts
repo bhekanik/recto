@@ -554,6 +554,9 @@ export const reviewerAppend = mutation({
 			named.status === "open"
 				? named
 				: await ownOpenBranch();
+		const startedOnCurrent = parent.nodeId === doc.currentNodeId && {
+			shownNodeId: parent.nodeId,
+		};
 		const branchId = branch
 			? branch._id
 			: await ctx.db.insert("reviewBranches", {
@@ -564,11 +567,13 @@ export const reviewerAppend = mutation({
 					status: "open",
 					createdAt: now,
 					updatedAt: now,
+					...startedOnCurrent,
 				});
 		if (branch) {
 			await ctx.db.patch(branch._id, {
 				headNodeId: args.nodeId,
 				updatedAt: now,
+				...startedOnCurrent,
 			});
 		}
 
@@ -1079,7 +1084,7 @@ async function appendOwnerNode(
 	doc: Doc<"documents">,
 	fields: Pick<
 		NewDocNode,
-		"nodeId" | "parentNodeId" | "origin" | "createdAt"
+		"nodeId" | "parentNodeId" | "origin" | "createdAt" | "offHead"
 	> & {
 		before: string;
 		after: string;
@@ -1148,6 +1153,7 @@ async function applyAccepted(
 			parentNodeId,
 			origin: "autosave",
 			createdAt: now,
+			offHead: true,
 			before: owner.atHead,
 			after: owner.markdown,
 			writing: carriedWriting(parentNodeId, rows, owner.atHead, owner.markdown),
@@ -1381,6 +1387,7 @@ function wasOwnerTextSince(
 	rows: Doc<"docNodes">[],
 ): boolean {
 	if (nodeId === doc.currentNodeId) return true;
+	if (rows.some((row) => row.nodeId === nodeId && row.offHead)) return false;
 	return rows.some(
 		(row) =>
 			(row.nodeId === nodeId || row.parentNodeId === nodeId) &&
@@ -1404,6 +1411,7 @@ function openSuggestions(args: {
 	if (fork === null) return null;
 	const wasShown =
 		fork === args.sharedHeadNodeId ||
+		fork === branch.shownNodeId ||
 		wasOwnerTextSince(args.accessSince, fork, doc, rows);
 	if (!wasShown) return null;
 	try {
@@ -1437,7 +1445,7 @@ function openSuggestions(args: {
  * source: it materializes the owner's CURRENT node and returns the title +
  * markdown + the base nodeId the reviewer branch will fork from. A `suggester`
  * with an open branch also gets `suggestions`, their own work to continue, but
- * only if it starts from text the owner has shown since the share: any other
+ * only if it starts from text the owner has shown them (ADR-30): any other
  * starting point would hand back text the caller was never given.
  *
  * READ-ONLY: this only resolves the share (lazy granteeUserId binding happens on
