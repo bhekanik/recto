@@ -1,6 +1,7 @@
 import type { Nodes } from "mdast";
 
-import { parseBody } from "./frontmatter";
+import { bodyOf, parseBody } from "./frontmatter";
+import { readTree } from "./parse";
 
 const NOT_LETTERS = /[^\p{L}\p{M}\p{N}]+/gu;
 const LINK_DEFINITION = /^ {0,3}\[[^\]^\n][^\]\n]*\]:.*$/gm;
@@ -26,6 +27,10 @@ export function textOf(node: Nodes): string {
 	return node.children.map(textOf).join(inline ? "" : " ");
 }
 
+export function fenceLength(code: string): number {
+	return /^(?:```|~~~).*\n?/.exec(code)?.[0].length ?? 0;
+}
+
 function parsePassage(passage: string, markdown: string) {
 	const definitions = passage.includes("[")
 		? (markdown.match(LINK_DEFINITION) ?? [])
@@ -33,7 +38,11 @@ function parsePassage(passage: string, markdown: string) {
 	return parseBody([passage, ...definitions].join("\n\n"));
 }
 
-export function readVisible(passage: string, markdown: string): VisibleText {
+export function readVisible(
+	passage: string,
+	markdown: string,
+	root: Nodes = parsePassage(passage, markdown),
+): VisibleText {
 	const places: Place[] = [];
 	let text = "";
 	const add = (shown: string, from: number, to: number) => {
@@ -65,22 +74,30 @@ export function readVisible(passage: string, markdown: string): VisibleText {
 		const start = node.position?.start.offset;
 		const end = node.position?.end.offset;
 		if (start !== undefined && end !== undefined) {
-			if (
-				node.type === "text" ||
-				node.type === "inlineCode" ||
-				node.type === "code"
-			)
+			if (node.type === "text" || node.type === "inlineCode")
 				align(node.value, start, end);
+			if (node.type === "code")
+				align(node.value, start + fenceLength(passage.slice(start, end)), end);
 			if (node.type === "break") add(" ", start, end);
 		}
 		if ("children" in node) node.children.forEach(walk);
 		if (end !== undefined && TEXT_BLOCKS.has(node.type)) add(" ", end, end + 1);
 	};
-	walk(parsePassage(passage, markdown));
+	walk(root);
 	return { text, places };
 }
 
 export function visibleText(markdown: string, from: number, to: number) {
 	const root = parsePassage(markdown.slice(from, to), markdown);
 	return textOf(root).replace(HALF_OPEN_MARKUP, "").trim();
+}
+
+type Shown = Place & { text: string };
+
+export function charactersShown(markdown: string): Shown[] {
+	const body = bodyOf(readTree(markdown), markdown);
+	const { text, places } = readVisible(markdown, markdown, body);
+	return places
+		.map((place, index) => ({ ...place, text: text[index] ?? "" }))
+		.filter(({ text }) => text.trim());
 }

@@ -1,8 +1,10 @@
+import type { Nodes } from "mdast";
 import { describe, expect, it } from "vitest";
 
 import { CORPUS_CASES } from "./corpus/cases";
-import { normalizeMarkdown } from "./index";
+import { normalizeMarkdown, parseMarkdown, stringifyMdast } from "./index";
 import { rangeFinder } from "./same-range";
+import { writtenBlocks } from "./serialize";
 import { lettersOf } from "./visible-text";
 
 const TYPED = [
@@ -20,6 +22,8 @@ const MARKERS = ["Zq9", " Zq9 "];
 const ADDRESS_ENTITY_OR_NUMBER =
 	/<?(?:https?:\/\/|www\.)[^\s)]+|&\w+;|^ *\d+[.)] |([\p{L}\p{N}]+)/gmu;
 
+const LINK_ADDRESS = /\]\([^)]*\)/g;
+
 type Range = { from: number; to: number };
 
 function randomFrom(seed: number): (limit: number) => number {
@@ -36,7 +40,7 @@ function replaced(text: string, { from, to }: Range, marker: string) {
 
 function lettersAround(text: string, { from, to }: Range) {
 	return [text.slice(0, from), text.slice(from, to), text.slice(to)]
-		.map(lettersOf)
+		.map((part) => lettersOf(part.replace(LINK_ADDRESS, "")))
 		.join("|");
 }
 
@@ -107,6 +111,60 @@ describe("rangeFinder", () => {
 			tidied,
 		)({ from, to: from + selected.length });
 		expect(match && tidied.slice(match.from, match.to)).toBe(expected);
+	});
+
+	it.each([
+		[
+			"the indentation of a code block",
+			"    first\n\n    second\n",
+			"    first",
+		],
+		["indentation inside a code block", "* a\n\n      code\n\n\n", "  code"],
+		["half of a hard break", "Line one  \nLine two\n", "Line one "],
+	])("refuses a selection that starts or ends in %s", (_, typed, selected) => {
+		const from = typed.indexOf(selected);
+		const range = { from, to: from + selected.length };
+		const find = rangeFinder(typed, normalizeMarkdown(typed));
+		expect(find(range)).toBeNull();
+		expect(find(range, true)).not.toBeNull();
+	});
+
+	it.each([
+		["the line break under a heading", "Same\n====\n", "Same\n", "Same"],
+		["a whole hard break", "One  \nTwo\n", "One  \n", "One\\\n"],
+	])("finds a selection with %s", (_, typed, selected, expected) => {
+		const tidied = normalizeMarkdown(typed);
+		const match = rangeFinder(typed, tidied)({ from: 0, to: selected.length });
+		expect(match && tidied.slice(match.from, match.to)).toBe(expected);
+	});
+
+	it("gives written blocks the places a parser gives them", () => {
+		const placesIn = (
+			node: Nodes,
+			placeOf: (node: Nodes) => unknown,
+		): unknown[] =>
+			"children" in node
+				? node.children.flatMap((child: Nodes) =>
+						placeOf(child)
+							? [[child.type, placeOf(child)], ...placesIn(child, placeOf)]
+							: [],
+					)
+				: [];
+		for (const draft of DRAFTS) {
+			const root = parseMarkdown(draft);
+			const markdown = stringifyMdast(root);
+			const written = placesIn(root, (node) =>
+				writtenBlocks(root)?.placeOf(node),
+			);
+			const isBlock = new Set(written.map((place) => JSON.stringify(place)));
+			const read = placesIn(parseMarkdown(markdown), ({ position }) => ({
+				from: position?.start.offset,
+				to: position?.end.offset,
+			}));
+			expect(
+				read.filter((place) => isBlock.has(JSON.stringify(place))),
+			).toEqual(written);
+		}
 	});
 
 	it("never refuses a whole word outside an address", () => {

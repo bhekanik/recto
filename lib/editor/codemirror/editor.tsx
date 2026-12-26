@@ -223,7 +223,7 @@ function rangeInSource(
 			) ?? offset,
 			text.length,
 		);
-	const found = rangeFinder(markdown, text)(range);
+	const found = rangeFinder(markdown, text)(range, true);
 	return found && found.to <= text.length
 		? found
 		: { from: placeOf(range.from), to: placeOf(range.to) };
@@ -682,7 +682,7 @@ export const CodeMirrorEditor = forwardRef<
 		if (ranges.length === 0) return [];
 		const find = rangeFinder(snapshot.toCanonical(), snapshot.typed);
 		return ranges.flatMap((range) => {
-			const place = find(range);
+			const place = find(range, true);
 			return place ? [{ ...range, ...place }] : [];
 		});
 	};
