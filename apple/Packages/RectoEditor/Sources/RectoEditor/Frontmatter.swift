@@ -103,10 +103,11 @@ nonisolated public struct Frontmatter: Sendable, Equatable {
         ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The line without the spaces after it. Spaces before it stay.
+    /// The line without the spaces and tabs after it. Spaces before it stay.
     private static func fence(_ ns: NSString, _ range: NSRange) -> String {
-        let text = trimmed(ns, range)
-        return ns.substring(with: range).hasPrefix(text) ? text : ""
+        let line = ns.substring(with: range)
+        let text = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n"))
+        return line.hasPrefix(text) ? text : ""
     }
 
     private static func unquoted(_ value: String) -> String {

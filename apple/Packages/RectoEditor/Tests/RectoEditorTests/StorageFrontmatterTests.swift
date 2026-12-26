@@ -124,6 +124,12 @@ struct StorageFrontmatterTests {
         }
     }
 
+    @Test("only spaces and tabs may follow a rule")
+    func otherSpacesDoNotFollowARule() {
+        #expect(Frontmatter.parse("---\u{00A0}\ntitle: Hi\n---\n\nBody.\n") == nil)
+        #expect(Frontmatter.parse("---\ntitle: Hi\n---\u{00A0}\n\nBody.\n") == nil)
+    }
+
     @Test("shows the title of a block that ends with dots, which the engine hides")
     func dotsStillEndABlock() {
         #expect(Frontmatter.parse("---\ntitle: Hi\n...\n\nBody.\n")?.title == "Hi")

@@ -312,7 +312,11 @@ describe("which opening --- block is a header", () => {
 
 	it.each(
 		fixture.cases.filter(({ isHeader }) => !isHeader),
-	)("puts a title above $name and takes it away again", ({ markdown }) => {
+	)("puts a title above $name and takes it away again", ({
+		markdown,
+		words,
+	}) => {
+		const text = markdown.replace("\uFEFF", "");
 		const eol = markdown.includes("\r\n") ? "\r\n" : "\n";
 		const { meta, body, frontmatter } = splitFrontmatter(markdown);
 		const titled = composeFrontmatter(
@@ -320,13 +324,30 @@ describe("which opening --- block is a header", () => {
 			body,
 			frontmatter,
 		);
-		expect(titled).toBe(["---", "title: Book", "---", "", markdown].join(eol));
+		expect(titled).toBe(["---", "title: Book", "---", "", text].join(eol));
+		expect(countWords(titled)).toBe(words);
 		const again = splitFrontmatter(titled);
 		expect(again.meta.title).toBe("Book");
-		expect(again.body).toBe(markdown);
+		expect(again.body).toBe(text);
 		expect(composeFrontmatter(EMPTY_META, again.body, again.frontmatter)).toBe(
-			markdown,
+			text,
 		);
+	});
+
+	it.each([
+		"\n",
+		"\r\n",
+	])("keeps a block below blank lines on show when a title comes and goes (%j)", (eol) => {
+		const markdown = ["", "", "---", "Note: buy milk", "---", "", "Body."].join(
+			eol,
+		);
+		const set = (text: string, title: string) => {
+			const { body, frontmatter } = splitFrontmatter(text);
+			return composeFrontmatter({ ...EMPTY_META, title }, body, frontmatter);
+		};
+		const cleared = set(set(markdown, "Book"), "");
+		expect(cleared).toBe(markdown.replace(eol, ""));
+		expect(countWords(cleared)).toBe(countWords(markdown));
 	});
 
 	it("keeps the other keys a header when its title goes", () => {

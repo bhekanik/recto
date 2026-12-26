@@ -16,7 +16,7 @@ export type DocumentMeta = {
 
 export type SplitDocument = {
 	meta: DocumentMeta;
-	/** Everything before the body, byte for byte: the `---` block and the blank lines around it. */
+	/** Everything before the body, byte for byte: a byte order mark, the `---` block and the blank lines around it. */
 	frontmatter: string;
 	/** The rest of the document, byte for byte. */
 	body: string;
@@ -109,7 +109,7 @@ export function splitFrontmatter(markdown: string): SplitDocument {
 	const values = first?.type === "yaml" ? parseHeader(first.value) : null;
 	const end = values ? bom + (first?.position?.end.offset ?? 0) : 0;
 	const blankLines = /^(?:[^\S\r\n]*(?:\r\n?|\n))*/.exec(markdown.slice(end));
-	const bodyStart = end + (blankLines?.[0].length ?? 0);
+	const bodyStart = Math.max(bom, end + (blankLines?.[0].length ?? 0));
 	return {
 		meta: metaFrom(values ?? {}),
 		frontmatter: markdown.slice(0, bodyStart),
@@ -184,7 +184,8 @@ function sameYaml(a: YamlMap | null, b: YamlMap): boolean {
  * Put `meta` and `body` back together over the `frontmatter` that
  * `splitFrontmatter` returned. With no field changed the block is kept byte for
  * byte. Otherwise only the changed fields' lines are rewritten, so comments,
- * key order and unknown keys survive. No keys at all means no block.
+ * key order and unknown keys survive. No keys at all means no block. A body that
+ * would then start as a header gets a blank line first, so it stays on show.
  */
 export function composeFrontmatter(
 	meta: DocumentMeta,
@@ -199,7 +200,7 @@ export function composeFrontmatter(
 	const changed = META_KEYS.filter((key) => meta[key] !== before[key]);
 
 	const isClosed =
-		/^([\r\n]\s*)?$/.test(body) || /(^|[\r\n])$/.test(frontmatter);
+		/^([\r\n]\s*)?$/.test(body) || /(^\uFEFF?|[\r\n])$/.test(frontmatter);
 	const beforeBody = isClosed ? "" : eol + eol;
 
 	if (changed.length === 0) return `${frontmatter}${beforeBody}${body}`;
@@ -214,7 +215,9 @@ export function composeFrontmatter(
 	if (!sameYaml(parseYaml(next), wanted)) {
 		next = dump(wanted, { lineWidth: -1 }).replaceAll("\n", eol);
 	}
-	if (!next.trim() || next.trim() === "{}") return body;
+	if (!next.trim() || next.trim() === "{}") {
+		return splitFrontmatter(body).frontmatter.trim() ? eol + body : body;
+	}
 	if (!parseHeader(next)) next = next.replace(/^\s*[\r\n]/, "");
 	return `${open}${next}${body ? close + beforeBody : `---${eol}`}${body}`;
 }
