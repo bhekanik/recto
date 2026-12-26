@@ -421,8 +421,10 @@ export function useDocumentSync({
 				// The draft deliberately stays DIRTY. Only a completed projection
 				// clears it (acceptRemoteProjection): dropping it here would
 				// discard the writer's text before anything had replaced it. When
-				// that projection came first, nothing is left to save.
+				// that projection came first, or the edit was taken back, nothing is
+				// left to save.
 				if (pendingProjectionRef.current) setSyncStatus("unsynced");
+				retireDraft(projectionId, markdown);
 				return "done";
 			}
 
@@ -800,7 +802,8 @@ export function useDocumentSync({
 	 * The history hook has just projected remote state into the editor. Accept it
 	 * as the new baseline — otherwise the next flush would push the projected
 	 * text back up as though the writer had typed it — and only now retire the
-	 * dirty draft, since something has finally replaced it.
+	 * dirty draft, since something has finally replaced it. Revision 0 says that
+	 * the screen shows only the head, so any draft ahead of it is new again.
 	 */
 	const acceptRemoteProjection = useCallback(
 		(
@@ -811,6 +814,9 @@ export function useDocumentSync({
 			setWordCount(readTextFacts(markdown).wordCount);
 			recoveredRef.current = null;
 			observeServerRevision(serverRevisionUpdatedAt, markdown);
+			if (serverRevisionUpdatedAt === 0) {
+				projectedBaselineUpdatedAtRef.current = 0;
+			}
 			// This projection RESOLVES the transition it names — the server refused
 			// that move and this is the state it kept instead. Without saying so,
 			// the pane showed the server's head while the document stayed unsynced

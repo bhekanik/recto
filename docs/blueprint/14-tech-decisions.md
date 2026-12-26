@@ -901,16 +901,20 @@ commitEdit({ documentId, node, markdown, wordCount, expectedHeadNodeId, clientMu
    editor never gives up DOM focus, so a focus-gated adoption would never fire.
    Remote state is projected when the grouping controller holds no uncommitted
    draft and the editor has been quiet for 2s; a blur is an extra trigger, not
-   the condition. The caret is restored by clamped offset and the writer is told
+   the condition. A discard of a refused write counts as quiet when the screen
+   shows the head's text, so a draft ahead of the head shows before the next
+   edit can replace it. The caret is restored by clamped offset and the writer is told
    ("Updated from another window or device") — state changing under them silently is worse
    than the interruption. When only `updatedAt` moved and the text on screen is
    already that text, nothing is loaded again and there is no notice.
 
-8. **A draft is only ever retired by a completed projection.** An autosave with
-   no known head does not flush at all (there is nothing to compare against),
-   and a rejected `headMoved` write leaves the draft dirty. Discarding local
-   text before something has replaced it is the one outcome worse than a stale
-   save.
+8. **A draft with words to save is only retired when something replaces it.** An
+   autosave with no known head does not flush at all (there is nothing to compare
+   against), and a rejected `headMoved` write leaves such a draft dirty.
+   Discarding local text before something has replaced it is the one outcome
+   worse than a stale save. An edit that was taken back has no words to save, so
+   both cases retire it. If they did not, the window would wait for good and
+   never show the other window's text.
 
 5. **`documents.updateMarkdown` takes an optional `expectedHeadNodeId`.** It
    stays as the sub-node draft saver (it persists text between node commits and
