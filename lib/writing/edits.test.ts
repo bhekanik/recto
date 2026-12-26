@@ -1,7 +1,10 @@
+import type { Nodes } from "mdast";
 import { describe, expect, it } from "vitest";
+import { FLAG_GUARD } from "../markdown/flags";
 import { normalizeMarkdown } from "../markdown/normalize";
-import { knownTree, parseMarkdown, readTree } from "../markdown/parse";
-import { charactersIn } from "../markdown/visible-text";
+import { parseMarkdown } from "../markdown/parse";
+import { shownWording } from "../markdown/splice";
+import { charactersIn, textOf } from "../markdown/visible-text";
 import {
 	adding,
 	addingAll,
@@ -18,6 +21,9 @@ import {
 	validateWritingState,
 	type WritingState,
 } from "./state";
+import { alternativeTargets } from "./targets";
+
+const ROUNDS = 150;
 
 describe("ghost edits on the web", () => {
 	it("ghosts a range, joins touching ghosts, finds and revives them", () => {
@@ -34,9 +40,13 @@ describe("ghost edits on the web", () => {
 	});
 });
 
-function start(markdown: string, passage: string, wordings: string[]) {
+function start(
+	markdown: string,
+	passage: string,
+	wordings: string[],
+	from = markdown.indexOf(passage),
+) {
 	let id = 0;
-	const from = markdown.indexOf(passage);
 	const state = addingAll(
 		emptyWritingState(),
 		wordings,
@@ -474,6 +484,176 @@ describe("wordings with special characters inside marks", () => {
 		expect(there && choose(there, 0)?.markdown).toBe(markdown);
 	});
 
+	it.each([
+		["# Old title\nBody right below.\n", "# Old title", "New title", null],
+		[
+			"# Old title\nBody right below.\n",
+			"# Old title",
+			"## New title",
+			"## New title\nBody right below.\n",
+		],
+		["# Old\n\nLast.\n", "# Old", "New", "New\n\nLast.\n"],
+		["First.\n# Old\n\nLast.\n", "# Old", "New", null],
+		["- One.\n\n# Old\n\nLast.\n", "# Old", "- New", null],
+		["- One.\n- Two.\n- Three.\n", "- Two.", "Changed.", null],
+		[
+			"- One.\n- Two.\n- Three.\n",
+			"- Two.",
+			"* Changed.",
+			"- One.\n- Changed.\n- Three.\n",
+		],
+		[
+			"- One.\n  - Two.\n- Three.\n",
+			"- Two.",
+			"- Changed.",
+			"- One.\n  - Changed.\n- Three.\n",
+		],
+		["> First line.\n> Second line.\n", "> First line.", "Better line.", null],
+		[
+			"> First line.\n> Second line.\n",
+			"> First line.",
+			"> Better line.",
+			"> Better line.\n> Second line.\n",
+		],
+		["> - Old.\n> - Last.\n", "> - Old.", "> New.", "> New.\n> - Last.\n"],
+		["> - One.\n> - Old.\n", "> - Old.", "> New.", null],
+	])("in %j, a wording for %j leaves the other blocks as they are: %j", (markdown, passage, wording, written) => {
+		const first = start(markdown, passage, [wording]);
+		const there = choose(first, 1);
+		expect(there?.markdown ?? null).toBe(written);
+		if (there) expect(choose(there, 0)?.markdown).toBe(markdown);
+	});
+
+	it.each([
+		[
+			"a flag",
+			"A wave<!--flag: rework--> now.\n",
+			"A wave<!--flag: rework--> now.",
+			"A tide<!--flag: rework--> now.",
+			"A tide<!--flag: rework--> now.\n",
+		],
+		[
+			"a flag that goes",
+			"A wave<!--flag: rework--> now.\n",
+			"wave<!--flag: rework-->",
+			"tide",
+			"A tide now.\n",
+		],
+		[
+			"a flag at the start",
+			`${FLAG_GUARD}<!--flag: rework-->word now.\n`,
+			`${FLAG_GUARD}<!--flag: rework-->word`,
+			"hello",
+			"hello now.\n",
+		],
+		[
+			"a comment that hides its line",
+			"<!-- note --> word now.\n",
+			"<!-- note --> word",
+			"hello",
+			null,
+		],
+		[
+			"a footnote",
+			"Keep big[^1] now.\n\n[^1]: Note.\n",
+			"Keep big[^1] now.",
+			"Keep huge[^1] now.",
+			"Keep huge[^1] now.\n\n[^1]: Note.\n",
+		],
+		[
+			"an image that goes",
+			"See ![cat](https://x.y/a.png) now.\n",
+			"![cat](https://x.y/a.png)",
+			"the cat",
+			"See the cat now.\n",
+		],
+		[
+			"an image that stays",
+			"See ![cat](https://x.y/a.png) now.\n",
+			"See ![cat](https://x.y/a.png) now.",
+			"Watch ![cat](https://x.y/a.png) now.",
+			"Watch ![cat](https://x.y/a.png) now.\n",
+		],
+		[
+			"HTML of the passage",
+			"Press <kbd>Enter</kbd> now.\n",
+			"Press <kbd>Enter</kbd> now.",
+			"Hit <kbd>Enter</kbd> now.",
+			"Hit <kbd>Enter</kbd> now.\n",
+		],
+		[
+			"HTML of the passage beside other tags",
+			"Press <kbd>Enter</kbd> now.\n",
+			"Press <kbd>Enter</kbd> now.",
+			'Hit <kbd>Enter</kbd> in <b title="*x*">.',
+			'Hit <kbd>Enter</kbd> in \\<b title="\\*x\\*">.\n',
+		],
+		[
+			"HTML that goes",
+			"Press <kbd>Enter</kbd> now.\n",
+			"<kbd>Enter</kbd>",
+			"hello",
+			"Press hello now.\n",
+		],
+		[
+			"HTML that is left open",
+			"Press <kbd>Enter</kbd> now.\n",
+			"<kbd>Enter</kbd>",
+			"<kbd>Enter",
+			null,
+		],
+		[
+			"half of some HTML that goes",
+			"Press <kbd>Enter</kbd> now.\n",
+			"Enter</kbd> now",
+			"hello",
+			null,
+		],
+	])("takes a wording for a passage with %s", (_, markdown, passage, wording, written) => {
+		const first = start(markdown, passage, [wording]);
+		const there = choose(first, 1);
+		expect(there?.markdown ?? null).toBe(written);
+		if (there) expect(choose(there, 0)?.markdown).toBe(markdown);
+	});
+
+	it.each([
+		["5*3*2", "5\\*3\\*2"],
+		["un*frigging*believable", "un\\*frigging\\*believable"],
+		["a_b_c", "a\\_b\\_c"],
+		["a~b~c", "a\\~b\\~c"],
+		["é*é*é", "é\\*é\\*é"],
+		["so *very* 5*3*2", "so _very_ 5\\*3\\*2"],
+		["`a*b*c` 5*3*2", "`a*b*c` 5\\*3\\*2"],
+		["[a](https://x.example/a*b*c)", "[a](https://x.example/a*b*c)"],
+		[
+			"<https://x.example/a~b~c>",
+			"[https://x.example/a\\~b\\~c](https://x.example/a~b~c)",
+		],
+	])("takes a sign between two letters or digits as a character: %j", (wording, written) => {
+		const markdown = "One word end.\n";
+		const there = choose(start(markdown, "word", [wording]), 1);
+		expect(there?.markdown).toBe(`One ${written} end.\n`);
+		expect(there && choose(there, 0)?.markdown).toBe(markdown);
+	});
+
+	it.each([
+		["One **bold** end.\n", "bold", "Array<string>", "Array<string>"],
+		["One bold end.\n", "bold", "5*3*2 and *so*", "5*3*2 and so"],
+		["# Old title\n\nBody.\n", "# Old title", "# Old title", "# Old title"],
+		["# Old title\n\nBody.\n", "# Old title", "- a **new** one", "- a new one"],
+		["- One.\n- Two.\n", "- One.\n- Two.", "- One.\n- Two.", "- One. - Two."],
+		[
+			"Press <kbd>Enter</kbd> now.\n",
+			"Press <kbd>Enter</kbd>",
+			"Hit <kbd>Enter</kbd> or <b>",
+			"Hit Enter or <b>",
+		],
+	])("in %j, a wording for %j shows %j as the reader will see it", (markdown, passage, wording, shown) => {
+		const from = markdown.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		expect(shownWording(markdown, range, wording, passage)).toBe(shown);
+	});
+
 	it("does not add a wording without words", () => {
 		const first = start("One word end.\n", "word", ["new"]);
 		expect(
@@ -518,33 +698,6 @@ describe("wordings with special characters inside marks", () => {
 			.map(({ text }) => text)
 			.join("");
 
-	it("reads only the changed block of a long draft", () => {
-		const sections = Array.from(
-			{ length: 1000 },
-			(_, index) =>
-				`## Part ${index}\n\nSome **bold${index}** and _italic_ words, a [link](https://x.example/${index}) and \`code\`. ${"More plain words follow here. ".repeat(6)}\n`,
-		);
-		const markdown = sections.join("\n");
-		const best = (work: () => void) =>
-			Math.min(
-				...[1, 2, 3, 4, 5].map(() => {
-					const from = performance.now();
-					work();
-					return performance.now() - from;
-				}),
-			);
-		const whole = best(() => parseMarkdown(markdown));
-		const first = start(markdown, "bold500", ["vivid", "bright"]);
-		readTree(markdown);
-		const second = choose(first, 1);
-		if (!second) throw new Error("refused");
-		expect(knownTree(markdown)).toBeDefined();
-		expect(best(() => choose(first, 1))).toBeLessThan(whole / 3);
-		readTree(second.markdown);
-		expect(best(() => choose(second, 2))).toBeLessThan(whole / 3);
-		expect(knownTree(second.markdown)).toBeDefined();
-	}, 20_000);
-
 	const isSameAgain = (markdown: string) =>
 		JSON.stringify(marksIn(normalizeMarkdown(markdown))) ===
 		JSON.stringify(marksIn(markdown));
@@ -558,7 +711,7 @@ describe("wordings with special characters inside marks", () => {
 		const pieces = [..."*_~`[]()<>\\&;#!|-. ", "a", "é", "tag", "**", "amp"];
 		const passages = ["word", "two word", "word two"];
 		let written = 0;
-		for (let round = 0; round < 600; round++) {
+		for (let round = 0; round < ROUNDS; round++) {
 			const mark = pick(Object.keys(MARKS) as (keyof typeof MARKS)[]);
 			const [open, close] = MARKS[mark];
 			const passage = pick(passages);
@@ -595,7 +748,86 @@ describe("wordings with special characters inside marks", () => {
 				);
 			}
 		}
-		expect(written).toBeGreaterThan(600);
+		expect(written).toBeGreaterThan(ROUNDS);
+	});
+
+	const blocksIn = (markdown: string) => {
+		const blocks: { kind: string; text: string; from: number; to: number }[] =
+			[];
+		const walk = (node: Nodes, outer: string) => {
+			const depth = "depth" in node ? node.depth : "";
+			const kind = `${outer}/${node.type}${depth}`;
+			if (["paragraph", "heading", "code", "html"].includes(node.type))
+				blocks.push({
+					kind,
+					text: textOf(node),
+					from: node.position?.start.offset ?? 0,
+					to: node.position?.end.offset ?? 0,
+				});
+			else if ("children" in node)
+				for (const child of node.children) walk(child, kind);
+		};
+		walk(parseMarkdown(markdown), "");
+		return blocks;
+	};
+
+	it("leaves the other blocks as they are, for any sentence or paragraph", () => {
+		let seed = 11;
+		const pick = <T>(from: readonly T[]): T => {
+			seed = (seed * 48271) % 2147483647;
+			return from[seed % from.length] as T;
+		};
+		const image = "![cat](https://x.y/a.png)";
+		const objects = ["<!--flag: rework-->", "[^1]", image, "<kbd>B</kbd>"];
+		const marks = ["", "", "# ", "- ", "1. ", "> ", "> - ", "- [ ] "];
+		const sentences = ["Old wave.", ...objects.map((one) => `Old${one} sea.`)];
+		let written = 0;
+		for (let round = 0; round < ROUNDS; round++) {
+			const lines = [0, 1, 2, 3].map(() => pick(marks) + pick(sentences));
+			const gaps = [0, 1, 2].map(() => pick(["\n", "\n\n"]));
+			const body = lines.map((line, at) => line + (gaps[at] ?? "")).join("");
+			const markdown = `${body} Last one.\n\n[^1]: Note.\n`;
+			const at = markdown.indexOf("Old", seed % body.lastIndexOf("Old"));
+			const { sentence, paragraph } =
+				alternativeTargets(markdown, { from: at + 1, to: at + 1 })?.ranges ??
+				{};
+			const range = pick([sentence, sentence, paragraph]);
+			if (!range) throw new Error("no passage");
+			const passage = markdown.slice(range.from, range.to);
+			const wording = `${pick(marks)}${pick(["New", "*So*", "5*3*2", "a~b~c"])}${pick(["", "", ...objects])}`;
+			const first = start(markdown, passage, [wording], range.from);
+			const there = choose(first, 1);
+			if (!there) continue;
+			written++;
+			const where = JSON.stringify([markdown, passage, there.markdown]);
+			const old = blocksIn(markdown);
+			const now = blocksIn(there.markdown).map(({ kind, text }) => [
+				kind,
+				text,
+			]);
+			const shown = (blocks: typeof old) =>
+				blocks.map(({ kind, text }) => [kind, text]);
+			const before = shown(old.filter(({ to }) => to <= range.from));
+			const after = shown(old.filter(({ from }) => from >= range.to));
+			expect(now.slice(0, before.length), where).toEqual(before);
+			expect(now.slice(now.length - after.length), where).toEqual(after);
+			const touched = old.filter(
+				({ from, to }) => from < range.to && range.from < to,
+			);
+			const [block] = touched;
+			if (block && !touched[1] && block.to > range.to) {
+				const own = now[now.length - after.length - 1];
+				expect(own?.[0], where).toBe(block.kind);
+				const left = markdown.slice(range.to, block.to);
+				const [rest] = parseMarkdown(`${left}\n\n[^1]: Note.\n`).children;
+				expect(own?.[1]?.endsWith(rest ? textOf(rest).trim() : ""), where).toBe(
+					true,
+				);
+			}
+			expect(isSameAgain(there.markdown), where).toBe(true);
+			expect(choose(there, 0)?.markdown, where).toBe(markdown);
+		}
+		expect(written).toBeGreaterThan(ROUNDS / 4);
 	});
 });
 

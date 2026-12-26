@@ -8,7 +8,12 @@ const LINK_DEFINITION = /^ {0,3}\[[^\]^\n][^\]\n]*\]:.*$/gm;
 const HALF_OPEN_MARKUP =
 	/\]\((?:[^()\n]|\([^()\n]*\))*\)|\]\[[^\]\n]*\]|\*+|~~|`|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu;
 
-const TEXT_BLOCKS = new Set(["paragraph", "heading", "tableCell", "code"]);
+export const TEXT_BLOCKS = new Set([
+	"paragraph",
+	"heading",
+	"tableCell",
+	"code",
+]);
 const CODE = new Set<Nodes["type"]>(["code", "inlineCode"]);
 const TEXT_TOKEN = /\\[!-/:-@[-`{-~]|&(?:#x?[\da-f]+|[a-z][a-z\d]*);|[\s\S]/giu;
 const CODE_TOKEN = /\r\n|[\s\S]/gu;
@@ -88,7 +93,7 @@ export function unitsOf(
 	return units;
 }
 
-function parsePassage(passage: string, markdown: string) {
+export function parsePassage(passage: string, markdown: string) {
 	const definitions = passage.includes("[")
 		? (markdown.match(LINK_DEFINITION) ?? [])
 		: [];

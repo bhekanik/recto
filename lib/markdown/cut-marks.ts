@@ -2,7 +2,7 @@ import type { Nodes, Root } from "mdast";
 
 import { bodyOf } from "./frontmatter";
 import { parseMarkdown, readTree } from "./parse";
-import { codeFence } from "./visible-text";
+import { codeFence, TEXT_BLOCKS } from "./visible-text";
 
 export type Range = { from: number; to: number };
 export type Edit = Range & { insert: string };
@@ -17,6 +17,7 @@ export type Mark = Range & {
 };
 
 const ENDS_IN_SPACE = /[ \t]*(?:\\?\r?\n[ \t>]*)*$/;
+const QUOTED_LINE = /\n[ \t]*>/;
 const STARTS_WITH_SPACE = /^(?:[ \t]|\\?\r?\n[ \t>]*)*/;
 
 export function rangeOf(node: Nodes): Range {
@@ -143,6 +144,33 @@ export function insideMarks(markdown: string, range: Range): Range {
 	};
 	walk(bodyOf(readTree(markdown), markdown));
 	return inside;
+}
+
+/**
+ * `range` without the mark of its block, such as `#`, `-` or `>`. Null when it
+ * is not in one block of text, or when more of its lines have such a mark.
+ */
+export function insideBlock(markdown: string, range: Range): Range | null {
+	const blocks: Nodes[] = [];
+	const walk = (node: Nodes) => {
+		const { from, to } = rangeOf(node);
+		if (to <= range.from || range.to <= from) return;
+		if (TEXT_BLOCKS.has(node.type) || !("children" in node)) blocks.push(node);
+		else node.children.forEach(walk);
+	};
+	walk(bodyOf(readTree(markdown), markdown));
+	const [block, other] = blocks;
+	if (!block || other) return null;
+	if (!("children" in block)) {
+		const { from, to } = rangeOf(block);
+		return from < range.from && range.to < to ? range : null;
+	}
+	const [first, last] = [block.children[0], block.children.at(-1)];
+	if (!first || !last) return null;
+	const from = Math.max(range.from, rangeOf(first).from);
+	const to = Math.min(range.to, rangeOf(last).to);
+	const isQuoted = QUOTED_LINE.test(markdown.slice(from, to));
+	return from < to && !isQuoted ? { from, to } : null;
 }
 
 export function withStars(mark: Mark, markdown: string): Mark {

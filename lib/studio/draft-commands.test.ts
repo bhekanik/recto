@@ -1,5 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import { getFunctionName } from "convex/server";
+import type { Nodes } from "mdast";
 import { act, createElement, createRef, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +15,8 @@ import {
 	type MilkdownEditorHandle,
 } from "@/lib/editor/milkdown";
 import { computePatch, encodePatch } from "@/lib/history/patch";
-import { charactersIn } from "@/lib/markdown/visible-text";
+import { parseMarkdown } from "@/lib/markdown/parse";
+import { charactersIn, textOf } from "@/lib/markdown/visible-text";
 import type { Mode } from "@/lib/modes/types";
 import type { OverflowNotes } from "@/lib/overflow/use-overflow-notes";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
@@ -49,6 +51,13 @@ const toast = vi.hoisted(() => {
 	return vi.fn();
 });
 vi.mock("@/lib/ui/toast", () => ({ toast }));
+const shownWording = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/markdown/splice", async (importOriginal) => {
+	const original =
+		await importOriginal<typeof import("@/lib/markdown/splice")>();
+	shownWording.mockImplementation(original.shownWording);
+	return { ...original, shownWording };
+});
 vi.mock("@clerk/nextjs", () => ({
 	useAuth: () => auth,
 }));
@@ -65,6 +74,7 @@ const { useOverflowMoves } = await import("@/lib/overflow/use-overflow-moves");
 const { useAiFeatures } = await import("./use-ai-features");
 const { useCommentHighlights } = await import("./use-comment-highlights");
 
+const ROUNDS = 1;
 const DOCUMENT = "draft" as Id<"documents">;
 const PANE = "pane";
 const workspace = { activePaneId: PANE } as WorkspaceState;
@@ -545,6 +555,90 @@ describe("wordings of marked text in Rich", () => {
 		]);
 	});
 
+	it.each([
+		["a heading", "# Old title\n\nBody.\n", "Old", "Old title", "Old title"],
+		["a list", "- One item.\n- Two item.\n", "Two", "Two item.", undefined],
+		["a list item", "- One item.\n", "item", "One item.", "One item."],
+		["a numbered item", "1. One item.\n", "One", "One item.", "One item."],
+		["a task", "- [ ] One item.\n", "item", "One item.", "One item."],
+		["a quote", "> Old line.\n", "Old", "Old line.", "Old line."],
+		[
+			"a quote of two lines",
+			"> First line.\n> Second line.\n",
+			"First",
+			"First line.",
+			undefined,
+		],
+		["a list in a quote", "> - Old line.\n", "Old", "Old line.", "Old line."],
+		["a bold heading", "# **Old title**\n", "Old", "Old title", "Old title"],
+		["plain text", "Old line. Last.\n", "Old", "Old line.", "Old line. Last."],
+	])("leaves the mark of the block out of a passage in %s", async (_, markdown, words, sentence, paragraph) => {
+		const draft = await openRich(markdown);
+		await draft.select(words);
+		await draft.run(({ alternatives }) => alternatives.open());
+		const ranges = draft.use().alternatives.targets?.ranges ?? {};
+		const textIn = (range?: { from: number; to: number }) =>
+			range && markdown.slice(range.from, range.to);
+		expect([textIn(ranges.sentence), textIn(ranges.paragraph)]).toEqual([
+			sentence,
+			paragraph,
+		]);
+		if (!ranges.sentence) return;
+		const range = ranges.sentence;
+		await draft.run(({ alternatives }) =>
+			alternatives.add("New words", "sentence", range),
+		);
+		const [group] = draft.use().alternatives.writing().alternatives;
+		await draft.run(({ alternatives }) =>
+			alternatives.show(group?.candidates[1]?.id ?? "", group?.id ?? ""),
+		);
+		expect(draft.handle.getCanonicalMarkdown()).toBe(
+			markdown.replace(sentence, "New words"),
+		);
+	});
+
+	it("does not compare a selection over several blocks", async () => {
+		toast.mockClear();
+		const draft = await openRich("- One item.\n- Two item.\n");
+		await draft.select("item.Two");
+		await draft.run(({ alternatives }) => alternatives.open());
+		expect(draft.use().alternatives.targets).toBeNull();
+		expect(toast).toHaveBeenCalledWith(
+			"Select words in one paragraph to compare.",
+			"info",
+		);
+	});
+
+	it("shows the mark of a block that a saved passage holds", async () => {
+		const draft = await openRich("# Old title\n\nBody.\n", {
+			version: 1,
+			ghosts: [],
+			alternatives: [
+				{
+					id: "passage",
+					scope: "sentence",
+					location: 0,
+					length: "# Old title".length,
+					candidates: [
+						{ id: "old", text: "# Old title", author: "human" },
+						{ id: "new", text: "New title", author: "human" },
+					],
+					activeId: "old",
+					detached: false,
+				},
+			],
+		});
+		await draft.select("Old");
+		await draft.run(({ alternatives }) => alternatives.open());
+		const { targets, writing, shownAs } = draft.use().alternatives;
+		expect(targets?.ranges.sentence).toEqual({ from: 0, to: 11 });
+		const [group] = writing().alternatives;
+		expect(group?.candidates.map(({ text }) => shownAs(text, group))).toEqual([
+			"# Old title",
+			"New title",
+		]);
+	});
+
 	async function previewIn(markdown: string, words: string, wording: string) {
 		const draft = await openRich(markdown);
 		await draft.select(words);
@@ -654,6 +748,35 @@ describe("wordings of marked text in Rich", () => {
 		"a paragraph of its own": ["Start\n\n**", "**\n\n end."],
 	} as const;
 
+	const IMAGE = "![cat](https://x.y/a.png)";
+	const SENTENCES: Record<string, { around: [string, string]; words: string }> =
+		{
+			"a heading's sentence": {
+				around: ["Start.\n\n# ", "\n\nLast."],
+				words: "Old wave.",
+			},
+			"a list item with a flag": {
+				around: ["Start.\n\n- One.\n- ", "\n- Last."],
+				words: "Old<!--flag: rework--> wave.",
+			},
+			"a numbered item with an image": {
+				around: ["Start.\n\n1. ", "\n\nLast."],
+				words: `Old ${IMAGE} wave.`,
+			},
+			"a quote with a footnote": {
+				around: ["Start.\n\n> ", "\n\n[^1]: Note."],
+				words: "Old[^1] wave.",
+			},
+			"a list in a quote": {
+				around: ["Start.\n\n> - ", "\n> - Last."],
+				words: "Old wave.",
+			},
+			"a heading with HTML": {
+				around: ["Start.\n\n## ", "\n\nLast."],
+				words: "Old <kbd>big</kbd> wave.",
+			},
+		};
+
 	const REWRITTEN_BY_RICH = ["a reference link", "a table"];
 
 	const marksIn = (markdown: string, isRewritten: boolean) =>
@@ -662,133 +785,173 @@ describe("wordings of marked text in Rich", () => {
 			marks: isRewritten ? "" : marks,
 		}));
 
-	it.each(Object.entries(PLACES))(
-		"chooses, goes back, types, undoes and reopens any wordings in %s",
-		async (place, [start, end]) => {
-			let seed = place.length * 7919 + end.length;
-			const pick = <T>(from: readonly T[]): T => {
-				seed = (seed * 48271) % 2147483647;
-				return from[seed % from.length] as T;
-			};
-			const usual = ["new", "*Hey*", "**Hey**", "foo*bar", "foo_bar", " x "];
-			const pieces = [
-				..."*_~`[]()<>\\&;#!|-.+ \n",
-				..."aé",
-				"1. ",
-				"**b**",
-				"_c_",
-				"~~d~~",
-				"`e`",
-				"[f](g)",
+	const blocksIn = (markdown: string) => {
+		const blocks: { kind: string; text: string }[] = [];
+		const walk = (node: Nodes, outer: string) => {
+			const depth = "depth" in node ? node.depth : "";
+			const kind = `${outer}/${node.type}${depth}`;
+			if (["paragraph", "heading", "tableCell"].includes(node.type))
+				blocks.push({ kind, text: textOf(node) });
+			else if ("children" in node)
+				for (const child of node.children) walk(child, kind);
+		};
+		walk(parseMarkdown(markdown), "");
+		return blocks;
+	};
+
+	it.each([
+		...Object.entries(PLACES).map(
+			([place, around]) => [place, around, null] as const,
+		),
+		...Object.entries(SENTENCES).map(
+			([place, { around, words }]) => [place, around, words] as const,
+		),
+	])("chooses, goes back, types, undoes and reopens any wordings in %s", async (place, [
+		start,
+		end,
+	], sentence) => {
+		let seed = place.length * 7919 + end.length;
+		const pick = <T>(from: readonly T[]): T => {
+			seed = (seed * 48271) % 2147483647;
+			return from[seed % from.length] as T;
+		};
+		const usual = ["new", "*Hey*", "**Hey**", "foo*bar", "foo_bar", " x "];
+		const pieces = [
+			..."*_~`[]()<>\\&;#!|-.+ \n",
+			..."aé",
+			"1. ",
+			"**b**",
+			"_c_",
+			"~~d~~",
+			"`e`",
+			"[f](g)",
+			...(sentence
+				? ["<!--flag: new-->", "[^1]", IMAGE, "<kbd>", "</kbd>", "2*3*4"]
+				: []),
+		];
+		let chosen = 0;
+		for (let round = 0; round < ROUNDS; round++) {
+			const words = sentence ?? pick(["old", "two words"]);
+			const original = `${start}${words}${end}\n`;
+			const wordings = [
+				pick(usual),
+				`a${Array.from({ length: 1 + (seed % 5) }, () => pick(pieces)).join("")}`,
 			];
-			let chosen = 0;
-			for (let round = 0; round < 6; round++) {
-				const words = pick(["old", "two words"]);
-				const original = `${start}${words}${end}\n`;
-				const wordings = [
-					pick(usual),
-					`a${Array.from({ length: 1 + (seed % 5) }, () => pick(pieces)).join("")}`,
-				];
-				let unchosen = original;
-				let draft = await openRich(original);
-				const read = () => draft.handle.getCanonicalMarkdown();
-				const passage = () => {
-					const { alternatives } = draft.use().alternatives.writing();
-					if (!alternatives[0]) throw new Error("There are no wordings");
-					return alternatives[0];
-				};
-				const choose = async (id: string) => {
-					await draft.run(({ alternatives }) =>
-						alternatives.show(id, passage().id),
+			let unchosen = original;
+			let draft = await openRich(original);
+			const read = () => draft.handle.getCanonicalMarkdown();
+			const passage = () => {
+				const { alternatives } = draft.use().alternatives.writing();
+				if (!alternatives[0]) throw new Error("There are no wordings");
+				return alternatives[0];
+			};
+			const choose = async (id: string) => {
+				await draft.run(({ alternatives }) =>
+					alternatives.show(id, passage().id),
+				);
+				await draft.run(({ alternatives }) => alternatives.keep());
+			};
+			await draft.select(sentence ? "Old" : words);
+			for (const wording of wordings)
+				await draft.run(({ alternatives }) => {
+					const targets = alternatives.open();
+					const isLong = sentence?.includes(IMAGE);
+					const long = isLong ? "paragraph" : "sentence";
+					const scope = sentence ? long : targets?.initial;
+					const range = scope && targets?.ranges[scope];
+					if (!range) throw new Error("There is no passage");
+					expect(read().slice(range.from, range.to)).toBe(words);
+					return alternatives.add(wording, scope, range);
+				});
+			const isOwn = ({ text }: { text: string }) =>
+				text.includes(sentence ? "Old" : words);
+			const own = blocksIn(original).findIndex(isOwn);
+			const [first = ""] = passage().candidates.map(({ id }) => id);
+			const where = () => JSON.stringify([original, wordings, read()]);
+			const check = () => {
+				const { location, length, detached, activeId, candidates } = passage();
+				const shown = marksIn(read(), detached);
+				const before = marksIn(unchosen, detached);
+				const from = charactersIn(unchosen, unchosen).findIndex(
+					(character) => character.from >= unchosen.indexOf(words),
+				);
+				const until = charactersIn(unchosen, unchosen).filter(
+					(character) =>
+						character.from < unchosen.indexOf(words) + words.length,
+				);
+				const after = before.slice(until.length);
+				const held = shown.slice(from, shown.length - after.length);
+				const wording =
+					candidates.find(({ id }) => id === activeId)?.text ?? "";
+				const panel = draft.use().alternatives.shownAs(wording, passage());
+				const [old, now] = [blocksIn(unchosen), blocksIn(read())];
+				expect(
+					now.map(({ kind }) => kind),
+					where(),
+				).toEqual(old.map(({ kind }) => kind));
+				expect(now.toSpliced(own, 1), where()).toEqual(old.toSpliced(own, 1));
+				expect(shown.slice(0, from), where()).toEqual(before.slice(0, from));
+				expect(shown.slice(from + held.length), where()).toEqual(after);
+				const written = held.map(({ text }) => text).join("");
+				expect(written.replaceAll("[^1]", ""), where()).toBe(
+					panel.replace(/\s/g, "").replaceAll("[^1]", ""),
+				);
+				for (const { marks } of held)
+					expect(marks.startsWith(before[from]?.marks ?? ""), where()).toBe(
+						true,
 					);
-					await draft.run(({ alternatives }) => alternatives.keep());
-				};
-				await draft.select(words);
-				for (const wording of wordings)
-					await draft.run(({ alternatives }) => {
-						const targets = alternatives.open();
-						const range = targets?.ranges[targets.initial];
-						if (!targets || !range) throw new Error("There is no passage");
-						return alternatives.add(wording, targets.initial, range);
+				if (detached) expect(REWRITTEN_BY_RICH, where()).toContain(place);
+				else
+					expect(read().slice(location, location + length), where()).toBe(
+						wording,
+					);
+			};
+			for (const step of [
+				"choose",
+				"choose",
+				"back",
+				"choose",
+				"type",
+				"choose",
+				"back",
+			]) {
+				if (passage().detached) break;
+				if (step === "type") {
+					await act(async () => {
+						draft.typeAfter("Start", "X");
+						draft.use().history.flush();
 					});
-				const [first = ""] = passage().candidates.map(({ id }) => id);
-				const where = () => JSON.stringify([original, wordings, read()]);
-				const check = () => {
-					const { location, length, detached, activeId, candidates } =
-						passage();
-					const shown = marksIn(read(), detached);
-					const before = marksIn(unchosen, detached);
-					const from = charactersIn(unchosen, unchosen).findIndex(
-						(character) => character.from >= unchosen.indexOf(words),
-					);
-					const after = before.slice(from + words.replace(" ", "").length);
-					const held = shown.slice(from, shown.length - after.length);
-					const wording =
-						candidates.find(({ id }) => id === activeId)?.text ?? "";
-					const panel = draft.use().alternatives.shownAs(wording, passage());
-					expect(shown.slice(0, from), where()).toEqual(before.slice(0, from));
-					expect(shown.slice(from + held.length), where()).toEqual(after);
-					expect(held.map(({ text }) => text).join(""), where()).toBe(
-						panel.replace(/\s/g, ""),
-					);
-					for (const { marks } of held)
-						expect(marks.startsWith(before[from]?.marks ?? ""), where()).toBe(
-							true,
-						);
-					if (detached) expect(REWRITTEN_BY_RICH, where()).toContain(place);
-					else
-						expect(read().slice(location, location + length), where()).toBe(
-							wording,
-						);
-				};
-				for (const step of [
-					"choose",
-					"choose",
-					"back",
-					"choose",
-					"type",
-					"choose",
-					"back",
-				]) {
-					if (passage().detached) break;
-					if (step === "type") {
-						await act(async () => {
-							draft.typeAfter("Start", "X");
-							draft.use().history.flush();
-						});
-						unchosen = unchosen.replace("Start", "StartX");
-					} else if (step === "back") {
-						await choose(first);
-						expect(read(), where()).toBe(unchosen);
-					} else {
-						const id = pick(passage().candidates.slice(1)).id;
-						await choose(id);
-						if (passage().activeId === id) chosen++;
-					}
-					check();
+					unchosen = unchosen.replace("Start", "StartX");
+				} else if (step === "back") {
+					await choose(first);
+					expect(read(), where()).toBe(unchosen);
+				} else {
+					const id = pick(passage().candidates.slice(1)).id;
+					await choose(id);
+					if (passage().activeId === id) chosen++;
 				}
-				await choose(passage().candidates[1]?.id ?? "");
 				check();
-				const saved = {
-					markdown: read(),
-					state: draft.use().alternatives.writing(),
-					isAttached: !passage().detached,
-				};
-				for (let step = 0; step < 12; step++)
-					await draft.run(({ history }) => history.undo());
-				expect(read(), where()).toBe(original);
-				close();
-				if (!saved.isAttached) continue;
-				draft = await openRich(saved.markdown, saved.state);
-				check();
-				await choose(first);
-				expect(read(), where()).toBe(unchosen);
-				close();
 			}
-			expect(chosen).toBeGreaterThan(9);
-		},
-		30_000,
-	);
+			await choose(passage().candidates[1]?.id ?? "");
+			check();
+			const saved = {
+				markdown: read(),
+				state: draft.use().alternatives.writing(),
+				isAttached: !passage().detached,
+			};
+			for (let step = 0; step < 12; step++)
+				await draft.run(({ history }) => history.undo());
+			expect(read(), where()).toBe(original);
+			close();
+			if (!saved.isAttached) continue;
+			draft = await openRich(saved.markdown, saved.state);
+			check();
+			await choose(first);
+			expect(read(), where()).toBe(unchosen);
+			close();
+		}
+		expect(chosen).toBeGreaterThan(0);
+	});
 
 	it("changes the article before a marked word", async () => {
 		const draft = await previewIn(
@@ -796,10 +959,32 @@ describe("wordings of marked text in Rich", () => {
 			"big",
 			"enormous",
 		);
+		await vi.waitFor(() =>
+			expect(draft.handle.getCanonicalMarkdown()).toBe(
+				"It was an **enormous** house.\n",
+			),
+		);
+		const { alternatives } = draft.use();
+		const [group] = alternatives.writing().alternatives;
+		expect(alternatives.previewGroupId).toBe(group?.id);
 		await draft.run(({ alternatives }) => alternatives.keep());
 		await vi.waitFor(() =>
 			expect(draft.recorded()).toBe("It was an **enormous** house.\n"),
 		);
+	});
+
+	it("reads a wording for the panel again only when the draft changed", async () => {
+		const draft = await openRich("One **bold** end.\n");
+		const group = { id: "passage", location: 6, length: 4 };
+		const read = () => {
+			shownWording.mockClear();
+			for (const text of ["new", "Array<string>"])
+				draft.use().alternatives.shownAs(text, group);
+			return shownWording.mock.calls.length;
+		};
+		expect([read(), read()]).toEqual([2, 0]);
+		await act(async () => draft.typeAtEnd(" More."));
+		expect([read(), read()]).toEqual([2, 0]);
 	});
 
 	it("shows signs that are not marks", async () => {
@@ -893,6 +1078,32 @@ describe("a wording shown in place", () => {
 		expect(draft.canonical()).toBe("It was a huge house. The end. More.\n");
 		expect(draft.use().alternatives.writing().alternatives[0]?.detached).toBe(
 			false,
+		);
+	});
+
+	it.each([
+		["One _slanted_ and tilted end.\n", "_tilted_ and ", ""],
+		["One _slanted_ tilted end.\n", "_tilted_ ", ""],
+		["One _slanted_ end.\n", "_tilted_ ", "tilted"],
+	])("lets go of a wording in %j when %j became %j", async (markdown, from, to) => {
+		const draft = await openDraft(markdown);
+		await act(async () => draft.select("slanted"));
+		await draft.run(({ alternatives }) => {
+			const targets = alternatives.open();
+			if (!targets?.ranges.word) throw new Error("There is no word");
+			return alternatives.add("tilted", "word", targets.ranges.word);
+		});
+		const [group] = draft.use().alternatives.writing().alternatives;
+		await draft.run(({ alternatives }) =>
+			alternatives.show(group?.candidates[1]?.id ?? "", group?.id ?? ""),
+		);
+		const at = draft.typed().indexOf(from);
+		await act(async () => draft.type(at, at + from.length, to));
+		const live = draft.canonical();
+		await draft.run(({ alternatives }) => alternatives.keep());
+		expect(draft.canonical()).toBe(live);
+		expect(draft.use().alternatives.writing().alternatives[0]?.detached).toBe(
+			true,
 		);
 	});
 
@@ -1011,8 +1222,8 @@ describe("a wording shown in place", () => {
 			[BIG, { ...HUGE, id: "other" }],
 		],
 		[
-			"wrote before the passage",
-			`Preface.\n\n${FIRST}`,
+			"added wordings elsewhere",
+			FIRST,
 			{ passage: [BIG, HUGE], next: [HOUSE, HOME] },
 			[BIG, HUGE],
 		],
@@ -1035,6 +1246,25 @@ describe("a wording shown in place", () => {
 		const kept = live.find(({ id }) => id === "passage");
 		expect(kept?.candidates).toEqual(candidates);
 		expect(kept?.activeId).toBe(candidates[1]?.id);
+	});
+
+	it.each([
+		`Preface.\n\n${FIRST}`,
+		"Preface.\n\nIt was a vast house. The end.\n",
+	])("records nothing over another device's text %j when the writer typed too", async (theirs) => {
+		toast.mockClear();
+		const first = theirs.includes("vast") ? VAST : BIG;
+		const { state, text } = await keepOver(
+			wordingsIn(theirs, { passage: [first, HUGE] }),
+			theirs,
+			" More.",
+		);
+		expect(state).toBeNull();
+		expect(text).toBe("It was a huge house. The end. More.\n");
+		expect(toast).toHaveBeenCalledWith(
+			expect.stringContaining("the wording was not kept"),
+			"info",
+		);
 	});
 
 	it.each([

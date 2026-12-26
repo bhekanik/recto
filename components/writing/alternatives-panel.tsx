@@ -38,14 +38,15 @@ export function AlternativesPanel({
 	const current = scope ?? targets.initial;
 	const range = targets.ranges[current];
 	const writing = alternatives.writing();
-	const group: AlternativeGroup | undefined = range
-		? writing.alternatives.find(
-				(g) =>
-					!g.detached &&
-					g.location === range.from &&
-					(g.scope === current || g.length === range.to - range.from),
-			)
-		: undefined;
+	const { previewGroupId } = alternatives;
+	const group: AlternativeGroup | undefined = writing.alternatives.find((g) =>
+		previewGroupId
+			? g.id === previewGroupId
+			: range &&
+				!g.detached &&
+				g.location === range.from &&
+				(g.scope === current || g.length === range.to - range.from),
+	);
 	const shownId = alternatives.previewShownId ?? group?.activeId ?? null;
 
 	const step = (offset: number) => {

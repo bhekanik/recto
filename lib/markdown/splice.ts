@@ -19,20 +19,30 @@ import {
 import { bodyOf } from "./frontmatter";
 import { parseMarkdown, readTree } from "./parse";
 import { stringifyMdast } from "./serialize";
-import { charactersIn, readVisible, textOf } from "./visible-text";
+import {
+	charactersIn,
+	parsePassage,
+	readVisible,
+	TEXT_BLOCKS,
+	textOf,
+} from "./visible-text";
 
 type Block = Range & { kind: string; start: number; code: string | null };
+type Area = Range & { kind: string; isText: boolean };
 type Unit = Range & { isList: boolean };
 type Shown = Range & {
 	text: string;
 	marks: string;
 	kind: string;
+	/** The kind of the block that holds it. */
+	block: string;
 	isObject: boolean;
 };
 type Reading = {
 	markdown: string;
 	root: Readonly<Root>;
 	blocks: Block[];
+	areas: Area[];
 	shown: Shown[];
 };
 type Splice = {
@@ -56,12 +66,15 @@ export type Surroundings = {
 const ESCAPED_OR_SIGN =
 	/\\[!-/:-@[-`{-~]|&(?:#x?[\da-f]+|[a-z][a-z\d]*);|[!-/:-@[-`{-~]/gi;
 const NUMBERED_CHARACTER = /(?<!\\)&#x[\dA-F]+;/;
-const BLOCK_MARK = /^ {0,3}(?:#{1,6}|[-*+>]|\d{1,9}[.)])[ \t]/;
+const BLOCK_MARK = /^(?:#{1,6}|[-*+>]|\d{1,9}[.)])[ \t]/;
+const MARKED_LINE = /\n[ \t]*(?=(?:#{1,6}|[-*+>]|\d{1,9}[.)])[ \t])/g;
+const LINE_START = /(?:^|\n)[ \t>]*$/;
+const CHARACTER_BETWEEN = /(?<=[\p{L}\p{M}\p{N}])[*~](?=[\p{L}\p{N}])/gu;
+const EMPTY_TAG = /^<(?:br|hr|img|input|wbr)\b|\/>$/i;
 const DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m;
 const BLANK_LINE = /\n[ \t]*\r?\n/;
 const BLANK_LINE_AT_END = /\n[ \t]*\r?\n$/;
 const BLANK_LINE_AT_START = /^[ \t]*\r?\n[ \t]*(?:\r?\n|$)/;
-const TEXT_BLOCKS = new Set(["paragraph", "heading", "tableCell", "code"]);
 /** The order in which Rich writes marks that hold the same words. */
 const RICH_ORDER = [
 	["emphasis"],
@@ -86,14 +99,17 @@ function showsAnything(node: Nodes): boolean {
 function read(markdown: string): Reading {
 	const root = bodyIn(markdown);
 	const blocks: Block[] = [];
+	const areas: Area[] = [];
 	const objects: Shown[] = [];
-	const walk = (node: Nodes, outer: string) => {
+	const walk = (node: Nodes, outer: string, block?: string) => {
 		const range = rangeOf(node);
 		const kind = `${outer}/${node.type}${"depth" in node ? node.depth : ""}${
 			"ordered" in node ? node.ordered : ""
 		}${"checked" in node ? node.checked : ""}`;
 		const [first = node] = "children" in node ? node.children : [];
-		if (TEXT_BLOCKS.has(node.type))
+		const isText = TEXT_BLOCKS.has(node.type);
+		if (!block && outer) areas.push({ ...range, kind, isText });
+		if (isText)
 			blocks.push({
 				...range,
 				kind,
@@ -109,20 +125,23 @@ function read(markdown: string): Reading {
 				}${"value" in node ? node.value : ""}`,
 				marks: "",
 				kind,
+				block: block ?? kind,
 				isObject: true,
 			});
 		if ("children" in node)
-			for (const child of node.children) walk(child, kind);
+			for (const child of node.children)
+				walk(child, kind, block ?? (isText ? kind : undefined));
 	};
 	walk(root, "");
 	let next = 0;
 	const characters = charactersIn(markdown, markdown, root).map((shown) => {
 		while ((blocks[next]?.to ?? markdown.length) <= shown.from) next++;
-		return { ...shown, kind: blocks[next]?.kind ?? "", isObject: false };
+		const kind = blocks[next]?.kind ?? "";
+		return { ...shown, kind, block: kind, isObject: false };
 	});
 	const shown = [...characters, ...objects];
 	if (objects.length) shown.sort((one, other) => one.from - other.from);
-	return { markdown, root, blocks, shown };
+	return { markdown, root, blocks, areas, shown };
 }
 
 function textIn(shown: readonly Pick<Shown, "text">[]): string {
@@ -399,10 +418,15 @@ function unitsIn(root: Readonly<Root>, markdown: string): Unit[] {
 		const { from, to } = rangeOf(node);
 		return { from: markdown.lastIndexOf("\n", from - 1) + 1, to };
 	};
+	const partsOf = (node: Nodes): Nodes[] =>
+		(node.type === "list" || node.type === "blockquote") && node.children.length
+			? node.children.flatMap(partsOf)
+			: [node];
 	const units = root.children.flatMap((node): Unit[] => {
-		const isList = node.type === "list" || node.type === "footnoteDefinition";
-		const places = node.type === "list" ? node.children : [node];
-		return places.map((place) => ({ ...placeOf(place), isList }));
+		const isList = ["list", "blockquote", "footnoteDefinition"].includes(
+			node.type,
+		);
+		return partsOf(node).map((part) => ({ ...placeOf(part), isList }));
 	});
 	const last = units.at(-1);
 	if (last) last.to = markdown.length;
@@ -571,9 +595,43 @@ export function spliceMarkdown(
 
 function isBlockMarked(markdown: string, { from, to }: Range): boolean {
 	return (
-		(from === 0 || markdown[from - 1] === "\n") &&
+		LINE_START.test(markdown.slice(0, from)) &&
 		BLOCK_MARK.test(markdown.slice(from, to))
 	);
+}
+
+/**
+ * Whether each block outside `range` is still as it was, and also the block
+ * around `range` when it is in one block of text.
+ */
+function keepsOthers(
+	old: Reading,
+	now: Reading,
+	range: Range,
+	inserted: Range,
+): boolean {
+	const idOf = ({ kind, from, to }: Area) => `${kind} ${from} ${to}`;
+	const areas = new Set(now.areas.map(idOf));
+	const growth = now.markdown.length - old.markdown.length;
+	const isInOne =
+		old.areas.filter(
+			({ isText, from, to }) => isText && from < range.to && range.from < to,
+		).length === 1;
+	return old.areas.every((area) => {
+		const { kind, isText } = area;
+		const [from, to] = [area.from + growth, area.to + growth];
+		if (area.to <= range.from) return areas.has(idOf(area));
+		if (area.from >= range.to) return areas.has(idOf({ ...area, from, to }));
+		const isBefore = area.from < range.from;
+		const isAfter = area.to > range.to;
+		if (!isInOne || !isText || (!isBefore && !isAfter)) return true;
+		return now.areas.some(
+			(one) =>
+				one.kind === kind &&
+				(isBefore ? one.from === area.from : one.from <= inserted.to) &&
+				(isAfter ? one.to === to : one.to >= inserted.from),
+		);
+	});
 }
 
 function richOrder({ type }: Nodes): number {
@@ -623,8 +681,69 @@ function isKeptByRich(root: Readonly<Root>, inserted: Range): boolean {
 	return isKept(root, [], false);
 }
 
-function isHidden({ isObject, text }: Shown): boolean {
-	return isObject && /^html (?!\s*<!--)/.test(text);
+function tagOf({ isObject, text }: Shown): string {
+	return (isObject && /^html (?!\s*<!--)([\s\S]*)/.exec(text)?.[1]) || "";
+}
+
+function tagsIn(shown: readonly Shown[]): string[] {
+	return shown.map(tagOf).filter(Boolean);
+}
+
+/** The tags in `tags` without a partner, in their order. */
+function openTags(tags: readonly string[]): string {
+	const open: string[] = [];
+	for (const tag of tags) {
+		const [, slash = "", name = ""] = /^<(\/?)([a-z][\w-]*)/i.exec(tag) ?? [];
+		if (EMPTY_TAG.test(tag)) continue;
+		if (slash && open.at(-1) === name) open.pop();
+		else open.push(slash + name);
+	}
+	return open.join();
+}
+
+/**
+ * `text` with a backslash before each sign that is a character and not a mark:
+ * a `*` or `~` between two letters or digits, and all in a tag not in `tags`.
+ * `root` is `text` after `lead`, read as Markdown.
+ */
+function withCharacters(
+	text: string,
+	tags: readonly string[],
+	root: Nodes,
+	lead: number,
+): string {
+	const taken: Range[] = [];
+	const edits: Edit[] = [];
+	const walk = (node: Nodes) => {
+		const { from, to } = rangeOf(node);
+		const place = { from: from - lead, to: to - lead };
+		const isLink = node.type === "link" || node.type === "linkReference";
+		const last = isLink ? node.children.at(-1) : undefined;
+		const isLabel =
+			node.type === "linkReference" && node.referenceType !== "full";
+		const isWhole = isLabel || (isLink && text[place.from] !== "[");
+		if (last && !isWhole)
+			taken.push({ ...place, from: rangeOf(last).to - lead });
+		else if (isWhole || (node.type !== "text" && !("children" in node)))
+			taken.push(place);
+		if (node.type === "html" && !/^\s*<!--/.test(node.value))
+			if (!tags.includes(node.value) && to - lead <= text.length)
+				edits.push({
+					...place,
+					insert: node.value.replace(ESCAPED_OR_SIGN, (found) =>
+						found.length > 1 ? found : `\\${found}`,
+					),
+				});
+		if ("children" in node) node.children.forEach(walk);
+	};
+	walk(root);
+	for (const { index, 0: sign } of text.matchAll(CHARACTER_BETWEEN))
+		if (!taken.some(({ from, to }) => from <= index && index < to))
+			edits.push({ from: index, to: index + 1, insert: `\\${sign}` });
+	return applied(
+		text,
+		edits.sort((one, other) => other.from - one.from),
+	);
 }
 
 /**
@@ -641,18 +760,22 @@ export function spliceWording(
 	const isBlock = isBlockMarked(draft, range);
 	const { isInCode } = marksCutBy(old.root, draft, range);
 	const lead = isBlock ? "" : "x ";
+	const tags = tagsIn(
+		old.shown.filter(({ from, to }) => range.from <= from && to <= range.to),
+	);
+	const inLine = bodyIn(`x ${text}\n\n${definitions}`);
+	const typed = isInCode
+		? text
+		: withCharacters(text, tags, inLine, "x ".length);
 	const alone = (wording: string) => `${lead}${wording}\n\n${definitions}`;
 	const shownAlone = (wording: string) =>
 		read(alone(wording)).shown.filter(
 			({ from }) => lead.length <= from && from < lead.length + wording.length,
 		);
-	const asMarkdown = shownAlone(text);
+	const asMarkdown = shownAlone(typed);
 	const isPlain =
-		!isBlock &&
-		asMarkdown.every(
-			(shown) => !shown.marks && (!shown.isObject || isHidden(shown)),
-		);
-	const escaped = text
+		!isBlock && asMarkdown.every(({ marks, isObject }) => !marks && !isObject);
+	const escaped = typed
 		.trim()
 		.replace(ESCAPED_OR_SIGN, (found) =>
 			found.length > 1 ? found : `\\${found}`,
@@ -675,9 +798,9 @@ export function spliceWording(
 	const written = () => {
 		if (isInCode) return text;
 		if (!isPlain) {
-			const root = parseMarkdown(alone(text));
+			const root = parseMarkdown(alone(typed));
 			const children = root.children.filter(
-				(child) => rangeOf(child).from < lead.length + text.length,
+				(child) => rangeOf(child).from < lead.length + typed.length,
 			);
 			return stringifyMdast({ ...root, children })
 				.slice(lead.length)
@@ -699,7 +822,7 @@ export function spliceWording(
 	const there = wording && isWritable ? put(wording) : null;
 	if (!there) return null;
 	const { spliced, now, again, inserted, first, last } = there;
-	const block = old.shown.find(({ from }) => from >= range.from)?.kind;
+	const block = old.shown.find(({ from }) => from >= range.from)?.block;
 	const added = now.shown.slice(first, last + 1);
 	const start = (again.shown[first]?.from ?? 0) - (added[0]?.from ?? 0);
 	const isSure =
@@ -710,9 +833,9 @@ export function spliceWording(
 				wanted.every(({ marks }, index) =>
 					added[index]?.marks.endsWith(marks),
 				)) &&
-		added.every(
-			(shown) => !isHidden(shown) && (isBlock || shown.kind === block),
-		) &&
+		added.every((shown) => isBlock || shown.block === block) &&
+		openTags(tagsIn(added)) === openTags(tags) &&
+		keepsOthers(old, now, range, inserted) &&
 		isKeptByRich(now.root, inserted) &&
 		again.markdown.startsWith(wording, start + inserted.from) &&
 		again.shown.length === now.shown.length &&
@@ -794,17 +917,32 @@ export function wordingIn(
 	return " ".repeat(before) + text + " ".repeat(after);
 }
 
-/** `text`, a wording of `passage`, as a reader sees it there. */
+/**
+ * `text`, a wording of `passage`, as a reader sees it there, with the mark of
+ * its block. `original` is the first wording.
+ */
 export function shownWording(
 	markdown: string,
 	passage: Range,
 	text: string,
+	original: string,
 ): string {
 	const root = bodyOf(readTree(markdown), markdown);
 	if (marksCutBy(root, markdown, passage).isInCode) return text;
 	const isOnShow = markdown.slice(passage.from, passage.to) === text;
-	const wording = isOnShow ? passageIn(markdown, passage) : text;
-	const lead = isBlockMarked(markdown, passage) ? "" : "x ";
+	const lead = "x ";
+	const line = (isOnShow ? passageIn(markdown, passage) : text).replace(
+		MARKED_LINE,
+		" ",
+	);
+	const wording = isOnShow
+		? line
+		: withCharacters(
+				line,
+				tagsIn(read(lead + original).shown),
+				parsePassage(lead + line, markdown),
+				lead.length,
+			);
 	const shown = readVisible(lead + wording, markdown).text.slice(lead.length);
 	return shown.trim() || text;
 }

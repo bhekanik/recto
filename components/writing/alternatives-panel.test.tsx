@@ -29,6 +29,7 @@ const state: WritingState = {
 function controller(): AlternativesController {
 	return {
 		targets: { ranges: { word: { from: 12, to: 19 } }, initial: "word" },
+		previewGroupId: null,
 		previewShownId: null,
 		writing: () => state,
 		shownAs: (text) => text,
@@ -98,6 +99,20 @@ describe("alternatives panel", () => {
 		expect(alternatives.show).toHaveBeenCalledWith("p", "g");
 		await press(field, "ArrowUp");
 		expect(alternatives.show).toHaveBeenCalledWith("s", "g");
+	});
+
+	it("keeps the wordings on show when the article moved their passage", async () => {
+		const [group] = state.alternatives;
+		if (!group) throw new Error("no passage");
+		const moved = { ...group, location: 13, activeId: "p", length: 8 };
+		const { host } = await render({
+			...controller(),
+			previewGroupId: "g",
+			previewShownId: "p",
+			writing: () => ({ ...state, alternatives: [moved] }),
+		});
+		expect(host.textContent).toContain("pressure");
+		expect(host.textContent).toContain("strain");
 	});
 
 	it("keeps on Return with an empty field and restores on Escape", async () => {
