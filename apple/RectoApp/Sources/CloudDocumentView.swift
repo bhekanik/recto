@@ -602,7 +602,8 @@ struct CloudDocumentView: View {
             onToggleZen: chrome.toggleZen,
             onSelect: choose
         ) {
-            DocumentCloudStatus(model: model, webOrigin: webOrigin, theme: styler.theme, openInWeb: openInWeb)
+            DocumentCloudStatus(
+                model: model, store: registry.store, webOrigin: webOrigin, theme: styler.theme, openInWeb: openInWeb)
         }
     }
 
@@ -812,6 +813,7 @@ extension SyncBlock {
 /// The status bar's web and sync slots, scoped like ``DocumentBanner``.
 private struct DocumentCloudStatus: View {
     let model: CloudDocumentModel
+    let store: RectoStore
     let webOrigin: URL?
     let theme: RectoEditorTheme
     let openInWeb: (String?) -> Void
@@ -842,9 +844,13 @@ private struct DocumentCloudStatus: View {
             try? await Task.sleep(for: Self.savingDelay)
             guard !Task.isCancelled else { return }
             wait = .slow
-            try? await Task.sleep(for: Self.unsyncedDelay)
-            guard !Task.isCancelled else { return }
-            wait = .stuck
+            var progress = SaveProgress(now: .now)
+            while !Task.isCancelled {
+                let document = try? await store.document(localId: model.localId)
+                guard !Task.isCancelled else { return }
+                wait = progress.wait(acceptedAt: document?.serverBodySeenAt, now: .now)
+                try? await Task.sleep(for: Self.savingDelay)
+            }
         }
     }
 
@@ -853,8 +859,6 @@ private struct DocumentCloudStatus: View {
     /// "Saving" shows only once a save has taken this long; failures and
     /// divergence still show at once.
     static let savingDelay: Duration = .seconds(1)
-    /// A save this late may never settle, so "Unsynced" replaces "Saving".
-    static let unsyncedDelay: Duration = .seconds(10)
 
     @State private var wait = SaveWait.brief
     @State private var lastSettled = SyncState.synced

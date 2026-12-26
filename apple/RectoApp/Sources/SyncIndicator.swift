@@ -109,3 +109,22 @@ enum SaveWait {
         }
     }
 }
+
+/// Tells a save that is stuck from steady typing on a slow link, where a newer
+/// edit always waits although the server keeps accepting saves.
+struct SaveProgress {
+    static let unsyncedDelay: Duration = .seconds(10)
+
+    private var lastAcceptedAt: Double?
+    private var lastProgress: ContinuousClock.Instant
+
+    init(now: ContinuousClock.Instant) { lastProgress = now }
+
+    mutating func wait(acceptedAt: Double?, now: ContinuousClock.Instant) -> SaveWait {
+        if acceptedAt != lastAcceptedAt {
+            lastAcceptedAt = acceptedAt
+            lastProgress = now
+        }
+        return now - lastProgress < Self.unsyncedDelay ? .slow : .stuck
+    }
+}
