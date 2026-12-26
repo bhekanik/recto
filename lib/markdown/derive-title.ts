@@ -27,7 +27,7 @@ function phrasingToText(nodes: PhrasingContent[]): string {
 export function deriveTitleFromMarkdown(markdown: string): string {
 	const { meta, body } = splitFrontmatter(markdown);
 	if (meta.title.trim()) return meta.title.trim();
-	return deriveTitleFromMdast(parseMarkdown(body));
+	return deriveTitleFromMdast(parseMarkdown(body.trimStart()));
 }
 
 /** Derive default title from MDAST root. */

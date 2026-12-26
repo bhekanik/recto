@@ -24,7 +24,7 @@ struct ReviewSurface: View {
             } else if !review.hasLoaded {
                 Text("Loading…").font(.callout).foregroundStyle(.secondary)
             } else if review.branches.isEmpty {
-                Text("No open suggestions. Reviewers' tracked changes and AI review edits land here.")
+                Text("No open suggestions. Changes from reviewers and from “Review the whole draft” appear here.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             ForEach(review.branches) { branch in
