@@ -514,11 +514,13 @@ function ReviewerSyncHost({
 		reviewerUserId: reviewerUserId ?? "",
 		getEditorHandle,
 		seedMarkdown: opened?.markdown,
+		startedFrom: opened?.startedFrom,
 		unsentMarkdown: opened?.unsentMarkdown,
 		takenDraftIds: opened?.takenIds,
 		baseNodeId: opened?.baseNodeId,
 		baseMarkdown: opened?.baseMarkdown,
 		enabled: opened !== null,
+		canSuggest,
 	});
 	const markdown = history.markdown;
 	const title = opened?.title ?? null;

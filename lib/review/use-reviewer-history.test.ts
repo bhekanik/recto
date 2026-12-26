@@ -38,6 +38,7 @@ function setup() {
 			baseNodeId: "base",
 			baseMarkdown: "Quiet.",
 			enabled: true,
+			canSuggest: true,
 		});
 		return null;
 	};

@@ -2,7 +2,8 @@ import type { TextSnapshot } from "@/lib/editor/text-snapshot";
 import {
 	claimDrafts,
 	clearDraft,
-	type DraftRecord,
+	keepDraftAside,
+	loadDraft,
 	newProjectionId,
 	type RecoverableDraft,
 	releaseKeptDraft,
@@ -19,9 +20,13 @@ export type ServerText = {
 	markdown: string;
 	baseNodeId: string;
 	baseMarkdown: string;
+	/** The newest of the reviewer's own suggestions, when the text has any. */
+	headNodeId?: string;
 };
 
 export type OpenedSuggestions = ServerText & {
+	/** The text the reviewer's unsent changes are measured from. */
+	startedFrom: string;
 	unsentMarkdown: string | null;
 	coversSavedText: boolean;
 	takenIds: string[];
@@ -70,13 +75,13 @@ export class SuggestionBackup {
 		if (this.isReplaced) return;
 		this.isEmpty = false;
 		const markdown = text.isSerialized ? text.toCanonical() : text.typed;
-		const { sentMarkdown } = suggestedOn;
+		const { sent } = suggestedOn;
 		const isStored = saveDraft(this.scope, markdown, newProjectionId(), {
 			kind: "draft",
 			asTyped: !text.isSerialized,
 			suggestedOn: {
 				...suggestedOn,
-				sentMarkdown: sentMarkdown === markdown ? undefined : sentMarkdown,
+				sent: sent?.markdown === markdown ? { nodeId: sent.nodeId } : sent,
 			},
 		});
 		if (isStored) {
@@ -107,14 +112,20 @@ export function recoverSuggestions(
 	scope: string,
 	onRecovered: (drafts: RecoverableDraft[]) => void,
 ): () => void {
+	activeBackups.delete(scope);
 	let isCancelled = false;
 	const take = (claimed: ReadonlyMap<string, string> | null) => {
 		if (isCancelled) {
 			for (const key of claimed?.keys() ?? []) releaseItem(key);
 			return;
 		}
+		const ownId = loadDraft(scope)?.projectionId;
 		const { current, kept } = takeRecoverableDrafts(scope, claimed, false);
 		const unstored = unstoredDrafts.get(scope);
+		if (unstored && current && current.projectionId !== ownId) {
+			keepDraftAside(scope, current);
+			kept.unshift(current);
+		}
 		const newest = unstored
 			? {
 					markdown: unstored.text.toCanonical(),
@@ -132,14 +143,16 @@ export function recoverSuggestions(
 	};
 }
 
-function changeOnto(server: ServerText, shown: string, draft: DraftRecord) {
-	const base = draft.suggestedOn;
-	const hasSentTextLanded = base?.sentMarkdown === server.markdown;
-	return mergeBranch(
-		base && !hasSentTextLanded ? base.markdown : server.markdown,
-		shown,
-		draft.markdown,
-	);
+function startOf(
+	server: ServerText,
+	{ markdown, suggestedOn }: RecoverableDraft,
+): string {
+	if (!suggestedOn) return server.markdown;
+	const { sent, startedFrom } = suggestedOn;
+	if (sent && sent.nodeId === server.headNodeId) {
+		return sent.markdown ?? markdown;
+	}
+	return startedFrom ?? suggestedOn.markdown;
 }
 
 export function openSuggestions(
@@ -148,20 +161,24 @@ export function openSuggestions(
 ): OpenedSuggestions {
 	const opened: OpenedSuggestions = {
 		...server,
+		startedFrom: server.markdown,
 		unsentMarkdown: null,
 		coversSavedText: false,
 		takenIds: [],
 	};
 	let shown = server.markdown;
 	for (const [index, draft] of drafts.entries()) {
-		const { markdown, conflicts } = changeOnto(server, shown, draft);
-		if (conflicts.length > 0) {
+		const start = startOf(server, draft);
+		const { markdown, conflicts } = mergeBranch(start, shown, draft.markdown);
+		const isConflict = conflicts.length > 0;
+		if (isConflict) {
 			if (index > 0) continue;
+			opened.startedFrom = start;
 			opened.coversSavedText = true;
 			opened.baseNodeId = draft.suggestedOn?.nodeId ?? server.baseNodeId;
 			opened.baseMarkdown = draft.suggestedOn?.markdown ?? server.baseMarkdown;
 		}
-		shown = markdown;
+		shown = isConflict ? draft.markdown : markdown;
 		opened.takenIds.push(draft.projectionId);
 	}
 	if (shown !== server.markdown) opened.unsentMarkdown = shown;

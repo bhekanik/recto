@@ -80,6 +80,39 @@ describe("SuggestionSaver", () => {
 		expect(calls[1]?.node).toEqual(calls[0]?.node);
 	});
 
+	it("takes words back from the server when their save got no answer before the undo", async () => {
+		for (const isInFlight of [true, false]) {
+			const { saver, calls, states, answer } = setup();
+			saver.save("Owner text. One.", null);
+			if (isInFlight) saver.save("Owner text.", null);
+			await answer(0, new Error("no answer"));
+			if (!isInFlight) saver.save("Owner text.", null);
+			expect(states.at(-1)?.isPending).toBe(true);
+			expect(saver.hasUnsavedText).toBe(true);
+			expect(saver.base.sent).toBeDefined();
+			expect(applyPatch("Owner text.", calls[1]?.node.patch ?? "")).toBe(
+				"Owner text.",
+			);
+			expect(calls[1]?.node.nodeId).not.toBe(calls[0]?.node.nodeId);
+			await answer(1);
+			expect(calls).toHaveLength(2);
+			expect(states.at(-1)).toEqual({ isPending: false, failure: null });
+		}
+	});
+
+	it("still takes them back when a later text is refused", async () => {
+		const { saver, calls, answer } = setup();
+		saver.save("Owner text. One.", null);
+		await answer(0, new Error("no answer"));
+		saver.save("Owner text. Too long.", null);
+		await answer(
+			1,
+			new ConvexError({ code: "too_large", message: "Too long." }),
+		);
+		saver.save("Owner text.", null);
+		expect(calls).toHaveLength(3);
+	});
+
 	it("reports a failed save, and saves the whole text on the next edit", async () => {
 		const { saver, calls, states, answer } = setup();
 		saver.save("Owner text. One.", null);

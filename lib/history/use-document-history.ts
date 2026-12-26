@@ -282,11 +282,14 @@ function redoTarget(nodeId: string, nodes: HistoryNode[]): string | null {
 			.filter((node) => isSuggestionOrigin(node.origin))
 			.map((node) => node.nodeId),
 	);
-	return (
-		childrenByParent(nodes)
-			.get(nodeId)
-			?.findLast((child) => !suggestions.has(child)) ?? null
-	);
+	const children = childrenByParent(nodes);
+	const next = new Set(children.get(nodeId));
+	for (const child of next) {
+		if (!suggestions.has(child)) continue;
+		next.delete(child);
+		for (const later of children.get(child) ?? []) next.add(later);
+	}
+	return nodes.findLast((node) => next.has(node.nodeId))?.nodeId ?? null;
 }
 
 function undoTarget(

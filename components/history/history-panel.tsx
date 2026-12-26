@@ -50,7 +50,8 @@ function isInOpenBranch(
 	const byId = new Map(nodes.map((node) => [node.nodeId, node]));
 	return branches.some(({ headNodeId }) => {
 		let node = byId.get(headNodeId);
-		while (node && isSuggestionOrigin(node.origin)) {
+		const origin = node?.origin;
+		while (node && node.origin === origin && isSuggestionOrigin(origin)) {
 			if (node.nodeId === nodeId) return true;
 			node = byId.get(node.parentNodeId ?? "");
 		}
@@ -82,7 +83,8 @@ export function HistoryPanel({
 	const renameVersion = useMutation(api.versions.rename);
 
 	const [preview, setPreview] = useState<string | null>(null);
-	const [suggestionId, setSuggestionId] = useState<string | null>(null);
+	const [shownInTree, setSuggestionId] = useState<string | null>(null);
+	const suggestionId = view === "tree" ? shownInTree : null;
 	const [isReviewing, setIsReviewing] = useState(false);
 	const openBranches = useQuery(
 		api.review.listOpenBranches,
@@ -114,6 +116,8 @@ export function HistoryPanel({
 			isInOpenBranch(suggestionId, openBranches ?? [], nodes ?? []),
 		[suggestionId, openBranches, nodes],
 	);
+
+	const isSettled = openBranches !== undefined && !isWaiting;
 
 	const compareTexts = useMemo(() => {
 		if (!compare || !history) return null;
@@ -340,20 +344,20 @@ export function HistoryPanel({
 			{suggestionText != null ? (
 				<div className="flex max-h-[40%] shrink-0 flex-col border-t border-[var(--color-line)] bg-[var(--color-bg-app)]">
 					<div className="flex shrink-0 items-center justify-between gap-[var(--space-2)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]">
-						{openBranches && !isWaiting ? (
-							<p>This suggestion was already accepted or rejected.</p>
-						) : (
-							<>
-								<p>Suggestion</p>
-								<Button
-									variant="outline"
-									size="sm"
-									disabled={!isWaiting}
-									onClick={() => setIsReviewing(true)}
-								>
-									Review suggestions
-								</Button>
-							</>
+						<p role="status">
+							{isSettled
+								? "This suggestion was already accepted or rejected."
+								: "Suggestion"}
+						</p>
+						{!isSettled && (
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={!isWaiting}
+								onClick={() => setIsReviewing(true)}
+							>
+								Review suggestions
+							</Button>
 						)}
 					</div>
 					<section
@@ -403,6 +407,7 @@ export function HistoryPanel({
 						documentId={documentId}
 						open={isReviewing}
 						onClose={() => setIsReviewing(false)}
+						returnFocusTo={listRef}
 					/>,
 					document.body,
 				)}

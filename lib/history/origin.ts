@@ -1,5 +1,6 @@
 const KEY = "recto:device-origin";
 const SUGGESTION_ORIGIN = /^(review:.*|ai:review:\S+)$/;
+const RESERVED_ORIGIN = /^(ai:)?review:/;
 let cached: string | null = null;
 
 export function isSuggestionOrigin(origin: string | undefined): boolean {
@@ -7,9 +8,7 @@ export function isSuggestionOrigin(origin: string | undefined): boolean {
 }
 
 export function ownerOrigin(origin: string): string {
-	return isSuggestionOrigin(origin)
-		? origin.replace("review:", " review:")
-		: origin;
+	return origin.replace(RESERVED_ORIGIN, "$1 review:");
 }
 
 /**

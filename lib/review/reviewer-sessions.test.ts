@@ -401,6 +401,38 @@ describe("a reviewer who comes back", () => {
 		expect((await s.diff(other._id)).hasConflicts).toBe(false);
 	});
 
+	it("saves words written on such a suggestion after the owner wrote on from it", async () => {
+		const s = await setup();
+		await s.share(OTHER.email, "suggester");
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		const left = TEXT.replace("quiet", "still");
+		await s.headWasLeftOn(branch.headNodeId, left);
+
+		const visit = await s.open(OTHER);
+		await s.ownerWrites(left.replace("boats", "ships"));
+		await visit.replace("gulls", "crows");
+		expect((await s.open(OTHER)).markdown).toBe(
+			left.replace("boats", "ships").replace("gulls", "crows"),
+		);
+	});
+
+	it("starts such words from that suggestion, also when an older page sends them", async () => {
+		const s = await setup();
+		await s.append(REVIEWER, s.nodeBeforeShare, "Suggested. ");
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		const left = `Suggested. ${BEFORE_SHARE}`;
+		await s.headWasLeftOn(branch.headNodeId, left);
+		await s.share(OTHER.email, "suggester");
+
+		const { nodeId } = await s.append(OTHER, branch.headNodeId, "One. ");
+		await s.append(OTHER, nodeId, "Two. ");
+		await s.append(OTHER, nodeId, "Three. ");
+		expect((await s.open(OTHER)).markdown).toBe(`Three. One. ${left}`);
+	});
+
 	it("returns no unsaved owner text that an accepted suggestion replaced", async () => {
 		const s = await setup();
 		await s.share(OTHER.email, "suggester");
@@ -508,6 +540,7 @@ describe("what a grantee can read", () => {
 		expect(Object.keys(seen.suggestions ?? {}).sort()).toEqual([
 			"baseMarkdown",
 			"baseNodeId",
+			"headNodeId",
 			"markdown",
 		]);
 		expect(JSON.stringify(seen)).not.toContain("private wording");

@@ -540,8 +540,13 @@ async function forkUnder(
 	parent: Doc<"docNodes">,
 	path: HistoryPath,
 	currentNodeId: string,
+	ownOrigin: string,
 ): Promise<string | null> {
-	if (!isReviewNode(parent) || parent.nodeId === currentNodeId) {
+	if (
+		!isReviewNode(parent) ||
+		parent.origin !== ownOrigin ||
+		parent.nodeId === currentNodeId
+	) {
 		return parent.nodeId;
 	}
 	const branch = parent.branchId && (await ctx.db.get(parent.branchId));
@@ -549,7 +554,11 @@ async function forkUnder(
 		return branch.forkNodeId;
 	}
 	try {
-		return await walkToFork(parent.nodeId, path);
+		return await walkToFork(
+			parent.nodeId,
+			path,
+			(node) => node.origin === ownOrigin,
+		);
 	} catch (error) {
 		if (!(error instanceof HistoryTooLongError)) throw error;
 		throw new HistoryTooLongError(
@@ -581,11 +590,8 @@ export const reviewerAppend = mutation({
 		createdAt: v.number(),
 	},
 	handler: async (ctx, args) => {
-		const { doc, userId } = await requireDocumentAccess(
-			ctx,
-			args.documentId,
-			"suggester",
-		);
+		const { doc, userId, accessSince, sharedHeadNodeId } =
+			await requireDocumentAccess(ctx, args.documentId, "suggester");
 		requireId(args.nodeId, "nodeId");
 
 		const ownOrigin = `review:${userId}`;
@@ -609,18 +615,26 @@ export const reviewerAppend = mutation({
 		// owner's review surface on materialize (security hardening).
 
 		// (a) parentNodeId must reference an existing node IN THIS document that is
-		// the owner's or the caller's own, or the text the document shows.
+		// the owner's or the caller's own, or text the document showed the caller.
 		const parent = await ctx.db
 			.query("docNodes")
 			.withIndex("by_document_node", (q) =>
 				q.eq("documentId", args.documentId).eq("nodeId", args.parentNodeId),
 			)
 			.unique();
+		if (!parent) refuseUnknownParent();
+		const path = await HistoryPath.open(ctx, args.documentId);
+		path.add(parent);
 		if (
-			!parent ||
-			(isReviewNode(parent) &&
-				parent.origin !== ownOrigin &&
-				parent.nodeId !== doc.currentNodeId)
+			isReviewNode(parent) &&
+			parent.origin !== ownOrigin &&
+			parent.nodeId !== sharedHeadNodeId &&
+			!(await wasOwnerTextSince(
+				accessSince,
+				parent.nodeId,
+				doc.currentNodeId,
+				path,
+			))
 		) {
 			refuseUnknownParent();
 		}
@@ -638,8 +652,6 @@ export const reviewerAppend = mutation({
 
 		// (c) Patch must be parse-safe, within the parent's materialized markdown
 		// bounds, and leave well-formed text: the Mac refuses a node that does not.
-		const path = await HistoryPath.open(ctx, args.documentId);
-		path.add(parent);
 		const parentMarkdown = await path.text(parent.nodeId);
 		if (parentMarkdown === null) throw new Error("Missing ancestor");
 		requirePatch(args.patch);
@@ -658,7 +670,8 @@ export const reviewerAppend = mutation({
 				: await ownOpenBranch();
 		const held = branch ? await heldBy(branch, path) : { nodes: 0, bytes: 0 };
 		const forkNodeId =
-			(await forkUnder(ctx, parent, path, doc.currentNodeId)) ?? undefined;
+			(await forkUnder(ctx, parent, path, doc.currentNodeId, ownOrigin)) ??
+			undefined;
 
 		const node: NewDocNode = {
 			documentId: args.documentId,
@@ -1083,13 +1096,14 @@ function isReviewNode(node: Doc<"docNodes">): boolean {
 	return isSuggestionOrigin(node.origin);
 }
 
-/** The nearest version above `nodeId` that the owner wrote. */
+/** The nearest version above `nodeId` that is not one of the `suggestions`. */
 async function walkToFork(
 	nodeId: string,
 	path: HistoryPath,
+	suggestions: (node: Doc<"docNodes">) => boolean,
 ): Promise<string | null> {
 	for await (const node of path.up(nodeId)) {
-		if (node.nodeId !== nodeId && !isReviewNode(node)) return node.nodeId;
+		if (node.nodeId !== nodeId && !suggestions(node)) return node.nodeId;
 		if (node.parentNodeId === null) return node.nodeId;
 	}
 	return null;
@@ -1101,7 +1115,7 @@ async function forkNodeId(
 	path: HistoryPath,
 ): Promise<string | null> {
 	if (branch.forkNodeId === undefined) {
-		return await walkToFork(branch.headNodeId, path);
+		return await walkToFork(branch.headNodeId, path, isReviewNode);
 	}
 	return (await path.node(branch.forkNodeId))?.nodeId ?? null;
 }
@@ -1525,6 +1539,8 @@ export const rejectBranch = mutation({
 
 type OpenSuggestions = {
 	markdown: string;
+	/** The reviewer's newest suggestion, which this text includes. */
+	headNodeId: string;
 	baseNodeId: string;
 	baseMarkdown: string;
 };
@@ -1566,9 +1582,11 @@ async function openSuggestions(args: {
 	if (!wasShown) return null;
 	const suggested = await path.text(branch.headNodeId);
 	if (suggested === null) return null;
+	const { headNodeId } = branch;
 	const unchanged = {
 		markdown: suggested,
-		baseNodeId: branch.headNodeId,
+		headNodeId,
+		baseNodeId: headNodeId,
 		baseMarkdown: suggested,
 	};
 	if (fork === doc.currentNodeId) return unchanged;
@@ -1583,6 +1601,7 @@ async function openSuggestions(args: {
 	if (merge.conflicts.length > 0) return unchanged;
 	return {
 		markdown: merge.markdown,
+		headNodeId,
 		baseNodeId: doc.currentNodeId,
 		baseMarkdown: ownerMarkdown,
 	};

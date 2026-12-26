@@ -3,7 +3,14 @@
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Check, GitBranch, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type RefObject,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 
 import {
 	DiffHunksBody,
@@ -44,7 +51,24 @@ type ReviewSurfaceProps = {
 	documentId: Id<"documents">;
 	open: boolean;
 	onClose: () => void;
+	/** Takes the focus on close when the control that opened this is gone. */
+	returnFocusTo?: RefObject<HTMLElement | null>;
 };
+
+function keepFocusIn(panel: HTMLElement | null, event: KeyboardEvent): void {
+	const stops = panel?.querySelectorAll<HTMLElement>(
+		"button:not(:disabled), [tabindex='0']",
+	);
+	const first = stops?.[0];
+	const last = stops?.[stops.length - 1];
+	if (!panel || !first || !last) return;
+	const { activeElement } = document;
+	const isInside = panel.contains(activeElement) && activeElement !== panel;
+	const isAtEdge = activeElement === (event.shiftKey ? first : last);
+	if (isInside && !isAtEdge) return;
+	event.preventDefault();
+	(event.shiftKey ? last : first).focus();
+}
 
 /**
  * Owner review surface (plan 010 Phase C). Modeled on history-panel.tsx chrome
@@ -61,6 +85,7 @@ export function ReviewSurface({
 	documentId,
 	open,
 	onClose,
+	returnFocusTo,
 }: ReviewSurfaceProps) {
 	const branches = useQuery(
 		api.review.listOpenBranches,
@@ -99,22 +124,28 @@ export function ReviewSurface({
 		}
 	}, [open, branches, expanded]);
 
+	const panelRef = useRef<HTMLDivElement>(null);
 	const restoreFocusRef = useRef<HTMLElement | null>(null);
 	useEffect(() => {
 		if (open) {
 			restoreFocusRef.current = document.activeElement as HTMLElement | null;
+			panelRef.current?.focus();
 		} else if (restoreFocusRef.current) {
-			restoreFocusRef.current.focus?.();
+			const opener = restoreFocusRef.current;
 			restoreFocusRef.current = null;
+			(opener.isConnected ? opener : returnFocusTo?.current)?.focus();
 		}
-	}, [open]);
+	}, [open, returnFocusTo]);
 
 	useEffect(() => {
 		if (!open) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && !document.querySelector("[role=alertdialog]")) {
+			if (document.querySelector("[role=alertdialog]")) return;
+			if (e.key === "Escape") {
 				e.preventDefault();
 				onClose();
+			} else if (e.key === "Tab") {
+				keepFocusIn(panelRef.current, e);
 			}
 		};
 		window.addEventListener("keydown", onKey, true);
@@ -154,7 +185,9 @@ export function ReviewSurface({
 				onClick={onClose}
 			/>
 			<div
-				className="recto-panel relative z-10 flex h-full w-[min(26rem,100vw)] flex-col rounded-none border-y-0 border-r-0 border-l"
+				ref={panelRef}
+				tabIndex={-1}
+				className="recto-panel relative z-10 flex h-full w-[min(26rem,100vw)] flex-col rounded-none border-y-0 border-r-0 border-l outline-none"
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby="recto-review-title"

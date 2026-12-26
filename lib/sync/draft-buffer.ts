@@ -40,7 +40,10 @@ export type DraftLineage = {
 export type SuggestionBase = {
 	nodeId: string;
 	markdown: string;
-	sentMarkdown?: string;
+	/** The text the unsent changes started from, when it is not the node's own. */
+	startedFrom?: string;
+	/** A save with no answer yet. Without `markdown` it holds the draft's text. */
+	sent?: { nodeId: string; markdown?: string };
 };
 
 export type DraftRecord = Partial<DraftLineage> & {

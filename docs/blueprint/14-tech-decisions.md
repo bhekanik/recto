@@ -1902,17 +1902,17 @@ Three faults broke the promise that suggestions are saved and stay apart from th
 ### Decision
 
 1. **The editors decide what is typing.** They do not report text that the app puts in them. The reviewer's history has no timer.
-2. **Unsent suggestions use the draft store of ADR-41.** The key is `recto:draft:review:<user id>:<document id>:<tab>`, so each account reads only its own text. A record also holds `suggestedOn`: the stored node under the text, that node's text, and any other text that was sent and not answered. The record goes when the server holds the text on screen.
+2. **Unsent suggestions use the draft store of ADR-41.** The key is `recto:draft:review:<user id>:<document id>:<tab>`, so each account reads only its own text. A record also holds `suggestedOn`: the stored node under the text, that node's text, the text that the unsent change started from, and the save that has no answer yet. The server returns the id of the reviewer's newest suggestion, so the client can tell if that save arrived. The record goes when the server holds the text on screen. A commenter's page never changes it.
 3. **The client sends the text again when the reviewer leaves the document and when they return.** On return, `openSuggestions` in `lib/review/suggestion-drafts.ts` merges the unsent change into the server's text.
-   - If both changed the same words, the reviewer's words show on screen, and undo shows the saved version. The reviewer is told. The suggestion stays on its own base, so the owner's review marks the conflict.
+   - If both changed the same words, the reviewer's words show on screen, and undo shows the saved version. The reviewer is told. The suggestion stays on its own base, without the owner's newer text, so the owner's review marks the conflict and nothing else.
    - If two drafts from closed tabs conflict, the newest opens. The other stays on the device until the next time the document opens.
 4. **If the browser cannot store the text, it stays in memory after a document switch.** The reviewer is told once, and a warning shows before the tab closes. While the document is open, the warning shows until the server holds the text.
 5. **The head never moves to a suggestion.** `updateCurrentNodeId` and `commitEdit` refuse it. `updateMarkdown`, `docNodes.append` and the version functions never move the head. A restore of a version makes a new node.
 6. **The refusal has the code `too_large`.** Recto for Mac 0.1.9 tries again without end after a code it does not know. After a known final code it stops, but only after `too_large` does it send the next edit. With `invalid_argument` or `unknown_node`, later edits stay on the Mac. A test against the 0.1.9 packages showed this. An older web tab stops, shows the message from the server, and keeps the text.
-7. **A draft whose head is already on a suggestion opens as it is.** The owner's next edit is a child of that suggestion. Reviewers can write on it, because it is the text that the document shows.
-8. **Undo goes to the nearest version that is not a suggestion.** Redo does not offer a suggestion. The owner's edits that follow one stay in History. The Mac already did this.
+7. **A draft whose head is already on a suggestion opens as it is.** The owner's next edit is a child of that suggestion. Reviewers can write on it, because it is text that the document showed them. This stays so after the owner writes on. Their branch then starts from that suggestion.
+8. **Undo goes to the nearest version that is not a suggestion.** Redo goes past a suggestion to the owner's edit that follows it. The owner's edits that follow one stay in History. The Mac already did this.
 9. **In History, a click on a suggestion shows its text and offers the review.** The row has the label "Suggestion".
-10. **An owner's own instruction is not a suggestion.** Its name can start with `review:`, which made an origin such as `ai:review:grammar`. New nodes store it as `ai: review:grammar`.
+10. **An owner's own instruction is not a suggestion.** Its name can start with `review:`, which made an origin such as `ai:review:grammar`. New nodes store it as `ai: review:grammar`. The rule covers every origin that starts with `review:` or `ai:review:`, because the Mac reads each of these as a suggestion.
 
 ### Alternatives rejected
 

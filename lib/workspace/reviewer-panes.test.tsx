@@ -12,7 +12,11 @@ import type { PaneLeaf } from "./types";
 const DOC_ID = "shared" as Id<"documents">;
 const SHARED = "Shared text.\n";
 const appended = vi.hoisted(() => [] as { patch: string }[]);
-const reviewer = vi.hoisted(() => ({ userId: "reviewer", canSave: true }));
+const reviewer = vi.hoisted(() => ({
+	userId: "reviewer",
+	canSave: true,
+	answer: null as Promise<void> | null,
+}));
 
 function pane(paneId: string): PaneLeaf {
 	return {
@@ -73,6 +77,7 @@ vi.mock("convex/react", () => ({
 		(mutation: Parameters<typeof getFunctionName>[0]) =>
 		async (args: { patch: string }) => {
 			if (getFunctionName(mutation) === "review:reviewerAppend") {
+				if (reviewer.answer) await reviewer.answer;
 				if (!reviewer.canSave) throw new Error("no answer");
 				appended.push(args);
 			}
@@ -149,7 +154,11 @@ async function mountWorkspace(storage = createMemoryStorage()) {
 
 afterEach(() => {
 	Object.assign(answers, answersAtStart);
-	Object.assign(reviewer, { userId: "reviewer", canSave: true });
+	Object.assign(reviewer, {
+		userId: "reviewer",
+		canSave: true,
+		answer: null,
+	});
 	appended.length = 0;
 	toasts.length = 0;
 	vi.unstubAllGlobals();
@@ -319,6 +328,62 @@ describe("suggestions that could not be saved", () => {
 		expect(
 			JSON.stringify(Object.fromEntries(storageItems(storage))),
 		).not.toContain("Unsent");
+	});
+
+	it("wait on the device while the reviewer may only comment", async () => {
+		const storage = createMemoryStorage();
+		reviewer.canSave = false;
+		const first = await openShared(storage);
+		first.type(UNSENT);
+		first.unmount();
+		await wait(20);
+
+		answers["review:documentShareState"] = { role: "commenter", shared: true };
+		const commenting = await openShared(storage);
+		expect(commenting.editor.text).toBe(SHARED);
+		commenting.unmount();
+
+		Object.assign(answers, answersAtStart);
+		reviewer.canSave = true;
+		const second = await openShared(storage);
+		expect(second.editor.text).toBe(UNSENT);
+		second.unmount();
+	});
+
+	it("stay on the device when an earlier save is answered while the document opens again", async () => {
+		const storage = createMemoryStorage();
+		reviewer.canSave = false;
+		const first = await openShared(storage);
+		first.type(UNSENT);
+		await wait(20);
+		reviewer.canSave = true;
+		const answer = Promise.withResolvers<void>();
+		reviewer.answer = answer.promise;
+		first.unmount();
+
+		const claim = Promise.withResolvers<void>();
+		vi.stubGlobal("navigator", {
+			locks: {
+				request: async (
+					name: string,
+					_: unknown,
+					use: (lock: { name: string }) => unknown,
+				) => {
+					if (name.startsWith("recto:item:")) await claim.promise;
+					return use({ name });
+				},
+			},
+		});
+		const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
+		const opening = openShared(storage);
+		await pause();
+		answer.resolve();
+		await pause();
+		expect(appended).toHaveLength(1);
+		claim.resolve();
+		const second = await opening;
+		expect(second.editor.text).toBe(UNSENT);
+		second.unmount();
 	});
 
 	it("come back in the same tab when the browser can't store them, and closing the tab warns until then", async () => {

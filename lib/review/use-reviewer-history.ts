@@ -60,12 +60,15 @@ export function useReviewerHistory(args: {
 	getEditorHandle: () => EditorHandle | null;
 	/** The text the reviewer opens. */
 	seedMarkdown: string | undefined;
+	startedFrom?: string;
 	unsentMarkdown?: string | null;
 	takenDraftIds?: string[];
 	/** The stored node the reviewer's next suggestion is written on. */
 	baseNodeId: string | undefined;
 	baseMarkdown: string | undefined;
 	enabled: boolean;
+	/** A commenter changes nothing, so their page must leave stored text alone. */
+	canSuggest: boolean;
 }): HistoryController & {
 	hasUnstoredWork: () => boolean;
 	markdown: string | null;
@@ -81,11 +84,13 @@ export function useReviewerHistory(args: {
 		reviewerUserId,
 		getEditorHandle,
 		seedMarkdown,
+		startedFrom,
 		unsentMarkdown = null,
 		takenDraftIds,
 		baseNodeId,
 		baseMarkdown,
 		enabled,
+		canSuggest,
 	} = args;
 
 	const reviewerAppend = useMutation(api.review.reviewerAppend);
@@ -206,16 +211,19 @@ export function useReviewerHistory(args: {
 			parentNodeId: baseNodeId,
 			parentMarkdown: baseMarkdown,
 			branchMarkdown: seedMarkdown,
+			startedFrom,
 			send: (node) => reviewerAppend({ documentId, ...node }),
 			onChange: (state) => {
 				setSaveState(state);
 				updateBackup();
 			},
 		});
-		backupRef.current = new SuggestionBackup(
-			suggestionScope(reviewerUserId, documentId),
-			takenDraftIds ?? [],
-		);
+		if (canSuggest) {
+			backupRef.current = new SuggestionBackup(
+				suggestionScope(reviewerUserId, documentId),
+				takenDraftIds ?? [],
+			);
+		}
 		shownTextRef.current = new TextSnapshot(unsentMarkdown ?? seedMarkdown);
 
 		controllerRef.current = new GroupingController({
@@ -232,9 +240,11 @@ export function useReviewerHistory(args: {
 		controllerRef.current.record(unsentMarkdown, null, { structural: true });
 	}, [
 		enabled,
+		canSuggest,
 		documentId,
 		reviewerUserId,
 		seedMarkdown,
+		startedFrom,
 		unsentMarkdown,
 		takenDraftIds,
 		baseNodeId,

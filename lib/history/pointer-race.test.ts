@@ -4056,6 +4056,22 @@ describe("unsaved text survives (ADR-41)", () => {
 		s.unmount();
 	});
 
+	it("redoes the owner's edit that was written on a suggestion", async () => {
+		dagRows = [
+			rootNode(),
+			{ ...remoteNode(), origin: "review:someone" },
+			{ ...localNode(), parentNodeId: REMOTE },
+		];
+		const s = mountStudio(fakeHandle());
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+		s.run(() => s.history.undo());
+		expect(s.history.currentNodeId).toBe(ROOT);
+		expect(s.history.canRedo).toBe(true);
+		s.run(() => s.history.redo());
+		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
+		s.unmount();
+	});
+
 	it("SEC-1: neither a choice in History nor undo opens a suggestion", async () => {
 		const suggestion: HistoryNode = {
 			...remoteNode(),

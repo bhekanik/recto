@@ -1,3 +1,5 @@
+import { ConvexError } from "convex/values";
+
 import type { NodeSelection } from "@/lib/history/grouping";
 import {
 	computePatch,
@@ -32,6 +34,7 @@ export class SuggestionSaver {
 	private parentNodeId: string;
 	private parentMarkdown: string;
 	private branchMarkdown: string;
+	private startedFrom: string;
 	private wanted: { markdown: string; selection: NodeSelection } | null = null;
 	private unanswered: { node: SuggestionNode; markdown: string } | null = null;
 	private isSending = false;
@@ -45,28 +48,41 @@ export class SuggestionSaver {
 		parentNodeId: string;
 		parentMarkdown: string;
 		branchMarkdown: string;
+		startedFrom?: string;
 		send: (node: SuggestionNode) => Promise<{ nodeId: string }>;
 		onChange: (state: SuggestionSaveState) => void;
 	}) {
 		this.parentNodeId = opts.parentNodeId;
 		this.parentMarkdown = opts.parentMarkdown;
 		this.branchMarkdown = opts.branchMarkdown;
+		this.startedFrom = opts.startedFrom ?? opts.branchMarkdown;
 		this.send = opts.send;
 		this.onChange = opts.onChange;
 	}
 
 	get hasUnsavedText(): boolean {
-		return (
-			this.isSending ||
-			(this.wanted !== null && this.wanted.markdown !== this.branchMarkdown)
-		);
+		return this.isSending || this.textToSend !== null;
+	}
+
+	/** A save with no answer may be on the server, so it is always followed up. */
+	private get textToSend() {
+		const isSaved =
+			this.wanted?.markdown === this.branchMarkdown && !this.unanswered;
+		return isSaved ? null : this.wanted;
 	}
 
 	get base(): SuggestionBase {
 		return {
 			nodeId: this.parentNodeId,
 			markdown: this.parentMarkdown,
-			sentMarkdown: this.unanswered?.markdown,
+			startedFrom:
+				this.startedFrom === this.parentMarkdown ? undefined : this.startedFrom,
+			sent: this.unanswered
+				? {
+						nodeId: this.unanswered.node.nodeId,
+						markdown: this.unanswered.markdown,
+					}
+				: undefined,
 		};
 	}
 
@@ -100,18 +116,20 @@ export class SuggestionSaver {
 	private async sendWanted(): Promise<void> {
 		if (this.isSending || this.isHeld) return;
 		this.isSending = true;
-		while (this.wanted && this.wanted.markdown !== this.branchMarkdown) {
+		for (let next = this.textToSend; next; next = this.textToSend) {
 			this.onChange({ isPending: true, failure: this.failure });
-			const { markdown, selection } = this.wanted;
+			const { markdown, selection } = next;
+			const earlier = this.unanswered;
 			const node =
-				this.unanswered?.markdown === markdown
-					? this.unanswered.node
+				earlier?.markdown === markdown
+					? earlier.node
 					: this.nextNode(markdown, selection);
 			this.unanswered = { node, markdown };
 			try {
 				await this.send(node);
 			} catch (error) {
-				if (this.wanted.markdown !== markdown) continue;
+				if (error instanceof ConvexError) this.unanswered = earlier;
+				if (this.wanted?.markdown !== markdown) continue;
 				this.isSending = false;
 				this.failure = classifyRefusal(error);
 				this.onChange({ isPending: true, failure: this.failure });
@@ -121,6 +139,7 @@ export class SuggestionSaver {
 			this.parentNodeId = node.nodeId;
 			this.parentMarkdown = markdown;
 			this.branchMarkdown = markdown;
+			this.startedFrom = markdown;
 			this.nodesSinceSnapshot = node.snapshot ? 0 : this.nodesSinceSnapshot + 1;
 			this.failure = null;
 		}

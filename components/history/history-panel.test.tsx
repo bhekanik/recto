@@ -56,6 +56,7 @@ vi.mock("@/lib/workspace/workspace-context", () => ({
 	useDocumentHistoryFor: () => history,
 }));
 
+type HistoryView = "tree" | "versions";
 const { HistoryPanel } = await import("./history-panel");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -78,18 +79,18 @@ function button(name: string) {
 }
 const press = (name: string) => act(async () => button(name).click());
 
-async function show(branches: { headNodeId: string }[]) {
+async function show(branches: { headNodeId: string }[], view?: HistoryView) {
 	convex.branches = branches;
 	root = createRoot(document.body.appendChild(document.createElement("div")));
-	await render();
+	await render(view);
 }
 
-async function render() {
+async function render(view: HistoryView = "tree") {
 	await act(async () =>
 		root.render(
 			<HistoryPanel
 				documentId={"doc" as Id<"documents">}
-				view="tree"
+				view={view}
 				onViewChange={vi.fn()}
 			/>,
 		),
@@ -120,6 +121,25 @@ it("says so when a suggestion no longer waits for a review", async () => {
 		"This suggestion was already accepted or rejected.",
 	);
 	expect(() => button("Review suggestions")).toThrow();
+});
+
+it("offers no review of a closed suggestion that another reviewer wrote on", async () => {
+	history = {
+		...reviewed,
+		nodes: [...reviewed.nodes, node("third", "second", "review:bob")],
+	};
+	await show([{ headNodeId: "third" }]);
+	await press("second");
+	expect(document.querySelector("[role=status]")?.textContent).toBe(
+		"This suggestion was already accepted or rejected.",
+	);
+});
+
+it("closes the suggestion when the list of versions opens", async () => {
+	await show([{ headNodeId: "second" }]);
+	await press("first");
+	await render("versions");
+	expect(document.body.textContent).not.toContain("Text of first");
 });
 
 const line = (length: number) =>
