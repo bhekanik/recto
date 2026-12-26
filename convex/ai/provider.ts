@@ -1,8 +1,9 @@
+import { ConvexError } from "convex/values";
 import { Client } from "langsmith";
 import { wrapOpenAI } from "langsmith/wrappers/openai";
 import OpenAI from "openai";
 import { z } from "zod";
-import { isTextTooLong } from "./errors";
+import { type AiErrorCode, isTextTooLong } from "./errors";
 
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 export const AI_CHAT_MODEL = "z-ai/glm-5.2";
@@ -66,6 +67,62 @@ export function providerOutcomeIsUnknown(error: Error): boolean {
 	return !refused;
 }
 
+type Refusal = { code: AiErrorCode; message: string };
+
+function refusal(status: number): Refusal {
+	switch (status) {
+		case 401:
+			return {
+				code: "ai_credential_refused",
+				message: "OpenRouter refused the key. Replace it, then try again.",
+			};
+		case 402:
+			return {
+				code: "ai_credit_required",
+				message: "OpenRouter has no credit left. Add credit, then try again.",
+			};
+		case 403:
+			return {
+				code: "ai_request_refused",
+				message:
+					"OpenRouter blocked this request. The key may be over its limit, or the text may break a content rule.",
+			};
+		case 429:
+			return {
+				code: "ai_rate_limited",
+				message: "Too many requests. Wait a minute and try again.",
+			};
+		case 400:
+		case 404:
+		case 413:
+		case 422:
+			return {
+				code: "ai_request_invalid",
+				message:
+					"OpenRouter did not accept this request. The same request will fail again. A shorter passage may work.",
+			};
+		default:
+			return {
+				code: "ai_provider_unavailable",
+				message: "OpenRouter could not answer. Try again in a minute.",
+			};
+	}
+}
+
+/**
+ * A refusal with a code the apps can explain. Convex hides every error that is
+ * not a `ConvexError`. An error whose outcome is unknown stays as it is.
+ * Recto's own key or credit is not the writer's to fix.
+ */
+export function nameRefusal(error: Error, keySource: "byok" | "house"): Error {
+	if (!(error instanceof OpenAI.APIError) || providerOutcomeIsUnknown(error)) {
+		return error;
+	}
+	const isRectosAccount =
+		keySource === "house" && [401, 402].includes(error.status);
+	return new ConvexError(refusal(isRectosAccount ? 503 : error.status));
+}
+
 export class ProviderUsageSettlementError extends Error {
 	constructor() {
 		super("A completed provider call could not be recorded.");
@@ -75,6 +132,7 @@ export class ProviderUsageSettlementError extends Error {
 
 export type TracedProvider = {
 	client: OpenAI & ReturnType<typeof wrapOpenAI>;
+	keySource: "byok" | "house";
 	langsmithRunId?: string;
 	flush: () => Promise<void>;
 };
@@ -115,6 +173,7 @@ export async function createProvider(args: {
 	) {
 		return {
 			client: wrapOpenAI(raw, { tracingEnabled: false }),
+			keySource: args.keySource,
 			flush: async () => {},
 		};
 	}
@@ -160,6 +219,7 @@ export async function createProvider(args: {
 				traceContent: args.traceContent,
 			},
 		}),
+		keySource: args.keySource,
 		langsmithRunId,
 		flush: async () => {
 			const send = async () => {

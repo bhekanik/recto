@@ -10,6 +10,7 @@ import {
 	AI_CHAT_MODEL,
 	createProvider,
 	flushProvider,
+	nameRefusal,
 	ProviderUsageSettlementError,
 	parseProviderUsage,
 	providerOutcomeIsUnknown,
@@ -210,6 +211,7 @@ export async function executePreparedTransform(
 	prepared: PreparedTransform,
 	onDelta?: (delta: string) => void,
 	signal?: AbortSignal,
+	onFailure?: (error: Error) => void,
 ): Promise<GenerateResult> {
 	const { ctx, input, provider, runId, userId, sourceMarkdown } = prepared;
 	const startedAt = Date.now();
@@ -292,14 +294,16 @@ export async function executePreparedTransform(
 	} catch (error) {
 		const failure =
 			error instanceof Error ? error : new Error("AI provider failed");
+		const reported = nameRefusal(failure, provider.keySource);
 		await ctx.runMutation(internal.ai.runs.finishError, {
 			runId,
 			userId,
-			errorCode: errorCode(failure),
+			errorCode: errorCode(reported),
 			outcomeUnknown: providerOutcomeIsUnknown(failure),
 			refused: isTextTooLong(failure),
 		});
-		throw error;
+		onFailure?.(reported);
+		throw reported;
 	} finally {
 		await flushProvider(provider);
 	}

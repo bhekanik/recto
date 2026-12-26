@@ -10,6 +10,7 @@ import {
 	AI_CHAT_MODEL,
 	createProvider,
 	flushProvider,
+	nameRefusal,
 	type ProviderUsage,
 	ProviderUsageSettlementError,
 	parseProviderUsage,
@@ -545,14 +546,15 @@ export const run = action({
 		} catch (error) {
 			const failure =
 				error instanceof Error ? error : new Error("AI review failed");
+			const reported = nameRefusal(failure, provider.keySource);
 			await ctx.runMutation(internal.ai.runs.finishError, {
 				runId,
 				userId,
-				errorCode: errorCode(failure),
+				errorCode: errorCode(reported),
 				outcomeUnknown: reviewOutcomeIsUnknown(failure),
 				refused: isTextTooLong(failure),
 			});
-			throw error;
+			throw reported;
 		} finally {
 			await flushProvider(provider);
 		}

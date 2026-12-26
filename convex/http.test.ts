@@ -1,3 +1,5 @@
+// @vitest-environment node
+import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
@@ -7,6 +9,8 @@ import schema from "./schema";
 const modules: Record<string, () => Promise<unknown>> = {
 	"./schema.ts": () => import("./schema"),
 	"./http.ts": () => import("./http"),
+	"./ai/credentials.ts": () => import("./ai/credentials"),
+	"./ai/limits.ts": () => import("./ai/limits"),
 	"./ai/runs.ts": () => import("./ai/runs"),
 	"./files.ts": () => import("./files"),
 	"./account.ts": () => import("./account"),
@@ -270,5 +274,108 @@ describe("POST /ai/transform before a run is reserved", () => {
 
 		expect(response.status).toBe(status);
 		expect(await response.json()).toMatchObject({ code });
+	});
+});
+
+describe("POST /ai/transform once the provider is asked", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+	});
+
+	async function rewrite(respond: () => Promise<Response>) {
+		vi.stubEnv("AI_UNMETERED_USER_IDS", OWNER.subject);
+		vi.stubEnv("OPENROUTER_API_KEY", "test-key");
+		vi.stubGlobal("fetch", vi.fn(respond));
+		const t = convexTest(schema, modules);
+		registerRateLimiter(t);
+		const documentId = await t.run(async (ctx) => {
+			await ctx.db.insert("aiConsents", {
+				userId: OWNER.subject,
+				version: 1,
+				acceptedAt: 1,
+			});
+			const id = await ctx.db.insert("documents", {
+				userId: OWNER.subject,
+				title: "Draft",
+				markdown: "source",
+				wordCount: 1,
+				currentNodeId: "source",
+				createdAt: 1,
+				updatedAt: 1,
+			});
+			await ctx.db.insert("docNodes", {
+				documentId: id,
+				nodeId: "source",
+				parentNodeId: null,
+				patch: "",
+				snapshot: "source",
+				selection: null,
+				origin: "edit",
+				createdAt: 1,
+			});
+			return id;
+		});
+		const digest = await crypto.subtle.digest(
+			"SHA-256",
+			new TextEncoder().encode("source"),
+		);
+		return await t.withIdentity(OWNER).fetch("/ai/transform", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				requestId: crypto.randomUUID(),
+				documentId,
+				sourceNodeId: "source",
+				sourceHash: Buffer.from(digest).toString("hex"),
+				instruction: "Shorten",
+				selection: "source",
+				platform: "web",
+				traceContent: false,
+			}),
+		});
+	}
+
+	it.each([
+		[400, 400, "ai_request_invalid"],
+		[403, 403, "ai_request_refused"],
+		[429, 429, "ai_rate_limited"],
+	])("names a refusal with status %i", async (refused, status, code) => {
+		const response = await rewrite(async () =>
+			Response.json({ error: { message: "Refused" } }, { status: refused }),
+		);
+		expect(response.status).toBe(status);
+		expect(await response.json()).toMatchObject({ code });
+	});
+
+	it("does not blame the writer's key when Recto's own key is refused", async () => {
+		const response = await rewrite(async () =>
+			Response.json({ error: { message: "Refused" } }, { status: 401 }),
+		);
+		expect(await response.json()).toMatchObject({
+			code: "ai_provider_unavailable",
+		});
+	});
+
+	it("never calls a lost connection safe to repeat", async () => {
+		const response = await rewrite(async () => {
+			throw new TypeError("network");
+		});
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			code: "request_outcome_unknown",
+		});
+	});
+
+	it("streams the text", async () => {
+		const response = await rewrite(
+			async () =>
+				new Response(
+					`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "Short" } }] })}\n\ndata: [DONE]\n\n`,
+					{ headers: { "Content-Type": "text/event-stream" } },
+				),
+		);
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe("Short");
 	});
 });

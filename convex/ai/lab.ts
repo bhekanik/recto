@@ -16,6 +16,7 @@ import {
 	AI_CHAT_MODEL,
 	createProvider,
 	flushProvider,
+	nameRefusal,
 	ProviderUsageSettlementError,
 	parseProviderUsage,
 	providerOutcomeIsUnknown,
@@ -397,15 +398,16 @@ async function runPass<T extends object>(
 	} catch (error) {
 		const failure =
 			error instanceof Error ? error : new Error("AI provider failed");
+		const reported = nameRefusal(failure, provider.keySource);
 		const refused = failure instanceof CallRefused || isTextTooLong(failure);
 		await ctx.runMutation(internal.ai.runs.finishError, {
 			runId,
 			userId,
-			errorCode: errorCode(failure),
+			errorCode: errorCode(reported),
 			outcomeUnknown: refused ? unsettled : providerOutcomeIsUnknown(failure),
 			refused,
 		});
-		throw error;
+		throw reported;
 	} finally {
 		await flushProvider(provider);
 	}

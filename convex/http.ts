@@ -1,4 +1,5 @@
 import { httpRouter } from "convex/server";
+import { ConvexError } from "convex/values";
 import { z } from "zod";
 import { internal } from "./_generated/api";
 import { type ActionCtx, httpAction } from "./_generated/server";
@@ -181,6 +182,13 @@ const aiTransform = httpAction(async (ctx, request) => {
 		});
 	}
 	const encoder = new TextEncoder();
+	let answered = () => {};
+	let failed = (_error: unknown) => {};
+	// A 200 cannot be taken back, so it waits for the first text.
+	const firstText = new Promise<void>((resolve, reject) => {
+		answered = resolve;
+		failed = reject;
+	});
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
 			try {
@@ -188,15 +196,34 @@ const aiTransform = httpAction(async (ctx, request) => {
 					prepared,
 					(delta) => {
 						controller.enqueue(encoder.encode(delta));
+						answered();
 					},
 					request.signal,
+					failed,
 				);
 				controller.close();
 			} catch (error) {
+				failed(error);
 				controller.error(error);
 			}
 		},
 	});
+	try {
+		await firstText;
+	} catch (error) {
+		if (error instanceof ConvexError) {
+			return json(
+				{ error: errorMessage(error), code: errorCode(error) },
+				httpStatusForAiError(error),
+				origin,
+			);
+		}
+		return refuse(
+			"request_outcome_unknown",
+			"The request may have finished.",
+			409,
+		);
+	}
 	return new Response(stream, {
 		headers: {
 			"Content-Type": "text/plain; charset=utf-8",

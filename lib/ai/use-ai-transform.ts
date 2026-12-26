@@ -6,7 +6,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as z from "zod/v4-mini";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { PASSAGE_TOO_LONG } from "@/convex/ai/errors";
 import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
@@ -321,15 +320,21 @@ const aiTransformErrorSchema = z.object({
 });
 
 function refusalMessage(errorCode: string | undefined): string {
-	return errorCode === "ai_text_too_long"
-		? PASSAGE_TOO_LONG
-		: "The rewrite stopped before it finished. Try again.";
+	return explainAiCode(
+		errorCode,
+		"The rewrite stopped before it finished. Try again.",
+	);
+}
+
+function sameRequestWillFail(errorCode: string | undefined): boolean {
+	return errorCode === "ai_request_invalid" || errorCode === "ai_text_too_long";
 }
 
 export async function readAiTransformError(response: Response): Promise<{
 	message: string;
 	outcomeUnknown: boolean;
 	retrySafe: boolean;
+	willFailAgain: boolean;
 	requestInProgress: boolean;
 }> {
 	const body = await response
@@ -349,6 +354,9 @@ export async function readAiTransformError(response: Response): Promise<{
 				body.data.code &&
 				body.data.code !== "request_outcome_unknown" &&
 				body.data.code !== "request_in_progress",
+		),
+		willFailAgain: Boolean(
+			body?.success && sameRequestWillFail(body.data.code),
 		),
 	};
 }
@@ -528,6 +536,7 @@ export function useAiTransform(args: {
 
 			let acc = "";
 			let retryIsKnownSafe = false;
+			let willFailAgain = false;
 			try {
 				const sourceHash = await sha256Text(sourceMarkdown);
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
@@ -616,6 +625,7 @@ export function useAiTransform(args: {
 						}
 					}
 					retryIsKnownSafe = failure.retrySafe;
+					willFailAgain = failure.willFailAgain;
 					throw new Error(failure.message);
 				}
 				if (!response.body) {
@@ -653,6 +663,7 @@ export function useAiTransform(args: {
 						return;
 					}
 					message = refusalMessage(run.errorCode);
+					willFailAgain = sameRequestWillFail(run.errorCode);
 				}
 				ownerRef.current.finish(ticket);
 				unresolvedRef.current = null;
@@ -660,7 +671,7 @@ export function useAiTransform(args: {
 					...INITIAL,
 					status: "error",
 					error: message,
-					canRetry: message !== PASSAGE_TOO_LONG,
+					canRetry: !willFailAgain,
 				});
 				return;
 			}

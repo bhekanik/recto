@@ -184,6 +184,7 @@ describe("a rewrite that cannot go into the draft", () => {
 	it.each([
 		["ai_text_too_long", "breaks off", "Select a shorter passage"],
 		["ai_text_too_long", "ends", "Select a shorter passage"],
+		["ai_credential_refused", "breaks off", "Replace it"],
 		["provider_interrupted", "breaks off", "stopped before it finished"],
 		["provider_interrupted", "ends", "stopped before it finished"],
 	])("says why and can be sent again after the server refused it with %s and the stream %s", async (errorCode, how, message) => {
