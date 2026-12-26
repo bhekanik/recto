@@ -61,6 +61,14 @@ export class SuggestionSaver {
 		);
 	}
 
+	get base(): { nodeId: string; markdown: string; sentMarkdown?: string } {
+		return {
+			nodeId: this.parentNodeId,
+			markdown: this.parentMarkdown,
+			sentMarkdown: this.unanswered?.markdown,
+		};
+	}
+
 	save(markdown: string, selection: NodeSelection): void {
 		this.wanted = { markdown, selection };
 		void this.sendWanted();

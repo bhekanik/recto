@@ -57,6 +57,11 @@ export type DraftRecord = Partial<DraftLineage> & {
 	projectionKind?: ProjectionKind;
 	/** For pointer work: the node the move was trying to reach. */
 	pointerNodeId?: string;
+	suggestedOn?: {
+		nodeId: string;
+		markdown: string;
+		sentMarkdown?: string;
+	};
 };
 
 export type RecoverableDraft = DraftRecord & { projectionId: string };
@@ -125,6 +130,7 @@ export function saveDraft(
 		kind: ProjectionKind;
 		pointerNodeId?: string;
 		asTyped?: boolean;
+		suggestedOn?: DraftRecord["suggestedOn"];
 	},
 ): boolean {
 	const record: DraftRecord = {
@@ -136,6 +142,7 @@ export function saveDraft(
 		pointerNodeId: projection?.pointerNodeId,
 		baseNodeIds: projection?.baseNodeIds,
 		serverHeadNodeIds: projection?.serverHeadNodeIds,
+		suggestedOn: projection?.suggestedOn,
 	};
 	const own = ownKey(documentId);
 	const stranded = strandedInOwnSlot.get(own);

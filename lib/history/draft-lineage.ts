@@ -2,6 +2,7 @@ import { normalizeMarkdown } from "@/lib/markdown";
 import type { DraftRecord } from "@/lib/sync/draft-buffer";
 
 import { ancestorChain, type DocNode, materialize } from "./materialize";
+import { isSuggestionOrigin } from "./origin";
 import { applyPatch } from "./patch";
 
 export type DraftPlacement =
@@ -43,10 +44,15 @@ export function placeDraft(args: {
 	const { draft, headNodeId, nodesById, headHasOtherText = false } = args;
 	const { baseNodeIds = [], serverHeadNodeIds = [] } = draft;
 	const headUnmoved = serverHeadNodeIds.includes(headNodeId);
+	const isSuggestion = (nodeId: string) =>
+		nodeId !== headNodeId && isSuggestionOrigin(nodesById.get(nodeId)?.origin);
 
 	if (draft.projectionKind === "pointer" && draft.pointerNodeId) {
 		const isAtTarget = draft.pointerNodeId === headNodeId;
 		const mayStillMove = serverHeadNodeIds.some((id) => !nodesById.has(id));
+		if (isSuggestion(draft.pointerNodeId)) {
+			return { kind: "landed", superseded: false };
+		}
 		if (isAtTarget && (headHasOtherText || !mayStillMove)) {
 			return { kind: "landed", superseded: false };
 		}
@@ -80,7 +86,9 @@ export function placeDraft(args: {
 		baseNodeId === headNodeId ||
 		(headUnmoved && !wasUndoneElsewhere && !headHasOtherText)
 	) {
-		return { kind: "resume", nodeId: baseNodeId, baseKnown: true };
+		return isSuggestion(baseNodeId)
+			? { kind: "resume", nodeId: headNodeId, baseKnown: false }
+			: { kind: "resume", nodeId: baseNodeId, baseKnown: true };
 	}
 	if (
 		baseDepth !== -1 &&

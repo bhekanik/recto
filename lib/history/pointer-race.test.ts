@@ -4055,6 +4055,30 @@ describe("unsaved text survives (ADR-41)", () => {
 		expect(handle.text).toBe(LOCAL_TEXT);
 		s.unmount();
 	});
+
+	it("SEC-1: neither a choice in History nor undo opens a suggestion", async () => {
+		const suggestion: HistoryNode = {
+			...remoteNode(),
+			origin: "review:someone",
+		};
+		dagRows = [
+			rootNode(),
+			suggestion,
+			{ ...localNode(), parentNodeId: REMOTE },
+		];
+		const handle = fakeHandle();
+		const s = mountStudio(handle);
+		s.render(serverAt(localNode(), LOCAL_TEXT));
+
+		s.run(() => s.history.navigateTo(REMOTE));
+		expect(s.history.currentNodeId).toBe(LOCAL_NODE);
+		expect(callsTo(NAMES.updatePointer)).toHaveLength(0);
+
+		s.run(() => s.history.undo());
+		expect(s.history.currentNodeId).toBe(ROOT);
+		expect(s.history.canUndo).toBe(false);
+		s.unmount();
+	});
 });
 
 describe("typing in a source editor (ADR-46)", () => {

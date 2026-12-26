@@ -930,6 +930,80 @@ describe("documents.commitEdit", () => {
 		expect(TERMINAL_REFUSAL_CODES.has("unauthenticated")).toBe(false);
 	});
 
+	it("never moves the head to a suggestion, with a refusal that older clients end on", async () => {
+		const t = convexTest(schema, modules);
+		const { owner, documentId, rootNodeId } = await newDocument(t);
+		await owner.mutation(api.review.addShare, {
+			documentId,
+			email: OTHER.email,
+			role: "suggester",
+		});
+		const suggestion = nodeFor("suggestion", rootNodeId, "", "theirs");
+		const { origin: _, ...appended } = suggestion;
+		await t
+			.withIdentity(OTHER)
+			.mutation(api.review.reviewerAppend, { documentId, ...appended });
+		const refusal = {
+			data: {
+				code: "too_large",
+				message:
+					"That version is a suggestion. Accept it in the review to add it to the draft.",
+			},
+		};
+
+		await expect(
+			owner.mutation(api.documents.updateCurrentNodeId, {
+				documentId,
+				currentNodeId: "suggestion",
+				markdown: "theirs",
+				wordCount: 1,
+				updatedAt: Date.now(),
+			}),
+		).rejects.toMatchObject(refusal);
+		await expect(
+			owner.mutation(api.documents.commitEdit, {
+				documentId,
+				node: suggestion,
+				markdown: "theirs",
+				wordCount: 1,
+				expectedHeadNodeId: rootNodeId,
+				clientMutationId: "commit-1",
+			}),
+		).rejects.toMatchObject(refusal);
+		await owner.mutation(api.docNodes.append, { documentId, ...suggestion });
+
+		expect(await owner.query(api.documents.get, { documentId })).toMatchObject({
+			currentNodeId: rootNodeId,
+			markdown: "",
+		});
+	});
+
+	it("does not take the owner's own instruction for a suggestion because of its name", async () => {
+		const t = convexTest(schema, modules);
+		const { owner, documentId, rootNodeId } = await newDocument(t);
+		await owner.mutation(api.documents.commitEdit, {
+			documentId,
+			node: {
+				...nodeFor("node-1", rootNodeId, "", "one"),
+				origin: "ai:review:grammar",
+			},
+			markdown: "one",
+			wordCount: 1,
+			expectedHeadNodeId: rootNodeId,
+			clientMutationId: "commit-1",
+		});
+		for (const currentNodeId of [rootNodeId, "node-1"]) {
+			const moved = await owner.mutation(api.documents.updateCurrentNodeId, {
+				documentId,
+				currentNodeId,
+				markdown: currentNodeId === rootNodeId ? "" : "one",
+				wordCount: 0,
+				updatedAt: Date.now() + 1_000,
+			});
+			expect(moved.applied).toBe(true);
+		}
+	});
+
 	it("refuses to point the head at a node that does not exist", async () => {
 		const t = convexTest(schema, modules);
 		const { owner, documentId, rootNodeId } = await newDocument(t);

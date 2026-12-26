@@ -1,5 +1,6 @@
 import type { GenericMutationCtx, GenericQueryCtx } from "convex/server";
 import { ConvexError, v } from "convex/values";
+import { isSuggestionOrigin, ownerOrigin } from "../lib/history/origin";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalQuery, mutation, query } from "./_generated/server";
 import { assertNotDeleting } from "./accountGuard";
@@ -12,7 +13,7 @@ import {
 } from "./documentSummaries";
 import { parsePatch } from "./history";
 import { indexNode } from "./nodeReferences";
-import type { RefusalCode } from "./refusalCodes";
+import { HEAD_ON_SUGGESTION, type RefusalCode } from "./refusalCodes";
 
 type QueryCtx = GenericQueryCtx<import("./_generated/dataModel").DataModel>;
 type MutationCtx = GenericMutationCtx<
@@ -53,6 +54,15 @@ const MAX_ID_LENGTH = 64;
 
 export function refuse(code: RefusalCode, message: string): never {
 	throw new ConvexError({ code, message });
+}
+
+function refuseHeadOnSuggestion(
+	doc: Doc<"documents">,
+	node: Doc<"docNodes">,
+): void {
+	if (node.nodeId === doc.currentNodeId) return;
+	if (!isSuggestionOrigin(node.origin)) return;
+	refuse(HEAD_ON_SUGGESTION.code, HEAD_ON_SUGGESTION.message);
 }
 
 export function requireDocumentTextFits(
@@ -384,6 +394,7 @@ export const updateCurrentNodeId = mutation({
 			)
 			.unique();
 		if (!target) refuse("unknown_node", "Unknown currentNodeId");
+		refuseHeadOnSuggestion(doc, target);
 
 		// Same ~1 MiB guard as updateMarkdown — the materialized markdown is stored
 		// on the documents row here too.
@@ -558,6 +569,7 @@ export const commitEdit = mutation({
 			const node = {
 				documentId: args.documentId,
 				...args.node,
+				origin: ownerOrigin(args.node.origin),
 				...(isDiverged && { offHead: true as const }),
 			};
 			if (!(await canRebuildFrom(ctx, node))) {
@@ -598,6 +610,8 @@ export const commitEdit = mutation({
 				remotePointerRevision: doc.pointerRevision ?? 0,
 			};
 		}
+
+		if (existing) refuseHeadOnSuggestion(doc, existing);
 
 		const updatedAt = nextDocumentUpdatedAt(doc.updatedAt);
 		const pointerRevision = (doc.pointerRevision ?? 0) + 1;
