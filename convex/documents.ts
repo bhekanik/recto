@@ -5,6 +5,11 @@ import { internalQuery, mutation, query } from "./_generated/server";
 import { assertNotDeleting } from "./accountGuard";
 import { removeBlobReferences, syncBlobReferences } from "./blobReferences";
 import { startDocumentCleanup } from "./documentCleanup";
+import {
+	listDocumentSummaries,
+	removeDocumentSummary,
+	syncDocumentSummaryById,
+} from "./documentSummaries";
 import { parsePatch } from "./history";
 import { indexNode } from "./nodeReferences";
 import type { RefusalCode } from "./refusalCodes";
@@ -154,6 +159,17 @@ export const list = query({
 	args: {},
 	handler: async (ctx) => {
 		const userId = await requireUserId(ctx);
+		const summaries = await listDocumentSummaries(ctx, userId);
+		if (summaries) {
+			return summaries.map((row) => ({
+				_id: row.documentId,
+				title: row.title,
+				titleMode: row.titleMode,
+				wordCount: row.wordCount,
+				updatedAt: row.updatedAt,
+				documentUuid: row.documentUuid,
+			}));
+		}
 		const rows = await ctx.db
 			.query("documents")
 			.withIndex("by_user_updated", (q) => q.eq("userId", userId))
@@ -269,6 +285,7 @@ export const create = mutation({
 			createdAt: now,
 			updatedAt: now,
 		});
+		await syncDocumentSummaryById(ctx, documentId);
 
 		// Root node: full snapshot (empty), no parent (blueprint 03 §3.1, 07 §3.2).
 		await ctx.db.insert("docNodes", {
@@ -306,6 +323,7 @@ export const remove = mutation({
 		});
 
 		await removeBlobReferences(ctx, "document", args.documentId);
+		await removeDocumentSummary(ctx, args.documentId);
 		await ctx.db.delete(args.documentId);
 	},
 });
@@ -599,6 +617,7 @@ export const rename = mutation({
 			titleMode: "manual",
 			updatedAt: nextDocumentUpdatedAt(doc.updatedAt),
 		});
+		await syncDocumentSummaryById(ctx, args.documentId);
 	},
 });
 

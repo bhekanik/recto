@@ -10,6 +10,7 @@ import {
 } from "./account";
 import { ACCOUNT_DELETION_IN_PROGRESS_MESSAGE } from "./accountGuard";
 import { PURGE_BATCH } from "./accountPurge";
+import { syncDocumentSummary } from "./documentSummaries";
 import schema from "./schema";
 
 const modules: Record<string, () => Promise<unknown>> = {
@@ -373,6 +374,9 @@ async function storageIds(t: ReturnType<typeof convexTest>) {
 async function countAll(t: ReturnType<typeof convexTest>) {
 	return await t.run(async (ctx) => ({
 		documents: (await ctx.db.query("documents").collect()).length,
+		documentSummaries: (await ctx.db.query("documentSummaries").collect())
+			.length,
+		documentOwners: (await ctx.db.query("documentOwners").collect()).length,
 		docNodes: (await ctx.db.query("docNodes").collect()).length,
 		versions: (await ctx.db.query("versions").collect()).length,
 		documentShares: (await ctx.db.query("documentShares").collect()).length,
@@ -427,11 +431,18 @@ describe("accountPurge.purgeData", () => {
 	it("removes every row keyed to the user and nothing keyed to anyone else", async () => {
 		const t = convexTest(schema, modules);
 		const { otherDocumentId } = await seed(t);
+		await t.run(async (ctx) => {
+			for (const doc of await ctx.db.query("documents").collect()) {
+				await syncDocumentSummary(ctx, doc);
+			}
+		});
 
 		await purgeToCompletion(t, OWNER.subject, OWNER.email);
 
 		const counts = await countAll(t);
 		expect(counts.documents).toBe(2); // the other user's two
+		expect(counts.documentSummaries).toBe(2);
+		expect(counts.documentOwners).toBe(2);
 		expect(counts.versions).toBe(0);
 		expect(counts.documentShares).toBe(0);
 		expect(counts.docChunks).toBe(0);
@@ -521,6 +532,28 @@ describe("accountPurge.purgeData", () => {
 
 		await purgeToCompletion(t, OWNER.subject, OWNER.email);
 		expect((await countAll(t)).documents).toBe(2);
+	});
+
+	it("never leaves a deleted document listed between passes", async () => {
+		const t = convexTest(schema, modules);
+		const { documentId } = await seed(t);
+		await t.run(async (ctx) => {
+			const doc = await ctx.db.get(documentId);
+			if (doc) await syncDocumentSummary(ctx, doc);
+		});
+
+		for (let round = 0; await t.run((ctx) => ctx.db.get(documentId)); ) {
+			round += 1;
+			if (round > 200) throw new Error("purge did not converge");
+			await t.mutation(internal.accountPurge.purgeData, {
+				userId: OWNER.subject,
+				limit: 1,
+			});
+		}
+
+		const counts = await countAll(t);
+		expect(counts.documentSummaries).toBe(0);
+		expect(counts.documentOwners).toBe(0);
 	});
 
 	it("clears an account far larger than one batch", async () => {

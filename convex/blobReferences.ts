@@ -1,6 +1,7 @@
 import type { GenericMutationCtx } from "convex/server";
 import { ConvexError } from "convex/values";
 import type { DataModel } from "./_generated/dataModel";
+import { syncDocumentSummaryById } from "./documentSummaries";
 import type { RefusalCode } from "./refusalCodes";
 import { extractStorageTokens } from "./storageTokens";
 
@@ -104,6 +105,7 @@ async function writeReferences(
 			q.eq("source", source).eq("sourceId", sourceId),
 		)
 		.unique();
+	if (source === "document") await syncDocumentSummaryById(ctx, sourceId);
 	const previous = new Set(row?.tokens ?? []);
 	const wanted = new Set(next);
 

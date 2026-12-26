@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDebouncedCallback } from "use-debounce";
 import { api } from "@/convex/_generated/api";
@@ -33,6 +33,7 @@ import {
 } from "./materialize";
 import { isSuggestionOrigin } from "./origin";
 import { computePatch, encodePatch } from "./patch";
+import { useHistoryNodes } from "./use-history-nodes";
 
 export type HistoryNode = DocNode & {
 	createdAt: number;
@@ -418,10 +419,7 @@ export function useDocumentHistory(args: {
 		getIsBackedUp,
 	} = args;
 
-	const dagRows = useQuery(
-		api.docNodes.listSince,
-		enabled && documentId ? { documentId } : "skip",
-	);
+	const dagRows = useHistoryNodes(enabled ? documentId : null);
 	const commitEdit = useMutation(api.documents.commitEdit);
 	const ensureRoot = useMutation(api.docNodes.ensureRoot);
 	const updatePointer = useMutation(api.documents.updateCurrentNodeId);
