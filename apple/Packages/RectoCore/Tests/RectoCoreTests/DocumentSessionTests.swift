@@ -44,7 +44,7 @@ struct DocumentSessionTests {
     let session = DocumentSession(
       documentLocalId: localId, store: store, sync: nil, origin: "test",
       countWords: { text in
-        if text == "target", typing.withLock({ defer { $0 = false }; return $0 }) {
+        if text == "target", typing.withLock({ flag in defer { flag = false }; return flag }) {
           _ = try? store.saveEditorIngressSynchronously(
             documentLocalId: localId, markdown: "typed in the gap", selection: nil, wordCount: 4,
             clientMutationId: ulid(),
