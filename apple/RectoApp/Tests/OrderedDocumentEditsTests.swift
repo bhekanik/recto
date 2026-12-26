@@ -429,7 +429,14 @@ struct OrderedDocumentEditsTests {
             store: store,
             documentLocalId: document.localId,
             deriveTitle: { _ in "Derived" },
-            publishTitle: { try await publisher.publish($0, $1) }
+            publishTitle: { change, title in
+                try await publisher.publish(change, title)
+                try await store.finishEditorIngressTitle(
+                    documentLocalId: document.localId, markdown: change.markdown, expectedDraftRevision: change.generation, title: title,
+                    job: OutboxJob(
+                        documentLocalId: document.localId, kind: .draftSave, clientMutationId: ulid(),
+                        payload: OutboxPayload(title: title, markdown: change.markdown).encoded, createdAt: 0))
+            }
         ) { change in
             await recorder.record(change.markdown)
         }

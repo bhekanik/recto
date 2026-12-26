@@ -30,8 +30,8 @@ struct TypedTextTests {
         Merge(base: "a\nb", typed: "a\n\u{E48}Xb", web: "aกb", expected: "aก\u{E48}Xb"),
         Merge(base: "a\nb", typed: "a\n\u{FE0F}Xb", web: "a東b", expected: "a東\u{FE0F}Xb"),
         Merge(base: "a\nb", typed: "a\n\u{200D}Xb", web: "a東b", expected: "a東\u{200D}Xb"),
-        Merge(base: "foo()bar", typed: "foo)bar", web: "foo(bar", expected: "foobar"),
-        Merge(base: "foo->bar", typed: "foo>bar", web: "foo-bar", expected: "foobar"),
+        Merge(base: "foo()bar", typed: "foo)bar", web: "foo(bar", expected: "foo bar"),
+        Merge(base: "foo->bar", typed: "foo>bar", web: "foo-bar", expected: "foo bar"),
         Merge(base: "a cat", typed: "a big cat", web: "a dog", expected: "a big dog"),
         Merge(base: "a cat", typed: "a dog", web: "a big cat", expected: "a big dog"),
         Merge(base: "Hi 👋 there", typed: "Hi 👋🏽 there", web: "Hi 👋 here", expected: "Hi 👋🏽 here"),
@@ -51,6 +51,14 @@ struct TypedTextTests {
         Merge(base: "", typed: "mine", web: "web", expected: "web mine"),
         Merge(base: "", typed: "東", web: "京", expected: "京東"),
         Merge(base: "", typed: ".", web: "web", expected: "web."),
+        Merge(base: "", typed: "bar", web: "foo_", expected: "foo_ bar"),
+        Merge(base: "", typed: "_bar", web: "foo", expected: "foo _bar"),
+        Merge(base: "", typed: "bark", web: "dogs'", expected: "dogs' bark"),
+        Merge(base: "", typed: "bark", web: "dogs’", expected: "dogs’ bark"),
+        Merge(base: "", typed: "'world'", web: "hello", expected: "hello 'world'"),
+        Merge(base: "a()b", typed: "a(bar)b", web: "a(foo_)b", expected: "a(foo_ bar)b"),
+        Merge(base: "a()b", typed: "a(bark)b", web: "a(dogs')b", expected: "a(dogs' bark)b"),
+        Merge(base: "", typed: "東", web: "foo_", expected: "foo_東"),
         Merge(base: "", typed: "\u{301}x", web: "e", expected: "e\u{301}x"),
         Merge(base: "Hello there", typed: "Hello there.", web: "Hello there More", expected: "Hello there More."),
         Merge(
@@ -58,6 +66,31 @@ struct TypedTextTests {
             expected: "One.\nThe end is near.\nThis is the start."),
     ])
     func insertions(example: Merge) { expect(example) }
+
+    @Test("a word typed beside a separator that the other side removes stays a word of its own", arguments: [
+        Merge(base: "alpha - beta", typed: "alpha X- beta", web: "alpha beta", expected: "alpha X beta"),
+        Merge(base: "say -hi", typed: "say word-hi", web: "say hi", expected: "say word hi"),
+        Merge(base: "one, two", typed: "one two", web: "one,two", expected: "one two"),
+        Merge(base: "say -hi", typed: "say word_-hi", web: "say hi", expected: "say word_ hi"),
+        Merge(base: "東 ", typed: "東 京", web: "東", expected: "東京"),
+        Merge(base: "one -", typed: "one -!", web: "one ", expected: "one !"),
+    ] + [" ", "\n", "\r\n", "\n\n", " - ", ", "].flatMap { gap in
+        [
+            Merge(base: "one\(gap)", typed: "one\(gap)two", web: "one", expected: "one two"),
+            Merge(base: "one\(gap)", typed: "one", web: "one\(gap)two", expected: "one two"),
+            Merge(base: "\(gap)two", typed: "one\(gap)two", web: "two", expected: "one two"),
+            Merge(base: "\(gap)two", typed: "two", web: "one\(gap)two", expected: "one two"),
+        ]
+    })
+    func removedSeparators(example: Merge) { expect(example) }
+
+    @Test("a change that joins two words on its own is left as its writer made it", arguments: [
+        Merge(base: "A note book here.", typed: "A notebook here.", web: "A note book there.", expected: "A notebook there."),
+        Merge(base: "A note book here.", typed: "A note book there.", web: "A notebook here.", expected: "A notebook there."),
+        Merge(base: "say -hi", typed: "say -wordhi", web: "Say -hi", expected: "Say -wordhi"),
+        Merge(base: "one -", typed: "onetwo -", web: "one - three", expected: "onetwo - three"),
+    ])
+    func joinedWords(example: Merge) { expect(example) }
 
     @Test("the typed text wins for the whole stretch where the changes overlap", arguments: [
         Merge(base: "A small plan.", typed: "A tiny plan.", web: "A little plan.", expected: "A tiny plan."),
@@ -89,6 +122,8 @@ struct TypedTextTests {
         #expect(RectoTextStorage.replaying(
             ["A tiny big plan here."], typedOver: "A tiny plan here.",
             changing: [(NSRange(location: 0, length: 6), "The small")], onto: "The small plan there.") == ["The small big plan there."])
+        #expect(RectoTextStorage.replaying(
+            ["A tiny\ntwo"], typedOver: "A tiny\n", changing: [(NSRange(location: 6, length: 1), "")], onto: "A tiny") == ["A tiny two"])
     }
 
     @Test("text typed in a long draft that repeats itself stays in its place")
@@ -251,6 +286,27 @@ struct TypedTextTests {
             }, "seed \(seed): \(base.debugDescription), typed \(typed.text.debugDescription), web \(web.text.debugDescription), merged \(merged.debugDescription)")
         #expect(isSame(replay(typed.text, over: base, onto: base), typed.text))
         #expect(isSame(replay(base, over: base, onto: web.text), web.text))
+    }
+
+    @Test("two changes never make one word that nobody wrote", arguments: 1...2_000)
+    func randomSeparators(seed: Int) {
+        var numbers = SeededNumbers(state: UInt64(seed) &* 32_452_843)
+        let gaps = [" ", ", ", " - ", "\n", "-", "\r\n", ". "]
+        let base = (0..<Int.random(in: 1...4, using: &numbers)).map { "b\($0)" + gaps.randomElement(using: &numbers)! }.joined()
+        func changing(_ name: String) -> String {
+            var characters = Array(base)
+            let start = Int.random(in: 0...characters.count, using: &numbers)
+            let end = min(characters.count, start + Int.random(in: 0...3, using: &numbers))
+            let insert = ["", name, name + " ", " " + name, "_" + name, name + "'"].randomElement(using: &numbers)!
+            characters.replaceSubrange(start..<end, with: Array(insert))
+            return String(characters)
+        }
+        func words(_ text: String) -> [Substring] { text.split { !($0.isLetter || $0.isNumber || "_'".contains($0)) } }
+        let (typed, web) = (changing("t"), changing("w"))
+        let merged = replay(typed, over: base, onto: web)
+        #expect(
+            Set(words(merged)).isSubset(of: words(base) + words(typed) + words(web)),
+            "seed \(seed): \(base.debugDescription), typed \(typed.debugDescription), web \(web.debugDescription), merged \(merged.debugDescription)")
     }
 
     @Test("a selection carried through random changes covers the same whole words", arguments: 1...600)

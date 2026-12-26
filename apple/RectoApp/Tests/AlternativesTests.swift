@@ -294,14 +294,8 @@ struct AlternativesTests {
         view.setSelectedRange((source as NSString).range(of: "small"))
         view.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         let web = "A little plan here."
-        let localId = model.localId
         if isDraft {
-            try await store.writer.writeWithoutTransaction { db in
-                try db.execute(sql: """
-                    UPDATE documents SET draftMarkdown = '\(web)', draftFromServer = 1, editorIngressRevision = NULL,
-                    editorIngressAcknowledged = 0, draftRevision = draftRevision + 1 WHERE localId = '\(localId)'
-                    """)
-            }
+            try Self.webDrafts(web, store: store)
         } else {
             try await Self.webCommits(web, to: model, store: store)
         }
@@ -317,6 +311,15 @@ struct AlternativesTests {
         await registry.release(model.localId)
         await registry.release(model.localId)
         await model.close()
+    }
+
+    private nonisolated static func webDrafts(_ web: String, store: RectoStore) throws {
+        try store.writer.write { db in
+            try db.execute(sql: """
+                UPDATE documents SET draftMarkdown = '\(web)', draftFromServer = 1, editorIngressRevision = NULL,
+                editorIngressAcknowledged = 0, draftRevision = draftRevision + 1
+                """)
+        }
     }
 
     private static func history(of model: CloudDocumentModel) async throws -> [String] {
@@ -467,25 +470,30 @@ struct AlternativesTests {
         #expect(model.editError == model.errorMessage)
     }
 
-    private static func refuseWrites(_ isOn: Bool, to store: RectoStore) async throws {
+    enum Write: String, CaseIterable {
+        case text = "UPDATE ON documents", history = "INSERT ON doc_nodes", queue = "INSERT ON outbox"
+        case title = "UPDATE ON documents WHEN NEW.title IS NOT OLD.title"
+    }
+
+    private static func refuseWrites(_ isOn: Bool, _ writes: [Write] = [.text, .history, .queue], to store: RectoStore) async throws {
         try await store.writer.writeWithoutTransaction { db in
-            for (table, change) in [("documents", "UPDATE"), ("doc_nodes", "INSERT"), ("outbox", "INSERT")] {
+            for write in writes {
                 try db.execute(sql: isOn
-                    ? "CREATE TRIGGER refuse_\(table) BEFORE \(change) ON \(table) BEGIN SELECT RAISE(ABORT, 'disk full'); END"
-                    : "DROP TRIGGER refuse_\(table)")
+                    ? "CREATE TRIGGER refuse_\(write) BEFORE \(write.rawValue) BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+                    : "DROP TRIGGER refuse_\(write)")
             }
         }
     }
 
     @discardableResult
-    private static func type(_ text: String, in model: CloudDocumentModel) -> Bool {
+    private static func type(_ text: String, structural: Bool = false, in model: CloudDocumentModel) -> Bool {
         model.storage.markdown += text
-        return model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false), from: model.storage)
+        return model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: structural), from: model.storage)
     }
 
     enum LaterSave: CaseIterable { case typing, rewrite, save, held, undo }
 
-    @Test("a message about a failed save goes away when a later save works", arguments: LaterSave.allCases, [true, false])
+    @Test("a message about a failed save goes away when the history has the last text the writer tried to save", arguments: LaterSave.allCases, [true, false])
     func laterSaveClearsTheError(later: LaterSave, losesTheEdit: Bool) async throws {
         let store = try RectoStore.inMemory()
         let model = try await open(store: store)
@@ -511,9 +519,16 @@ struct AlternativesTests {
             await model.keepAlternative()
         }
         #expect(await Self.until { model.pendingEditCount == 0 })
+        if losesTheEdit, later == .save || later == .undo {
+            #expect(model.editError?.contains("couldn’t save") == true)
+            Self.type(" Typed again.", in: model)
+        }
+        await model.save()
         #expect(model.editError == nil)
         #expect(model.errorMessage == nil)
-        #expect(try await store.document(localId: model.localId)?.displayMarkdown == model.storage.markdown)
+        let stored = try #require(try await store.document(localId: model.localId))
+        #expect(stored.markdown == model.storage.markdown)
+        #expect(!stored.hasLocalDraft)
         await model.close()
     }
 
@@ -547,9 +562,9 @@ struct AlternativesTests {
 
         try await Self.refuseWrites(false, to: store)
         #expect(Self.type(" Saved.", in: model))
+        await model.save()
         #expect(model.editError == nil)
         #expect(model.errorMessage == nil)
-        #expect(await Self.until { model.pendingEditCount == 0 })
         await model.close()
     }
 
@@ -574,10 +589,129 @@ struct AlternativesTests {
         await edits.waitUntilDrained()
         #expect(edits.lastError?.contains("couldn’t save") == true)
         #expect(edits.accept(markdown: "First. Second. Fourth."))
-        #expect(edits.lastError == nil)
+        #expect(edits.lastError?.contains("couldn’t save") == true)
         await edits.waitUntilDrained()
         #expect(edits.lastError == nil)
         await session.close()
+    }
+
+    @Test("a message about a change that is not in the history goes away when the idle save adds it")
+    func idleSaveClearsTheError() async throws {
+        let store = try RectoStore.inMemory()
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
+        let model = try await open(registry: registry, store: store)
+        try await Self.refuseWrites(true, [.history], to: store)
+        #expect(Self.type(" One.", structural: true, in: model))
+        #expect(Self.type(" Two.", in: model))
+        #expect(await Self.until { model.pendingEditCount == 0 })
+        #expect(model.editError?.contains("history") == true)
+
+        try await Self.refuseWrites(false, [.history], to: store)
+        try await registry.session(for: model.localId).tickIdle()
+        #expect(try await store.document(localId: model.localId)?.markdown == draft + " One. Two.")
+        #expect(await Self.until { model.editError == nil })
+        await registry.release(model.localId)
+        await model.close()
+    }
+
+    @Test("saving clears the message when something else already saved the text")
+    func saveClearsTheErrorAfterAnotherSave() async throws {
+        let store = try RectoStore.inMemory()
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
+        let model = try await open(registry: registry, store: store)
+        #expect(Self.type(" Pending.", in: model))
+        #expect(await Self.until { model.pendingEditCount == 0 })
+        try await Self.refuseWrites(true, to: store)
+        await model.save()
+        #expect(model.errorMessage?.contains("couldn’t save") == true)
+
+        try await Self.refuseWrites(false, to: store)
+        await registry.flushAll()
+        #expect(try await store.document(localId: model.localId)?.markdown == draft + " Pending.")
+        await model.save()
+        #expect(model.editError == nil)
+        #expect(model.errorMessage == nil)
+        await model.close()
+    }
+
+    @Test("a web change alone does not clear the message about lost text", arguments: [true, false])
+    func webChangeKeepsTheError(isDraft: Bool) async throws {
+        let store = try RectoStore.inMemory()
+        let web = "Remote web text."
+        let registry = DocumentSessionRegistry(
+            store: store, sync: nil, origin: "alternatives-test",
+            countWords: { text in
+                if text == "Rewritten.", isDraft { try! Self.webDrafts(web, store: store) }
+                return 1
+            })
+        let model = try await open(registry: registry, store: store)
+        try await Self.refuseWrites(true, [.queue], to: store)
+        #expect(!Self.type(" Lost.", in: model))
+        if isDraft {
+            try await Self.refuseWrites(false, [.queue], to: store)
+        } else {
+            try await Self.webCommits(web, to: model, store: store)
+        }
+        #expect(try await model.applyRewrite("Rewritten.", of: draft, origin: "ai:test") == nil)
+        #expect(model.editError?.contains("couldn’t save") == true)
+
+        try await registry.session(for: model.localId).open()
+        #expect(await Self.until { model.state.markdown == web })
+        await model.save()
+        #expect(model.editError?.contains("couldn’t save") == true)
+        await registry.release(model.localId)
+        await registry.release(model.localId)
+        await model.close()
+    }
+
+    @Test("one more typed character does not clear the message while the history refuses the text")
+    func typingKeepsTheErrorUntilTheHistoryHasTheText() async throws {
+        let store = try RectoStore.inMemory()
+        let model = try await open(store: store)
+        #expect(Self.type(" Pending.", in: model))
+        #expect(await Self.until { model.pendingEditCount == 0 })
+        try await Self.refuseWrites(true, [.history], to: store)
+        await model.save()
+        #expect(Self.type("x", in: model))
+        #expect(await Self.until { model.pendingEditCount == 0 })
+        #expect(model.editError?.contains("couldn’t save") == true)
+        #expect(model.errorMessage?.contains("couldn’t save") == true)
+
+        try await Self.refuseWrites(false, [.history], to: store)
+        await model.save()
+        #expect(model.editError == nil)
+        #expect(model.errorMessage == nil)
+        await model.close()
+    }
+
+    enum TitleRepair: CaseIterable { case typing, rewrite, undo, rename }
+
+    @Test("a message about the title goes away when the stored title belongs to the stored text", arguments: TitleRepair.allCases)
+    func titleErrorFollowsTheStoredTitle(repair: TitleRepair) async throws {
+        let store = try RectoStore.inMemory()
+        let model = try await open(store: store)
+        try await Self.refuseWrites(true, [.title], to: store)
+        model.storage.markdown = "# Fresh Heading\n\nBody text."
+        #expect(model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false), from: model.storage))
+        await model.save()
+        #expect(model.editError?.contains("title") == true)
+        try await Self.refuseWrites(false, [.title], to: store)
+        await model.save()
+        #expect(try await store.document(localId: model.localId)?.title == draft)
+        #expect(model.editError?.contains("title") == true)
+
+        switch repair {
+        case .typing: #expect(Self.type(" More.", in: model))
+        case .rewrite: _ = try await model.applyRewrite("# Rewritten Heading\n\nBody text.", of: model.storage.markdown, origin: "ai:test")
+        case .undo: await model.undo()
+        case .rename:
+            _ = try await DocumentLibrary(store: store, sync: nil, origin: "alternatives-test").renameDocument(localId: model.localId, title: "Mine")
+        }
+        await model.save()
+        #expect(await Self.until { model.editError == nil })
+        let stored = try #require(try await store.document(localId: model.localId))
+        #expect(stored.title == (repair == .rename ? "Mine" : RectoDocumentTitle.derive(stored.markdown)))
+        await model.close()
     }
 
     @Test("a change that did not reach the history clears its message when the next one does")

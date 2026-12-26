@@ -51,6 +51,7 @@ private struct TextEdit {
 
 private struct Draft {
     static let mostChangedLines = 500
+    static let longestCharacter = 64
     static let newline = UInt8(ascii: "\n")
 
     let text: String
@@ -85,19 +86,27 @@ private struct Draft {
         var result: [UInt8] = []
         result.reserveCapacity(bytes.count)
         var at = 0
-        var last: TextEdit?
+        var touching = 0
+        func add(_ next: ArraySlice<UInt8>) {
+            guard !next.isEmpty else { return }
+            if touching > 1, String(decoding: result.suffix(Self.longestCharacter), as: UTF8.self).last?.isInWord == true,
+               String(decoding: next.prefix(Self.longestCharacter), as: UTF8.self).first?.isInWord == true { result.append(UInt8(ascii: " ")) }
+            result += next
+            touching = 0
+        }
         for edit in (theirs.map { ($0, 0) } + typed.map { ($0, 1) }).sorted(by: {
             ($0.0.range.lowerBound, $0.0.range.upperBound, $0.1) < ($1.0.range.lowerBound, $1.0.range.upperBound, $1.1)
         }).map(\.0) {
-            result += bytes[at..<edit.range.lowerBound]
-            if let last, last.range.upperBound == edit.range.lowerBound,
-               String(decoding: last.insert, as: UTF8.self).last?.takesSpaces == true,
-               String(decoding: edit.insert, as: UTF8.self).first?.takesSpaces == true { result.append(UInt8(ascii: " ")) }
-            result += edit.insert
+            add(bytes[at..<edit.range.lowerBound])
+            touching += 1
+            if !edit.insert.isEmpty {
+                add(edit.insert[...])
+                touching = 1
+            }
             at = edit.range.upperBound
-            last = edit
         }
-        return result + bytes[at...]
+        add(bytes[at...])
+        return result
     }
 
     func edits(to new: Draft) -> [TextEdit] {
@@ -204,10 +213,9 @@ private extension UInt8 {
 }
 
 private extension Character {
-    var isInWord: Bool { takesSpaces || "_'’".contains(self) }
-
-    var takesSpaces: Bool {
-        (isLetter || isNumber) && !Self.writtenWithoutSpaces.contains { $0.contains(unicodeScalars.first!.value) }
+    var isInWord: Bool {
+        "_'’".contains(self)
+            || (isLetter || isNumber) && !Self.writtenWithoutSpaces.contains { $0.contains(unicodeScalars.first!.value) }
     }
 
     private static let writtenWithoutSpaces: [ClosedRange<UInt32>] = [

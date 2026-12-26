@@ -125,7 +125,7 @@ final class CloudDocumentModel {
         stateTask = Task { [weak self] in
             for await updated in await session.states {
                 guard let self else { return }
-                adopt(updated)
+                await adopt(updated)
             }
         }
     }
@@ -190,7 +190,7 @@ final class CloudDocumentModel {
             actionError = "Select the text to stash in Overflow."
             return
         }
-        await perform {
+        await perform(changesText: true) {
             guard try await session.moveToOverflow(expectedMarkdown: markdown, range: range) else {
                 throw OverflowMoveFailure.draftChanged
             }
@@ -207,7 +207,7 @@ final class CloudDocumentModel {
             actionError = "Select saved Overflow text to move into the draft."
             return
         }
-        await perform {
+        await perform(changesText: true) {
             guard try await session.moveFromOverflow(
                 expectedMarkdown: markdown, replacing: range,
                 notesText: notesText.substring(with: notesRange), notesLocation: notesRange.location,
@@ -395,7 +395,7 @@ final class CloudDocumentModel {
             preview.article = await Self.articleFix(before: group.range, in: preview.base, candidate: candidate.text)
         }
         guard preview.shownId != preview.startId, let choice = shownChoice(preview) else { return }
-        await perform {
+        await perform(changesText: true) {
             guard try await session.applyWriting(
                 expectedMarkdown: preview.base, replacing: choice.range, with: choice.text, writing: choice.state)
             else { throw AlternativeFailure.draftChanged }
@@ -450,14 +450,14 @@ final class CloudDocumentModel {
             defer { replayHeldEdits(changing: []) }
             let result: Result<String?, any Error>
             do {
-                result = .success(try await edits.saving {
-                    try await session.applyRewrite(expectedMarkdown: markdown, with: next, origin: origin)
-                })
+                let applied = try await session.applyRewrite(expectedMarkdown: markdown, with: next, origin: origin)
+                await edits.settle(replacingLostText: applied != nil)
+                result = .success(applied)
                 actionError = nil
             } catch {
                 result = .failure(error)
             }
-            if let updated = await session.currentState { adopt(updated) }
+            if let updated = await session.currentState { await adopt(updated) }
             return result
         }
         keeping = Task { _ = await commit.value }
@@ -625,7 +625,8 @@ final class CloudDocumentModel {
     func save() async {
         await edits.drain()
         do {
-            try await edits.saving { try await session.flush() }
+            try await session.flush()
+            await edits.settle()
         } catch {
             showSaveError(error)
         }
@@ -729,8 +730,8 @@ final class CloudDocumentModel {
         await keepAlternative()
         await edits.waitUntilDrained()
         do {
-            let moved = try await edits.saving(action)
-            if let updated = await session.currentState { adopt(updated) }
+            let moved = try await action()
+            if let updated = await session.currentState { await adopt(updated) }
             actionError = moved ? nil : notMoved
             return moved
         } catch {
@@ -740,22 +741,24 @@ final class CloudDocumentModel {
         }
     }
 
-    private func perform(_ action: () async throws -> Void) async {
+    private func perform(changesText: Bool = false, _ action: () async throws -> Void) async {
         await edits.waitUntilDrained()
         do {
-            try await edits.saving(action)
+            try await action()
+            await edits.settle(replacingLostText: changesText)
             actionError = nil
         } catch {
             actionError = writerMessage(
                 error, otherwise: "That didn’t work. Your text hasn’t changed. Try again.")
         }
-        if let updated = await session.currentState { adopt(updated) }
+        if let updated = await session.currentState { await adopt(updated) }
     }
 
-    private func adopt(_ updated: DocumentState) {
+    private func adopt(_ updated: DocumentState) async {
         guard updated.order > state.order else { return }
         state = updated
         showState()
+        await edits.settle()
     }
 
     private func showState() {
