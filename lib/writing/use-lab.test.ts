@@ -167,6 +167,7 @@ const SAVED = {
 	getHeadNodeId: (): string | null => "node",
 	flush(_?: { typedOnly?: boolean }) {},
 	hasPendingDraft: () => false,
+	getHeldText: () => null,
 	hasPendingWrites: false,
 	hasQueuedWrites: () => false,
 };
@@ -179,7 +180,7 @@ function mountLab({ handle, mode }: Surface, controller = SAVED) {
 		activePaneId: "pane",
 		activeMode: mode,
 		enabled: true,
-		headNodeId: "node",
+		projectionGeneration: "shown",
 		getController: () => ({
 			getRecordedText: () => handle.getCanonicalMarkdown(),
 			...controller,

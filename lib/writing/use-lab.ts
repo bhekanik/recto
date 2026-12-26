@@ -12,6 +12,14 @@ import {
 	runLabRequest,
 } from "@/lib/ai/lab-request";
 import { AiRequestOwner } from "@/lib/ai/request-owner";
+import {
+	NEEDS_EDIT,
+	NOT_SYNCED,
+	readSyncedSource,
+	SWITCH_MODE,
+	SYNC_WAIT_MS,
+	sleep,
+} from "@/lib/ai/synced-source";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
@@ -68,8 +76,8 @@ type Deps = {
 	activeMode: Mode;
 	/** Effective AI on the writer's own document; off, the Lab does nothing. */
 	enabled: boolean;
-	/** The active history's node, so undo and redo move the Lab's ranges too. */
-	headNodeId: string | null;
+	/** Changes with each text that this window shows and nobody typed in it. */
+	projectionGeneration: string | null;
 	getController: () => HistoryController | null;
 	alternatives: AlternativesController;
 };
@@ -80,19 +88,9 @@ export type LabBusy =
 	| { kind: "suggest" }
 	| { kind: "rewrite" };
 
-const SWITCH_MODE =
-	"Preview is read-only. Switch to Rich text, Markdown or Vim to use Assist.";
-const NOT_SYNCED = "The draft has not finished syncing. Try again in a moment.";
-const NEEDS_EDIT =
-	"Assist cannot read this draft until you edit it once. Change a word, then try again.";
 const DRAFT_CHANGED =
 	"The draft changed, so nothing was replaced. Ask for new suggestions.";
 const BUSY = "Assist is already reading the draft.";
-/** How long a pass waits for this device's edits to reach the server. */
-const SYNC_WAIT_MS = 5_000;
-
-const sleep = (ms: number) =>
-	new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * The Lab on the web (plan 026, rung 11 onward), as `AIController` on the Mac:
@@ -106,7 +104,7 @@ export function useLab({
 	activePaneId,
 	activeMode,
 	enabled,
-	headNodeId,
+	projectionGeneration,
 	getController,
 	alternatives,
 }: Deps) {
@@ -171,27 +169,12 @@ export function useLab({
 	/**
 	 * Push this device's edits and name the synced head, as the Mac's
 	 * `AIClient.source` does: the server reads the Lab's text at that node.
+	 * Another device's text stays held, and a pass that stores its answer does
+	 * not start on it.
 	 */
 	const source = useCallback(
-		async (signal: AbortSignal): Promise<LabSource | { error: string }> => {
-			if (!resolve()) return { error: SWITCH_MODE };
-			const deadline = Date.now() + SYNC_WAIT_MS;
-			while (!signal.aborted) {
-				const target = resolve();
-				if (!target) break;
-				const { handle, controller } = target;
-				const isSaving = () =>
-					controller.hasPendingWrites || controller.hasQueuedWrites();
-				// Text typed during the wait is a new node to wait for.
-				if (!isSaving()) controller.flush();
-				const sourceNodeId = controller.getHeadNodeId();
-				if (sourceNodeId && !isSaving())
-					return { sourceNodeId, markdown: handle.getCanonicalMarkdown() };
-				if (Date.now() >= deadline) break;
-				await sleep(100);
-			}
-			return { error: NOT_SYNCED };
-		},
+		(signal: AbortSignal, options?: { storesAnswer?: boolean }) =>
+			readSyncedSource(resolve, signal, options),
 		[resolve],
 	);
 
@@ -230,7 +213,8 @@ export function useLab({
 		<T>(
 			documentId: Id<"documents">,
 			call: (args: LabBaseArgs, source: LabSource) => Promise<T>,
-			read: (signal: AbortSignal) => ReturnType<typeof source> = source,
+			read: (signal: AbortSignal) => ReturnType<typeof source> = (signal) =>
+				source(signal),
 		) =>
 			runLabRequest(
 				{
@@ -363,17 +347,21 @@ export function useLab({
 			const placeIn = alternativesRef.current.follow(range);
 			await alternativesRef.current.keep();
 			let place = range;
-			const outcome = await request(documentId, async (args, read) => {
-				const found = placeIn(read.markdown);
-				if (!found) throw new ConvexError({ code: "document_changed" });
-				place = found;
-				return await runAlternatives({
-					...args,
-					passage: read.markdown.slice(place.from, place.to),
-					passageFrom: place.from,
-					scope,
-				});
-			});
+			const outcome = await request(
+				documentId,
+				async (args, read) => {
+					const found = placeIn(read.markdown);
+					if (!found) throw new ConvexError({ code: "document_changed" });
+					place = found;
+					return await runAlternatives({
+						...args,
+						passage: read.markdown.slice(place.from, place.to),
+						passageFrom: place.from,
+						scope,
+					});
+				},
+				(signal) => source(signal, { storesAnswer: true }),
+			);
 			if (outcome.status === "stale") return;
 			setBusy(null);
 			if (outcome.status === "failed") {
@@ -392,7 +380,7 @@ export function useLab({
 				outcome.source.markdown,
 			);
 		},
-		[canStart, setBusy, request, runAlternatives],
+		[canStart, setBusy, request, runAlternatives, source],
 	);
 
 	const rewriteIssue = useCallback(
@@ -548,7 +536,7 @@ export function useLab({
 			toast(SWITCH_MODE, "info");
 			return;
 		}
-		target.controller.flush();
+		target.controller.flush({ typedOnly: true });
 		const markdown = target.handle.getCanonicalMarkdown();
 		if (markdown !== current.base) {
 			toast("The draft changed since this review. Run it again.", "error");
@@ -752,11 +740,12 @@ export function useLab({
 		};
 	}, [activeDocId, followText]);
 
-	// Undo, redo and the Lab's own commits change the text without an edit event.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the head is the signal; followText reads the live text
+	// Undo, redo, the Lab's own commits and another device change the text
+	// without an edit event.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the projection is the signal; followText reads the live text
 	useEffect(() => {
 		followText();
-	}, [headNodeId]);
+	}, [projectionGeneration]);
 
 	// A click in a faded cut keeps its words; a click in a kept one cuts them
 	// again. Only the active pane draws cuts, so listening on the document
