@@ -59,6 +59,8 @@ type StoredRecovery = { key: string; raw: string; recovery: Recovery };
 type Entry = {
 	view: NotesView;
 	loaded: boolean;
+	/** The server refused the notes, and has not sent them since. */
+	isRefused: boolean;
 	/** Whether this opening has looked for a copy that a closed tab left. */
 	reviewed: boolean;
 	/** A copy taken from another slot, until this tab's own slot holds it. */
@@ -95,6 +97,7 @@ function entryFor(documentId: Id<"documents">): Entry {
 		entry = {
 			view: LOADING_NOTES,
 			loaded: false,
+			isRefused: false,
 			reviewed: false,
 			adopted: null,
 			revision: 0,
@@ -214,7 +217,20 @@ export function subscribeNotes(
 }
 
 export function notesView(documentId: Id<"documents">): NotesView {
-	return entries.get(documentId)?.view ?? LOADING_NOTES;
+	const entry = entries.get(documentId);
+	return entry && !entry.isRefused ? entry.view : LOADING_NOTES;
+}
+
+/**
+ * Take the notes off the screen until the server sends them again. Text that
+ * was not saved stays in memory, and nothing is sent.
+ */
+export function refuseNotes(documentId: Id<"documents">): void {
+	const entry = entryFor(documentId);
+	if (entry.timer) clearTimeout(entry.timer);
+	entry.timer = null;
+	entry.isRefused = true;
+	publish(entry, {});
 }
 
 /**
@@ -230,6 +246,11 @@ export function receiveNotes(
 	const entry = entryFor(documentId);
 	entry.remote = remote;
 	if (entry.loaded) adoptRemote(entry, remote);
+	if (entry.isRefused) {
+		entry.isRefused = false;
+		publish(entry, {});
+		void flushNotes(documentId, save);
+	}
 	if (entry.reviewed) return;
 	entry.reviewed = true;
 	const claim = claimItems(slotPrefix(documentId), sharedKey(documentId));
@@ -307,7 +328,7 @@ export function editNotes(
 	save: SaveNotes,
 ): void {
 	const entry = entryFor(documentId);
-	if (!entry.loaded) return;
+	if (!entry.loaded || entry.isRefused) return;
 	edit(documentId, entry, text);
 	if (entry.timer) clearTimeout(entry.timer);
 	entry.timer = setTimeout(() => {
@@ -325,6 +346,7 @@ export async function flushNotes(
 		entry.timer = null;
 	}
 	while (entry.inFlight) await entry.inFlight;
+	if (entry.isRefused) return false;
 	if (!entry.dirty && !entry.pending) return true;
 	if (entry.view.conflict) return false;
 	const markdown = entry.view.text;
@@ -397,7 +419,7 @@ export async function replaceNotes(
 	save: SaveNotes,
 ): Promise<boolean> {
 	const entry = entryFor(documentId);
-	if (!entry.loaded || entry.view.conflict) return false;
+	if (!entry.loaded || entry.isRefused || entry.view.conflict) return false;
 	edit(documentId, entry, text);
 	return await flushNotes(documentId, save);
 }
@@ -409,7 +431,7 @@ export async function resolveNotes(
 ): Promise<void> {
 	const entry = entryFor(documentId);
 	const { conflict } = entry.view;
-	if (!conflict) return;
+	if (!conflict || entry.isRefused) return;
 	entry.revision = conflict.revision;
 	if (keepMine) {
 		entry.dirty = true;

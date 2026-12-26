@@ -1,9 +1,10 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import { Check, Copy, UserMinus } from "lucide-react";
 import { type FormEvent, type RefObject, useRef, useState } from "react";
 
+import { QueryFailed } from "@/components/query-failed";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -21,6 +22,7 @@ import { Label } from "@/components/ui/label";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { webDocumentURL } from "@/lib/handoff/document-link";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import { cn } from "@/lib/utils";
 
 type GranteeRole = "commenter" | "suggester";
@@ -97,7 +99,7 @@ type ShareFormProps = {
 };
 
 function ShareForm({ documentId, emailRef }: ShareFormProps) {
-	const shares = useQuery(api.review.listShares, { documentId });
+	const { data: shares } = useLiveQuery(api.review.listShares, { documentId });
 	const addShare = useMutation(api.review.addShare);
 	const [email, setEmail] = useState("");
 	const [role, setRole] = useState<GranteeRole>("suggester");
@@ -254,7 +256,11 @@ type PeopleWithAccessProps = {
 };
 
 function PeopleWithAccess({ documentId, onRemove }: PeopleWithAccessProps) {
-	const shares = useQuery(api.review.listShares, { documentId });
+	const {
+		data: shares,
+		error,
+		retry,
+	} = useLiveQuery(api.review.listShares, { documentId });
 
 	return (
 		<section aria-labelledby="share-people">
@@ -264,7 +270,16 @@ function PeopleWithAccess({ documentId, onRemove }: PeopleWithAccessProps) {
 			>
 				People with access
 			</h3>
-			{shares === undefined ? (
+			{error && (
+				<div className="mt-[var(--space-2)]">
+					<QueryFailed onRetry={retry}>
+						{shares?.length
+							? "This list may be out of date."
+							: "Recto could not check who has access."}
+					</QueryFailed>
+				</div>
+			)}
+			{error && !shares?.length ? null : shares === undefined ? (
 				<p className="mt-[var(--space-2)] text-[var(--color-ink-secondary)]">
 					Loading…
 				</p>

@@ -9,6 +9,7 @@ const NEWEST = "docNodes:newestPosition";
 const answers = new Map<string, unknown>();
 
 vi.mock("convex/react", () => ({
+	useConvex: () => null,
 	useMutation: () => () => new Promise(() => {}),
 	useQueries: (
 		requests: Record<

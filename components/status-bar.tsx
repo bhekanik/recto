@@ -40,8 +40,8 @@ export type StatusBarProps = {
 	wordCount: number;
 	readingMinutes: number;
 	sessionWords: number;
-	todayWords: number;
-	streakDays: number;
+	todayWords: number | null;
+	streakDays: number | null;
 	goalProgress: GoalProgress;
 	goalTarget: number;
 	goalLabel: string;
@@ -212,6 +212,8 @@ function GoalIndicator({
 	);
 }
 
+const NOT_LOADED = "Not loaded";
+
 export function StatusBar({
 	isOpened,
 	mode,
@@ -235,8 +237,8 @@ export function StatusBar({
 	const words = formatWords(wordCount);
 	const summary = [
 		["This session", formatWords(sessionWords)],
-		["Today", formatWords(todayWords)],
-		["Days in a row", streakDays.toLocaleString()],
+		["Today", todayWords === null ? NOT_LOADED : formatWords(todayWords)],
+		["Days in a row", streakDays?.toLocaleString() ?? NOT_LOADED],
 		["Reading time", formatReadingTime(readingMinutes)],
 	];
 	return (
