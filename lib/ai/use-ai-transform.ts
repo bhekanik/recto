@@ -6,7 +6,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as z from "zod/v4-mini";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { PASSAGE_TOO_LONG } from "@/convex/ai/errors";
 import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
+import { rewriteOrigin } from "@/lib/history/origin";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
@@ -60,6 +62,19 @@ export type AiTransformSnapshot = {
 	selection: string;
 	richReplace?: (aiText: string) => string | null;
 };
+
+function withRewrite(
+	{ richReplace, sourceMarkdown, range }: AiTransformSnapshot,
+	aiText: string,
+): string | null {
+	try {
+		return richReplace
+			? richReplace(aiText)
+			: applyTransform(sourceMarkdown, range, aiText);
+	} catch {
+		return null;
+	}
+}
 
 export function snapshotMatchesCurrent(
 	snapshot: AiTransformSnapshot,
@@ -618,19 +633,32 @@ export function useAiTransform(args: {
 				acc += decoder.decode();
 			} catch (error) {
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
-				ownerRef.current.finish(ticket);
+				let message =
+					error instanceof Error
+						? error.message
+						: "The rewrite failed. Try again.";
 				if (ticket.phase === "sent" && !retryIsKnownSafe) {
-					setState(unknownOutcome(acc));
-					return;
+					const run = await convex
+						.query(api.ai.runs.get, { requestId: ticket.requestId })
+						.catch(() => null);
+					if (!ownerRef.current.isCurrent(ticket, documentIdRef.current))
+						return;
+					if (run?.status !== "failed") {
+						ownerRef.current.finish(ticket);
+						setState(unknownOutcome(acc));
+						return;
+					}
+					message =
+						run.errorCode === "ai_text_too_long"
+							? PASSAGE_TOO_LONG
+							: "The rewrite stopped before it finished. Try again.";
 				}
+				ownerRef.current.finish(ticket);
 				unresolvedRef.current = null;
 				setState({
 					...INITIAL,
 					status: "error",
-					error:
-						error instanceof Error
-							? error.message
-							: "The rewrite failed. Try again.",
+					error: message,
 				});
 				return;
 			}
@@ -662,42 +690,32 @@ export function useAiTransform(args: {
 				return;
 			}
 
-			let nextMarkdown: string;
-			if (input.snapshot.richReplace) {
-				const replaced = input.snapshot.richReplace(aiText);
-				if (replaced === null) {
-					ownerRef.current.finish(ticket);
-					unresolvedRef.current = null;
-					setState({
-						...INITIAL,
-						status: "error",
-						error: "Lost the selection. Select again and retry.",
-					});
-					return;
-				}
-				nextMarkdown = replaced;
-			} else {
-				nextMarkdown = applyTransform(
-					sourceMarkdown,
-					input.snapshot.range,
-					aiText,
-				);
+			const nextMarkdown = withRewrite(input.snapshot, aiText);
+			if (nextMarkdown === null) {
+				ownerRef.current.finish(ticket);
+				unresolvedRef.current = null;
+				setState({
+					...INITIAL,
+					status: "error",
+					error: "Lost the selection. Select again and retry.",
+				});
+				return;
 			}
 			if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
 			const commit = await commitTransformAfterAcknowledgement({
-				acknowledge: async () =>
-					(
-						await acknowledgeRun({
-							requestId: ticket.requestId,
-						})
-					).acknowledged,
+				acknowledge: async () => {
+					const answer = await acknowledgeRun({
+						requestId: ticket.requestId,
+					});
+					return answer.acknowledged && answer.status !== "failed";
+				},
 				snapshot: input.snapshot,
 				controller,
 				getMarkdown: getDocMarkdown,
 				isCurrent: () =>
 					ownerRef.current.isCurrent(ticket, documentIdRef.current),
 				nextMarkdown,
-				origin: `ai:${input.instructionLabel}`,
+				origin: rewriteOrigin(input.instructionLabel),
 			});
 			if (commit.status === "acknowledgement-failed") {
 				ownerRef.current.finish(ticket);
@@ -852,13 +870,7 @@ export function useAiTransform(args: {
 				});
 				return;
 			}
-			const nextMarkdown = unresolved.snapshot.richReplace
-				? unresolved.snapshot.richReplace(resolution.output)
-				: applyTransform(
-						unresolved.snapshot.sourceMarkdown,
-						unresolved.snapshot.range,
-						resolution.output,
-					);
+			const nextMarkdown = withRewrite(unresolved.snapshot, resolution.output);
 			if (nextMarkdown === null) {
 				unresolvedRef.current = null;
 				setState({
@@ -876,7 +888,7 @@ export function useAiTransform(args: {
 				expectedSourceNodeId: unresolved.snapshot.sourceNodeId,
 				sourceMarkdown: unresolved.snapshot.sourceMarkdown,
 				nextMarkdown,
-				origin: `ai:${unresolved.instructionLabel}`,
+				origin: rewriteOrigin(unresolved.instructionLabel),
 			});
 			if (commit.status === "source-changed") {
 				unresolvedRef.current = null;

@@ -1,6 +1,7 @@
 "use client";
 
 import { useAction, useConvex, useMutation } from "convex/react";
+import { ConvexError } from "convex/values";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "@/convex/_generated/api";
@@ -316,15 +317,20 @@ export function useLab({
 			const documentId = canStart();
 			if (!documentId) return;
 			setBusy({ kind: "suggest" });
+			const placeIn = alternativesRef.current.follow(range);
 			await alternativesRef.current.keep();
-			const outcome = await request(documentId, (args, read) =>
-				runAlternatives({
+			let place = range;
+			const outcome = await request(documentId, async (args, read) => {
+				const found = placeIn(read.markdown);
+				if (!found) throw new ConvexError({ code: "document_changed" });
+				place = found;
+				return await runAlternatives({
 					...args,
-					passage: read.markdown.slice(range.from, range.to),
-					passageFrom: range.from,
+					passage: read.markdown.slice(place.from, place.to),
+					passageFrom: place.from,
 					scope,
-				}),
-			);
+				});
+			});
 			if (outcome.status === "stale") return;
 			setBusy(null);
 			if (outcome.status === "failed") {
@@ -339,7 +345,7 @@ export function useLab({
 			alternativesRef.current.addSuggested(
 				wordings,
 				scope,
-				range,
+				place,
 				outcome.source.markdown,
 			);
 		},
@@ -362,11 +368,7 @@ export function useLab({
 		(range: Range) => {
 			const handle = resolve()?.handle;
 			if (!handle) return;
-			handle.importCaret({
-				offset: range.to,
-				anchor: range.from,
-				head: range.to,
-			});
+			handle.showRange?.(range.from, range.to);
 			handle.focus();
 		},
 		[resolve],

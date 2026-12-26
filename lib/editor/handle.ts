@@ -8,6 +8,9 @@ export type EditorChange = {
 	structural?: boolean;
 };
 
+export const SELECTION_NOT_FOUND =
+	"Recto can't tell exactly which text is selected. Select whole words or paragraphs and try again.";
+
 /** Shared editor surface API for sync and mode switching. */
 export type EditorHandle = {
 	/**
@@ -28,9 +31,12 @@ export type EditorHandle = {
 	 * the writer's place to another app. Null when it can't be told.
 	 */
 	getMarkdownCaret?: () => number | null;
+	getMarkdownSelection?: () => { from: number; to: number } | null;
 	importCaret: (caret: CaretPosition) => void;
 	/** Put the caret where `offset` falls in `markdown`, another form of the text shown here. */
 	importMarkdownCaret?: (markdown: string, offset: number) => void;
+	/** Select this range of `getCanonicalMarkdown()` and bring its end to the middle of the page. */
+	showRange?: (from: number, to: number) => void;
 	focus: () => void;
 	isFocused: () => boolean;
 	getRootElement: () => HTMLElement | null;
@@ -40,8 +46,8 @@ export type EditorHandle = {
 	 * Serialize the current selection to canonical Markdown, or `null` when the
 	 * selection is empty. Rich (Milkdown) editors implement this so the AI
 	 * transform can read the selected text without a ProseMirror-position →
-	 * markdown-offset map; CodeMirror surfaces use plain-text offsets instead and
-	 * may omit it.
+	 * markdown-offset map; CodeMirror surfaces use `getMarkdownSelection` instead
+	 * and may omit it.
 	 */
 	getSelectedMarkdown?: () => string | null;
 	/**

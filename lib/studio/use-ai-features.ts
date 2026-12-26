@@ -16,8 +16,8 @@ import { useAiReview } from "@/lib/ai/use-ai-review";
 import type { AiTransformSnapshot } from "@/lib/ai/use-ai-transform";
 import { useAiTransform } from "@/lib/ai/use-ai-transform";
 import { useRag } from "@/lib/ai/use-rag";
+import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
-import { caretAtOffset } from "@/lib/modes/caret";
 import type { Mode } from "@/lib/modes/types";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { toast } from "@/lib/ui/toast";
@@ -131,10 +131,9 @@ export function useAiFeatures({
 
 	const { reindexDocument } = useRag();
 
-	// Summon the AI transform over the current selection. Works in the CodeMirror
-	// lenses (raw/vim) — where exportCaret offsets ARE markdown offsets — and in the
-	// rich (Milkdown) lens, where the handle serializes the selected slice to
-	// markdown (no position→offset math). Preview has no editable selection.
+	// Summon the AI transform over the current selection. The CodeMirror lenses
+	// (raw/vim) give it as a range of the canonical markdown; the rich (Milkdown)
+	// lens serializes the selected slice. Preview has no editable selection.
 	const summonAiTransform = useCallback(() => {
 		if (!effectiveAiEnabled) return;
 		const mode = activeMode;
@@ -180,21 +179,23 @@ export function useAiFeatures({
 		}
 
 		const caret = handle.exportCaret();
-		const from = Math.min(caret.anchor, caret.head);
-		const to = Math.max(caret.anchor, caret.head);
-		if (from === to) {
+		if (caret.anchor === caret.head) {
 			toast("Select some text first, then choose Rewrite.", "info");
 			return;
 		}
-		const text = sourceMarkdown.slice(from, to);
+		const range = handle.getMarkdownSelection?.() ?? null;
+		if (!range) {
+			toast(SELECTION_NOT_FOUND, "info");
+			return;
+		}
 		aiTransform.reset();
 		setAiPopover({
 			open: true,
 			selection: {
 				sourceNodeId,
 				sourceMarkdown,
-				selection: text,
-				range: { from, to },
+				selection: sourceMarkdown.slice(range.from, range.to),
+				range,
 			},
 		});
 	}, [
@@ -270,8 +271,7 @@ export function useAiFeatures({
 					workspace.activePaneId,
 				);
 				if (handle) {
-					const md = handle.getCanonicalMarkdown();
-					handle.importCaret(caretAtOffset(charStart, md.length));
+					handle.showRange?.(charStart, charStart);
 					handle.focus();
 					return;
 				}

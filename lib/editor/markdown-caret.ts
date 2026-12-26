@@ -42,3 +42,25 @@ export function caretOffsetIn(marked: string, markdown: string): number | null {
 	}
 	return offset;
 }
+
+export function passageAtCaret(
+	markdown: string,
+	passage: string,
+	caret: number | null,
+): { from: number; to: number } | null {
+	const places: { from: number; to: number }[] = [];
+	let from = markdown.indexOf(passage);
+	while (from !== -1) {
+		places.push({ from, to: from + passage.length });
+		from = markdown.indexOf(passage, from + 1);
+	}
+	const held =
+		caret === null
+			? places
+			: places.filter(
+					({ from, to }) =>
+						markdown.slice(caret, from).trim() === "" &&
+						markdown.slice(to, caret).trim() === "",
+				);
+	return held.length === 1 ? (held[0] ?? null) : null;
+}

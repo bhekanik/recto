@@ -117,9 +117,11 @@ const FOCUS_WITHOUT_RING: FocusOptions & { focusVisible: boolean } = {
 	focusVisible: false,
 };
 
-function focusEditor(handle: EditorHandle): void {
+function focusEditor(handle: EditorHandle, isStillActive: () => boolean): void {
 	handle.focus();
-	requestAnimationFrame(() => handle.focus());
+	requestAnimationFrame(() => {
+		if (isStillActive()) handle.focus();
+	});
 }
 
 function isShowing(handle: EditorHandle, markdown: string): boolean {
@@ -666,7 +668,7 @@ export function PaneEditor({
 				}
 			}
 
-			if (isActive) focusEditor(handle);
+			if (isActive) focusEditor(handle, () => isActiveRef.current);
 			lastModeRef.current = leaf.mode;
 			if (isSearchWaitingRef.current && leaf.mode !== "rich") {
 				isSearchWaitingRef.current = false;

@@ -6,6 +6,10 @@ export function isSuggestionOrigin(origin: string | undefined): boolean {
 	return origin !== undefined && SUGGESTION_ORIGIN.test(origin);
 }
 
+export function rewriteOrigin(label: string): string {
+	return isSuggestionOrigin(`ai:${label}`) ? `ai: ${label}` : `ai:${label}`;
+}
+
 /**
  * A stable per-device id used as docNodes.origin (provenance + origin-guard,
  * blueprint 07 §3.1). Persisted in localStorage so it survives reloads.

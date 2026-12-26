@@ -2,6 +2,7 @@
 
 import { useCallback } from "react";
 import type { Id } from "@/convex/_generated/dataModel";
+import { snapshotText } from "@/lib/editor/text-snapshot";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
 import type { Mode } from "@/lib/modes/types";
@@ -92,11 +93,12 @@ export function useOverflowMoves({
 				next = captured.replace("");
 			}
 		} else {
+			const { typed } = snapshotText(handle);
 			const caret = handle.exportCaret();
 			const from = Math.min(caret.anchor, caret.head);
 			const to = Math.max(caret.anchor, caret.head);
-			passage = source.slice(from, to);
-			next = source.slice(0, from) + source.slice(to);
+			passage = typed.slice(from, to);
+			next = typed.slice(0, from) + typed.slice(to);
 		}
 		if (passage.trim().length === 0 || next === null) {
 			toast("Select the text to stash in Overflow.", "info");
@@ -138,18 +140,19 @@ export function useOverflowMoves({
 			controller.flush();
 			const head = controller.getHeadNodeId();
 			const source = handle.getCanonicalMarkdown();
-			const caret =
-				activeMode === "rich"
-					? (handle.getMarkdownCaret?.() ?? null)
-					: handle.exportCaret().head;
-			if (caret === null || caret < 0 || caret > source.length) {
+			const isRich = activeMode === "rich";
+			const shown = isRich ? source : snapshotText(handle).typed;
+			const caret = isRich
+				? (handle.getMarkdownCaret?.() ?? null)
+				: handle.exportCaret().head;
+			if (caret === null || caret < 0 || caret > shown.length) {
 				toast(
 					"Put the caret where the text belongs in the draft first.",
 					"info",
 				);
 				return;
 			}
-			const next = source.slice(0, caret) + text + source.slice(caret);
+			const next = shown.slice(0, caret) + text + shown.slice(caret);
 			if (
 				!commitDraft(
 					controller,

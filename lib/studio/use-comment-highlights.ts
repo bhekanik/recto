@@ -6,7 +6,7 @@ import { useDebouncedCallback } from "use-debounce";
 import type { CommentDraft } from "@/components/review/comments-panel";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { caretAtOffset } from "@/lib/modes/caret";
+import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { Mode } from "@/lib/modes/types";
 import {
 	type CommentAnchor,
@@ -132,8 +132,7 @@ export function useCommentHighlights({
 		debouncedPushComments();
 	}, [activeComments, syncedMarkdown, debouncedPushComments]);
 
-	// Scroll the active editor to a comment's anchor (offset-exact in CM; a
-	// best-effort caret in Milkdown), mirroring jumpToHeading.
+	// Bring a comment's anchor into view, with the caret at its start.
 	const jumpToComment = useCallback(
 		(anchor: CommentAnchor) => {
 			if (!activeDocId || !workspace) return;
@@ -145,16 +144,14 @@ export function useCommentHighlights({
 			const md = handle.getCanonicalMarkdown();
 			const range = locateAnchor(md, anchor);
 			if (!range) return; // orphaned — nothing to scroll to
-			handle.importCaret(caretAtOffset(range.from, md.length));
+			handle.showRange?.(range.from, range.from);
 			handle.focus();
 		},
 		[activeDocId, workspace, registry],
 	);
 
 	// Capture the active editor's selection into a comment draft + open the panel.
-	// raw/vim: exportCaret offsets ARE markdown offsets. rich: serialize the selected
-	// slice to markdown for the quote, then locate it in the canonical to get offsets
-	// for prefix/suffix context. preview has no editable selection.
+	// Preview has no editable selection.
 	const summonAddComment = useCallback(() => {
 		if (!canComment || !activeDocId || !workspace) return;
 		const mode = activeMode;
@@ -173,27 +170,22 @@ export function useCommentHighlights({
 		if (!handle) return;
 		const md = handle.getCanonicalMarkdown();
 
+		const caret = handle.exportCaret();
+		const isSelected = caret.anchor !== caret.head;
+		const selection = isSelected ? handle.getMarkdownSelection?.() : null;
+		const quote = isSelected ? handle.getSelectedMarkdown?.() : null;
 		let anchor: CommentAnchor | null = null;
-		if (mode === "rich") {
-			const selected = handle.getSelectedMarkdown?.() ?? null;
-			if (selected) {
-				// Locate the selected text in the canonical to capture prefix/suffix.
-				const idx = md.indexOf(selected);
-				anchor =
-					idx >= 0
-						? createAnchor(md, idx, idx + selected.length)
-						: {
-								quote: selected.slice(0, 200),
-								prefix: "",
-								suffix: "",
-								offsetHint: 0,
-							};
-			}
-		} else {
-			const caret = handle.exportCaret();
-			const from = Math.min(caret.anchor, caret.head);
-			const to = Math.max(caret.anchor, caret.head);
-			if (from !== to) anchor = createAnchor(md, from, to);
+		if (selection) anchor = createAnchor(md, selection.from, selection.to);
+		else if (quote && !md.includes(quote))
+			anchor = {
+				quote: quote.slice(0, 200),
+				prefix: "",
+				suffix: "",
+				offsetHint: 0,
+			};
+		else if (isSelected) {
+			toast(SELECTION_NOT_FOUND, "info");
+			return;
 		}
 
 		if (!anchor?.quote.trim()) {

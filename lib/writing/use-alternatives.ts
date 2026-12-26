@@ -2,14 +2,17 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Id } from "@/convex/_generated/dataModel";
-import type { EditorHandle } from "@/lib/editor/handle";
+import { type EditorHandle, SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import type { Mode } from "@/lib/modes/types";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import { adding, addingAll, choosing, removing } from "./edits";
+import { followThroughBlocks, isSamePassage } from "./follow";
 import {
+	type AlternativeGroup,
 	emptyWritingState,
+	followWritingState,
 	validateWritingState,
 	type WritingState,
 	writingStateFor,
@@ -30,8 +33,16 @@ type Deps = {
 	getController: () => HistoryController | null;
 };
 
+const PASSAGE_CHANGED = "The passage changed. Select it again.";
+const NOT_KEPT =
+	"The draft changed, so the wording was not kept. Choose it again.";
+
 /** A wording shown in place but not yet kept; `base` is the text under it. */
 type Preview = {
+	documentId: Id<"documents">;
+	head: string | null;
+	showing: string;
+	state: WritingState;
 	groupId: string;
 	startId: string;
 	shownId: string;
@@ -39,6 +50,62 @@ type Preview = {
 	baseState: WritingState;
 	article: { from: number; to: number; text: string } | null;
 };
+
+type Article = NonNullable<Preview["article"]>;
+
+function groupIn(state: WritingState, groupId: string) {
+	return state.alternatives.find((group) => group.id === groupId);
+}
+
+function previewIn(
+	shown: Preview,
+	markdown: string,
+	state: WritingState,
+): { state: WritingState; article: Article | undefined } | null {
+	const start = groupIn(shown.baseState, shown.groupId);
+	if (!start) return null;
+	const passage = {
+		from: start.location,
+		to: start.location + start.length,
+	};
+	const now = groupIn(state, shown.groupId);
+	const isInPlace = now && !now.detached && now.activeId === shown.startId;
+	const place = isInPlace
+		? { from: now.location, to: now.location + now.length }
+		: followThroughBlocks(shown.base, markdown).words(passage);
+	if (!place || !isSamePassage(shown.base, passage, markdown, place))
+		return null;
+	const others = state.alternatives.filter(({ id }) => id !== shown.groupId);
+	const isTaken = others.some(
+		(group) =>
+			!group.detached &&
+			group.location < place.to &&
+			place.from < group.location + group.length,
+	);
+	if (isTaken) return null;
+	const { article } = shown;
+	const shift = place.from - passage.from;
+	const isSameArticle =
+		article !== null &&
+		markdown.slice(Math.max(0, article.from + shift), place.from) ===
+			shown.base.slice(article.from, passage.from);
+	return {
+		state: {
+			...state,
+			alternatives: [
+				...others,
+				{
+					...(isInPlace ? now : start),
+					location: place.from,
+					length: start.length,
+				},
+			],
+		},
+		article: isSameArticle
+			? { ...article, from: article.from + shift, to: article.to + shift }
+			: undefined,
+	};
+}
 
 /**
  * Alternatives on the web, as on the Mac: wordings are added as one history
@@ -57,18 +124,42 @@ export function useAlternatives({
 	const [preview, setPreview] = useState<Preview | null>(null);
 	const previewRef = useRef<Preview | null>(null);
 	previewRef.current = preview;
+	const targetsRef = useRef<{ made: AlternativeTargets; markdown: string }>(
+		null,
+	);
 	// Bumped after this hook commits, so the panel re-renders and re-derives.
 	const [, setRevision] = useState(0);
 
 	const resolve = useCallback((): {
+		documentId: Id<"documents">;
 		handle: EditorHandle;
 		controller: HistoryController;
 	} | null => {
 		if (!activeDocId || activeMode === "preview") return null;
 		const handle = registry.getPrimaryHandle(activeDocId, activePaneId);
 		const controller = getController();
-		return handle && controller ? { handle, controller } : null;
+		return handle && controller
+			? { documentId: activeDocId, handle, controller }
+			: null;
 	}, [registry, activeDocId, activePaneId, activeMode, getController]);
+
+	const resolveRef = useRef(resolve);
+	resolveRef.current = resolve;
+
+	const committedRef = useRef<{
+		nodeId: string;
+		state: WritingState;
+		markdown: string;
+	}>(null);
+	const stateOn = useCallback(
+		(markdown: string, controller: HistoryController): WritingState => {
+			const committed = committedRef.current;
+			return committed?.nodeId === controller.getHeadNodeId()
+				? followWritingState(committed.state, committed.markdown, markdown)
+				: (writingStateFor(markdown, controller) ?? emptyWritingState());
+		},
+		[],
+	);
 
 	/** The state on the text on screen, the preview's while one shows. */
 	const writing = useCallback((): WritingState => {
@@ -104,25 +195,11 @@ export function useAlternatives({
 		}
 		const { handle } = target;
 		const markdown = handle.getCanonicalMarkdown();
-		let selection: Range | null = null;
-		if (activeMode === "rich") {
-			const selected = handle.getSelectedMarkdown?.() ?? null;
-			if (selected) {
-				const at = markdown.indexOf(selected);
-				if (at !== -1 && markdown.indexOf(selected, at + 1) === -1) {
-					selection = { from: at, to: at + selected.length };
-				}
-			}
-			if (!selection) {
-				const caret = handle.getMarkdownCaret?.() ?? null;
-				if (caret !== null) selection = { from: caret, to: caret };
-			}
-		} else {
-			const caret = handle.exportCaret();
-			selection = {
-				from: Math.min(caret.anchor, caret.head),
-				to: Math.max(caret.anchor, caret.head),
-			};
+		const { anchor, head } = handle.exportCaret();
+		const selection = handle.getMarkdownSelection?.() ?? null;
+		if (!selection && anchor !== head) {
+			toast(SELECTION_NOT_FOUND, "info");
+			return null;
 		}
 		const next = selection ? alternativeTargets(markdown, selection) : null;
 		if (!next) {
@@ -132,128 +209,78 @@ export function useAlternatives({
 			);
 			return null;
 		}
+		targetsRef.current = { made: next, markdown };
 		setTargets(next);
 		return next;
-	}, [resolve, activeMode]);
+	}, [resolve]);
 
 	/** Open the panel on a passage the Lab pointed at, not the caret's. */
-	const openAt = useCallback((range: Range, scope: Scope) => {
-		setTargets({ ranges: { [scope]: range }, initial: scope });
-	}, []);
+	const openAt = useCallback(
+		(range: Range, scope: Scope) => {
+			const made = { ranges: { [scope]: range }, initial: scope };
+			const markdown = resolve()?.handle.getCanonicalMarkdown();
+			targetsRef.current = markdown === undefined ? null : { made, markdown };
+			setTargets(made);
+		},
+		[resolve],
+	);
+
+	const follow = useCallback(
+		(range: Range): ((markdown: string) => Range | null) => {
+			const isHere = ({ detached, location, length }: AlternativeGroup) =>
+				!detached && location === range.from && location + length === range.to;
+			const group =
+				writing().alternatives.find(isHere) ??
+				previewRef.current?.baseState.alternatives.find(isHere);
+			const opened = targetsRef.current;
+			const isTarget =
+				opened && Object.values(opened.made.ranges).includes(range);
+			const before = isTarget
+				? opened.markdown
+				: (resolve()?.handle.getCanonicalMarkdown() ?? "");
+			return (markdown) => {
+				const controller = resolveRef.current()?.controller;
+				const state = controller && stateOn(markdown, controller);
+				const now = group && state && groupIn(state, group.id);
+				if (now && !now.detached)
+					return { from: now.location, to: now.location + now.length };
+				const place =
+					before === markdown
+						? range
+						: followThroughBlocks(before, markdown).words(range);
+				return place && isSamePassage(before, range, markdown, place)
+					? place
+					: null;
+			};
+		},
+		[writing, resolve, stateOn],
+	);
 
 	const commit = useCallback(
 		(state: WritingState, markdown?: string) => {
 			const target = resolve();
 			if (!target) return;
 			const text = markdown ?? target.handle.getCanonicalMarkdown();
-			target.controller.commitWriting(
-				JSON.stringify(validateWritingState(state, text)),
+			const valid = validateWritingState(state, text);
+			const nodeId = target.controller.commitWriting(
+				JSON.stringify(valid),
 				markdown,
 			);
+			committedRef.current = nodeId
+				? { nodeId, state: valid, markdown: text }
+				: null;
 			setRevision((value) => value + 1);
 		},
 		[resolve],
 	);
 
-	const keep = useCallback(async () => {
-		const shown = previewRef.current;
-		if (!shown) return;
-		setPreview(null);
-		if (shown.shownId === shown.startId) {
-			resolve()?.handle.seed(shown.base, { programmatic: true });
-			return;
-		}
-		const group = shown.baseState.alternatives.find(
-			(g) => g.id === shown.groupId,
-		);
-		const wording = group?.candidates.find((c) => c.id === shown.shownId)?.text;
-		const article =
-			shown.article ??
-			(group && wording
-				? await articleFix(shown.base, group.location, wording)
-				: null);
-		const choice = choosing(
-			shown.baseState,
-			shown.shownId,
-			shown.groupId,
-			shown.base,
-			article ?? undefined,
-		);
-		if (!choice) return;
-		const result =
-			shown.base.slice(0, choice.from) +
-			choice.text +
-			shown.base.slice(choice.to);
-		commit(choice.state, result);
-	}, [resolve, commit]);
-
-	const show = useCallback(
-		(candidateId: string, groupId: string) => {
+	const isOnScreen = useCallback(
+		(shown: Preview): boolean => {
 			const target = resolve();
-			if (!target) return;
-			let shown = previewRef.current;
-			if (!shown) {
-				target.controller.flush();
-				const base = target.handle.getCanonicalMarkdown();
-				const baseState =
-					writingStateFor(base, target.controller) ?? emptyWritingState();
-				const group = baseState.alternatives.find((g) => g.id === groupId);
-				if (!group) return;
-				shown = {
-					groupId,
-					startId: group.activeId,
-					shownId: group.activeId,
-					base,
-					baseState,
-					article: null,
-				};
-			}
-			const next: Preview = {
-				...shown,
-				groupId,
-				shownId: candidateId,
-				article: null,
-			};
-			const choice = choosing(next.baseState, candidateId, groupId, next.base);
-			if (!choice) return;
-			setPreview(next);
-			previewRef.current = next;
-			target.handle.seed(
-				next.base.slice(0, choice.from) +
-					choice.text +
-					next.base.slice(choice.to),
-				{ programmatic: true },
+			return (
+				target?.documentId === shown.documentId &&
+				target.handle.getCanonicalMarkdown() === shown.showing
 			);
-			const group = next.baseState.alternatives.find((g) => g.id === groupId);
-			const wording = group?.candidates.find((c) => c.id === candidateId)?.text;
-			if (!group || !wording) return;
-			void articleFix(next.base, group.location, wording).then((article) => {
-				const current = previewRef.current;
-				if (
-					!article ||
-					!current ||
-					current.shownId !== candidateId ||
-					current.base !== next.base
-				)
-					return;
-				const withArticle = { ...current, article };
-				const fixed = choosing(
-					withArticle.baseState,
-					candidateId,
-					groupId,
-					withArticle.base,
-					article,
-				);
-				if (!fixed) return;
-				setPreview(withArticle);
-				previewRef.current = withArticle;
-				resolve()?.handle.seed(
-					withArticle.base.slice(0, fixed.from) +
-						fixed.text +
-						withArticle.base.slice(fixed.to),
-					{ programmatic: true },
-				);
-			});
 		},
 		[resolve],
 	);
@@ -263,24 +290,188 @@ export function useAlternatives({
 		if (!shown) return;
 		setPreview(null);
 		previewRef.current = null;
-		resolve()?.handle.seed(shown.base, { programmatic: true });
-	}, [resolve]);
+		if (isOnScreen(shown))
+			resolve()?.handle.seed(shown.base, { programmatic: true });
+	}, [resolve, isOnScreen]);
+
+	const keep = useCallback(async () => {
+		const previewed = previewRef.current;
+		if (!previewed) return;
+		if (previewed.shownId === previewed.startId) {
+			restore();
+			return;
+		}
+		previewRef.current = null;
+		setPreview(null);
+		const group = groupIn(previewed.baseState, previewed.groupId);
+		const wording = group?.candidates.find(
+			(c) => c.id === previewed.shownId,
+		)?.text;
+		if (!group || !wording) return;
+		const shown: Preview = {
+			...previewed,
+			article:
+				previewed.article ??
+				(await articleFix(previewed.base, group.location, wording)),
+		};
+		const target = resolveRef.current();
+		if (target?.documentId !== shown.documentId) return;
+		const { handle, controller } = target;
+		const live = handle.getCanonicalMarkdown();
+		const isShown = live === shown.showing;
+		const head = controller.getHeadNodeId();
+		const markdown =
+			isShown && head !== shown.head
+				? head && controller.materializeAt(head)
+				: isShown
+					? shown.base
+					: live;
+		const state =
+			markdown === null ? null : writingStateFor(markdown, controller);
+		const place =
+			markdown !== null && state && previewIn(shown, markdown, state);
+		const choice =
+			place &&
+			choosing(
+				place.state,
+				shown.shownId,
+				shown.groupId,
+				markdown,
+				place.article,
+			);
+		if (choice) {
+			commit(
+				choice.state,
+				markdown.slice(0, choice.from) +
+					choice.text +
+					markdown.slice(choice.to),
+			);
+			return;
+		}
+		const typedOver =
+			!isShown && state && followWritingState(shown.state, shown.showing, live);
+		const kept = typedOver && groupIn(typedOver, shown.groupId);
+		if (
+			kept &&
+			!kept.detached &&
+			live.slice(kept.location, kept.location + kept.length) === wording
+		) {
+			commit(typedOver);
+			return;
+		}
+		if (isShown) handle.seed(markdown ?? shown.base, { programmatic: true });
+		toast(NOT_KEPT, "info");
+	}, [commit, restore]);
+
+	const show = useCallback(
+		(candidateId: string, groupId: string) => {
+			const target = resolve();
+			if (!target) return;
+			let shown = previewRef.current;
+			if (!shown || !isOnScreen(shown)) {
+				target.controller.flush();
+				const base = target.handle.getCanonicalMarkdown();
+				const baseState =
+					writingStateFor(base, target.controller) ?? emptyWritingState();
+				const group = baseState.alternatives.find((g) => g.id === groupId);
+				if (!group) return;
+				shown = {
+					documentId: target.documentId,
+					head: target.controller.getHeadNodeId(),
+					showing: base,
+					state: baseState,
+					groupId,
+					startId: group.activeId,
+					shownId: group.activeId,
+					base,
+					baseState,
+					article: null,
+				};
+			}
+			const choice = choosing(
+				shown.baseState,
+				candidateId,
+				groupId,
+				shown.base,
+			);
+			if (!choice) return;
+			target.handle.seed(
+				shown.base.slice(0, choice.from) +
+					choice.text +
+					shown.base.slice(choice.to),
+				{ programmatic: true },
+			);
+			const next: Preview = {
+				...shown,
+				groupId,
+				shownId: candidateId,
+				article: null,
+				showing: target.handle.getCanonicalMarkdown(),
+				state: choice.state,
+			};
+			setPreview(next);
+			previewRef.current = next;
+			const group = next.baseState.alternatives.find((g) => g.id === groupId);
+			const wording = group?.candidates.find((c) => c.id === candidateId)?.text;
+			if (!group || !wording) return;
+			void articleFix(next.base, group.location, wording).then((article) => {
+				const current = previewRef.current;
+				if (
+					!article ||
+					!current ||
+					current.shownId !== candidateId ||
+					current.base !== next.base ||
+					!isOnScreen(current)
+				)
+					return;
+				const fixed = choosing(
+					current.baseState,
+					candidateId,
+					groupId,
+					current.base,
+					article,
+				);
+				if (!fixed) return;
+				target.handle.seed(
+					current.base.slice(0, fixed.from) +
+						fixed.text +
+						current.base.slice(fixed.to),
+					{ programmatic: true },
+				);
+				const withArticle: Preview = {
+					...current,
+					article,
+					showing: target.handle.getCanonicalMarkdown(),
+					state: fixed.state,
+				};
+				setPreview(withArticle);
+				previewRef.current = withArticle;
+			});
+		},
+		[resolve, isOnScreen],
+	);
 
 	const add = useCallback(
-		(text: string, scope: Scope, range: Range) => {
-			const target = resolve();
+		async (text: string, scope: Scope, range: Range) => {
+			const placeIn = follow(range);
+			await keep();
+			const target = resolveRef.current();
 			if (!target) return;
 			target.controller.flush();
 			const markdown = target.handle.getCanonicalMarkdown();
-			const state =
-				writingStateFor(markdown, target.controller) ?? emptyWritingState();
+			const place = placeIn(markdown);
+			if (!place) {
+				toast(PASSAGE_CHANGED, "info");
+				return;
+			}
+			const state = stateOn(markdown, target.controller);
 			const next = adding(
 				state,
 				text,
 				"human",
 				scope,
-				range.from,
-				range.to,
+				place.from,
+				place.to,
 				markdown,
 				() => crypto.randomUUID(),
 			);
@@ -290,7 +481,7 @@ export function useAlternatives({
 			}
 			if (next !== state) commit(next);
 		},
-		[resolve, commit],
+		[follow, keep, stateOn, commit],
 	);
 
 	/**
@@ -308,8 +499,7 @@ export function useAlternatives({
 				toast("The draft changed in the meantime. Try again.", "info");
 				return false;
 			}
-			const state =
-				writingStateFor(markdown, target.controller) ?? emptyWritingState();
+			const state = stateOn(markdown, target.controller);
 			const next = addingAll(
 				state,
 				texts,
@@ -327,20 +517,20 @@ export function useAlternatives({
 			if (next !== state) commit(next);
 			return true;
 		},
-		[resolve, commit],
+		[resolve, stateOn, commit],
 	);
 
 	const remove = useCallback(
-		(candidateId: string, groupId: string) => {
-			const target = resolve();
+		async (candidateId: string, groupId: string) => {
+			await keep();
+			const target = resolveRef.current();
 			if (!target) return;
 			const markdown = target.handle.getCanonicalMarkdown();
-			const state =
-				writingStateFor(markdown, target.controller) ?? emptyWritingState();
+			const state = stateOn(markdown, target.controller);
 			const next = removing(state, candidateId, groupId);
 			if (next) commit(next);
 		},
-		[resolve, commit],
+		[keep, stateOn, commit],
 	);
 
 	const close = useCallback(() => {
@@ -364,6 +554,7 @@ export function useAlternatives({
 		writing,
 		open,
 		openAt,
+		follow,
 		close,
 		add,
 		addSuggested,

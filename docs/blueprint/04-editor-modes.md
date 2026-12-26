@@ -116,9 +116,11 @@ The raw Markdown mode is **CodeMirror 6** (CM6) (D4, README §6). CM6 is the mod
 
 ### 3.2 What it edits
 
-Raw Markdown edits the **serialized canonical Markdown string directly** — character for character, this is the same string that is persisted to Convex as `documents.markdown` (README §7) and the same string CodeMirror's Vim mode (§4) edits. The writer sees and manipulates the literal Markdown source: `# Heading`, `**bold**`, `| a | b |` table pipes, `[^1]` footnote references, the YAML frontmatter block, and so on.
+Raw Markdown opens with the **serialized canonical Markdown string** that is persisted to Convex as `documents.markdown` (README §7). CodeMirror's Vim mode (§4) opens with the same string. From the first key, the editor holds the text **as typed**, and the stored string is that text after `normalizeMarkdown`. The two can differ while the writer works: `* one` is stored as `- one`, and extra blank lines are not stored. The writer sees and manipulates the literal Markdown source: `# Heading`, `**bold**`, `| a | b |` table pipes, `[^1]` footnote references, the YAML frontmatter block, and so on.
 
-Syntax highlighting (via `@codemirror/lang-markdown`) colors the Markdown tokens so structure is legible without rendering, but **nothing is hidden or transformed** — what you type is what is stored. There is no WYSIWYG layer in this mode; that is the point of having it.
+Syntax highlighting (via `@codemirror/lang-markdown`) colors the Markdown tokens so structure is legible without rendering, but **nothing is hidden** in the editor. There is no WYSIWYG layer in this mode; that is the point of having it.
+
+**A position on screen is not a position in the stored text.** A command that acts on the selection reads `getMarkdownSelection()` from the editor handle, which gives the range in the canonical Markdown, exact at both ends. When it returns null, the command refuses with `SELECTION_NOT_FOUND` and changes nothing. Marks and jumps go the other way: `showRange`, `setWritingMarks` and `setCommentHighlights` take canonical positions and the handle finds them in the text on screen. Commands that only change the text on screen, such as find and the style checks, stay in that text's positions.
 
 Because raw mode edits the serialized string while the canonical model is the MDAST, edits made in raw mode flow back into the MDAST (and out to any other live pane on the same document) through the bridge in [`./05-lossless-bridge.md`](./05-lossless-bridge.md).
 
@@ -128,7 +130,7 @@ Because raw mode edits the serialized string while the canonical model is the MD
 
 ### 4.1 Engine
 
-Vim mode is the **same CodeMirror 6 editor as raw Markdown**, with the **`@replit/codemirror-vim`** extension layered on (D4, README §6). `@replit/codemirror-vim` is **the maintained CM6 Vim package** — it provides **normal**, **insert**, and **visual** modes (reference: <https://github.com/replit/codemirror-vim>). It edits the **same serialized canonical Markdown string** as raw mode (§3.2); the only difference between raw and Vim is the keybinding layer and the modal cursor behavior.
+Vim mode is the **same CodeMirror 6 editor as raw Markdown**, with the **`@replit/codemirror-vim`** extension layered on (D4, README §6). `@replit/codemirror-vim` is **the maintained CM6 Vim package** — it provides **normal**, **insert**, and **visual** modes (reference: <https://github.com/replit/codemirror-vim>). It edits the **same Markdown source** as raw mode (§3.2); the only difference between raw and Vim is the keybinding layer and the modal cursor behavior.
 
 CM6 being Obsidian's editor core (README §6) means this is the same lineage of "real Vim in a real text editor in the browser" that experienced Markdown writers already expect.
 
