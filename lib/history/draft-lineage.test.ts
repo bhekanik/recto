@@ -46,6 +46,31 @@ describe("placeDraft", () => {
 		).toEqual({ kind: "branch", nodeId: "root" });
 	});
 
+	it("never moves the document to a suggestion that an older version had opened", () => {
+		const suggestion = {
+			...node("suggestion", "head", "One. Two. Three.", "One. Two. Four."),
+			origin: "review:someone",
+		};
+		const nodesById = new Map(TREE).set(suggestion.nodeId, suggestion);
+		const place = (draft: Partial<DraftRecord>) =>
+			placeDraft({
+				draft: {
+					markdown: "One. Two. Four.",
+					updatedAt: 1,
+					serverHeadNodeIds: ["head"],
+					...draft,
+				},
+				headNodeId: "head",
+				nodesById,
+			});
+		expect(
+			place({ projectionKind: "pointer", pointerNodeId: "suggestion" }),
+		).toEqual({ kind: "landed", superseded: false });
+		expect(
+			place({ markdown: "One. Two. Four. Mine.", baseNodeIds: ["suggestion"] }),
+		).toEqual({ kind: "resume", nodeId: "head", baseKnown: false });
+	});
+
 	it("does not call a formatting-only difference a conflict", () => {
 		const nodesById = indexNodes([
 			node("list", null, "", "* One\n* Two\n"),

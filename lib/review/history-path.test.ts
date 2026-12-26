@@ -98,6 +98,7 @@ const wholeHistory = {
 			const suggested = materialize(head, rows);
 			const unchanged = {
 				markdown: suggested,
+				headNodeId: head,
 				baseNodeId: head,
 				baseMarkdown: suggested,
 			};
@@ -106,6 +107,7 @@ const wholeHistory = {
 			if (merge.conflicts.length > 0) return unchanged;
 			return {
 				markdown: merge.markdown,
+				headNodeId: head,
 				baseNodeId: doc.currentNodeId,
 				baseMarkdown: owned,
 			};

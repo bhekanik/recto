@@ -27,7 +27,7 @@ type MutationCtx = GenericMutationCtx<
  */
 
 /**
- * Ceiling on a device row's layout blob. The web's serialized tree is a few kB
+ * Ceiling on one row's layout. The web's serialized tree is a few kB
  * (pane geometry plus per-pane scroll/selection); 256 KiB leaves room for a
  * many-pane Mac window and still fails loudly well under the Convex ~1 MiB
  * per-value limit.
@@ -122,6 +122,9 @@ export const save = mutation({
 		perPaneViewState: v.string(),
 	},
 	handler: async (ctx, args) => {
+		if (utf8Length(JSON.stringify(args)) > MAX_WORKSPACE_BYTES) {
+			throw new Error(WORKSPACE_TOO_LARGE_MESSAGE);
+		}
 		const userId = await requireUserId(ctx);
 		const updatedAt = Date.now();
 		const existing = await findLegacyRow(ctx, userId);

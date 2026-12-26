@@ -71,8 +71,8 @@ project env. These must be set there via `bunx convex env set <NAME> <value> --p
 
 Check presence with `bunx convex env list --prod` (on 2026-07-05,
 `OPENROUTER_API_KEY` and `CLERK_JWT_ISSUER_DOMAIN` were set).
-The `embeddings.embeddingHealth` query reports the stale-doc count if the sweep
-ever degrades.
+The `staleCount` in the `embeddingHealthState` table shows if the sweep ever
+degrades. Read it in the Convex dashboard: no public function returns it.
 
 ## Phase 0 spikes
 

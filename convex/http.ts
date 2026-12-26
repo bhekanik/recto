@@ -2,7 +2,7 @@ import { httpRouter } from "convex/server";
 import { ConvexError } from "convex/values";
 import { z } from "zod";
 import { internal } from "./_generated/api";
-import { httpAction } from "./_generated/server";
+import { type ActionCtx, httpAction } from "./_generated/server";
 import {
 	type AiErrorCode,
 	errorCode,
@@ -50,19 +50,17 @@ function json(body: unknown, status: number, origin: string | null): Response {
 	});
 }
 
-const uploadImage = httpAction(async (ctx, request) => {
-	const origin = request.headers.get("Origin");
-
-	const identity = await ctx.auth.getUserIdentity();
-	if (!identity) return json({ error: "Unauthenticated" }, 401, origin);
-
-	// Checked before reading the body so an oversized upload is refused without
-	// buffering it. `content-length` is advisory, hence the second check below.
+function declaresTooMuch(request: Request): boolean {
 	const declared = Number(request.headers.get("Content-Length") ?? "0");
-	if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES) {
-		return json({ error: UPLOAD_TOO_LARGE_MESSAGE }, 413, origin);
-	}
+	return Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES;
+}
 
+async function storeUpload(
+	ctx: ActionCtx,
+	request: Request,
+	userId: string,
+	origin: string | null,
+): Promise<Response> {
 	const blob = await request.blob();
 	if (blob.size === 0) return json({ error: "Empty upload" }, 400, origin);
 	if (blob.size > MAX_UPLOAD_BYTES) {
@@ -74,17 +72,13 @@ const uploadImage = httpAction(async (ctx, request) => {
 	try {
 		url = await ctx.runMutation(internal.files.claimUpload, {
 			storageId,
-			userId: identity.subject,
+			userId,
 		});
 	} catch (error) {
 		// An unclaimed file is one nothing can attribute later, which is the whole
 		// failure this endpoint exists to remove.
 		await ctx.storage.delete(storageId);
-		return json(
-			{ error: error instanceof Error ? error.message : "Upload failed" },
-			409,
-			origin,
-		);
+		return json({ error: failureText(error) }, 409, origin);
 	}
 
 	if (url === null) {
@@ -93,42 +87,44 @@ const uploadImage = httpAction(async (ctx, request) => {
 	}
 
 	return json({ storageId, url }, 200, origin);
+}
+
+function failureText(error: unknown): string {
+	return error instanceof Error ? error.message : "Upload failed";
+}
+
+const uploadImage = httpAction(async (ctx, request) => {
+	const origin = request.headers.get("Origin");
+
+	const identity = await ctx.auth.getUserIdentity();
+	if (!identity) return json({ error: "Unauthenticated" }, 401, origin);
+
+	// Checked before reading the body so an oversized upload is refused without
+	// buffering it. `content-length` is advisory, hence the check in `storeUpload`.
+	if (declaresTooMuch(request)) {
+		return json({ error: UPLOAD_TOO_LARGE_MESSAGE }, 413, origin);
+	}
+	return await storeUpload(ctx, request, identity.subject, origin);
 });
 
 const uploadImageLegacy = httpAction(async (ctx, request) => {
 	const origin = request.headers.get("Origin");
 	const token = new URL(request.url).searchParams.get("token");
 	if (!token) return json({ error: "Invalid upload URL" }, 401, origin);
-
-	const declared = Number(request.headers.get("Content-Length") ?? "0");
-	if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES) {
-		return json({ error: UPLOAD_TOO_LARGE_MESSAGE }, 413, origin);
-	}
-	const blob = await request.blob();
-	if (blob.size === 0) return json({ error: "Empty upload" }, 400, origin);
-	if (blob.size > MAX_UPLOAD_BYTES) {
+	if (declaresTooMuch(request)) {
 		return json({ error: UPLOAD_TOO_LARGE_MESSAGE }, 413, origin);
 	}
 
-	const storageId = await ctx.storage.store(blob);
+	let userId: string | null;
 	try {
-		const claim = await ctx.runMutation(internal.files.consumeLegacyUpload, {
-			token,
-			storageId,
-		});
-		if (!claim.accepted || claim.url === null) {
-			await ctx.storage.delete(storageId);
-			return json({ error: "Upload URL expired" }, 401, origin);
-		}
-		return json({ storageId, url: claim.url }, 200, origin);
+		userId = await ctx.runMutation(internal.files.spendLegacyUpload, { token });
 	} catch (error) {
-		await ctx.storage.delete(storageId);
-		return json(
-			{ error: error instanceof Error ? error.message : "Upload failed" },
-			409,
-			origin,
-		);
+		return json({ error: failureText(error) }, 409, origin);
 	}
+	if (userId === null) {
+		return json({ error: "Upload URL expired" }, 401, origin);
+	}
+	return await storeUpload(ctx, request, userId, origin);
 });
 
 const transformHttpBodySchema = z.object({

@@ -11,6 +11,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { timeFmt } from "@/lib/format";
 import type { CommentAnchor } from "@/lib/review/anchor";
 import { useAccessQuery } from "@/lib/review/use-access-query";
+import { classifyRefusal } from "@/lib/sync/refusal";
 import { askConfirm } from "@/lib/ui/ask";
 import { jumpBehavior } from "@/lib/ui/motion";
 import { toast } from "@/lib/ui/toast";
@@ -45,6 +46,11 @@ type CommentsPanelProps = {
 	/** Scroll the editor to a comment's anchor. */
 	onJumpToComment: (anchor: CommentAnchor) => void;
 };
+
+function notPosted(error: unknown, what: "comment" | "reply"): string {
+	const { code, message } = classifyRefusal(error);
+	return code ? message : `The ${what} was not posted. Try again.`;
+}
 
 /**
  * Threaded comments for the active document. All writes go through the Convex
@@ -180,8 +186,8 @@ export function CommentsPanel({
 			await addComment({ documentId, anchor: draft.anchor, body });
 			setDraftBody("");
 			onClearDraft();
-		} catch {
-			toast("The comment was not posted. Try again.", "error");
+		} catch (error) {
+			toast(notPosted(error, "comment"), "error");
 		} finally {
 			submittingRef.current = false;
 			setPending(false);
@@ -204,8 +210,8 @@ export function CommentsPanel({
 				});
 				setReplyBody("");
 				setReplyTo(null);
-			} catch {
-				toast("The reply was not posted. Try again.", "error");
+			} catch (error) {
+				toast(notPosted(error, "reply"), "error");
 			} finally {
 				submittingRef.current = false;
 				setPending(false);

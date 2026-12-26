@@ -4,10 +4,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	deleteEverything: vi.fn(),
+	convex: { query: vi.fn() },
+	rememberOwnDocuments: vi.fn(),
 }));
 
 vi.mock("convex/react", () => ({
 	useAction: () => mocks.deleteEverything,
+	useConvex: () => mocks.convex,
+}));
+vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ userId: "writer" }) }));
+vi.mock("@/lib/studio/account-data", () => ({
+	rememberOwnDocuments: mocks.rememberOwnDocuments,
 }));
 
 import { DeleteAccountDialog } from "./delete-account-dialog";
@@ -67,6 +74,19 @@ async function settleFocus() {
 	);
 }
 
+function typePhrase() {
+	const input = document.querySelector("#delete-account-phrase");
+	if (!(input instanceof HTMLInputElement)) throw new Error("no input");
+	act(() => {
+		const setValue = Object.getOwnPropertyDescriptor(
+			HTMLInputElement.prototype,
+			"value",
+		)?.set;
+		setValue?.call(input, "delete my account");
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+}
+
 describe("DeleteAccountDialog", () => {
 	beforeEach(() => {
 		(
@@ -74,6 +94,26 @@ describe("DeleteAccountDialog", () => {
 		).IS_REACT_ACT_ENVIRONMENT = true;
 		document.body.innerHTML = "";
 		mocks.deleteEverything.mockReset();
+		mocks.rememberOwnDocuments.mockReset();
+		mocks.convex.query.mockResolvedValue([{ _id: "draft-1" }]);
+	});
+
+	it("deletes the account when the list of drafts cannot be read", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		mocks.convex.query.mockRejectedValue(new Error("Too much data"));
+		mocks.deleteEverything.mockResolvedValue(undefined);
+		const onDeleted = vi.fn();
+		const view = mount(onDeleted);
+		view.click(view.findButton("Open delete account"));
+		typePhrase();
+
+		view.click(view.findButton("Delete everything"));
+		await settleFocus();
+
+		expect(mocks.deleteEverything).toHaveBeenCalledWith({});
+		expect(onDeleted).toHaveBeenCalledTimes(1);
+		view.unmount();
+		warn.mockRestore();
 	});
 
 	it("uses alert-dialog semantics and focuses the confirmation field", async () => {
@@ -98,7 +138,12 @@ describe("DeleteAccountDialog", () => {
 
 	it("requires the phrase and cannot be dismissed while deletion is pending", async () => {
 		const deletion = Promise.withResolvers<void>();
-		mocks.deleteEverything.mockReturnValue(deletion.promise);
+		mocks.deleteEverything.mockImplementation(() => {
+			expect(mocks.rememberOwnDocuments).toHaveBeenCalledWith("writer", [
+				"draft-1",
+			]);
+			return deletion.promise;
+		});
 		const onDeleted = vi.fn();
 		const view = mount(onDeleted);
 		view.click(view.findButton("Open delete account"));
@@ -107,19 +152,11 @@ describe("DeleteAccountDialog", () => {
 		expect(deleteButton).toBeInstanceOf(HTMLButtonElement);
 		expect((deleteButton as HTMLButtonElement).disabled).toBe(true);
 
-		const input = document.querySelector("#delete-account-phrase");
-		if (!(input instanceof HTMLInputElement)) throw new Error("no input");
-		act(() => {
-			const setValue = Object.getOwnPropertyDescriptor(
-				HTMLInputElement.prototype,
-				"value",
-			)?.set;
-			setValue?.call(input, "delete my account");
-			input.dispatchEvent(new Event("input", { bubbles: true }));
-		});
+		typePhrase();
 		expect((deleteButton as HTMLButtonElement).disabled).toBe(false);
 
 		view.click(deleteButton);
+		await settleFocus();
 		expect(mocks.deleteEverything).toHaveBeenCalledWith({});
 		expect(view.findButton("Deleting…")).toBe(deleteButton);
 		expect((deleteButton as HTMLButtonElement).disabled).toBe(true);

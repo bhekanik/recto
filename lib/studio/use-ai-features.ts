@@ -17,12 +17,16 @@ import { useAiReview } from "@/lib/ai/use-ai-review";
 import type { AiTransformSnapshot } from "@/lib/ai/use-ai-transform";
 import { useAiTransform } from "@/lib/ai/use-ai-transform";
 import { useRag } from "@/lib/ai/use-rag";
+import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
+import { passageIn } from "@/lib/markdown/splice";
 import type { Mode } from "@/lib/modes/types";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import type { WorkspaceState } from "@/lib/workspace/types";
+
+const SAVE_WAIT_MS = 5_000;
 
 type AiPopoverState = {
 	open: boolean;
@@ -119,6 +123,44 @@ export function useAiFeatures({
 		getDocMarkdown: getActiveMarkdown,
 		getSourceNodeId: () => getController()?.currentNodeId ?? null,
 	});
+	const activeDocIdRef = useRef(activeDocId);
+	activeDocIdRef.current = activeDocId;
+	const isAiEnabledRef = useRef(effectiveAiEnabled);
+	useEffect(() => {
+		isAiEnabledRef.current = effectiveAiEnabled;
+		return () => {
+			isAiEnabledRef.current = false;
+		};
+	}, [effectiveAiEnabled]);
+	const savingForReviewRef = useRef(new Set<Id<"documents"> | null>());
+	const runReview = aiReview.run;
+	const reviewSavedText = useCallback(async () => {
+		const saving = savingForReviewRef.current;
+		const isWanted = () =>
+			activeDocIdRef.current === activeDocId && isAiEnabledRef.current;
+		if (!isWanted() || saving.has(activeDocId)) return;
+		getController()?.flush();
+		const isUnsaved = () => {
+			const history = getController();
+			return history?.hasQueuedWrites() || history?.hasPendingDraft();
+		};
+		const deadline = Date.now() + SAVE_WAIT_MS;
+		saving.add(activeDocId);
+		while (isWanted() && isUnsaved() && Date.now() < deadline) {
+			await new Promise((resolve) => window.setTimeout(resolve, 100));
+		}
+		saving.delete(activeDocId);
+		if (!isWanted()) return;
+		const history = getController();
+		if (isUnsaved() || history?.getHeadNodeId() !== history?.currentNodeId) {
+			toast(
+				"The review did not start because your text is not saved yet. Check your connection, then try again.",
+				"error",
+			);
+			return;
+		}
+		await runReview();
+	}, [activeDocId, getController, runReview]);
 	const [assistView, setAssistView] = useState<AssistView>("menu");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: another document starts from the menu
 	useEffect(() => setAssistView("menu"), [activeDocId]);
@@ -131,14 +173,11 @@ export function useAiFeatures({
 
 	const { reindexDocument } = useRag();
 
-	// Summon the AI transform over the current selection. Works in the CodeMirror
-	// lenses (raw/vim) — where exportCaret offsets ARE markdown offsets — and in the
-	// rich (Milkdown) lens, where the handle serializes the selected slice to
-	// markdown (no position→offset math). Preview has no editable selection.
+	// Summon the AI transform over the current selection, as a range of the
+	// canonical markdown. Preview has no editable selection.
 	const summonAiTransform = useCallback(() => {
 		if (!effectiveAiEnabled) return;
-		const mode = activeMode;
-		if (mode === "preview") {
+		if (activeMode === "preview") {
 			toast(
 				"Preview is read-only. Switch to Rich text, Markdown or Vim, select some text, and try again.",
 				"info",
@@ -156,45 +195,24 @@ export function useAiFeatures({
 		const sourceMarkdown = handle.getCanonicalMarkdown();
 		if (!sourceNodeId || sourceMarkdown !== getActiveMarkdown()) return;
 
-		if (mode === "rich") {
-			// Rich lens: serialize the live selection to canonical markdown. The
-			// offset range is unused on this path (richReplace splices via a PM
-			// transaction at commit time), so carry a placeholder range.
-			const captured = handle.captureAiSelection?.() ?? null;
-			if (!captured) {
-				toast("Select some text first, then choose Rewrite.", "info");
-				return;
-			}
-			aiTransform.reset();
-			setAiPopover({
-				open: true,
-				selection: {
-					sourceNodeId,
-					sourceMarkdown,
-					selection: captured.markdown,
-					range: { from: 0, to: 0 },
-					richReplace: captured.replace,
-				},
-			});
-			return;
-		}
-
 		const caret = handle.exportCaret();
-		const from = Math.min(caret.anchor, caret.head);
-		const to = Math.max(caret.anchor, caret.head);
-		if (from === to) {
+		if (caret.anchor === caret.head) {
 			toast("Select some text first, then choose Rewrite.", "info");
 			return;
 		}
-		const text = sourceMarkdown.slice(from, to);
+		const range = handle.getMarkdownSelection?.() ?? null;
+		if (!range) {
+			toast(SELECTION_NOT_FOUND, "info");
+			return;
+		}
 		aiTransform.reset();
 		setAiPopover({
 			open: true,
 			selection: {
 				sourceNodeId,
 				sourceMarkdown,
-				selection: text,
-				range: { from, to },
+				selection: passageIn(sourceMarkdown, range),
+				range,
 			},
 		});
 	}, [
@@ -218,9 +236,6 @@ export function useAiFeatures({
 
 	const runAiTransform = useCallback(
 		(req: AiTransformRequest) => {
-			// Rich lens: hand the transform a closure that splices the AI text into
-			// the live ProseMirror selection and returns the new full canonical
-			// markdown (committed once by the hook). raw/vim use the offset path.
 			void aiTransform.transform({
 				instruction: req.instruction,
 				instructionLabel: req.instructionLabel,
@@ -285,7 +300,7 @@ export function useAiFeatures({
 		aiTransform,
 		aiPopover,
 		setAiPopover,
-		aiReview,
+		aiReview: { ...aiReview, run: reviewSavedText },
 		assistView,
 		setAssistView,
 		summonAiTransform,

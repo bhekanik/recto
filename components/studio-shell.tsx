@@ -72,6 +72,7 @@ import {
 } from "@/lib/events";
 import type { ExportSource } from "@/lib/export";
 import {
+	isDocumentListLink,
 	isMacOSPlatform,
 	macAppDocumentURL,
 } from "@/lib/handoff/document-link";
@@ -271,6 +272,12 @@ function StudioWorkspace() {
 			actions.setPaneDocument(paneId, documentId);
 		},
 	});
+	const [isAtList, setIsAtList] = useState(isDocumentListLink);
+	useEffect(() => {
+		if (loading || !isAtList) return;
+		if (activeDocId) setIsAtList(false);
+		else setDocumentSwitcherOpen(true);
+	}, [loading, isAtList, activeDocId, setDocumentSwitcherOpen]);
 	const activeSync = activeDocId ? getDocumentSync(activeDocId) : null;
 	const hasShareEnded = activeSync?.share?.hasEnded ?? false;
 	const ownedDocument = documents?.find((d) => d._id === activeDocId);
@@ -289,12 +296,14 @@ function StudioWorkspace() {
 		latestDocumentId(documents) ?? latestDocumentId(sharedWithMe);
 	const { setPaneDocument } = actions;
 	useEffect(() => {
-		if (!linkSettled || creating || activeDocId || !activePaneId) return;
+		if (!linkSettled || isAtList || creating || activeDocId || !activePaneId)
+			return;
 		if (!fallbackDocumentId) return;
 		setPaneDocument(activePaneId, fallbackDocumentId);
 		dispatchFocusEditor();
 	}, [
 		linkSettled,
+		isAtList,
 		creating,
 		activeDocId,
 		activePaneId,

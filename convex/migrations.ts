@@ -106,6 +106,7 @@ export const backfillDocumentTitleModes = internalMutation({
 			numItems: limit,
 			cursor,
 			maximumRowsRead: limit,
+			maximumBytesRead: 4 * 1024 * 1024,
 		});
 
 		let updated = 0;

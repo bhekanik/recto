@@ -23,6 +23,7 @@ class FakeEditor {
 	seeds: string[] = [];
 	isEdited = false;
 	carets: number[] = [];
+	focused = 0;
 	readonly scroller = document.createElement("div");
 	readonly surface = this.scroller.appendChild(document.createElement("div"));
 	onChange: () => void = () => {};
@@ -49,7 +50,9 @@ class FakeEditor {
 			getCmView: () => null,
 			getRootElement: () => this.surface,
 			isFocused: () => false,
-			focus: () => {},
+			focus: () => {
+				this.focused += 1;
+			},
 			exportCaret: () => ({ offset: 7, anchor: 7, head: 7 }),
 			importCaret: ({ head }: CaretPosition) => {
 				if (studio.isViewLive) this.carets.push(head);
@@ -67,6 +70,7 @@ const studio = vi.hoisted(() => ({
 	raw: [] as unknown[],
 	typed: "",
 	head: "",
+	held: "",
 	store: "",
 	activePaneId: "1",
 	generation: 0,
@@ -134,6 +138,7 @@ vi.mock("@/lib/workspace/workspace-context", async () => {
 		getHeadNodeId: () => "head",
 		materializeAt: () => studio.head,
 		getRecordedText: () => studio.head,
+		getHeldText: () => studio.held || null,
 	};
 	const getDocumentHistory = () => history;
 	return {
@@ -150,7 +155,7 @@ vi.mock("@/lib/workspace/workspace-context", async () => {
 
 const { PaneEditor } = await import("./pane-editor");
 await (await import("@/lib/editor/load")).loadEditors();
-const { SWITCH_MODE_EVENT } = await import("@/lib/events");
+const { FOCUS_EDITOR_EVENT, SWITCH_MODE_EVENT } = await import("@/lib/events");
 
 let root: Root;
 let modes: Mode[];
@@ -165,6 +170,7 @@ beforeEach(() => {
 	studio.previewed.length = 0;
 	studio.toasts.length = 0;
 	studio.activePaneId = "1";
+	studio.held = "";
 	studio.isViewLive = true;
 	studio.viewState = { selection: null, scrollTop: 0 };
 	studio.setMode = (paneId, mode) => {
@@ -309,6 +315,21 @@ it("hands the newest words to the pane the writer moves to", async () => {
 	expect(rich(0).text).toBe("One two three.\n");
 });
 
+it("commits nothing when the writer opens or picks a pane showing another device's text", async () => {
+	const { rich } = await open("One.\n", "rich");
+	const flushes: (boolean | undefined)[] = [];
+	studio.held = "One, from another device.\n";
+	publish(studio.held);
+	studio.sync.flushHistory = (opts?: { typedOnly?: boolean }) =>
+		flushes.push(opts?.typedOnly);
+	modes = ["rich", "rich"];
+	await activate("2");
+	expect(rich(1).text).toBe(studio.held);
+	await activate("1");
+	expect(rich(0).text).toBe(studio.held);
+	expect(new Set(flushes)).toEqual(new Set([true]));
+});
+
 it("records the text of the pane typed in, not of the active one", async () => {
 	const { rich } = await open("One.\n", "rich", "rich");
 	rich(1).type("Typed in the second pane.\n");
@@ -355,6 +376,38 @@ it("does not render the hidden preview while the writer types", async () => {
 	commit();
 	await render();
 	expect(studio.previewed.slice(shown)).not.toContain("One two three.\n");
+});
+
+it("does not take the focus back once the writer has left the pane", async () => {
+	const frames: FrameRequestCallback[] = [];
+	vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
+		frames.push(frame),
+	);
+	const { rich } = await open("One.\n", "rich", "rich");
+	const focused = rich(0).focused;
+	await activate("2");
+	for (const frame of frames.splice(0)) frame(0);
+	vi.unstubAllGlobals();
+	expect(focused).toBeGreaterThan(0);
+	expect(rich(0).focused).toBe(focused);
+});
+
+it.each([
+	"rich",
+	"raw",
+] as const)("does not take the focus back to %s when another pane gets it in the same frame", async (mode) => {
+	const { rich, raw } = await open("One.\n", mode, "rich");
+	const editor = mode === "rich" ? rich(0) : raw(0);
+	const frames: FrameRequestCallback[] = [];
+	vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
+		frames.push(frame),
+	);
+	window.dispatchEvent(new Event(FOCUS_EDITOR_EVENT));
+	const { focused } = editor;
+	await activate("2");
+	for (const frame of frames.splice(0)) frame(0);
+	vi.unstubAllGlobals();
+	expect(editor.focused).toBe(focused);
 });
 
 it("opens at the top when no place is saved", async () => {

@@ -34,6 +34,7 @@ function controller(): AlternativesController {
 		open: vi.fn(() => null),
 		openAt: vi.fn(),
 		showPassage: vi.fn(),
+		follow: vi.fn(() => () => null),
 		close: vi.fn(),
 		add: vi.fn(),
 		addSuggested: vi.fn(() => true),

@@ -6,6 +6,10 @@
  */
 
 export const DOC_QUERY_PARAM = "doc";
+const DOCUMENT_LIST_PARAM = "documents";
+
+/** Opens the studio at the document list, without the documents open before. */
+export const DOCUMENT_LIST_PATH = `/?${DOCUMENT_LIST_PARAM}`;
 export const MAC_APP_SCHEME = "recto";
 
 type NavigatorPlatform = {
@@ -33,10 +37,16 @@ export function parseDocSearchParam(search: string): string | null {
 	return value.length > 0 ? value : null;
 }
 
-/** Path + search + hash with `doc` removed, for `history.replaceState`. */
+export function isDocumentListLink(): boolean {
+	const search = globalThis.window?.location.search;
+	return new URLSearchParams(search).has(DOCUMENT_LIST_PARAM);
+}
+
+/** Path + search + hash with our parameters removed, for `history.replaceState`. */
 export function stripDocSearchParam(href: string): string {
 	const url = new URL(href);
 	url.searchParams.delete(DOC_QUERY_PARAM);
+	url.searchParams.delete(DOCUMENT_LIST_PARAM);
 	return `${url.pathname}${url.search}${url.hash}`;
 }
 

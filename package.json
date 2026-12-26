@@ -37,7 +37,7 @@
 		"culori": "4.0.2",
 		"postcss": "8.5.23",
 		"shadcn": "^4.24.1",
-		"style-dictionary": "5.5.2"
+		"style-dictionary": "5.8.1"
 	},
 	"peerDependencies": {
 		"typescript": "^5"
@@ -75,7 +75,7 @@
 		"convex": "^1.48.0",
 		"convex-test": "^0.0.53",
 		"diff": "^9.0.0",
-		"happy-dom": "^20.14.6",
+		"happy-dom": "^21.0.4",
 		"harper.js": "3.2.0",
 		"js-yaml": "^4.3.2",
 		"jsdom": "^29.1.1",
@@ -116,12 +116,13 @@
 		"vite": "^8.4.4",
 		"vitest": "^4.1.12",
 		"write-good": "^1.0.8",
-		"zod": "3.25.76"
+		"zod": "4.6.7"
 	},
 	"patchedDependencies": {
 		"adverb-where@0.2.6": "patches/adverb-where@0.2.6.patch"
 	},
 	"overrides": {
-		"ws": "^8.23.0"
+		"ws": "^8.23.0",
+		"katex": "0.18.10"
 	}
 }

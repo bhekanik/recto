@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseMarkdown } from "@/lib/markdown/parse";
 import {
 	cutRanges,
 	cutting,
@@ -44,6 +45,7 @@ describe("the Lab's trim proposal", () => {
 					{ from: 10, to: 20, reason: "" },
 					{ from: 0, to: 4, reason: "" },
 					{ from: 15, to: 25, reason: "" },
+					{ from: 12, to: 14, reason: "" },
 					{ from: 50, to: 99, reason: "" },
 					{ from: 30, to: 30, reason: "" },
 				],
@@ -120,6 +122,108 @@ describe("the Lab's trim proposal", () => {
 		expect(withoutRanges(base, [at("So, "), at(" really")])).toBe(
 			"basically, the plan works. It does work well.",
 		);
+	});
+
+	it("closes the marks that several cuts leave open", () => {
+		const base =
+			"One **two three** four five.\n\nSee [the old site](https://x.y/a) right now and _then_ go.\n";
+		const at = (words: string) => ({
+			from: base.indexOf(words),
+			to: base.indexOf(words) + words.length,
+		});
+		expect(
+			cutting(emptyWritingState(), base, [
+				at(" three** four"),
+				at("old "),
+				at(" and _then_"),
+			])?.markdown,
+		).toBe(
+			"One **two** five.\n\nSee [the site](https://x.y/a) right now go.\n",
+		);
+	});
+
+	it.each([
+		[
+			"touch",
+			"One **two** **three four** five.\n",
+			["**two**", " **three "],
+			"One **four** five.\n",
+		],
+		[
+			"have only the end of a mark between them",
+			"One _**two**_ _**three four**_ five.\n",
+			["**two**", " _**three "],
+			"One _**four**_ five.\n",
+		],
+		[
+			"cross blocks",
+			"One **two x three**\n\nMid.\n\nEnd **four five six seven**.\n\nTail.\n",
+			["One **two", " three**\n\nMid.\n\nEnd **four "],
+			" **xfive six seven**.\n\nTail.\n",
+		],
+	])("keeps the words around cuts that %s", (_, base, words, expected) => {
+		const cuts = words.map((cut) => ({
+			from: base.indexOf(cut),
+			to: base.indexOf(cut) + cut.length,
+		}));
+		expect(cutting(emptyWritingState(), base, cuts)?.markdown).toBe(expected);
+	});
+
+	it.each([
+		["10. zero\n\n9. nine\n\n       **code**\n", "9. nine\n\n"],
+		["1. first\n\n       code\n\n2. second\n", "1. "],
+		["10. zero\n\n- one\n\n      **code**\n", "- one\n\n"],
+		["Zero.\n\n- one\n\n      code\n\n- two\n", "- one\n\n"],
+		["One.\n\n## Two\nThree.\n", "\n## Two\n"],
+		["- [x] done\n\n- two\n\n  body\n", "- two\n\n"],
+	])("refuses a cut in %j that changes a block it does not touch", (base, cut) => {
+		const from = base.indexOf(cut);
+		const range = { from, to: from + cut.length };
+		expect(cutting(emptyWritingState(), base, [range])).toBeNull();
+	});
+
+	it.each([
+		["Keep **bold** and tail.\n", ["Keep **bo", " and tail.\n"], "**ld**"],
+		[
+			"- one\r\n- **two** three\r\n- four\r\n",
+			["**t", " three\r\n- four\r\n"],
+			"- one\r\n- **wo**",
+		],
+	])("keeps the words before a cut to the end of %j", (base, words, expected) => {
+		const cuts = words.map((cut) => ({
+			from: base.indexOf(cut),
+			to: base.indexOf(cut) + cut.length,
+		}));
+		expect(cutting(emptyWritingState(), base, cuts)?.markdown).toBe(expected);
+	});
+
+	it.each([
+		["paragraphs", "This is", "\n\n"],
+		["one list", "- This is", "\n"],
+	])("makes a hundred cuts in %s without a full read for each", (_, start, end) => {
+		const line = `${start} a **typical paragraph** with _italic phrases_ in it.`;
+		const draft = `${line}${end}`.repeat(800);
+		const cuts = [...draft.matchAll(/typical/g)]
+			.filter((_, index) => index % 8 === 0)
+			.map(({ index }) => ({ from: index, to: index + "typical".length }));
+		const timeOf = (work: () => void) => {
+			const start = performance.now();
+			work();
+			return performance.now() - start;
+		};
+		const read = timeOf(() => parseMarkdown(draft));
+		let cut: ReturnType<typeof cutting> = null;
+		const cutTime = timeOf(() => {
+			cut = cutting(emptyWritingState(), draft, cuts);
+		});
+		expect(cut).toMatchObject({
+			markdown: draft
+				.replace(/typical/g, (word, at) =>
+					cuts.some(({ from }) => from === at) ? "" : word,
+				)
+				.replaceAll("** paragraph**", " **paragraph**"),
+		});
+		expect(cutTime).toBeLessThan(10 * read);
 	});
 
 	it("refuses cuts that overlap or run past the text", () => {
