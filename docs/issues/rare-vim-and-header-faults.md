@@ -1,6 +1,6 @@
 # Rare faults left in Vim, in the Mac header reader and in Rich
 
-Status: open. Found by the review of pull request #176. All of them were there before that pull request, and nearly all of them need unusual text.
+Status: open. Found by the reviews of pull request #176. All of them were there before that pull request, unless the text says otherwise, and nearly all of them need unusual text.
 
 In the steps, 👨‍👩‍👧‍👦 is one character made of 11 UTF-16 code units, and 🇿🇦 is one made of 4.
 
@@ -35,10 +35,31 @@ The fix is to bind the arrows, Backspace and Delete in Insert mode to `previousC
 
 `ciw`, `db` and `w` do the same. The letter `é` as one code point works. Upstream reads its word test once, when it loads (`wordCharTest`), so `CodeMirror.isWordChar` cannot change it later. The Mac could take the change in `packages/recto-vim-js/src/adapter.js`, but then the Mac and the web would differ. The fix is to replace the word motions and text objects in `packages/recto-vim-js/src/characters.js`, or to change the test upstream.
 
-## Vim on the Mac: two faults with emoji
+## Vim on the Mac: an emoji cannot be typed in the `:` or `/` line
 
-- **A visual block leaves out an emoji in its last column.** `RectoCM.setSelections` moves the end of each row back to the start of the character.
-- **An emoji cannot be typed in the `:` or `/` line.** `packages/recto-vim-js/src/prompt.js` takes only keys of one code unit. `:s/👩/X/` then has an empty pattern, and Vim uses the last search.
+`packages/recto-vim-js/src/prompt.js` takes only keys of one code unit. `:s/👩/X/` then has an empty pattern, and Vim uses the last search.
+
+## Vim on the web: `r` with an emoji writes half of it
+
+Press `r` and put in 🔥 with one key event. `abc` becomes `a`, one half of the emoji, `c`. Upstream's `lastChar` takes the last code unit of the key. On the Mac nothing happens.
+
+## Vim: the cursor after `p` on an emoji is on the emoji
+
+1. Open `a👨‍👩‍👧‍👦b`. Press `y`, `l`, `l`, `p`. The text is right.
+2. The cursor is on the emoji, not on the pasted `a`. `x` now deletes the emoji. `]p` does the same.
+
+Upstream counts the character under the cursor as one code unit. Do not repair the cursor inside the paste again without the random test in `packages/recto-vim-js/test/random-characters.ts`: an earlier repair hid that a block paste deleted text.
+
+## Vim: an emoji of two code units is counted wrong in two places
+
+The cause is `updateSelectionForSurrogateCharacters` upstream. It adds one code unit to a selection that starts on such an emoji, also when it should not.
+
+- **`v` on 🎩 selects one character too many.** Open `🎩bd` and press `v`, `d`. The result is `d`, not `bd`.
+- **An operator whose motion does not move deletes the emoji.** Open `🎩c`, and press `dFb` or `d0` on 🎩. The emoji goes, but nothing should happen. Before pull request #176, the web deleted only half of it, which left a broken character. The Mac always deleted all of it.
+
+## Vim: a block that is pasted over a visual selection loses text
+
+Copy a block of two rows with `Ctrl-V`, `+`, `y`. Select a character with `v` and press `p`. On the web, the selected character goes and the command stops with an error. On the Mac, each character of the block goes into a row of its own. This happens with plain text too. Upstream treats the text of the block as a list of rows (`continuePaste`, the `blockwise` case in visual mode).
 
 ## Vim on the web: a visual block changes one row only
 
@@ -62,6 +83,14 @@ The fix is to bind the arrows, Backspace and Delete in Insert mode to `previousC
 | a blank line, then `title: null` | title `null` | no title |
 
 The fix is to call the rule in `MarkdownHeader.swift` from `Frontmatter.parse`. Do it with the change in [the engine](mac-editor-hides-an-opening-passage.md), because the engine hides these blocks today.
+
+## Mixed line ends after Rich tidies a passage in a Windows draft
+
+`normalizeMarkdown` and `joinTyped` read an opening passage between two rules as one `yaml` node. They write `\n` around it and keep `\r\n` inside it. `---\r\n\r\nNote: buy milk\r\n\r\n---` becomes `---\n\r\nNote: buy milk\r\n\n---`. The words stay. The fix is to give the node's value the line ends of the output.
+
+## The Mac outline is one place off after a byte order mark
+
+For `\uFEFF# Heading`, Swift's `Outline.parse` gives the heading at offset 1. The web and the shared bundle give 0, because `remark` removes the mark first. The fix is to use one of the two for all readers.
 
 ## Rich: a title added to a broken header turns the header into a heading
 

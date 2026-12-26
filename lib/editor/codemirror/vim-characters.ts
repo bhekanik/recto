@@ -2,6 +2,7 @@ import { CodeMirror, Vim } from "@replit/codemirror-vim";
 
 import {
 	countWholeCharacters,
+	isPasting,
 	matchWholeCharacters,
 } from "@/packages/recto-vim-js/src/characters.js";
 import {
@@ -14,9 +15,9 @@ type Place = { line: number; ch: number };
 
 /**
  * Vim counts in UTF-16 code units, so a command could cut an emoji or an
- * accented letter in two. The motions, `r`, `p` and `:s` are the Mac editor's
- * own; the adapter methods below widen every other place that Vim asks for, as
- * `RectoCM` does on the Mac.
+ * accented letter in two. The motions, `r`, paste and search are the Mac
+ * editor's own; the adapter methods below widen every other place that Vim asks
+ * for, as `RectoCM` does on the Mac.
  */
 export function keepCharactersWholeInVim(): void {
 	countWholeCharacters(Vim, CodeMirror.commands.newlineAndIndent);
@@ -30,7 +31,9 @@ export function keepCharactersWholeInVim(): void {
 	const endOf = (cm: CodeMirror, { line, ch }: Place) =>
 		cm.clipPos({ line, ch: clusterEnd(cm.getLine(line), ch) });
 	const caretAt = (cm: CodeMirror, place: Place) =>
-		cm.state.vim?.insertMode ? endOf(cm, place) : startOf(cm, place);
+		cm.state.vim?.insertMode || isPasting(cm)
+			? endOf(cm, place)
+			: startOf(cm, place);
 	const wholeRange = (cm: CodeMirror, from: Place, to: Place) => {
 		const isPoint = from.line === to.line && from.ch === to.ch;
 		return { from: (isPoint ? endOf : startOf)(cm, from), to: endOf(cm, to) };
@@ -40,7 +43,7 @@ export function keepCharactersWholeInVim(): void {
 
 	adapter.setCursor = function (line: number | Place, ch?: number) {
 		const place = typeof line === "object" ? line : { line, ch: ch ?? 0 };
-		setCursor.call(this, caretAt(this, place));
+		setCursor.call(this, isPasting(this) ? place : caretAt(this, place));
 	};
 	adapter.setSelections = function (selections, main) {
 		const whole = selections.map(({ anchor, head }) => {

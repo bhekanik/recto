@@ -1,5 +1,5 @@
 import { history } from "@codemirror/commands";
-import { EditorState } from "@codemirror/state";
+import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { type CodeMirror, getCM, Vim, vim } from "@replit/codemirror-vim";
 import { act, createElement, createRef } from "react";
@@ -8,6 +8,13 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import suite from "@/packages/recto-vim-js/fixtures/keystroke-suite.json";
 import { parseKeys } from "@/packages/recto-vim-js/test/harness";
+import {
+	cutIn,
+	lostIn,
+	plain,
+	plainCase,
+	randomCases,
+} from "@/packages/recto-vim-js/test/random-characters";
 import type { CodeMirrorEditorHandle } from "./editor";
 
 type Editor = { view: EditorView; cm: CodeMirror };
@@ -40,43 +47,68 @@ const PLAIN_COMMANDS = [
 	":%s/^/> /<CR>",
 ];
 
-function plainResults() {
-	return PLAIN_TEXTS.flatMap((doc) =>
-		[0, 1, 3].flatMap((column) =>
-			PLAIN_COMMANDS.map((keys) => {
-				const parent = document.body.appendChild(document.createElement("div"));
-				const view = new EditorView({
-					doc,
-					extensions: [
-						vim(),
-						history(),
-						EditorState.allowMultipleSelections.of(true),
-					],
-					parent,
-				});
-				const cm = getCM(view);
-				if (!cm) throw new Error("Vim is off");
-				Vim.getRegisterController().unnamedRegister.setText("");
-				cm.setCursor(0, column);
-				press({ view, cm }, keys);
-				const { visualMode, visualBlock, insertMode } = cm.state.vim ?? {};
-				const places = cm
-					.listSelections()
-					.map(({ anchor: a, head }) => [a.line, a.ch, head.line, head.ch]);
-				const text = cm.getValue();
-				view.destroy();
-				parent.remove();
-				return JSON.stringify({
-					start: [doc, column, keys],
-					text,
-					places,
-					modes: [visualMode, visualBlock, insertMode].map(Boolean),
-				});
-			}),
-		),
-	);
+function runInCodeMirror(
+	doc: string,
+	[line, ch]: readonly [number, number],
+	keys: string,
+	hasRows = true,
+) {
+	const parent = document.body.appendChild(document.createElement("div"));
+	const view = new EditorView({
+		doc,
+		extensions: [
+			vim(),
+			history(),
+			EditorState.allowMultipleSelections.of(hasRows),
+		],
+		parent,
+	});
+	const cm = getCM(view);
+	if (!cm) throw new Error("Vim is off");
+	Vim.getRegisterController().unnamedRegister.setText("");
+	cm.setCursor(line, ch);
+	press({ view, cm }, keys);
+	const { visualMode, visualBlock, insertMode } = cm.state.vim ?? {};
+	const places = cm
+		.listSelections()
+		.map(({ anchor: a, head }) => [a.line, a.ch, head.line, head.ch]);
+	const text = cm.getValue();
+	view.destroy();
+	parent.remove();
+	return {
+		text,
+		places,
+		modes: [visualMode, visualBlock, insertMode].map(Boolean),
+	};
 }
 
+const plainResults = () =>
+	PLAIN_TEXTS.flatMap((doc) =>
+		[0, 1, 3].flatMap((column) =>
+			PLAIN_COMMANDS.map((keys) =>
+				JSON.stringify({
+					start: [doc, column, keys],
+					...runInCodeMirror(doc, [0, column], keys),
+				}),
+			),
+		),
+	);
+
+const RANDOM = [true, false].flatMap((hasRows) =>
+	[1, 2, 3].flatMap((seed) =>
+		randomCases(seed, 400).map((one) => {
+			const { text, cursor, keys } = one;
+			const letters = plainCase(text, cursor);
+			return {
+				...one,
+				hasRows,
+				unchanged: runInCodeMirror(text, cursor, keys, hasRows).text,
+				theirs: runInCodeMirror(letters.text, letters.cursor, keys, hasRows)
+					.text,
+			};
+		}),
+	),
+);
 const upstream = plainResults();
 const { CodeMirrorEditor } = await import("./editor");
 
@@ -85,6 +117,20 @@ afterEach(() => close());
 
 it("treats plain text as upstream does", () => {
 	expect(plainResults()).toEqual(upstream);
+});
+
+it("counts whole characters or does what upstream does, and loses no text", () => {
+	for (const one of RANDOM) {
+		const { text, cursor, keys, rule, hasRows, unchanged, theirs } = one;
+		const ours = runInCodeMirror(text, cursor, keys, hasRows).text;
+		if (ours === unchanged) continue;
+		const where = JSON.stringify({ text, cursor, keys, hasRows, ours });
+		expect(cutIn(ours), where).toEqual([]);
+		if (rule === "same") expect(plain(ours), where).toBe(theirs);
+		if (rule === "added") expect(lostIn(text, ours, text), where).toEqual([]);
+		if (rule === "kept")
+			expect(lostIn(text, ours, unchanged), where).toEqual([]);
+	}
 });
 
 async function open(text: string): Promise<Editor> {
@@ -109,6 +155,11 @@ async function open(text: string): Promise<Editor> {
 }
 
 const isWide = (text: string) => /[^\p{ASCII}]/u.test(text);
+
+function allowRows({ view }: Editor) {
+	const rows = EditorState.allowMultipleSelections.of(true);
+	view.dispatch({ effects: StateEffect.appendConfig.of(rows) });
+}
 
 function press({ view, cm }: Editor, keys: string): string {
 	const dispatch = (target: Element, key: string, keyCode: number) =>
@@ -155,14 +206,6 @@ it.each([
 		expectText: `${FAMILY}Xb`,
 	},
 	{
-		name: "r in a visual block that ends on a family",
-		text: `a${FAMILY}c`,
-		cursor: [0, 0],
-		keys: "<C-v>lr-x",
-		expectText: "-c",
-		expectCursor: [0, 0],
-	},
-	{
 		name: "p on a family",
 		text: `a${FAMILY}b`,
 		cursor: [0, 1],
@@ -192,6 +235,7 @@ it.each([
 	},
 ])("$name", async ({ text, cursor, keys, expectText, expectCursor }) => {
 	const editor = await open(text);
+	if (keys.startsWith("<C-v>+")) allowRows(editor);
 	const [line = 0, ch = 0] = cursor;
 	editor.cm.setCursor(line, ch);
 	expect(press(editor, keys)).toBe(expectText.trimEnd());

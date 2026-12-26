@@ -30,8 +30,12 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 	 * Out-of-range results are produced deliberately, exactly as upstream does: `3l`
 	 * on a two-character line returns ch 3 and `clipCursorToContent` clamps it. The
 	 * cluster steppers keep counting past both ends for that reason.
+	 *
+	 * On an emoji of one surrogate pair, upstream's `v` leaves its selection between
+	 * the two halves and hands the motion the place after it. The step starts from
+	 * the emoji.
 	 */
-	Vim.defineMotion("moveByCharacters", (cm, head, motionArgs) => {
+	Vim.defineMotion("moveByCharacters", (cm, head, motionArgs, vim) => {
 		const repeat = motionArgs.repeat;
 		if (!Number.isFinite(repeat)) {
 			// Preserve upstream behaviour (NaN in, NaN out) rather than inventing a
@@ -41,7 +45,8 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 		}
 		const line = cm.getLine(head.line);
 		const step = motionArgs.forward ? nextCluster : previousCluster;
-		let ch = head.ch;
+		const selected = vim.visualMode ? vim.sel.head.ch : head.ch;
+		let ch = clusterStart(line, Math.min(head.ch, selected));
 		for (let n = repeat; n > 0; n--) ch = step(line, ch);
 		return new Pos(head.line, ch);
 	});
@@ -126,33 +131,55 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 	});
 
 	/**
-	 * `p` — upstream counts the character under the cursor as one code unit, so
-	 * after an emoji it put the cursor back on the emoji.
+	 * `p`, `P`, `]p` and `[p` are upstream's. A block paste moves the cursor to a
+	 * column and selects that column in every row before it writes. Snapped to a
+	 * whole character, the two columns differ and the paste writes over the text
+	 * between them, so the adapters leave the cursor alone until it is done.
 	 */
-	Vim.defineAction("pasteAfterCharacter", function (cm, actionArgs, vim) {
+	Vim.defineAction("pasteAroundCharacters", function (cm, actionArgs, vim) {
 		const continuePaste = (cm, args, vim, text, register) => {
-			const { line, ch } = cm.getCursor();
-			const { length } = cm.getLine(line);
-			const end = Math.min(nextCluster(cm.getLine(line), ch), length);
-			const isWide = !vim.visualMode && end - ch > 1;
-			this.continuePaste(cm, args, vim, text, register);
-			if (!text || !isWide || register.linewise) return;
-			if (register.blockwise || text.includes("\n")) {
-				cm.setCursor(new Pos(line, end));
-				return;
+			pasting.add(cm);
+			try {
+				this.continuePaste(cm, args, vim, text, register);
+			} finally {
+				pasting.delete(cm);
 			}
-			const last = end + text.length * (args.repeat || 1) - 1;
-			cm.setCursor(new Pos(line, clusterStart(cm.getLine(line), last)));
+			if (text) cm.setCursor(cm.getCursor());
 		};
 		this.paste.call({ ...this, continuePaste }, cm, actionArgs, vim);
 	});
-	Vim.mapCommand(
-		"p",
-		"action",
-		"pasteAfterCharacter",
-		{ after: true, isEdit: true },
-		{ isEdit: true },
-	);
+	for (const [keys, place] of [
+		["p", { after: true }],
+		["P", { after: false }],
+		["]p", { after: true, matchIndent: true }],
+		["[p", { after: false, matchIndent: true }],
+	]) {
+		const args = { ...place, isEdit: true };
+		Vim.mapCommand(keys, "action", "pasteAroundCharacters", args, {
+			isEdit: true,
+		});
+	}
+
+	/**
+	 * `T`, `;` and `,` — upstream stops one code unit after the character it
+	 * found, which is inside an accented letter. They stop after all of it.
+	 */
+	for (const name of ["moveTillCharacter", "repeatLastCharacterSearch"]) {
+		Vim.defineMotion(`${name}Whole`, function (cm, head, motionArgs) {
+			const place = this[name](cm, head, motionArgs);
+			if (!place || place.ch >= head.ch) return place;
+			return new Pos(place.line, clusterEnd(cm.getLine(place.line), place.ch));
+		});
+	}
+	Vim.mapCommand("T<character>", "motion", "moveTillCharacterWhole", {
+		forward: false,
+	});
+	Vim.mapCommand(";", "motion", "repeatLastCharacterSearchWhole", {
+		forward: true,
+	});
+	Vim.mapCommand(",", "motion", "repeatLastCharacterSearchWhole", {
+		forward: false,
+	});
 
 	Vim.defineAction("insertAtTextStart", function (cm, actionArgs, vim) {
 		const { line } = cm.getCursor("head");
@@ -165,10 +192,21 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 	});
 }
 
+/** Half an emoji or a flag, or a mark or a vowel without its letter. */
+const isPart = (text = "") =>
+	/^(?:\u200d|[\p{M}\p{Emoji_Modifier}\u1160-\u11ff\udc00-\udfff]|\p{RI}$)|[\ud800-\udbff]$/u.test(
+		text,
+	);
+
+const pasting = new WeakSet();
+
+/** @param {any} cm */
+export const isPasting = (cm) => pasting.has(cm);
+
 /**
- * Make every search of `adapter` match whole characters: a match that ends
- * inside one takes all of it, and one that starts inside a character is not a
- * match. `:s` then never leaves half an emoji or a loose accent.
+ * Make every search of `adapter` match whole characters: a match that starts or
+ * ends inside one is no match. Only a match without groups that ends inside a
+ * character takes all of it, so `:s/./X/` replaces an emoji.
  *
  * @param {any} adapter the prototype of the editor the vim core drives
  */
@@ -188,18 +226,22 @@ export function matchWholeCharacters(adapter) {
 				found = null;
 				while (!found && cursor.find(back)) {
 					const from = cursor.from();
-					const end = cursor.to();
+					const to = cursor.to();
+					const line = this.getLine(to.line);
+					const end = clusterEnd(line, to.ch);
+					const isWide = end !== to.ch;
 					if (clusterStart(this.getLine(from.line), from.ch) !== from.ch)
 						continue;
-					const ch = clusterEnd(this.getLine(end.line), end.ch);
-					const rest = this.getLine(end.line).slice(end.ch, ch);
-					const [whole] = cursor.match;
-					const match = rest
-						? cursor.match.map((part) =>
-								part && whole.endsWith(part) ? part + rest : part,
-							)
-						: cursor.match;
-					found = { from, to: new Pos(end.line, ch), match, rest };
+					const [, ...groups] = cursor.match;
+					if (groups.length > 0 && (isWide || groups.some(isPart))) continue;
+					found = {
+						from,
+						to: isWide ? new Pos(to.line, end) : to,
+						match: isWide
+							? [cursor.match[0] + line.slice(to.ch, end)]
+							: cursor.match,
+						isWide,
+					};
 				}
 				return found?.match;
 			},
@@ -207,7 +249,7 @@ export function matchWholeCharacters(adapter) {
 			to: () => found?.to,
 			replace: (text) => {
 				if (!found) return;
-				if (!found.rest) {
+				if (!found.isWide) {
 					cursor.replace(text);
 					found.to = cursor.to();
 					return;

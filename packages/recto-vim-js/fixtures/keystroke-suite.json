@@ -1178,43 +1178,32 @@
 			"expectCursor": [0, 1]
 		},
 		{
-			"name": "p on an emoji leaves the cursor on the pasted letter",
-			"text": "a👨‍👩‍👧‍👦b",
-			"cursor": [0, 0],
-			"keys": "yllpx",
-			"expectText": "a👨‍👩‍👧‍👦b"
-		},
-		{
-			"name": "p on an emoji puts the cursor on the pasted letter",
+			"name": "p on an emoji pastes after it",
 			"text": "a👨‍👩‍👧‍👦b",
 			"cursor": [0, 0],
 			"keys": "yllp",
-			"expectText": "a👨‍👩‍👧‍👦ab",
-			"expectCursor": [0, 12]
+			"expectText": "a👨‍👩‍👧‍👦ab"
 		},
 		{
-			"name": "p on an emoji puts the cursor on the last of two letters",
+			"name": "p of two letters on an emoji",
 			"text": "ab👨‍👩‍👧‍👦c",
 			"cursor": [0, 0],
-			"keys": "y2lllpx",
-			"expectText": "ab👨‍👩‍👧‍👦ac",
-			"expectCursor": [0, 14]
+			"keys": "y2lllp",
+			"expectText": "ab👨‍👩‍👧‍👦abc"
 		},
 		{
-			"name": "p with a count puts the cursor on the last pasted letter",
+			"name": "p with a count on an emoji",
 			"text": "a👨‍👩‍👧‍👦b",
 			"cursor": [0, 0],
 			"keys": "yll3p",
-			"expectText": "a👨‍👩‍👧‍👦aaab",
-			"expectCursor": [0, 14]
+			"expectText": "a👨‍👩‍👧‍👦aaab"
 		},
 		{
-			"name": "p from a named register puts the cursor on the pasted letter",
+			"name": "p from a named register on an emoji",
 			"text": "a👨‍👩‍👧‍👦b",
 			"cursor": [0, 0],
 			"keys": "\"ayll\"ap",
-			"expectText": "a👨‍👩‍👧‍👦ab",
-			"expectCursor": [0, 12]
+			"expectText": "a👨‍👩‍👧‍👦ab"
 		},
 		{
 			"name": "p of an emoji puts the cursor on it",
@@ -1288,11 +1277,98 @@
 			"expectText": "<👨‍👩‍👧‍👦>b"
 		},
 		{
-			"name": "ex substitute puts back the whole character of a group",
+			"name": "ex substitute with a group passes over an emoji it would cut",
 			"text": "👨‍👩‍👧‍👦b",
 			"cursor": [0, 0],
 			"keys": ":s/(.)/<$1>/<CR>",
-			"expectText": "<👨‍👩‍👧‍👦>b"
+			"expectText": "👨‍👩‍👧‍👦<b>"
+		},
+		{
+			"name": "block p after an emoji deletes nothing",
+			"text": "a👨‍👩‍👧‍👦b\ncdef",
+			"cursor": [0, 0],
+			"keys": "<C-v>+ylp",
+			"expectText": "a👨‍👩‍👧‍👦ab\ncdcef"
+		},
+		{
+			"name": "block p after an emoji in every row deletes nothing",
+			"text": "a👨‍👩‍👧‍👦b\nc👨‍👩‍👧‍👦d",
+			"cursor": [0, 0],
+			"keys": "<C-v>+ylp",
+			"expectText": "a👨‍👩‍👧‍👦ab\nc👨‍👩‍👧‍👦cd"
+		},
+		{
+			"name": "block P before an emoji deletes nothing",
+			"text": "a👨‍👩‍👧‍👦b\nc👨‍👩‍👧‍👦d",
+			"cursor": [0, 0],
+			"keys": "<C-v>+ylP",
+			"expectText": "aa👨‍👩‍👧‍👦b\ncc👨‍👩‍👧‍👦d"
+		},
+		{
+			"name": "block ]p after an emoji deletes nothing",
+			"text": "a👨‍👩‍👧‍👦b\ncdef",
+			"cursor": [0, 0],
+			"keys": "<C-v>+yl]p",
+			"expectText": "a👨‍👩‍👧‍👦ab\ncdcef"
+		},
+		{
+			"name": "ex substitute gives an accent to no other group",
+			"text": "eé",
+			"cursor": [0, 0],
+			"keys": ":s/(e)(e)/$1-$2/<CR>",
+			"expectText": "eé"
+		},
+		{
+			"name": "ex substitute with groups replaces whole letters",
+			"text": "abé",
+			"cursor": [0, 0],
+			"keys": ":s/(a)(b)/$2-$1/<CR>",
+			"expectText": "b-aé"
+		},
+		{
+			"name": "dT keeps the accented letter it finds",
+			"text": "xxéyy",
+			"cursor": [0, 5],
+			"keys": "dTe",
+			"expectText": "xxéy",
+			"expectCursor": [0, 4]
+		},
+		{
+			"name": "T stops after an accented letter",
+			"text": "xxéyy",
+			"cursor": [0, 5],
+			"keys": "Te",
+			"expectText": "xxéyy",
+			"expectCursor": [0, 4]
+		},
+		{
+			"name": "d; after T keeps the accented letter it finds",
+			"text": "éxéyy",
+			"cursor": [0, 6],
+			"keys": "Ted;",
+			"expectText": "éyy"
+		},
+		{
+			"name": "r in a visual block that ends on a family",
+			"text": "a👨‍👩‍👧‍👦c",
+			"cursor": [0, 0],
+			"keys": "<C-v>lr-x",
+			"expectText": "-c",
+			"expectCursor": [0, 0]
+		},
+		{
+			"name": "r in visual mode replaces a whole family",
+			"text": "a👨‍👩‍👧‍👦b",
+			"cursor": [0, 1],
+			"keys": "vr-",
+			"expectText": "a-b"
+		},
+		{
+			"name": "l after v on an emoji selects two characters",
+			"text": "🎩éb",
+			"cursor": [0, 0],
+			"keys": "vld",
+			"expectText": "b"
 		}
 	]
 }

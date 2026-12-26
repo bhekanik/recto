@@ -20,6 +20,7 @@
  * which is what lets the keystroke suite run headless.
  */
 
+import { isPasting } from "./characters.js";
 import { isLineEnding, RectoDoc } from "./document.js";
 import { StringStream } from "./generated/string-stream.js";
 import { hardWrap, scanForBracket } from "./generated/vim-helpers.js";
@@ -245,6 +246,7 @@ export class RectoCM {
 	 * `a` typed on `a👨‍👩‍👧‍👦b` inserted before the family instead of after it.
 	 */
 	_snapCaret(offset) {
+		if (isPasting(this)) return offset;
 		const text = this.doc.text;
 		return this.state.vim?.insertMode
 			? clusterEnd(text, offset)
@@ -394,10 +396,21 @@ export class RectoCM {
 	}
 
 	setSelections(ranges, primIndex) {
-		this.selections = ranges.map((x) => ({
-			anchor: this._snapCaret(this.doc.indexFromPos(x.anchor)),
-			head: this._snapCaret(this.doc.indexFromPos(x.head)),
-		}));
+		this.selections = ranges.map((x) => {
+			const anchor = this.doc.indexFromPos(x.anchor);
+			const head = this.doc.indexFromPos(x.head);
+			if (anchor === head) {
+				const caret = this._snapCaret(head);
+				return { anchor: caret, head: caret };
+			}
+			const { from, to } = this._clampEditRange(
+				Math.min(anchor, head),
+				Math.max(anchor, head),
+			);
+			return anchor < head
+				? { anchor: from, head: to }
+				: { anchor: to, head: from };
+		});
 		this.mainIndex = primIndex || 0;
 		this._onSelectionChange();
 	}

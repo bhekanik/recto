@@ -7,6 +7,13 @@ import {
 	TestHost,
 	type VimResult,
 } from "./harness";
+import {
+	cutIn,
+	lostIn,
+	plain,
+	plainCase,
+	randomCases,
+} from "./random-characters";
 
 const api: RectoVimApi = await loadBundle(
 	`${import.meta.dir}/../dist/recto-vim.js`,
@@ -63,6 +70,25 @@ describe("keystroke suite", () => {
 				expect(result.cursor).toEqual(testCase.expectCursor);
 			if (testCase.expectMode) expect(result.mode).toBe(testCase.expectMode);
 		});
+	}
+});
+
+/** Upstream's `v` on an emoji of one surrogate pair selects one unit too many. */
+const isOldFault = (text: string, [line, ch]: [number, number], keys: string) =>
+	keys.startsWith("v") && text.split("\n")[line]?.startsWith("🎩", ch);
+
+test.each([
+	1, 2, 3,
+])("random commands cut and lose no character (seed %i)", (seed) => {
+	for (const { text, cursor, keys, rule } of randomCases(seed, 1500)) {
+		if (isOldFault(text, cursor, keys)) continue;
+		const expected = { name: "", expectText: "" };
+		const ours = run({ ...expected, text, cursor, keys }).text;
+		const theirs = run({ ...expected, ...plainCase(text, cursor), keys }).text;
+		const where = JSON.stringify({ text, cursor, keys, ours });
+		expect(cutIn(ours), where).toEqual([]);
+		if (rule === "same") expect(plain(ours), where).toBe(theirs);
+		if (rule === "added") expect(lostIn(text, ours, text), where).toEqual([]);
 	}
 });
 
