@@ -1,6 +1,7 @@
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
 import { api } from "@/convex/_generated/api";
+import type { Id } from "@/convex/_generated/dataModel";
 import { applyPatch, parsePatch } from "@/convex/history";
 import schema from "@/convex/schema";
 
@@ -177,6 +178,44 @@ describe("review.reviewerAppend — suggester input validation", () => {
 		).rejects.toThrow("size limit");
 	});
 
+	it.each([
+		{
+			row: "a patch that splits an emoji",
+			patch: JSON.stringify({ from: 7, to: 8, insert: "" }),
+			snapshot: undefined,
+			message: "Malformed patch",
+		},
+		{
+			row: "a snapshot with half an emoji",
+			patch: JSON.stringify({ from: 0, to: 0, insert: "" }),
+			snapshot: "\ud83d",
+			message: "Malformed patch",
+		},
+		{
+			row: "a patch and snapshot too large for one row",
+			patch: JSON.stringify({ from: 0, to: 0, insert: "x".repeat(600_000) }),
+			snapshot: "x".repeat(600_000),
+			message: "size limit",
+		},
+	])("rejects $row", async ({ patch, snapshot, message }) => {
+		const t = convexTest(schema, modules);
+		const { documentId, ownerNodeId } = await sharedDocWithText(
+			t,
+			"Hello 😀 world",
+		);
+		await expect(
+			t.withIdentity(REVIEWER).mutation(api.review.reviewerAppend, {
+				documentId,
+				nodeId: "r1",
+				parentNodeId: ownerNodeId,
+				patch,
+				snapshot,
+				selection: null,
+				createdAt: 3000,
+			}),
+		).rejects.toThrow(message);
+	});
+
 	it("accepts a valid suggester append (regression guard)", async () => {
 		const t = convexTest(schema, modules);
 		const reviewer = t.withIdentity(REVIEWER);
@@ -194,6 +233,91 @@ describe("review.reviewerAppend — suggester input validation", () => {
 			createdAt: 3000,
 		});
 		expect(res.branchId).toBeDefined();
+	});
+});
+
+describe("review.reviewerAppend — whose branch and node it writes", () => {
+	const BASE = "Base text.";
+	const OTHER = { subject: "other-user", email: "other@example.com" };
+
+	async function twoReviewers() {
+		const t = convexTest(schema, modules);
+		const { documentId, ownerNodeId } = await sharedDocWithText(t, BASE);
+		const owner = t.withIdentity(OWNER);
+		await owner.mutation(api.review.addShare, {
+			documentId,
+			email: OTHER.email,
+			role: "suggester",
+		});
+		const append = (
+			who: typeof OWNER,
+			nodeId: string,
+			branchId?: Id<"reviewBranches">,
+		) =>
+			t.withIdentity(who).mutation(api.review.reviewerAppend, {
+				documentId,
+				branchId,
+				nodeId,
+				parentNodeId: ownerNodeId,
+				patch: fullReplacePatch(BASE, `${BASE} ${nodeId}`),
+				selection: null,
+				createdAt: Number.MAX_SAFE_INTEGER,
+			});
+		const branches = () =>
+			t.run((ctx) => ctx.db.query("reviewBranches").collect());
+		const nodes = () => t.run((ctx) => ctx.db.query("docNodes").collect());
+		return { owner, documentId, ownerNodeId, append, branches, nodes };
+	}
+
+	it("writes to the caller's own open branch when the named one is someone else's or closed", async () => {
+		const s = await twoReviewers();
+		const mine = await s.append(REVIEWER, "r1");
+		const theirs = await s.append(OTHER, "x1", mine.branchId);
+		expect(theirs.branchId).not.toBe(mine.branchId);
+		await s.owner.mutation(api.review.rejectBranch, {
+			documentId: s.documentId,
+			branchId: mine.branchId,
+		});
+		const later = await s.append(REVIEWER, "r2", mine.branchId);
+		expect(
+			(await s.branches()).map((b) => [
+				b._id,
+				b.reviewerUserId,
+				b.headNodeId,
+				b.status,
+			]),
+		).toEqual([
+			[mine.branchId, REVIEWER.subject, "r1", "rejected"],
+			[theirs.branchId, OTHER.subject, "x1", "open"],
+			[later.branchId, REVIEWER.subject, "r2", "open"],
+		]);
+	});
+
+	it("answers a re-sent node as before without moving or opening a branch, and refuses anyone else's node", async () => {
+		const s = await twoReviewers();
+		const first = await s.append(REVIEWER, "r1");
+		await s.append(REVIEWER, "r2", first.branchId);
+		const open = await s.branches();
+		expect(await s.append(REVIEWER, "r1")).toEqual(first);
+		expect(await s.branches()).toEqual(open);
+
+		await s.owner.mutation(api.review.rejectBranch, {
+			documentId: s.documentId,
+			branchId: first.branchId,
+		});
+		const closed = await s.branches();
+		expect(await s.append(REVIEWER, "r1", first.branchId)).toEqual(first);
+		for (const nodeId of [s.ownerNodeId, "r1"]) {
+			await expect(s.append(OTHER, nodeId)).rejects.toThrow("already in use");
+		}
+		expect(await s.branches()).toEqual(closed);
+	});
+
+	it("stamps the server's time, so a suggestion cannot claim to be the newest node", async () => {
+		const s = await twoReviewers();
+		await s.append(REVIEWER, "r1");
+		const node = (await s.nodes()).find((row) => row.nodeId === "r1");
+		expect(node?.createdAt).toBeLessThanOrEqual(Date.now());
 	});
 });
 
