@@ -1,7 +1,7 @@
 "use client";
 
 import { X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { ToastDetail } from "@/lib/ui/toast";
@@ -14,6 +14,7 @@ const ERROR_TOAST_MS = 10_000;
 /** Transient toasts, announced via a polite live region (blueprint 12 §8). */
 export function Toaster() {
 	const [toasts, setToasts] = useState<ToastDetail[]>([]);
+	const cameFrom = useRef<EventTarget | null>(null);
 
 	const dismiss = useCallback(
 		(id: string) => setToasts((prev) => prev.filter((t) => t.id !== id)),
@@ -61,9 +62,14 @@ export function Toaster() {
 					variant="ghost"
 					size="xs"
 					className="-mr-2 text-[var(--color-ink-primary)] underline underline-offset-2"
+					onFocus={(event) => {
+						cameFrom.current = event.relatedTarget;
+					}}
 					onClick={() => {
 						t.action?.run();
 						dismiss(t.id);
+						if (cameFrom.current instanceof HTMLElement)
+							cameFrom.current.focus({ preventScroll: true });
 					}}
 				>
 					{t.action.label}
