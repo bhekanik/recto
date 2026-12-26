@@ -249,13 +249,16 @@ describe("suggested rewrites", () => {
 	const ask = vi.fn(
 		async (_: Issue): Promise<Rewrites | null> => structuredClone(rewrites),
 	);
+	const recall = vi.fn((_: Issue): Rewrites | null => null);
 	const apply = vi.fn(() => true);
 	const turnOn = vi.fn();
 	const open = async (availability: RewriteSource["availability"]) => {
 		ask.mockClear();
+		recall.mockReset();
+		recall.mockReturnValue(null);
 		await act(async () => {
 			publish([VAGUE, FIRST]);
-			root.render(panel({}, { availability, turnOn, ask, apply }));
+			root.render(panel({}, { availability, turnOn, ask, recall, apply }));
 		});
 		await act(async () => pick(VAGUE));
 	};
@@ -357,13 +360,76 @@ describe("suggested rewrites", () => {
 		expect(card()?.textContent).toContain("Both exist.");
 	});
 
-	it("takes the rewrites away when the draft changes, and offers the button", async () => {
-		const change = (documentId: string) =>
-			act(async () => {
-				window.dispatchEvent(
-					new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
-				);
-			});
+	const change = (documentId = "doc") =>
+		act(async () => {
+			window.dispatchEvent(
+				new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
+			);
+		});
+	const MOVED = {
+		...rewrites,
+		draft: "New words. These things exist.",
+		from: 11,
+	};
+
+	it("keeps the rewrites when only other words change, and uses the new place", async () => {
+		await open("ready");
+		await settle();
+		recall.mockReturnValue(MOVED);
+		await change();
+		await act(async () => publish([{ ...VAGUE }, FIRST]));
+		await settle();
+		expect(ask).toHaveBeenCalledOnce();
+		await inCard("Both exist.");
+		expect(apply).toHaveBeenLastCalledWith(MOVED, "Both exist.");
+	});
+
+	it("leaves the focus on the chosen rewrite when only other words change", async () => {
+		await open("ready");
+		await act(async () => pick(VAGUE, "hover"));
+		await act(async () => closeIssue());
+		await act(async () => pick(VAGUE, "hover"));
+		await inCard("Suggest a rewrite");
+		await settle();
+		const second = [...(card()?.querySelectorAll("button") ?? [])].find(
+			({ textContent }) => textContent === "Both exist.",
+		);
+		second?.focus();
+		recall.mockReturnValue(MOVED);
+		await change();
+		expect(document.activeElement).toBe(second);
+	});
+
+	it("shows known rewrites at once, without asking again", async () => {
+		await open("ready");
+		await act(async () => closeIssue());
+		recall.mockReturnValue(rewrites);
+		await act(async () => pick(VAGUE));
+		expect(card()?.textContent).toContain("Both exist.");
+		await settle();
+		expect(ask).not.toHaveBeenCalled();
+	});
+
+	it("asks again for a sentence that had no better wording", async () => {
+		await open("ready");
+		await act(async () => closeIssue());
+		recall.mockReturnValue({ ...rewrites, texts: [] });
+		await act(async () => pick(VAGUE));
+		await settle();
+		expect(ask).toHaveBeenCalledOnce();
+	});
+
+	it("takes the rewrites away when a new check finds other words there", async () => {
+		await open("ready");
+		await settle();
+		await act(async () => publish([{ ...VAGUE }, FIRST]));
+		await settle();
+		expect(ask).toHaveBeenCalledOnce();
+		expect(card()?.textContent).not.toContain("Both exist.");
+		expect(card()?.textContent).toContain("Suggest a rewrite");
+	});
+
+	it("takes the rewrites away when their sentence changes, and offers the button", async () => {
 		await open("ready");
 		await settle();
 		await change("another");
@@ -395,7 +461,9 @@ describe("suggested rewrites", () => {
 		await inCard("Turn on Assist");
 		expect(turnOn).toHaveBeenCalledOnce();
 		await act(async () =>
-			root.render(panel({}, { availability: "ready", turnOn, ask, apply })),
+			root.render(
+				panel({}, { availability: "ready", turnOn, ask, recall, apply }),
+			),
 		);
 		await settle();
 		expect(card()?.textContent).toContain("Desire exists.");

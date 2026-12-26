@@ -141,6 +141,8 @@ export function useLab({
 		setReviewState(next);
 	}, []);
 
+	const answersRef = useRef(new Map<string, readonly string[]>());
+
 	const resolve = useCallback((): {
 		handle: EditorHandle;
 		controller: HistoryController;
@@ -158,6 +160,7 @@ export function useLab({
 		setBusy(null);
 		setProposal(null);
 		setReview(null);
+		answersRef.current.clear();
 	}, [activeDocId, enabled]);
 
 	useEffect(
@@ -384,6 +387,40 @@ export function useLab({
 		[canStart, setBusy, request, runAlternatives, source],
 	);
 
+	const sentenceWith = useCallback(
+		(issue: Issue) => {
+			const draft = live() ?? "";
+			const marked = resolve()?.handle.checks?.rangeIn(issue.id, draft);
+			const range = marked && sentencesAt(draft, marked);
+			if (!range) return null;
+			const passage = draft.slice(range.from, range.to);
+			const problem = `${issue.message} (${issue.text})`.slice(0, 1_000);
+			const key = JSON.stringify([passage, problem]);
+			return { draft, range, passage, problem, key };
+		},
+		[live, resolve],
+	);
+
+	const recallRewrites = useCallback(
+		(issue: Issue): Rewrites | null => {
+			if (!enabled || !activeDocId || answersRef.current.size === 0)
+				return null;
+			const sentence = sentenceWith(issue);
+			const answer = sentence && answersRef.current.get(sentence.key);
+			if (!answer) return null;
+			const { draft, range, passage } = sentence;
+			const texts = fittingRewrites(draft, range, answer);
+			return {
+				documentId: activeDocId,
+				draft,
+				passage,
+				from: range.from,
+				texts,
+			};
+		},
+		[enabled, activeDocId, sentenceWith],
+	);
+
 	const rewriteIssue = useCallback(
 		async (
 			issue: Issue,
@@ -396,15 +433,13 @@ export function useLab({
 			if (!documentId) return null;
 			setBusy({ kind: "rewrite" });
 			if (!isQuiet) await alternativesRef.current.keep();
-			const draft = live() ?? "";
-			const marked = resolve()?.handle.checks?.rangeIn(issue.id, draft);
-			const range = marked && sentencesAt(draft, marked);
-			if (!range) {
+			const sentence = sentenceWith(issue);
+			if (!sentence) {
 				setBusy(null);
 				say("This passage cannot be rewritten here. Edit it instead.", "info");
 				return null;
 			}
-			const passage = draft.slice(range.from, range.to);
+			const { draft, range, passage, problem, key } = sentence;
 			const outcome = await request(
 				documentId,
 				(args) =>
@@ -412,7 +447,7 @@ export function useLab({
 						...args,
 						passage,
 						passageFrom: range.from,
-						problem: `${issue.message} (${issue.text})`.slice(0, 1_000),
+						problem,
 					}),
 				(signal) => savedAs(draft, { signal, isQuiet }),
 			);
@@ -422,14 +457,25 @@ export function useLab({
 				say(outcome.message, outcome.message === NEEDS_EDIT ? "info" : "error");
 				return null;
 			}
+			answersRef.current.set(key, outcome.result.rewrites);
 			if (live() !== draft) {
-				say(DRAFT_CHANGED, "info");
-				return null;
+				const moved = recallRewrites(issue);
+				if (!moved) say(DRAFT_CHANGED, "info");
+				return moved;
 			}
 			const texts = fittingRewrites(draft, range, outcome.result.rewrites);
 			return { documentId, draft, passage, from: range.from, texts };
 		},
-		[canStart, setBusy, resolve, live, request, runRewrite, savedAs],
+		[
+			canStart,
+			setBusy,
+			sentenceWith,
+			recallRewrites,
+			live,
+			request,
+			runRewrite,
+			savedAs,
+		],
 	);
 
 	const applyRewrite = useCallback(
@@ -793,6 +839,7 @@ export function useLab({
 		suggest,
 		suggestAtCaret,
 		rewriteIssue,
+		recallRewrites,
 		applyRewrite,
 		toggle,
 		walk,

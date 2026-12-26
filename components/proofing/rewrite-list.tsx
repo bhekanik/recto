@@ -17,6 +17,7 @@ export type RewriteSource = {
 		issue: Issue,
 		options: { isQuiet: boolean },
 	) => Promise<Rewrites | null>;
+	recall: (issue: Issue) => Rewrites | null;
 	apply: (rewrites: Rewrites, text: string) => boolean;
 };
 

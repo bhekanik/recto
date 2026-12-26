@@ -1605,6 +1605,7 @@ function StudioWorkspace() {
 							availability: assistAvailability,
 							turnOn: toggleAiEnabled,
 							ask: lab.rewriteIssue,
+							recall: lab.recallRewrites,
 							apply: lab.applyRewrite,
 						}}
 					/>
