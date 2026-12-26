@@ -1,5 +1,6 @@
 import Foundation
 import RectoHistory
+import RectoStore
 import Testing
 
 @testable import RectoSync

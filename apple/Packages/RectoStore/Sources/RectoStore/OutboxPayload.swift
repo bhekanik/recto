@@ -1,6 +1,5 @@
 import Foundation
 import RectoHistory
-import RectoStore
 
 /// The JSON body of an outbox row.
 ///

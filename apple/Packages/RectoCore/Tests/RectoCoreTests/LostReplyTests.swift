@@ -273,6 +273,7 @@ struct EditorMac {
     _ = try await server.commitFromOtherClient(
       documentId: documentId, parentNodeId: rootNodeId, markdown: markdown)
     harness = try Harness(directory: Harness.makeDirectory(), transport: server, origin: "mac")
+    try await harness.store.saveSetting(key: RectoStore.deviceOriginKey, json: "mac", dirty: false)
     try await harness.sync.mirrorLibrary(await server.summaries())
     localId = try #require(try await harness.store.documents().first?.localId)
     session = DocumentSession(
@@ -307,7 +308,7 @@ struct EditorMac {
 
   typealias SavedKey = (generation: Int, receipt: UUID)
 
-  func save(_ markdown: String, typedOn textRevision: Int) throws -> SavedKey {
+  func save(_ markdown: String, typedOn textRevision: Int?) throws -> SavedKey {
     let receipt = UUID()
     let generation = try harness.store.saveEditorIngressSynchronously(
       documentLocalId: localId, markdown: markdown, selection: nil, wordCount: 1,
@@ -367,6 +368,9 @@ struct EditorMac {
   }
 
   func history() async throws -> [(origin: String, text: String)] {
+    let served = await server.nodes[documentId] ?? []
+    try await harness.store.mergeRemoteNodes(
+      documentLocalId: localId, nodes: served.map { $0.record(documentLocalId: localId) })
     var result: [(origin: String, text: String)] = []
     for node in try await harness.store.nodes(documentLocalId: localId) {
       let text = try await harness.store.materializedMarkdown(

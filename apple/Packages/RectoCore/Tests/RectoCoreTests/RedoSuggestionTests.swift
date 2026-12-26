@@ -6,9 +6,9 @@ import Testing
 
 @testable import RectoCore
 
-@Suite("undo and redo stay out of suggestions")
+@Suite("undo and redo stay out of suggestions and kept drafts")
 struct RedoSuggestionTests {
-  private func openWithNewerChild(origin: String) async throws -> (
+  private func openWithNewerChild(origin: String, isContinued: Bool = true) async throws -> (
     session: DocumentSession, suggestion: String
   ) {
     let mac = try Harness(
@@ -27,7 +27,8 @@ struct RedoSuggestionTests {
       documentLocalId: localId, nodeId: ulid(), parentNodeId: suggestion.nodeId,
       patch: computePatch("theirs", "theirs, then more").encoded, origin: "mac",
       createdAt: suggestion.createdAt + 1)
-    try await mac.store.mergeRemoteNodes(documentLocalId: localId, nodes: [suggestion, onTop])
+    try await mac.store.mergeRemoteNodes(
+      documentLocalId: localId, nodes: isContinued ? [suggestion, onTop] : [suggestion])
     try await session.open()
     return (session, suggestion.nodeId)
   }
@@ -60,6 +61,23 @@ struct RedoSuggestionTests {
     #expect(await session.currentState?.canUndo == true)
     #expect(try await session.undo())
     #expect(await session.currentState?.markdown == "mine", "undo steps past the suggestion")
+  }
+
+  @Test("redo goes to the writer's own step, never to a later draft that the server kept")
+  func skipsKeptDrafts() async throws {
+    let (session, kept) = try await openWithNewerChild(origin: "server", isContinued: false)
+    #expect(await session.currentState?.canRedo == false)
+    #expect(try await !session.redo())
+    try await session.applyLocalChange(markdown: "mine, more", selection: nil, structural: true)
+    #expect(try await session.undo())
+    #expect(try await session.redo())
+    #expect(await session.currentState?.markdown == "mine, more")
+    try await session.navigate(to: kept)
+    #expect(await session.currentState?.markdown == "theirs")
+
+    let (continued, _) = try await openWithNewerChild(origin: "server")
+    #expect(try await continued.redo())
+    #expect(await continued.currentState?.markdown == "theirs, then more")
   }
 
   @Test("the owner's rewrite is undone and redone whatever its instruction says",

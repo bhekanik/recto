@@ -19,11 +19,11 @@ public protocol RectoTransport: Actor {
   func updateCurrentNodeId(
     documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
     updatedAt: Double, expectedPointerRevision: Double?, title: String?,
-    clientMutationId: String?
+    clientMutationId: String?, textSeenAt: Double?
   ) async throws -> UpdateCurrentNodeResponse
   func updateMarkdown(
     documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
-    expectedHeadNodeId: String?, title: String?
+    expectedHeadNodeId: String?, title: String?, textSeenAt: Double?
   ) async throws -> UpdateMarkdownResponse
   /// `docNodes.append`: upload a node without touching `currentNodeId`.
   func appendNode(documentId: String, node: CommitEditRequest) async throws
@@ -60,12 +60,13 @@ public struct CommitEditRequest: Sendable, Equatable {
   public var expectedHeadNodeId: String
   public var clientMutationId: String
   public var writing: String?
+  public var textSeenAt: Double?
 
   public init(
     documentId: String, nodeId: String, parentNodeId: String?, patch: String, snapshot: String?,
     selection: NodeSelection?, origin: String, createdAt: Double, markdown: String,
     wordCount: Int, title: String? = nil, expectedHeadNodeId: String,
-    clientMutationId: String, writing: String? = nil
+    clientMutationId: String, writing: String? = nil, textSeenAt: Double? = nil
   ) {
     self.documentId = documentId
     self.nodeId = nodeId
@@ -81,6 +82,7 @@ public struct CommitEditRequest: Sendable, Equatable {
     self.expectedHeadNodeId = expectedHeadNodeId
     self.clientMutationId = clientMutationId
     self.writing = writing
+    self.textSeenAt = textSeenAt
   }
 
   /// `docNodes.append` arguments: the node, flat, and nothing about the head.
@@ -295,7 +297,7 @@ public actor ConvexTransport: RectoTransport {
   public func updateCurrentNodeId(
     documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
     updatedAt: Double, expectedPointerRevision: Double?, title: String? = nil,
-    clientMutationId: String? = nil
+    clientMutationId: String? = nil, textSeenAt: Double? = nil
   ) async throws -> UpdateCurrentNodeResponse {
     var args: [String: ConvexEncodable?] = [
       "documentId": documentId,
@@ -309,6 +311,7 @@ public actor ConvexTransport: RectoTransport {
     if let expectedPointerRevision { args["expectedPointerRevision"] = expectedPointerRevision }
     if let title { args["title"] = title }
     if let clientMutationId { args["clientMutationId"] = clientMutationId }
+    if let textSeenAt { args["textSeenAt"] = textSeenAt }
     do {
       return try await client.mutation(ConvexFunction.documentsUpdateCurrentNodeId, with: args)
     } catch {
@@ -318,7 +321,7 @@ public actor ConvexTransport: RectoTransport {
 
   public func updateMarkdown(
     documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
-    expectedHeadNodeId: String?, title: String?
+    expectedHeadNodeId: String?, title: String?, textSeenAt: Double? = nil
   ) async throws -> UpdateMarkdownResponse {
     var args: [String: ConvexEncodable?] = [
       "documentId": documentId,
@@ -331,6 +334,7 @@ public actor ConvexTransport: RectoTransport {
     // `currentNodeId`.
     if let expectedHeadNodeId { args["expectedHeadNodeId"] = expectedHeadNodeId }
     if let title { args["title"] = title }
+    if let textSeenAt { args["textSeenAt"] = textSeenAt }
     do {
       return try await client.mutation(ConvexFunction.documentsUpdateMarkdown, with: args)
     } catch {

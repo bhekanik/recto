@@ -11,7 +11,8 @@ struct NodeOriginTests {
     }
     #expect(ownerOrigin("ai:review:x") == "ai: review:x")
     #expect(ownerOrigin("review:x") == " review:x")
-    for origin in ["ai:Tighten", "ai:a review: x", "review-accept", "mac", "restore"] {
+    #expect(ownerOrigin("server") == " server")
+    for origin in ["ai:Tighten", "ai:a review: x", "review-accept", "mac", "restore", "server-1"] {
       #expect(ownerOrigin(origin) == origin)
     }
   }
