@@ -1,6 +1,7 @@
 "use client";
 
 import { useAction, useConvex, useMutation } from "convex/react";
+import { ConvexError } from "convex/values";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "@/convex/_generated/api";
@@ -17,10 +18,12 @@ import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { findFlags } from "@/lib/markdown/flags";
 import { keepsMarkup } from "@/lib/markdown/same-markup";
+import { passageIn } from "@/lib/markdown/splice";
 import type { Mode } from "@/lib/modes/types";
 import type { Issue } from "@/lib/proofing/types";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
+import { replacing } from "./edits";
 import {
 	cutRanges,
 	cutting,
@@ -55,7 +58,6 @@ import {
 import { placeOf, type Rewrites, sentencesAt } from "./rewrites";
 import {
 	emptyWritingState,
-	mapWritingState,
 	validateWritingState,
 	writingStateFor,
 } from "./state";
@@ -352,15 +354,20 @@ export function useLab({
 			const documentId = canStart();
 			if (!documentId) return;
 			setBusy({ kind: "suggest" });
+			const placeIn = alternativesRef.current.follow(range);
 			await alternativesRef.current.keep();
-			const outcome = await request(documentId, (args, read) =>
-				runAlternatives({
+			let place = range;
+			const outcome = await request(documentId, async (args, read) => {
+				const found = placeIn(read.markdown);
+				if (!found) throw new ConvexError({ code: "document_changed" });
+				place = found;
+				return await runAlternatives({
 					...args,
-					passage: read.markdown.slice(range.from, range.to),
-					passageFrom: range.from,
+					passage: read.markdown.slice(place.from, place.to),
+					passageFrom: place.from,
 					scope,
-				}),
-			);
+				});
+			});
 			if (outcome.status === "stale") return;
 			setBusy(null);
 			if (outcome.status === "failed") {
@@ -375,7 +382,7 @@ export function useLab({
 			alternativesRef.current.addSuggested(
 				wordings,
 				scope,
-				range,
+				place,
 				outcome.source.markdown,
 			);
 		},
@@ -433,14 +440,21 @@ export function useLab({
 				say(outcome.message, "error");
 				return null;
 			}
-			const read = place(outcome.source.markdown);
-			return {
-				passage,
-				from: range.from,
-				texts: outcome.result.rewrites.filter(
-					(text) => read && keepsMarkup(outcome.source.markdown, read, text),
-				),
-			};
+			const draft = outcome.source.markdown;
+			const read = place(draft);
+			const texts = outcome.result.rewrites.flatMap((text) => {
+				if (!read) return [];
+				const written = draft.slice(0, read.from) + text + draft.slice(read.to);
+				const closed = passageIn(written, {
+					from: read.from,
+					to: read.from + text.length,
+				});
+				return keepsMarkup(draft, read, closed) &&
+					replacing(emptyWritingState(), draft, read, closed)
+					? [closed]
+					: [];
+			});
+			return { passage, from: range.from, texts: [...new Set(texts)] };
 		},
 		[
 			canStart,
@@ -465,18 +479,27 @@ export function useLab({
 				toast("That sentence changed, so nothing was replaced.", "info");
 				return false;
 			}
-			const result =
-				markdown.slice(0, range.from) + text + markdown.slice(range.to);
-			const state = mapWritingState(
+			const result = replacing(
 				writingStateFor(markdown, target.controller) ?? emptyWritingState(),
-				{ ...range, insert: text },
-				result,
+				markdown,
+				range,
+				text,
 			);
+			if (!result) {
+				toast(
+					"That wording would break the formatting around it, so nothing was replaced.",
+					"error",
+				);
+				return false;
+			}
 			target.controller.commitWriting(
-				JSON.stringify(validateWritingState(state, result)),
-				result,
+				JSON.stringify(validateWritingState(result.state, result.markdown)),
+				result.markdown,
 			);
-			target.handle.importMarkdownCaret?.(result, range.from + text.length);
+			target.handle.importMarkdownCaret?.(
+				result.markdown,
+				result.markdown.length - (markdown.length - range.to),
+			);
 			return true;
 		},
 		[resolve],
@@ -498,11 +521,7 @@ export function useLab({
 		(range: Range) => {
 			const handle = resolve()?.handle;
 			if (!handle) return;
-			handle.importCaret({
-				offset: range.to,
-				anchor: range.from,
-				head: range.to,
-			});
+			handle.showRange?.(range.from, range.to);
 			handle.focus();
 		},
 		[resolve],
@@ -555,16 +574,20 @@ export function useLab({
 		}
 		target.controller.flush();
 		const markdown = target.handle.getCanonicalMarkdown();
-		const result =
-			markdown === current.base
-				? cutting(
-						writingStateFor(markdown, target.controller) ?? emptyWritingState(),
-						current.base,
-						ranges,
-					)
-				: null;
-		if (!result) {
+		if (markdown !== current.base) {
 			toast("The draft changed since this review. Run it again.", "error");
+			return;
+		}
+		const result = cutting(
+			writingStateFor(markdown, target.controller) ?? emptyWritingState(),
+			current.base,
+			ranges,
+		);
+		if (!result) {
+			toast(
+				"These cuts would break the formatting around them, so nothing was cut.",
+				"error",
+			);
 			return;
 		}
 		target.controller.commitWriting(

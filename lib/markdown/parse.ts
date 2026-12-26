@@ -14,10 +14,15 @@ export function parseMarkdown(markdown: string): Root {
 	return parser.parse(markdown) as Root;
 }
 
-let latest: { markdown: string; root: Root } | null = null;
+let latest: { markdown: string; root: Root }[] = [];
+
+export function knownTree(markdown: string): Readonly<Root> | undefined {
+	return latest.find((tree) => tree.markdown === markdown)?.root;
+}
 
 export function readTree(markdown: string): Readonly<Root> {
-	if (latest?.markdown !== markdown)
-		latest = { markdown, root: parseMarkdown(markdown) };
-	return latest.root;
+	const root = knownTree(markdown) ?? parseMarkdown(markdown);
+	const others = latest.filter((tree) => tree.markdown !== markdown);
+	latest = [{ markdown, root }, ...others].slice(0, 2);
+	return root;
 }

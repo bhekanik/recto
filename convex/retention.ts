@@ -1,5 +1,6 @@
 import type { GenericActionCtx, PaginationResult } from "convex/server";
 import { v } from "convex/values";
+import { isKeptDraft } from "../lib/history/origin";
 import { internal } from "./_generated/api";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation } from "./_generated/server";
@@ -15,7 +16,7 @@ const PRUNE_QUERY_RESERVE = 1100;
 
 type Node = Pick<
 	Doc<"docNodes">,
-	"_id" | "nodeId" | "parentNodeId" | "createdAt"
+	"_id" | "_creationTime" | "nodeId" | "parentNodeId" | "origin" | "createdAt"
 >;
 
 /**
@@ -46,7 +47,8 @@ function prunable(
 	protect(currentNodeId);
 	for (const id of protectedNodeIds) protect(id);
 	for (const node of nodes) {
-		if (node.createdAt >= now - RETENTION_WINDOW_MS) protect(node.nodeId);
+		const storedAt = isKeptDraft(node) ? node._creationTime : node.createdAt;
+		if (storedAt >= now - RETENTION_WINDOW_MS) protect(node.nodeId);
 	}
 
 	const children = new Map<string, Node[]>();
@@ -116,9 +118,15 @@ export const claimDocument = internalMutation({
 			cursor: result.continueCursor,
 			documentsDone: result.isDone,
 		});
-		const document = result.page[0];
-		if (!document) return { document: null };
+		return { documentId: result.page[0]?._id ?? null };
+	},
+});
 
+export const readProtected = internalMutation({
+	args: { documentId: v.id("documents") },
+	handler: async (ctx, args) => {
+		const document = await ctx.db.get(args.documentId);
+		if (!document) return null;
 		const now = Date.now();
 		const branches = await ctx.db
 			.query("reviewBranches")
@@ -137,16 +145,13 @@ export const claimDocument = internalMutation({
 			.withIndex("by_document", (q) => q.eq("documentId", document._id))
 			.collect();
 		return {
-			document: {
-				id: document._id,
-				currentNodeId: document.currentNodeId,
-				protectedNodeIds: [
-					...versions.map((version) => version.nodeId),
-					...branches
-						.filter((branch) => branch.status === "open")
-						.flatMap((branch) => [branch.headNodeId, branch.baseNodeId]),
-				],
-			},
+			currentNodeId: document.currentNodeId,
+			protectedNodeIds: [
+				...versions.map((version) => version.nodeId),
+				...branches
+					.filter((branch) => branch.status === "open")
+					.flatMap((branch) => [branch.headNodeId, branch.baseNodeId]),
+			],
 		};
 	},
 });
@@ -229,24 +234,29 @@ export const prune = internalMutation({
 
 async function pruneDocument(
 	ctx: GenericActionCtx<DataModel>,
-	document: {
-		id: Id<"documents">;
+	documentId: Id<"documents">,
+): Promise<void> {
+	const document: {
 		currentNodeId: string;
 		protectedNodeIds: string[];
-	},
-): Promise<void> {
+	} | null = await ctx.runMutation(internal.retention.readProtected, {
+		documentId,
+	});
+	if (!document) return;
 	const nodes: Node[] = [];
 	let cursor: string | null = null;
 	for (;;) {
 		const result: PaginationResult<Doc<"docNodes">> = await ctx.runQuery(
 			internal.sweepRuns.historyPage,
-			{ documentId: document.id, cursor },
+			{ documentId, cursor },
 		);
 		for (const node of result.page) {
 			nodes.push({
 				_id: node._id,
+				_creationTime: node._creationTime,
 				nodeId: node.nodeId,
 				parentNodeId: node.parentNodeId,
+				origin: node.origin,
 				createdAt: node.createdAt,
 			});
 		}
@@ -267,7 +277,7 @@ async function pruneDocument(
 			.map((node) => node._id);
 		const result: { handled: number; stop: boolean } = await ctx.runMutation(
 			internal.retention.prune,
-			{ documentId: document.id, ids },
+			{ documentId, ids },
 		);
 		if (result.stop) return;
 		start += result.handled;
@@ -277,19 +287,14 @@ async function pruneDocument(
 export const sweepNext = internalAction({
 	args: { run: v.string() },
 	handler: async (ctx, args): Promise<void> => {
-		const claim: {
-			document: {
-				id: Id<"documents">;
-				currentNodeId: string;
-				protectedNodeIds: string[];
-			} | null;
-		} | null = await ctx.runMutation(internal.retention.claimDocument, args);
+		const claim: { documentId: Id<"documents"> | null } | null =
+			await ctx.runMutation(internal.retention.claimDocument, args);
 		if (!claim) return;
-		if (claim.document) {
+		if (claim.documentId) {
 			try {
-				await pruneDocument(ctx, claim.document);
+				await pruneDocument(ctx, claim.documentId);
 			} catch (error) {
-				console.error("retention: document skipped", claim.document.id, error);
+				console.error("retention: document skipped", claim.documentId, error);
 			}
 		}
 		await ctx.scheduler.runAfter(0, internal.retention.sweepNext, args);

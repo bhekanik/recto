@@ -1,6 +1,7 @@
 import type { Nodes } from "mdast";
 
 import { findFlags, flagInsertion } from "./flags";
+import { bodyOf } from "./frontmatter";
 import { readTree } from "./parse";
 import { lettersOf, textOf } from "./visible-text";
 
@@ -19,7 +20,7 @@ function textBlocksOf(markdown: string): TextBlock[] {
 				blocks.push({ node, from, to });
 		} else if ("children" in node) node.children.forEach(walk);
 	};
-	walk(readTree(markdown));
+	walk(bodyOf(readTree(markdown), markdown));
 	return blocks;
 }
 

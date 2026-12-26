@@ -54,6 +54,17 @@ async function setup() {
 		head = nodeId;
 		ownerMarkdown = markdown;
 	};
+	const headWasLeftOn = async (nodeId: string, markdown: string) => {
+		await t.run((ctx) =>
+			ctx.db.patch(documentId, {
+				currentNodeId: nodeId,
+				markdown,
+				markdownHeadNodeId: nodeId,
+			}),
+		);
+		head = nodeId;
+		ownerMarkdown = markdown;
+	};
 	const ownerUndoesTo = async (nodeId: string, markdown: string) => {
 		const moved = await owner.mutation(api.documents.updateCurrentNodeId, {
 			documentId,
@@ -126,7 +137,7 @@ async function setup() {
 		};
 		let saved = { nodeId: session.baseNodeId, markdown: session.baseMarkdown };
 		let markdown = session.markdown;
-		const replace = async (from: string, to: string) => {
+		const replace = async (from: string, to: string, isAnswered = true) => {
 			expect(markdown).toContain(from);
 			markdown = markdown.replace(from, to);
 			const nodeId = crypto.randomUUID();
@@ -138,7 +149,7 @@ async function setup() {
 				selection: null,
 				createdAt: Date.now(),
 			});
-			saved = { nodeId, markdown };
+			if (isAnswered) saved = { nodeId, markdown };
 		};
 		return { markdown, replace };
 	};
@@ -218,6 +229,7 @@ async function setup() {
 	return {
 		ownerWrites,
 		ownerUndoesTo,
+		headWasLeftOn,
 		recoversDraft,
 		savesDiverged,
 		nodeBeforeShare,
@@ -348,7 +360,7 @@ describe("a reviewer who comes back", () => {
 		expect((await s.open(REVIEWER)).markdown).toContain("A found draft.");
 	});
 
-	it("keeps their suggestions after the owner looked at their version and went back", async () => {
+	it("keeps their suggestions after an older version left the draft on them and the owner went back", async () => {
 		const s = await setup();
 		const shared = s.ownerHead();
 		await s.ownerUndoesTo(s.nodeBeforeShare, BEFORE_SHARE);
@@ -356,13 +368,94 @@ describe("a reviewer who comes back", () => {
 		await visit.replace("closed", "shut");
 		const [branch] = await s.branches();
 		if (!branch) throw new Error("No open branch");
-		await s.ownerUndoesTo(
+		await s.headWasLeftOn(
 			branch.headNodeId,
 			BEFORE_SHARE.replace("closed", "shut"),
 		);
 		await visit.replace("shut", "shut tight");
 		await s.ownerUndoesTo(shared, TEXT);
 		expect((await s.open(REVIEWER)).markdown).toContain("shut tight");
+	});
+
+	it("lets everyone go on when an older version left the draft on a suggestion", async () => {
+		const s = await setup();
+		await s.share(OTHER.email, "suggester");
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		await s.headWasLeftOn(branch.headNodeId, TEXT.replace("quiet", "still"));
+
+		await (await s.open(OTHER)).replace("gulls", "crows");
+		await s.ownerWrites(
+			TEXT.replace("quiet", "still").replace("boats", "ships"),
+		);
+		expect((await s.open(OTHER)).markdown).toBe(
+			TEXT.replace("quiet", "still")
+				.replace("gulls", "crows")
+				.replace("boats", "ships"),
+		);
+		const other = (await s.branches()).find(
+			({ reviewerUserId }) => reviewerUserId === OTHER.subject,
+		);
+		if (!other) throw new Error("No open branch");
+		expect((await s.diff(other._id)).hasConflicts).toBe(false);
+	});
+
+	it.each([
+		true,
+		false,
+	])("suggests only the new words when the owner rejected such a suggestion and wrote on from it (answered: %s)", async (isAnswered) => {
+		const s = await setup();
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		const left = TEXT.replace("quiet", "still");
+		await s.headWasLeftOn(branch.headNodeId, left);
+		await s.reject();
+		const visit = await s.open(REVIEWER);
+		await s.ownerWrites(left.replace("still", "calm"));
+		await visit.replace("boats", "yachts");
+		await visit.replace("yachts", "sloops", isAnswered);
+		await visit.replace("sloops", "ships");
+
+		const [later] = await s.branches();
+		if (!later) throw new Error("No open branch");
+		expect((await s.diff(later._id)).hasConflicts).toBe(false);
+		expect((await s.open(REVIEWER)).markdown).toBe(
+			TEXT.replace("quiet", "calm").replace("boats", "ships"),
+		);
+	});
+
+	it("saves words written on such a suggestion after the owner wrote on from it", async () => {
+		const s = await setup();
+		await s.share(OTHER.email, "suggester");
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		const left = TEXT.replace("quiet", "still");
+		await s.headWasLeftOn(branch.headNodeId, left);
+
+		const visit = await s.open(OTHER);
+		await s.ownerWrites(left.replace("boats", "ships"));
+		await visit.replace("gulls", "crows");
+		expect((await s.open(OTHER)).markdown).toBe(
+			left.replace("boats", "ships").replace("gulls", "crows"),
+		);
+	});
+
+	it("starts such words from that suggestion, also when an older page sends them", async () => {
+		const s = await setup();
+		await s.append(REVIEWER, s.nodeBeforeShare, "Suggested. ");
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		const left = `Suggested. ${BEFORE_SHARE}`;
+		await s.headWasLeftOn(branch.headNodeId, left);
+		await s.share(OTHER.email, "suggester");
+
+		const { nodeId } = await s.append(OTHER, branch.headNodeId, "One. ");
+		await s.append(OTHER, nodeId, "Two. ");
+		await s.append(OTHER, nodeId, "Three. ");
+		expect((await s.open(OTHER)).markdown).toBe(`Three. One. ${left}`);
 	});
 
 	it("returns no unsaved owner text that an accepted suggestion replaced", async () => {
@@ -472,6 +565,7 @@ describe("what a grantee can read", () => {
 		expect(Object.keys(seen.suggestions ?? {}).sort()).toEqual([
 			"baseMarkdown",
 			"baseNodeId",
+			"headNodeId",
 			"markdown",
 		]);
 		expect(JSON.stringify(seen)).not.toContain("private wording");

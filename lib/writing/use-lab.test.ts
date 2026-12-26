@@ -912,6 +912,55 @@ describe("a click on a marked word", () => {
 		}
 	});
 
+	async function rewriteIn(shown: string, rewrites: string[]) {
+		const surface = await open("raw", shown);
+		Object.assign(surface.handle, {
+			checks: { placeCaret: () => () => {} },
+			getMarkdownCaret: () => shown.indexOf("various"),
+		});
+		const commitWriting = vi.fn();
+		const lab = mountLab(surface, {
+			...SAVED,
+			nodes: [],
+			materializeAt: () => shown,
+			commitWriting,
+		} as typeof SAVED);
+		runReview.mockResolvedValue({ rewrites });
+		const answer: { current: Rewrites | null } = { current: null };
+		await act(async () => {
+			answer.current = await lab().rewriteIssue(issue, { isQuiet: true });
+		});
+		if (!answer.current) throw new Error("no answer");
+		return { lab, answer: answer.current, commitWriting };
+	}
+
+	it.each([
+		[
+			"**It has forms.",
+			"**It has forms.**",
+			"**It has forms.** **It ends** here.",
+		],
+		["It has forms.", "It has forms.", "It has forms. **It ends** here."],
+	])("closes the bold that %s cuts", async (text, closed, written) => {
+		const { lab, answer, commitWriting } = await rewriteIn(
+			"**It has various forms. It ends** here.",
+			[text],
+		);
+		expect(answer.texts).toEqual([closed]);
+		expect(lab().applyRewrite(answer, closed)).toBe(true);
+		expect(commitWriting).toHaveBeenCalledWith(expect.any(String), written);
+	});
+
+	it("shows and makes no rewrite that breaks the code after it", async () => {
+		const { lab, answer, commitWriting } = await rewriteIn(
+			"It has various forms. Use `code` now.",
+			["It has `forms.", "It has forms."],
+		);
+		expect(answer.texts).toEqual(["It has forms."]);
+		expect(lab().applyRewrite(answer, "It has `forms.")).toBe(false);
+		expect(commitWriting).not.toHaveBeenCalled();
+	});
+
 	it("asks for nothing when the saved draft does not have the sentence", async () => {
 		const { answer, flush } = await click("It has various forms.", "Old.");
 		expect(answer).toBeNull();

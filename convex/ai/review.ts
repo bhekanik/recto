@@ -5,7 +5,7 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { action } from "../_generated/server";
 import { resolveCredential } from "./credentials";
-import { aiError, errorCode } from "./errors";
+import { aiError, DRAFT_TOO_LONG, errorCode, isTextTooLong } from "./errors";
 import {
 	AI_CHAT_MODEL,
 	createProvider,
@@ -255,6 +255,7 @@ export async function reviewWithTools(args: {
 		if (finishReason === "error") {
 			throw new Error("The provider stopped before the review was complete.");
 		}
+		if (finishReason === "length") aiError("ai_text_too_long", DRAFT_TOO_LONG);
 		const message = choice?.message;
 		const calls = message?.tool_calls ?? [];
 		if (!message || calls.length === 0) break;
@@ -549,6 +550,7 @@ export const run = action({
 				userId,
 				errorCode: errorCode(failure),
 				outcomeUnknown: reviewOutcomeIsUnknown(failure),
+				refused: isTextTooLong(failure),
 			});
 			throw error;
 		} finally {

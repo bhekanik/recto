@@ -65,6 +65,20 @@ crons.daily(
 );
 
 crons.interval(
+	"resume a stopped document deletion",
+	{ hours: 1 },
+	internal.documentCleanup.resumeStalled,
+	{},
+);
+
+crons.interval(
+	"resume a stopped account deletion",
+	{ hours: 1 },
+	internal.account.resumeStalled,
+	{},
+);
+
+crons.interval(
 	"document summary backfill",
 	{ hours: 1 },
 	internal.migrations.resumeDocumentSummaries,

@@ -1,68 +1,10 @@
-import type { Element, Root as HastRoot } from "hast";
-import type { Root as MdastRoot } from "mdast";
-import rehypeSanitize from "rehype-sanitize";
 import rehypeStringify from "rehype-stringify";
-import remarkFrontmatter from "remark-frontmatter";
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import remarkRehype from "remark-rehype";
 import { unified } from "unified";
-import { visit } from "unist-util-visit";
 
 import { type DocumentMeta, splitFrontmatter } from "@/lib/markdown";
-import { EXPORT_SANITIZE_SCHEMA } from "./sanitize";
+import { addHeadingIds, exportBody } from "./body";
 
-/** Origin against which root-relative URLs are absolutized for export. */
-function appOrigin(): string {
-	return typeof window !== "undefined"
-		? window.location.origin
-		: "https://recto.app";
-}
-
-/** Drop the leading YAML frontmatter node — it is metadata, not body. */
-function stripFrontmatter() {
-	return (tree: MdastRoot) => {
-		tree.children = tree.children.filter((node) => node.type !== "yaml");
-	};
-}
-
-/** Resolve every root-relative href/src to an absolute https URL (pitfall 2.1.4). */
-function absolutizeUrls(origin: string) {
-	return (tree: HastRoot) => {
-		visit(tree, "element", (node: Element) => {
-			const props = node.properties;
-			if (!props) return;
-			for (const attr of ["href", "src"] as const) {
-				const value = props[attr];
-				if (typeof value === "string" && value.length > 0) {
-					try {
-						props[attr] = new URL(value, origin).href;
-					} catch {
-						// leave unresolvable values as-authored
-					}
-				}
-			}
-		});
-	};
-}
-
-/**
- * The EXPORT html pipeline (blueprint 11 §6) — distinct from the in-app preview
- * pipeline. It targets foreign consumers (Word / Docs / Pages). A document can
- * hold another person's text (shares, imports), so the tree is sanitized after
- * URLs are absolutized. Frontmatter is stripped.
- */
-function buildProcessor() {
-	return unified()
-		.use(remarkParse)
-		.use(remarkGfm)
-		.use(remarkFrontmatter, ["yaml"])
-		.use(stripFrontmatter)
-		.use(remarkRehype, { allowDangerousHtml: false })
-		.use(() => absolutizeUrls(appOrigin()))
-		.use(rehypeSanitize, EXPORT_SANITIZE_SCHEMA)
-		.use(rehypeStringify);
-}
+const stringifier = unified().use(rehypeStringify);
 
 const EXPORT_STYLE = `
   :root { color-scheme: light; }
@@ -129,7 +71,9 @@ function renderExportHeader(meta: DocumentMeta): string {
 export function generateExportHtml(markdown: string, title: string): string {
 	const { meta } = splitFrontmatter(markdown);
 	const header = renderExportHeader(meta);
-	const body = buildProcessor().processSync(markdown).toString();
+	const tree = exportBody(markdown);
+	addHeadingIds(tree);
+	const body = stringifier.stringify(tree);
 	const docTitle = meta.title.trim() || title;
 	return wrapSelfContainedHtml(
 		`${header}${header ? "\n" : ""}${body}`,

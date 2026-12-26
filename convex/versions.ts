@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import { refuse, requireOwnedDocument } from "./documents";
+import { refuse, requireOwnedDocument, shortLabel } from "./documents";
 
 const kindValidator = v.union(v.literal("auto"), v.literal("manual"));
 
@@ -30,7 +30,7 @@ export const create = mutation({
 		const versionId = await ctx.db.insert("versions", {
 			documentId: args.documentId,
 			nodeId: args.nodeId,
-			label: args.label.trim() || "Untitled version",
+			label: shortLabel(args.label, "Untitled version"),
 			kind: args.kind,
 			createdAt: Date.now(),
 		});
@@ -82,7 +82,7 @@ export const rename = mutation({
 		const version = await ctx.db.get(args.versionId);
 		if (version && version.documentId === args.documentId) {
 			await ctx.db.patch(args.versionId, {
-				label: args.label.trim() || version.label,
+				label: shortLabel(args.label, version.label),
 			});
 		}
 	},

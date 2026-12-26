@@ -8,7 +8,7 @@ import {
 } from "harper.js";
 import { visit } from "unist-util-visit";
 
-import { parseMarkdown } from "@/lib/markdown/parse";
+import { parseBody, splitFrontmatter } from "@/lib/markdown/frontmatter";
 import type {
 	CheckOptions,
 	CorrectnessEngine,
@@ -55,15 +55,13 @@ export type Proofreader = {
 };
 
 function withoutFrontmatter(markdown: string): string {
-	const first = parseMarkdown(markdown).children[0];
-	const end = first?.type === "yaml" ? first.position?.end.offset : undefined;
-	if (end === undefined) return markdown;
-	return markdown.slice(0, end).replace(/[^\n]/g, " ") + markdown.slice(end);
+	const { frontmatter, body } = splitFrontmatter(markdown);
+	return frontmatter.replace(/[^\n]/g, " ") + body;
 }
 
 function linkTargets(markdown: string): [number, number][] {
 	const targets: [number, number][] = [];
-	visit(parseMarkdown(markdown), "link", (node) => {
+	visit(parseBody(markdown), "link", (node) => {
 		const label = node.children.at(-1)?.position?.end.offset;
 		const end = node.position?.end.offset;
 		if (label !== undefined && end !== undefined) targets.push([label, end]);

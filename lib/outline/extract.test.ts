@@ -49,6 +49,14 @@ describe("extractOutline", () => {
 		expect(outline[0]?.depth).toBe(1);
 	});
 
+	it("lists a heading in a first passage between two rules", () => {
+		const md = "---\n\n## Scene\n\nText.\n\n---\n\n## Next\n";
+		expect(extractOutline(md)).toMatchObject([
+			{ text: "Scene", offset: md.indexOf("## Scene"), index: 0 },
+			{ text: "Next", offset: md.indexOf("## Next"), index: 1 },
+		]);
+	});
+
 	it("produces monotonic non-decreasing offsets across headings", () => {
 		const md = `# A\n\n## B\n\n### C\n\n## D\n`;
 		const offsets = extractOutline(md).map((h) => h.offset);

@@ -1,3 +1,5 @@
+import { isAccountDeleted } from "@/lib/studio/account-storage";
+
 const TAB_ID_KEY = "recto:tab-id";
 const LOCK_PREFIX = "recto:tab:";
 const ITEM_LOCK_PREFIX = "recto:item:";
@@ -17,6 +19,16 @@ type ItemHold = {
 	uses: number;
 	letGo: () => void;
 };
+
+const forgottenDocuments = new Set<string>();
+const forgottenChannel =
+	typeof window === "undefined" || typeof BroadcastChannel === "undefined"
+		? null
+		: new BroadcastChannel("recto:documents-forgotten");
+if (forgottenChannel)
+	forgottenChannel.onmessage = ({ data }: MessageEvent<unknown>) => {
+		if (Array.isArray(data)) dropDocuments(data.map(String));
+	};
 
 const itemHolds = new Map<string, ItemHold>();
 const replacedSlots = new Map<string, string>();
@@ -97,6 +109,7 @@ export function readItem(key: string): string | null {
 }
 
 export function writeItem(key: string, value: string): boolean {
+	if (isForgotten(key)) return false;
 	try {
 		localStorage.setItem(key, value);
 		return true;
@@ -122,6 +135,24 @@ export function storageKeys(): string[] {
 	} catch {
 		return [];
 	}
+}
+
+function isForgotten(key: string): boolean {
+	const [app, , ...ids] = key.split(":");
+	return (
+		app === "recto" &&
+		ids.some((id) => forgottenDocuments.has(id) || isAccountDeleted(id))
+	);
+}
+
+function dropDocuments(documentIds: readonly string[]): void {
+	for (const id of documentIds) forgottenDocuments.add(id);
+	for (const key of storageKeys()) if (isForgotten(key)) removeItem(key);
+}
+
+export function forgetDocuments(documentIds: readonly string[]): void {
+	dropDocuments(documentIds);
+	forgottenChannel?.postMessage(documentIds);
 }
 
 /** This tab's key under a document's prefix. */

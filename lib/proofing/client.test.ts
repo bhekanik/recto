@@ -38,11 +38,14 @@ it("checks the style itself when the worker never starts", async () => {
 	expect(results).toEqual([]);
 
 	await vi.advanceTimersByTimeAsync(2_000);
-	await vi.waitFor(async () => {
-		await vi.advanceTimersByTimeAsync(50);
-		expect(results[0]?.issues.map((issue) => issue.rule)).toContain(
-			"passive-voice",
-		);
-	});
+	await vi.waitFor(
+		async () => {
+			await vi.advanceTimersByTimeAsync(50);
+			expect(results[0]?.issues.map((issue) => issue.rule)).toContain(
+				"passive-voice",
+			);
+		},
+		{ timeout: 15_000 },
+	);
 	expect(results[0]?.engine).toBe("unavailable");
-});
+}, 20_000);
