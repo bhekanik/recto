@@ -517,6 +517,67 @@ describe("plan 010 PHASE A — sharing / ACL", () => {
 		expect(strangerView).toBeNull();
 	});
 
+	it("matches an invite by email only for an account that may hold that address", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const { documentId } = await owner.mutation(api.documents.create, {
+			title: "Draft",
+		});
+		const invite = () =>
+			owner.mutation(api.review.addShare, {
+				documentId,
+				email: REVIEWER.email,
+				role: "suggester",
+			});
+		const sees = async (who: typeof REVIEWER & { emailVerified?: boolean }) => {
+			const caller = t.withIdentity(who);
+			const [listed, state, seed, comments] = await Promise.all([
+				caller.query(api.review.listSharedWithMe, {}),
+				caller.query(api.review.documentShareState, { documentId }),
+				caller.query(api.review.getReviewerDocument, { documentId }),
+				caller.query(api.review.listComments, { documentId }),
+			]);
+			return [listed.length > 0, state, seed, comments].map(Boolean);
+		};
+		const comment = (who: typeof REVIEWER & { emailVerified?: boolean }) =>
+			t.withIdentity(who).mutation(api.review.addComment, {
+				documentId,
+				anchor: { quote: "a", prefix: "", suffix: "", offsetHint: 0 },
+				body: "Note.",
+			});
+		const everything = [true, true, true, true];
+		const nothing = [false, false, false, false];
+		const unproved = { ...REVIEWER, subject: "squatter", emailVerified: false };
+		const second = { ...REVIEWER, subject: "second", emailVerified: true };
+
+		await invite();
+		expect(await sees(unproved)).toEqual(nothing);
+		await expect(comment(unproved)).rejects.toThrow("Document not found");
+		expect(await sees(REVIEWER)).toEqual(everything);
+		expect(await sees(second)).toEqual(everything);
+
+		await comment(REVIEWER);
+		expect(await sees({ ...REVIEWER, emailVerified: false })).toEqual(
+			everything,
+		);
+		expect(await sees(second)).toEqual(nothing);
+		await expect(comment(second)).rejects.toThrow("Document not found");
+	});
+
+	it("documentShareState answers null for a link that is not a document id", async () => {
+		const t = convexTest(schema, modules);
+		const { documentId } = await t
+			.withIdentity(OWNER)
+			.mutation(api.documents.create, { title: "Draft" });
+		for (const id of ["not-a-document-id-at-all", `${documentId}x`]) {
+			expect(
+				await t
+					.withIdentity(REVIEWER)
+					.query(api.review.documentShareState, { documentId: id }),
+			).toBeNull();
+		}
+	});
+
 	it("documents.remove cascades documentShares + reviewBranches + comments", async () => {
 		const t = convexTest(schema, modules);
 		const owner = t.withIdentity(OWNER);
@@ -631,9 +692,9 @@ describe("plan 010 PHASE B — comments (auth, threading, author/origin seam)", 
 
 		const list = await commenter.query(api.review.listComments, { documentId });
 		expect(list).toHaveLength(1);
-		expect(list[0]?.authorUserId).toBe(COMMENTER.subject);
-		expect(list[0]?.authorName).toBe(COMMENTER.email); // no name claim → email
-		expect(list[0]?.resolved).toBe(false);
+		expect(list?.[0]?.authorUserId).toBe(COMMENTER.subject);
+		expect(list?.[0]?.authorName).toBe("Reviewer");
+		expect(list?.[0]?.resolved).toBe(false);
 
 		await expect(
 			stranger.mutation(api.review.addComment, {
@@ -642,9 +703,48 @@ describe("plan 010 PHASE B — comments (auth, threading, author/origin seam)", 
 				body: "I shouldn't be here.",
 			}),
 		).rejects.toThrow("Document not found");
-		await expect(
-			stranger.query(api.review.listComments, { documentId }),
-		).rejects.toThrow("Document not found");
+		expect(
+			await stranger.query(api.review.listComments, { documentId }),
+		).toBeNull();
+	});
+
+	it("shows an email in an older comment only to its author and the owner", async () => {
+		const t = convexTest(schema, modules);
+		const { documentId } = await sharedDoc(t);
+		const comment = (who: typeof OWNER & { name?: string }, body: string) =>
+			t.withIdentity(who).mutation(api.review.addComment, {
+				documentId,
+				anchor: anchorOf("draft"),
+				body,
+			});
+		await comment(OWNER, "From the owner.");
+		await comment({ ...COMMENTER, name: COMMENTER.email }, "From a grantee.");
+		await comment({ ...REVIEWER, name: "Ada Byron" }, "From a named grantee.");
+		const names = async (who: typeof OWNER) =>
+			(
+				await t.withIdentity(who).query(api.review.listComments, { documentId })
+			)?.map((row) => row.authorName);
+		expect(await names(REVIEWER)).toEqual(["Owner", "Reviewer", "Ada Byron"]);
+
+		await t.run(async (ctx) => {
+			for (const row of await ctx.db.query("comments").collect()) {
+				if (row.authorUserId === OWNER.subject)
+					await ctx.db.patch(row._id, { authorName: OWNER.email });
+				if (row.authorUserId === COMMENTER.subject)
+					await ctx.db.patch(row._id, { authorName: COMMENTER.email });
+			}
+		});
+		expect(await names(REVIEWER)).toEqual(["Owner", "Reviewer", "Ada Byron"]);
+		expect(await names(COMMENTER)).toEqual([
+			"Owner",
+			COMMENTER.email,
+			"Ada Byron",
+		]);
+		expect(await names(OWNER)).toEqual([
+			OWNER.email,
+			COMMENTER.email,
+			"Ada Byron",
+		]);
 	});
 
 	it("an empty body is rejected", async () => {
@@ -690,7 +790,7 @@ describe("plan 010 PHASE B — comments (auth, threading, author/origin seam)", 
 			resolved: true,
 		});
 		let list = await owner.query(api.review.listComments, { documentId });
-		expect(list[0]?.resolved).toBe(true);
+		expect(list?.[0]?.resolved).toBe(true);
 
 		// The OWNER can unresolve someone else's comment.
 		await owner.mutation(api.review.setCommentResolved, {
@@ -698,7 +798,7 @@ describe("plan 010 PHASE B — comments (auth, threading, author/origin seam)", 
 			resolved: false,
 		});
 		list = await owner.query(api.review.listComments, { documentId });
-		expect(list[0]?.resolved).toBe(false);
+		expect(list?.[0]?.resolved).toBe(false);
 
 		// The owner can delete it.
 		await owner.mutation(api.review.removeComment, { commentId });
@@ -735,7 +835,7 @@ describe("plan 010 PHASE B — comments (auth, threading, author/origin seam)", 
 
 		let list = await owner.query(api.review.listComments, { documentId });
 		expect(list).toHaveLength(2);
-		expect(list.find((c) => c._id === replyId)?.threadParentId).toBe(rootId);
+		expect(list?.find((c) => c._id === replyId)?.threadParentId).toBe(rootId);
 
 		// Deleting the root cascades its replies.
 		await owner.mutation(api.review.removeComment, { commentId: rootId });
@@ -757,7 +857,7 @@ describe("plan 010 PHASE B — comments (auth, threading, author/origin seam)", 
 			author: { authorName: "AI · gpt-5", authorId: "ai:review:gpt-5" },
 		});
 		const list = await owner.query(api.review.listComments, { documentId });
-		const aiComment = list.find((c) => c._id === commentId);
+		const aiComment = list?.find((c) => c._id === commentId);
 		expect(aiComment?.authorName).toBe("AI · gpt-5");
 		expect(aiComment?.authorUserId).toBe("ai:review:gpt-5");
 
@@ -831,18 +931,18 @@ describe("plan 010 PHASE C — reviewer editing path + owner review surface", ()
 		const seed = await reviewer.query(api.review.getReviewerDocument, {
 			documentId,
 		});
-		expect(seed.markdown).toBe(ownerText);
-		expect(seed.baseNodeId).toBe(ownerNodeId);
-		expect(seed.title).toBe("Draft");
+		expect(seed?.markdown).toBe(ownerText);
+		expect(seed?.baseNodeId).toBe(ownerNodeId);
+		expect(seed?.title).toBe("Draft");
 
-		// A stranger (no share) is blocked with the existence-safe message.
+		// A stranger (no share) gets nothing, not even that the draft exists.
 		const stranger = t.withIdentity({
 			subject: "stranger",
 			email: "stranger@example.com",
 		});
-		await expect(
-			stranger.query(api.review.getReviewerDocument, { documentId }),
-		).rejects.toThrow("Document not found");
+		expect(
+			await stranger.query(api.review.getReviewerDocument, { documentId }),
+		).toBeNull();
 	});
 
 	it("listOpenBranches / openBranchCount are owner-only, list only open branches with reviewer name + node count", async () => {
@@ -903,11 +1003,11 @@ describe("plan 010 PHASE C — reviewer editing path + owner review surface", ()
 			documentId,
 		});
 		expect(list).toHaveLength(1);
-		expect(list[0]?._id).toBe(r1.branchId);
-		expect(list[0]?.reviewerUserId).toBe(REVIEWER.subject);
+		expect(list?.[0]?._id).toBe(r1.branchId);
+		expect(list?.[0]?.reviewerUserId).toBe(REVIEWER.subject);
 		// Reviewer name resolves from the share's invited email once bound.
-		expect(list[0]?.reviewerName).toBe(REVIEWER.email);
-		expect(list[0]?.nodeCount).toBe(2);
+		expect(list?.[0]?.reviewerName).toBe(REVIEWER.email);
+		expect(list?.[0]?.nodeCount).toBe(2);
 		expect(await owner.query(api.review.openBranchCount, { documentId })).toBe(
 			1,
 		);

@@ -58,8 +58,13 @@ async function setup() {
 	};
 	const share = (email: string, role: "suggester" | "commenter") =>
 		owner.mutation(api.review.addShare, { documentId, email, role });
-	const read = (who: typeof OWNER) =>
-		t.withIdentity(who).query(api.review.getReviewerDocument, { documentId });
+	const read = async (who: typeof OWNER) => {
+		const seen = await t
+			.withIdentity(who)
+			.query(api.review.getReviewerDocument, { documentId });
+		if (!seen) throw new Error("no access");
+		return seen;
+	};
 	const open = async (who: typeof OWNER) => {
 		const seen = await read(who);
 		const session = seen.suggestions ?? {

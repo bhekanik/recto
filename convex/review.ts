@@ -1,4 +1,8 @@
-import type { GenericMutationCtx, GenericQueryCtx } from "convex/server";
+import type {
+	GenericMutationCtx,
+	GenericQueryCtx,
+	UserIdentity,
+} from "convex/server";
 import { ConvexError, getDocumentSize, type Infer, v } from "convex/values";
 import { z } from "zod";
 import { computePatch, encodePatch } from "../lib/history/patch";
@@ -132,34 +136,69 @@ function aiModelLabel(model: string): string {
 		.join(" ");
 }
 
+type DocumentAccess = {
+	doc: Doc<"documents">;
+	role: AccessRole;
+	userId: string;
+	accessSince: number;
+};
+
+/**
+ * The email an invite can match, or "" for none. An address the account says it
+ * has not proved never matches; a token without the claim still does (ADR-49).
+ */
+function invitedEmail(identity: UserIdentity): string {
+	if (identity.emailVerified === false) return "";
+	return (identity.email ?? "").toLowerCase();
+}
+
+/** Whether an email match may use this share: once bound, only its own user. */
+function isOpenTo(share: Doc<"documentShares">, userId: string): boolean {
+	return share.granteeUserId === undefined || share.granteeUserId === userId;
+}
+
+/** The caller's share of a document: bound to their id, or an unclaimed invite. */
+async function findShare(
+	ctx: QueryCtx | MutationCtx,
+	documentId: Id<"documents">,
+	identity: UserIdentity,
+): Promise<Doc<"documentShares"> | null> {
+	const userId = identity.subject;
+	const bound = await ctx.db
+		.query("documentShares")
+		.withIndex("by_grantee_user", (q) => q.eq("granteeUserId", userId))
+		.filter((q) => q.eq(q.field("documentId"), documentId))
+		.first();
+	const email = invitedEmail(identity);
+	if (bound || !email) return bound;
+	const invite = await ctx.db
+		.query("documentShares")
+		.withIndex("by_grantee_email", (q) => q.eq("granteeEmail", email))
+		.filter((q) => q.eq(q.field("documentId"), documentId))
+		.first();
+	return invite && isOpenTo(invite, userId) ? invite : null;
+}
+
 /**
  * Resolve the caller's access to a document: owner outranks all grantees,
  * otherwise an invite-based share (by resolved user id, falling back to email).
- *
- * Throws `"Document not found"` (the SAME message as requireOwnedDocument) when
- * the caller lacks `minRole`, so existence is never leaked to non-grantees.
+ * Null when the caller lacks `minRole`, whatever the reason.
  *
  * In a mutation ctx an email-matched share with no `granteeUserId` is patched to
  * cache the caller's id (resolve-on-first-access). A query ctx cannot write, so
  * it skips the patch and resolves lazily on the next mutation.
  */
-export async function requireDocumentAccess(
+async function findDocumentAccess(
 	ctx: QueryCtx | MutationCtx,
 	documentId: Id<"documents">,
 	minRole: AccessRole,
-): Promise<{
-	doc: Doc<"documents">;
-	role: AccessRole;
-	userId: string;
-	accessSince: number;
-}> {
+): Promise<DocumentAccess | null> {
 	const identity = await ctx.auth.getUserIdentity();
-	if (!identity) throw new Error("Unauthenticated");
+	if (!identity) return null;
 	const userId = identity.subject;
-	const email = (identity.email ?? "").toLowerCase();
 
 	const doc = await ctx.db.get(documentId);
-	if (!doc) refuse("not_found", "Document not found");
+	if (!doc) return null;
 
 	// This helper reads the identity itself rather than going through
 	// `documents.requireUserId`, so it needs its own deletion guard. Both sides
@@ -173,37 +212,31 @@ export async function requireDocumentAccess(
 		return { doc, role: "owner", userId, accessSince: doc._creationTime };
 	}
 
-	// Prefer a share already bound to this user id.
-	let share = await ctx.db
-		.query("documentShares")
-		.withIndex("by_grantee_user", (q) => q.eq("granteeUserId", userId))
-		.filter((q) => q.eq(q.field("documentId"), documentId))
-		.unique();
-
-	// Fall back to an email-matched, not-yet-resolved invite.
-	if (!share && email) {
-		share = await ctx.db
-			.query("documentShares")
-			.withIndex("by_grantee_email", (q) => q.eq("granteeEmail", email))
-			.filter((q) => q.eq(q.field("documentId"), documentId))
-			.unique();
-
-		// Cache the resolution on first access — mutation ctx only (queries can't write).
-		if (share && share.granteeUserId === undefined && "insert" in ctx.db) {
-			await (ctx as MutationCtx).db.patch(share._id, { granteeUserId: userId });
-		}
+	const share = await findShare(ctx, documentId, identity);
+	if (!share) return null;
+	if (share.granteeUserId === undefined && "insert" in ctx.db) {
+		await (ctx as MutationCtx).db.patch(share._id, { granteeUserId: userId });
 	}
-
-	if (!share) refuse("not_found", "Document not found");
-	if (await usersAreBlocked(ctx, userId, doc.userId)) {
-		refuse("not_found", "Document not found");
-	}
+	if (await usersAreBlocked(ctx, userId, doc.userId)) return null;
 
 	const role: GranteeRole = share.role;
-	if (ROLE_RANK[role] < ROLE_RANK[minRole]) {
-		refuse("not_found", "Document not found");
-	}
+	if (ROLE_RANK[role] < ROLE_RANK[minRole]) return null;
 	return { doc, role, userId, accessSince: share._creationTime };
+}
+
+/**
+ * {@link findDocumentAccess}, or throws `"Document not found"` (the SAME message
+ * as requireOwnedDocument), so existence is never leaked to non-grantees.
+ */
+export async function requireDocumentAccess(
+	ctx: QueryCtx | MutationCtx,
+	documentId: Id<"documents">,
+	minRole: AccessRole,
+): Promise<DocumentAccess> {
+	if (!(await ctx.auth.getUserIdentity())) throw new Error("Unauthenticated");
+	const access = await findDocumentAccess(ctx, documentId, minRole);
+	if (!access) refuse("not_found", "Document not found");
+	return access;
 }
 
 // ---------------------------------------------------------------------------
@@ -314,7 +347,7 @@ export const listSharedWithMe = query({
 		const identity = await ctx.auth.getUserIdentity();
 		if (!identity) throw new Error("Unauthenticated");
 		const userId = identity.subject;
-		const email = (identity.email ?? "").toLowerCase();
+		const email = invitedEmail(identity);
 
 		const byUser = await ctx.db
 			.query("documentShares")
@@ -334,6 +367,7 @@ export const listSharedWithMe = query({
 			if (seen.has(s._id)) continue;
 			// Don't surface the caller's own documents as "shared with me".
 			if (s.ownerUserId === userId) continue;
+			if (!isOpenTo(s, userId)) continue;
 			if (await usersAreBlocked(ctx, userId, s.ownerUserId)) continue;
 			seen.add(s._id);
 			shares.push(s);
@@ -370,26 +404,27 @@ export const listSharedWithMe = query({
  * Whether a document the CALLER is involved with is currently shared — the gate
  * the client reads to disable AI on a shared-for-review document (plan 010
  * cross-cutting rule). Returns null when the doc isn't visible to the caller (so
- * a query for a doc you can't see never throws / leaks existence).
+ * a query for a doc you can't see never throws / leaks existence). The id comes
+ * from a link, so it is any string: one that is not a document's is not visible.
  *
  * - Owner side: `shared` is true when the doc has ≥1 active documentShares row.
  * - Reviewer side: a grantee always sees `shared: true` (they opened a shared doc).
  */
 export const documentShareState = query({
-	args: { documentId: v.id("documents") },
+	args: { documentId: v.string() },
 	handler: async (ctx, args) => {
 		const identity = await ctx.auth.getUserIdentity();
 		if (!identity) return null;
 		const userId = identity.subject;
-		const email = (identity.email ?? "").toLowerCase();
 
-		const doc = await ctx.db.get(args.documentId);
+		const documentId = ctx.db.normalizeId("documents", args.documentId);
+		const doc = documentId && (await ctx.db.get(documentId));
 		if (!doc) return null;
 
 		if (doc.userId === userId) {
 			const shares = await ctx.db
 				.query("documentShares")
-				.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
+				.withIndex("by_document", (q) => q.eq("documentId", doc._id))
 				.collect();
 			const visibleShares: typeof shares = [];
 			for (const share of shares) {
@@ -408,19 +443,7 @@ export const documentShareState = query({
 			};
 		}
 
-		// Grantee? Resolve via user id, then email (read-only — no lazy patch here).
-		let share = await ctx.db
-			.query("documentShares")
-			.withIndex("by_grantee_user", (q) => q.eq("granteeUserId", userId))
-			.filter((q) => q.eq(q.field("documentId"), args.documentId))
-			.first();
-		if (!share && email) {
-			share = await ctx.db
-				.query("documentShares")
-				.withIndex("by_grantee_email", (q) => q.eq("granteeEmail", email))
-				.filter((q) => q.eq(q.field("documentId"), args.documentId))
-				.first();
-		}
+		const share = await findShare(ctx, doc._id, identity);
 		if (!share || (await usersAreBlocked(ctx, userId, share.ownerUserId))) {
 			return null;
 		}
@@ -1512,6 +1535,9 @@ async function openSuggestions(args: {
  * only if it starts from text the owner has shown since the share: any other
  * starting point would hand back text the caller was never given.
  *
+ * Null when the caller has no access, so a page that is open when a share ends
+ * can keep its text.
+ *
  * READ-ONLY: this only resolves the share (lazy granteeUserId binding happens on
  * the first reviewerAppend mutation) and never writes the documents row. The
  * reviewer editor seeds ONCE from this; it must NOT bind its live value to this
@@ -1520,11 +1546,9 @@ async function openSuggestions(args: {
 export const getReviewerDocument = query({
 	args: { documentId: v.id("documents") },
 	handler: async (ctx, args) => {
-		const { doc, role, userId, accessSince } = await requireDocumentAccess(
-			ctx,
-			args.documentId,
-			"commenter",
-		);
+		const access = await findDocumentAccess(ctx, args.documentId, "commenter");
+		if (!access) return null;
+		const { doc, role, userId, accessSince } = access;
 		const path = await HistoryPath.open(ctx, args.documentId);
 		const branch =
 			role === "suggester"
@@ -1639,7 +1663,8 @@ const anchorValidator = v.object({
  * rule b): the *attributed* author is separate from the *caller*.
  *
  * - Human path: omit `author` → the comment is attributed to the caller, with a
- *   display name from the Clerk identity (name → email → "Reviewer").
+ *   display name from the Clerk identity, or "Owner" / "Reviewer" without one:
+ *   everyone who can comment sees the name, so it is never an email address.
  * - AI / owner-attributed path: pass `author: { authorName, authorId }` to attribute
  *   the comment to a non-caller (e.g. a synthetic AI reviewer `"AI · <model>"`).
  *   This override is **owner-only** — a reviewer cannot spoof another author, but the
@@ -1670,7 +1695,7 @@ export const addComment = mutation({
 
 		const identity = await ctx.auth.getUserIdentity();
 		const callerName =
-			(identity?.name as string | undefined) ?? identity?.email ?? "Reviewer";
+			publicName(identity?.name) ?? (role === "owner" ? "Owner" : "Reviewer");
 
 		// Attribute to the caller by default; honor an explicit override ONLY for the
 		// owner so a reviewer can never spoof another author.
@@ -1712,15 +1737,27 @@ export const addComment = mutation({
 	},
 });
 
-/** List a document's comments (oldest first). Access ≥ commenter. */
+/** A name that can be shown to anyone on the document; null for an email. */
+function publicName(name: string | undefined): string | null {
+	const trimmed = name?.trim();
+	return trimmed && !/^\S+@\S+$/.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * List a document's comments (oldest first), or null without access ≥ commenter.
+ * Older rows can hold an email as the name; only the owner and the author see it.
+ */
 export const listComments = query({
 	args: { documentId: v.id("documents") },
 	handler: async (ctx, args) => {
-		const { userId } = await requireDocumentAccess(
-			ctx,
-			args.documentId,
-			"commenter",
-		);
+		const access = await findDocumentAccess(ctx, args.documentId, "commenter");
+		if (!access) return null;
+		const { doc, role, userId } = access;
+		const nameOf = (comment: Doc<"comments">): string =>
+			role === "owner" || comment.authorUserId === userId
+				? comment.authorName
+				: (publicName(comment.authorName) ??
+					(comment.authorUserId === doc.userId ? "Owner" : "Reviewer"));
 		const rows = await ctx.db
 			.query("comments")
 			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
@@ -1735,7 +1772,7 @@ export const listComments = query({
 		return visible.map((c) => ({
 			_id: c._id,
 			authorUserId: c.authorUserId,
-			authorName: c.authorName,
+			authorName: nameOf(c),
 			anchor: c.anchor,
 			body: c.body,
 			threadParentId: c.threadParentId,
