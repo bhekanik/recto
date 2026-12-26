@@ -9,11 +9,18 @@ const HALF_OPEN_MARKUP =
 	/\]\((?:[^()\n]|\([^()\n]*\))*\)|\]\[[^\]\n]*\]|\*+|~~|`|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu;
 
 const TEXT_BLOCKS = new Set(["paragraph", "heading", "tableCell", "code"]);
-const SOURCE_TOKEN = /&(?:#x?[\da-f]+|[a-z][a-z\d]*);|[\s\S]/giu;
+const CODE = new Set<Nodes["type"]>(["code", "inlineCode"]);
+const TEXT_TOKEN = /\\[!-/:-@[-`{-~]|&(?:#x?[\da-f]+|[a-z][a-z\d]*);|[\s\S]/giu;
+const CODE_TOKEN = /\r\n|[\s\S]/gu;
+const AMPERSAND = /^&(?:amp|#38|#x26);$/i;
 
 type Place = { from: number; to: number };
 
-export type VisibleText = { text: string; places: Place[] };
+export type Shown = Place & { text: string };
+
+export type MarkedShown = Shown & { marks: string };
+
+export type VisibleText = { text: string; places: Place[]; marks: string[] };
 
 export function lettersOf(text: string): string {
 	return text.replace(NOT_LETTERS, "");
@@ -31,11 +38,70 @@ export function fenceLength(code: string): number {
 	return /^(?:```|~~~).*\n?/.exec(code)?.[0].length ?? 0;
 }
 
+export function codeFence(source: string): number {
+	const fence = /^`*/.exec(source)?.[0].length ?? 0;
+	const inner = source.slice(fence, source.length - fence);
+	const isPadded = /^[ \r\n][\s\S]*[ \r\n]$/.test(inner) && inner.trim();
+	return isPadded ? fence + 1 : fence;
+}
+
+export function isBareLink(node: Nodes, source: string): boolean {
+	return node.type === "link" && !source.startsWith("[");
+}
+
+export function unitsOf(
+	{ type, value }: Extract<Nodes, { value: string }>,
+	source: string,
+	isInBareLink = false,
+): Shown[] {
+	const units: Shown[] = [];
+	const add = (text: string, from: number, to: number) => {
+		for (const unit of text.split("")) units.push({ text: unit, from, to });
+	};
+	const isLiteral = isInBareLink || CODE.has(type);
+	const fence = type === "code" ? fenceLength(source) : 0;
+	const start = type === "inlineCode" ? codeFence(source) : fence;
+	const tokens = source
+		.slice(start)
+		.matchAll(isLiteral ? CODE_TOKEN : TEXT_TOKEN);
+	let slash: number | null = null;
+	for (const { index, 0: token } of tokens) {
+		const at = units.length;
+		if (at >= value.length) break;
+		const from = start + index;
+		const to = from + token.length;
+		const next = String.fromCodePoint(value.codePointAt(at) ?? 0);
+		const isSame = value.startsWith(token, at) && !AMPERSAND.test(token);
+		if (!isLiteral && token.length === 2 && token[0] === "\\") {
+			if (next === token[1]) add(next, from, to);
+		} else if (type === "inlineCode" && /[\r\n]/.test(token)) {
+			if (next === " ") add(next, from, to);
+		} else if (isSame) {
+			let end = slash ?? from;
+			for (const char of token) {
+				add(char, end, from + units.length - at + char.length);
+				end = from + units.length - at;
+			}
+		} else if (!isLiteral && token.length > 2) add(next, from, to);
+		slash = token === "\\" && units.length === at ? from : null;
+	}
+	return units;
+}
+
 function parsePassage(passage: string, markdown: string) {
 	const definitions = passage.includes("[")
 		? (markdown.match(LINK_DEFINITION) ?? [])
 		: [];
 	return parseBody([passage, ...definitions].join("\n\n"));
+}
+
+function markOf(node: Nodes): string {
+	if (node.type === "link") return `<link ${node.url}>`;
+	if (node.type === "linkReference") return `<link [${node.identifier}]>`;
+	if (CODE.has(node.type)) return "<code>";
+	return ["emphasis", "strong", "delete"].includes(node.type)
+		? `<${node.type}>`
+		: "";
 }
 
 export function readVisible(
@@ -44,47 +110,38 @@ export function readVisible(
 	root: Nodes = parsePassage(passage, markdown),
 ): VisibleText {
 	const places: Place[] = [];
+	const marks: string[] = [];
 	let text = "";
-	const add = (shown: string, from: number, to: number) => {
+	const add = (shown: string, from: number, to: number, mark: string) => {
 		if (from >= passage.length) return;
 		text += shown;
-		for (let unit = 0; unit < shown.length; unit++) places.push({ from, to });
+		places.push({ from, to });
+		marks.push(mark);
 	};
-	const align = (value: string, start: number, end: number) => {
-		let at = 0;
-		const source = passage.slice(start, end);
-		for (const { index, 0: token } of source.matchAll(SOURCE_TOKEN)) {
-			if (at >= value.length) return;
-			const from = start + index;
-			if (value.startsWith(token, at)) {
-				let offset = 0;
-				for (const char of token) {
-					add(char, from + offset, from + offset + char.length);
-					offset += char.length;
-				}
-				at += token.length;
-			} else if (token.length > 2) {
-				const char = String.fromCodePoint(value.codePointAt(at) ?? 0);
-				add(char, from, from + token.length);
-				at += char.length;
-			}
-		}
-	};
-	const walk = (node: Nodes) => {
+	const walk = (node: Nodes, outer: string, isInBareLink: boolean) => {
 		const start = node.position?.start.offset;
 		const end = node.position?.end.offset;
+		const mark = outer + markOf(node);
+		const source = "value" in node ? passage.slice(start, end) : "";
 		if (start !== undefined && end !== undefined) {
-			if (node.type === "text" || node.type === "inlineCode")
-				align(node.value, start, end);
-			if (node.type === "code")
-				align(node.value, start + fenceLength(passage.slice(start, end)), end);
-			if (node.type === "break") add(" ", start, end);
+			if (
+				node.type === "text" ||
+				node.type === "inlineCode" ||
+				node.type === "code"
+			)
+				for (const unit of unitsOf(node, source, isInBareLink))
+					add(unit.text, start + unit.from, start + unit.to, mark);
+			if (node.type === "break") add(" ", start, end, mark);
 		}
-		if ("children" in node) node.children.forEach(walk);
-		if (end !== undefined && TEXT_BLOCKS.has(node.type)) add(" ", end, end + 1);
+		if ("children" in node) {
+			const isBare = isBareLink(node, passage.slice(start, (start ?? 0) + 1));
+			for (const child of node.children) walk(child, mark, isBare);
+		}
+		if (end !== undefined && TEXT_BLOCKS.has(node.type))
+			add(" ", end, end + 1, mark);
 	};
-	walk(root);
-	return { text, places };
+	walk(root, "", false);
+	return { text, places, marks };
 }
 
 export function visibleText(markdown: string, from: number, to: number) {
@@ -92,12 +149,22 @@ export function visibleText(markdown: string, from: number, to: number) {
 	return textOf(root).replace(HALF_OPEN_MARKUP, "").trim();
 }
 
-type Shown = Place & { text: string };
+export function charactersIn(
+	passage: string,
+	markdown: string,
+	root?: Nodes,
+): MarkedShown[] {
+	const { text, places, marks } = readVisible(passage, markdown, root);
+	return places
+		.map((place, index) => ({
+			...place,
+			text: text[index] ?? "",
+			marks: marks[index] ?? "",
+		}))
+		.filter(({ text }) => text.trim());
+}
 
 export function charactersShown(markdown: string): Shown[] {
 	const body = bodyOf(readTree(markdown), markdown);
-	const { text, places } = readVisible(markdown, markdown, body);
-	return places
-		.map((place, index) => ({ ...place, text: text[index] ?? "" }))
-		.filter(({ text }) => text.trim());
+	return charactersIn(markdown, markdown, body);
 }

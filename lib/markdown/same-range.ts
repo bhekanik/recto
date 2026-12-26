@@ -2,7 +2,7 @@ import type { Nodes, Root } from "mdast";
 
 import { knownTree, parseMarkdown, readTree } from "./parse";
 import { stringifyMdast, writtenBlocks } from "./serialize";
-import { charactersShown, fenceLength } from "./visible-text";
+import { charactersShown, isBareLink, unitsOf } from "./visible-text";
 
 type Range = { from: number; to: number };
 type Pair = { from: Range; to: Range };
@@ -21,7 +21,6 @@ type Context = {
 	replace: (range: Range, standIn: string) => string | null;
 };
 
-const TOKEN = /&(?:#x?[\da-f]+|[a-z][a-z\d]*);|[\s\S]/giu;
 const STAND_INS = ["x", " x "];
 const INTERCHANGEABLE_MARK = /\\?[*_+-]/g;
 const CONTAINERS = new Set<Nodes["type"]>([
@@ -47,34 +46,6 @@ function sourceOf(node: Nodes): Range {
 		from: node.position?.start.offset ?? 0,
 		to: node.position?.end.offset ?? 0,
 	};
-}
-
-function charactersOf(value: string, source: string, start: number): Range[] {
-	const places: Range[] = [];
-	let at = 0;
-	let escaped: number | null = null;
-	for (const { index, 0: token } of source.matchAll(TOKEN)) {
-		if (at >= value.length) break;
-		const isSame = value.startsWith(token, at);
-		if (!isSame && token.length <= 2) {
-			escaped = token === "\\" ? start + index : null;
-			continue;
-		}
-		const shown = isSame
-			? token
-			: String.fromCodePoint(value.codePointAt(at) ?? 0);
-		for (let unit = 0; unit < shown.length; unit++) {
-			const from = start + index;
-			places.push(
-				isSame
-					? { from: escaped ?? from + unit, to: from + unit + 1 }
-					: { from, to: from + token.length },
-			);
-		}
-		at += shown.length;
-		escaped = null;
-	}
-	return places;
 }
 
 function isPosition(offset: number, { from, to }: Range): boolean {
@@ -262,7 +233,7 @@ function pairsBetween(shown: Block, wanted: Block): Pair[] {
 			from: { from: from.from + shown.shift, to: from.to + shown.shift },
 			to: { from: to.from + wanted.shift, to: to.to + wanted.shift },
 		});
-	const walk = (node: Nodes, twin: Nodes) => {
+	const walk = (node: Nodes, twin: Nodes, isInBareLink = false) => {
 		const from = sourceOf(node);
 		const to = sourceOf(twin);
 		add(from, to);
@@ -273,25 +244,23 @@ function pairsBetween(shown: Block, wanted: Block): Pair[] {
 			if (node.children.length === twin.children.length)
 				node.children.forEach((child, index) => {
 					const other = twin.children[index];
-					if (other?.type === child.type) walk(child, other);
+					if (other?.type === child.type)
+						walk(child, other, isBareLink(node, source));
 				});
 		} else if ("value" in node && "value" in twin) {
-			const fence = node.type === "code" ? fenceLength(source) : 0;
-			const twinFence = node.type === "code" ? fenceLength(twinSource) : 0;
-			const characters = charactersOf(
-				node.value,
-				source.slice(fence),
-				from.from + fence,
-			);
-			const others = charactersOf(
-				twin.value,
-				twinSource.slice(twinFence),
-				to.from + twinFence,
-			);
+			const characters = unitsOf(node, source, isInBareLink);
+			const others = unitsOf(twin, twinSource, isInBareLink);
 			if (node.value === twin.value && characters.length === others.length)
 				characters.forEach((character, index) => {
 					const other = others[index];
-					if (other) add(character, other);
+					if (other)
+						add(
+							{
+								from: from.from + character.from,
+								to: from.from + character.to,
+							},
+							{ from: to.from + other.from, to: to.from + other.to },
+						);
 				});
 		}
 	};
@@ -370,8 +339,7 @@ export function rangeOfShown(
 			keepsSpaces(root, { from: last.to, to: free.to }));
 	if (isCut) return null;
 
-	const isEscaped = first.from > free.from && markdown[first.from - 1] === "\\";
-	const range = { from: first.from - (isEscaped ? 1 : 0), to: last.to };
+	const range = { from: first.from, to: last.to };
 	return marksIn(root, range)
 		.filter(({ from, to }) => free.from <= from && to <= free.to)
 		.reduce(
