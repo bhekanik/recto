@@ -60,8 +60,36 @@ struct RemoteBranch: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// `review.getBranchDiff`.
+/// `review.getBranchDiff`: the owner's text, and that text with the
+/// suggestions merged into it.
 struct RemoteBranchDiff: Decodable, Equatable, Sendable {
+    /// Changes that replace text the owner also edited. The server sends null
+    /// for a view with too many changes to compare.
+    struct ConflictHunks: Decodable, Equatable, Sendable {
+        let word: [Int]?
+        let line: [Int]?
+    }
+
+    /// The versions this diff compares. Accepting sends them back, and the
+    /// server refuses if either has moved.
+    struct Reviewed: Decodable, Equatable, Sendable {
+        let branchHeadNodeId: String
+        let headNodeId: String
+        let updatedAt: Double
+
+        var argument: ConvexValue {
+            [
+                "branchHeadNodeId": .string(branchHeadNodeId), "headNodeId": .string(headNodeId),
+                "updatedAt": .number(updatedAt),
+            ]
+        }
+    }
+
     let branchMarkdown: String
     let currentMarkdown: String
+    let conflictHunks: ConflictHunks
+    let hasConflicts: Bool
+    let mergeable: Bool
+    let isTooLong: Bool
+    let reviewed: Reviewed
 }

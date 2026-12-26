@@ -13,10 +13,17 @@ actor ScriptedAPI: RectoAPI {
     private(set) var calls: [Call] = []
     private var responses: [String: String] = [:]
     private var failures: [String: RemoteCallError] = [:]
+    private var subscribers: [String: [@Sendable (Data) -> Void]] = [:]
 
     /// `json` is the function's return value, e.g. `"null"` or `#"{"versionId":"v1"}"#`.
     func respond(_ name: String, json: String) {
         responses[name] = json
+    }
+
+    /// Answers like `respond`, and sends the new value to open subscriptions.
+    func push(_ name: String, json: String) {
+        responses[name] = json
+        for send in subscribers[name] ?? [] { send(Data(json.utf8)) }
     }
 
     func fail(_ name: String, _ error: RemoteCallError) {
@@ -43,12 +50,16 @@ actor ScriptedAPI: RectoAPI {
         -> AsyncThrowingStream<T, any Error>
     {
         let result: Result<T, any Error> = Result { try answer(name, args) }
-        return AsyncThrowingStream { continuation in
-            switch result {
-            case .success(let value): continuation.yield(value)
-            case .failure(let error): continuation.finish(throwing: error)
+        let (stream, continuation) = AsyncThrowingStream<T, any Error>.makeStream()
+        switch result {
+        case .success(let value):
+            continuation.yield(value)
+            subscribers[name, default: []].append { data in
+                continuation.yield(with: Result { try JSONDecoder().decode(T.self, from: data) })
             }
+        case .failure(let error): continuation.finish(throwing: error)
         }
+        return stream
     }
 
     func mutation<T: Decodable & Sendable>(_ name: String, args: [String: ConvexValue]) async throws -> T {

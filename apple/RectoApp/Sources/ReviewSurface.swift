@@ -29,7 +29,7 @@ struct ReviewSurface: View {
             }
             ForEach(review.branches) { branch in
                 Button {
-                    Task { await review.select(branch, granularity: settings.diffGranularity) }
+                    review.select(branch)
                 } label: {
                     HStack {
                         Text(branch.reviewerName)
@@ -43,11 +43,16 @@ struct ReviewSurface: View {
                 }
                 .buttonStyle(.plain)
             }
-            if review.diff != nil { diffArea }
+            if let preview = review.preview {
+                diffArea(preview)
+            } else if review.selectedId != nil {
+                Text("Loading the changes…").font(.callout).foregroundStyle(.secondary)
+            }
         }
         .padding(20)
         .frame(width: 620)
-        .frame(minHeight: 260)
+        .frame(minHeight: 260, alignment: .top)
+        .onChange(of: settings.diffGranularity, initial: true) { review.granularity = $1 }
         .alert("Review", isPresented: Binding(
             get: { review.errorMessage != nil }, set: { if !$0 { review.errorMessage = nil } }
         )) {} message: {
@@ -60,46 +65,64 @@ struct ReviewSurface: View {
         }
     }
 
-    private var diffArea: some View {
-        let runs = review.runs(granularity: settings.diffGranularity)
-        let hunks = groupHunks(runs)
-        return VStack(alignment: .leading, spacing: 8) {
+    private func diffArea(_ preview: ReviewPreview) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             Divider()
-            HStack {
-                DiffRunsToggle(settings: settings, theme: theme).disabled(review.perHunk)
-                Spacer()
-                if hunks.count > 1 {
-                    Toggle(review.perHunk ? "Reviewing each change" : "Review each change", isOn: Binding(
-                        get: { review.perHunk }, set: { review.perHunk = $0 }))
-                        .toggleStyle(.button)
-                        .controlSize(.small)
-                }
-            }
-            ScrollView {
-                if review.perHunk {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(hunks, id: \.index) { hunk in
-                            Toggle(isOn: Binding(get: { review.accepted.contains(hunk.index) }, set: { _ in review.toggle(hunk.index) })) {
-                                Text(DiffRunsView.attributed(hunk.runIndices.map { runs[$0] }, theme: theme))
-                                    .font(.system(size: 12))
-                            }
-                            .toggleStyle(.checkbox)
-                        }
+            if preview.diff.mergeable {
+                HStack {
+                    DiffRunsToggle(settings: settings, theme: theme, wordsUnavailable: preview.wordsUnavailable)
+                        .disabled(review.perHunk)
+                    Spacer()
+                    if preview.hunks.count > 1 || preview.needsChoices || review.perHunk {
+                        Toggle(review.perHunk ? "Reviewing each change" : "Review each change", isOn: Binding(
+                            get: { review.perHunk }, set: { review.perHunk = $0 }))
+                            .toggleStyle(.button)
+                            .controlSize(.small)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    DiffRunsView(runs: runs, layout: settings.diffLayout, theme: theme)
                 }
             }
-            .frame(maxHeight: 360)
+            ForEach(review.notices, id: \.self) { notice in
+                Label(notice, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if preview.diff.mergeable {
+                ScrollView {
+                    if review.perHunk {
+                        changes(preview)
+                    } else {
+                        DiffRunsView(runs: preview.runs, layout: settings.diffLayout, theme: theme)
+                    }
+                }
+                .frame(maxHeight: 360)
+            }
             HStack {
                 Spacer()
                 Button("Reject…", role: .destructive) { confirmingReject = true }
-                Button(acceptTitle(hunks.count)) { Task { await review.accept(granularity: settings.diffGranularity) } }
+                    .disabled(review.isPending)
+                Button(acceptTitle(preview.hunks.count)) { Task { await review.accept() } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(review.perHunk && review.accepted.isEmpty)
+                    .disabled(!review.canAccept)
             }
         }
+    }
+
+    private func changes(_ preview: ReviewPreview) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(preview.hunks, id: \.index) { hunk in
+                Toggle(isOn: Binding(get: { review.accepted.contains(hunk.index) }, set: { _ in review.toggle(hunk.index) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(DiffRunsView.attributed(preview.row(for: hunk), theme: theme))
+                            .font(.system(size: 12))
+                        if preview.diff.hasConflicts, preview.conflicts.contains(hunk.index) {
+                            Text("Replaces text you also edited").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .toggleStyle(.checkbox)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func acceptTitle(_ total: Int) -> String {

@@ -26,14 +26,28 @@ public struct DiffRun: Equatable, Sendable {
 /// Token-level diff of two canonical-Markdown strings (blueprint 08 §5 — diff the
 /// source, not rendered HTML). Port of `lib/history/diff.ts` `diffRuns`.
 public func diffRuns(_ a: String, _ b: String, granularity: DiffGranularity = .word) -> [DiffRun] {
-  let changes =
-    granularity == .word
-    ? JSDiff.diff(
-      oldTokens: JSDiff.tokenizeWordsWithSpace(a), newTokens: JSDiff.tokenizeWordsWithSpace(b))
-    : JSDiff.diff(oldTokens: JSDiff.tokenizeLines(a), newTokens: JSDiff.tokenizeLines(b))
-  return changes.map {
+  limitedRuns(a, b, granularity: granularity, limit: .max) ?? []
+}
+
+private func limitedRuns(_ a: String, _ b: String, granularity: DiffGranularity, limit: Int)
+  -> [DiffRun]?
+{
+  let tokenize =
+    granularity == .word ? JSDiff.tokenizeWordsWithSpace : JSDiff.tokenizeLines
+  return JSDiff.diff(oldTokens: tokenize(a), newTokens: tokenize(b), limit: limit)?.map {
     DiffRun(type: $0.added ? .add : ($0.removed ? .del : .same), text: $0.value)
   }
+}
+
+/// The changes a reviewed branch offers. Port of `previewRuns` in
+/// `lib/review/merge.ts`: the server numbers the hunks it accepts with the same
+/// limit, so past it the word view is `nil` and the line view is one change.
+public func previewRuns(current: String, merged: String, granularity: DiffGranularity)
+  -> [DiffRun]?
+{
+  if let runs = limitedRuns(current, merged, granularity: granularity, limit: 1500) { return runs }
+  guard granularity == .line else { return nil }
+  return [DiffRun(type: .del, text: current), DiffRun(type: .add, text: merged)]
 }
 
 /// One reviewable hunk of a branch diff: a maximal group of consecutive non-`same`

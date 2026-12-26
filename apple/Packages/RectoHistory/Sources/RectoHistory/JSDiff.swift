@@ -18,7 +18,10 @@ enum JSDiff {
 
   // MARK: - Myers core (jsdiff `Diff.prototype.diff`)
 
-  static func diff(oldTokens rawOld: [String], newTokens rawNew: [String]) -> [Change] {
+  /// `nil` when the texts are more than `limit` edits apart (jsdiff's `maxEditLength`).
+  static func diff(oldTokens rawOld: [String], newTokens rawNew: [String], limit: Int = .max)
+    -> [Change]?
+  {
     let oldTokens = rawOld.filter { !$0.isEmpty }
     let newTokens = rawNew.filter { !$0.isEmpty }
     let oldLen = oldTokens.count
@@ -36,7 +39,7 @@ enum JSDiff {
     var minDiagonal = Int.min
     var maxDiagonal = Int.max
     var editLength = 1
-    let maxEditLength = newLen + oldLen
+    let maxEditLength = min(newLen + oldLen, limit)
 
     while editLength <= maxEditLength {
       var diagonal = max(minDiagonal, -editLength)
@@ -81,7 +84,7 @@ enum JSDiff {
       }
       editLength += 1
     }
-    return []
+    return nil
   }
 
   private final class Component {

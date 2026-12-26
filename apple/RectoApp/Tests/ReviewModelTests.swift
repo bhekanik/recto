@@ -72,34 +72,111 @@ struct ReviewModelTests {
         #expect(comments.errorMessage != nil)
     }
 
-    @Test("accept sends the whole branch, or only the kept changes when reviewing each")
-    func acceptWholeOrSome() async throws {
+    private func diffJSON(
+        _ current: String, _ merged: String, word: String = "[]", line: String = "[]",
+        hasConflicts: Bool = false, mergeable: Bool = true, updatedAt: Int = 7
+    ) -> String {
+        """
+        {"currentMarkdown":"\(current)","branchMarkdown":"\(merged)","conflictHunks":{"word":\(word),"line":\(line)},
+         "hasConflicts":\(hasConflicts),"mergeable":\(mergeable),"isTooLong":false,
+         "reviewed":{"branchHeadNodeId":"n2","headNodeId":"n1","updatedAt":\(updatedAt)}}
+        """
+    }
+
+    private func reviewing(_ diff: String) async throws -> (ReviewSurfaceModel, ScriptedAPI, RemoteBranch) {
         let api = ScriptedAPI()
         await api.respond(ConvexFunction.reviewListOpenBranches, json: #"[{"_id":"b1","reviewerName":"Ada","nodeCount":2,"updatedAt":5}]"#)
-        await api.respond(ConvexFunction.reviewGetBranchDiff, json: #"{"branchMarkdown":"One two. Three four.","currentMarkdown":"One 2. Three 4."}"#)
+        await api.respond(ConvexFunction.reviewGetBranchDiff, json: diff)
         let review = ReviewSurfaceModel()
         review.follow(CloudDocumentContext(api: api, convexId: "doc1"))
         try await waitUntil { !review.branches.isEmpty }
-
         let branch = try #require(review.branches.first)
-        await review.select(branch, granularity: .word)
-        let hunks = review.hunks(granularity: .word)
-        #expect(hunks.count == 2)
-        #expect(review.accepted == Set(hunks.map(\.index)), "every change starts accepted")
+        review.select(branch)
+        try await waitUntil { review.preview != nil }
+        return (review, api, branch)
+    }
 
-        await review.accept(granularity: .word)
-        #expect(await api.calls(to: ConvexFunction.reviewAcceptBranch).count == 1)
+    private let reviewed: ConvexValue = ["branchHeadNodeId": "n2", "headNodeId": "n1", "updatedAt": 7]
 
-        await review.select(branch, granularity: .word)
+    @Test("accept sends the whole branch, or only the kept changes when reviewing each")
+    func acceptWholeOrSome() async throws {
+        let (review, api, branch) = try await reviewing(diffJSON("One 2. Three 4.", "One two. Three four."))
+        #expect(review.accepted == [0, 1], "a change without a conflict starts accepted")
+
+        await review.accept()
+        let whole = try #require(await api.calls(to: ConvexFunction.reviewAcceptBranch).first)
+        #expect(whole.args["reviewed"] == reviewed)
+
+        review.select(branch)
+        try await waitUntil { review.preview != nil }
         review.perHunk = true
-        review.toggle(hunks[0].index)
-        await review.accept(granularity: .word)
+        review.toggle(0)
+        await review.accept()
         let partial = try #require(await api.calls(to: ConvexFunction.reviewAcceptHunks).first)
-        #expect(partial.args["acceptedHunks"] == [.number(Double(hunks[1].index))])
+        #expect(partial.args["acceptedHunks"] == [1])
+        #expect(partial.args["acceptedConflicts"] == [])
         #expect(partial.args["granularity"] == "word")
+        #expect(partial.args["reviewed"] == reviewed)
 
-        await review.select(branch, granularity: .word)
+        review.select(branch)
+        try await waitUntil { review.preview != nil }
         await review.reject()
         #expect(await api.calls(to: ConvexFunction.reviewRejectBranch).count == 1)
+    }
+
+    @Test("a change that replaces the owner's own edit is accepted only when the owner picks it")
+    func conflictsNeedAChoice() async throws {
+        let (review, api, _) = try await reviewing(
+            diffJSON("One 2. Three 4.", "One two. Three four.", word: "[1]", line: "[0]", hasConflicts: true))
+        #expect(review.accepted == [0])
+        #expect(!review.canAccept, "the server refuses the whole branch")
+
+        review.perHunk = true
+        review.toggle(1)
+        await review.accept()
+        let call = try #require(await api.calls(to: ConvexFunction.reviewAcceptHunks).first)
+        #expect(call.args["acceptedHunks"] == [0, 1])
+        #expect(call.args["acceptedConflicts"] == [1])
+        #expect(await api.calls(to: ConvexFunction.reviewAcceptBranch).isEmpty)
+    }
+
+    @Test("without a word comparison the changes are lines, and unknown conflicts are all conflicts")
+    func tooManyChanges() async throws {
+        let (review, api, _) = try await reviewing(
+            diffJSON("One 2.\\nSame.\\nThree 4.", "One two.\\nSame.\\nThree four.", word: "null", line: "null"))
+        #expect(review.preview?.granularity == .line)
+        #expect(review.accepted.isEmpty)
+
+        review.perHunk = true
+        review.toggle(1)
+        await review.accept()
+        let call = try #require(await api.calls(to: ConvexFunction.reviewAcceptHunks).first)
+        #expect(call.args["granularity"] == "line")
+        #expect(call.args["acceptedConflicts"] == [1])
+    }
+
+    @Test("suggestions that can't be merged can only be rejected")
+    func notMergeable() async throws {
+        let (review, api, _) = try await reviewing(diffJSON("One.", "One.", mergeable: false))
+        await review.accept()
+        #expect(await api.calls(to: ConvexFunction.reviewAcceptBranch).isEmpty)
+        #expect(review.notices.count == 1)
+        await review.reject()
+        #expect(await api.calls(to: ConvexFunction.reviewRejectBranch).count == 1)
+    }
+
+    @Test("an open suggestion follows new writing; choices survive only while the changes are the same")
+    func followsNewWriting() async throws {
+        let (review, api, _) = try await reviewing(diffJSON("One 2. Three 4.", "One two. Three four."))
+        review.perHunk = true
+        review.toggle(0)
+
+        await api.push(ConvexFunction.reviewGetBranchDiff, json: diffJSON("One 2. Three 4.", "One two. Three four.", updatedAt: 8))
+        try await waitUntil { review.preview?.diff.reviewed.updatedAt == 8 }
+        #expect(review.accepted == [1])
+
+        await api.push(ConvexFunction.reviewGetBranchDiff, json: diffJSON("One 2. Three 4. Five 6.", "One two. Three four. Five six.", updatedAt: 9))
+        try await waitUntil { review.preview?.diff.reviewed.updatedAt == 9 }
+        #expect(review.accepted == [0, 1, 2], "an old index can name a different change")
     }
 }
