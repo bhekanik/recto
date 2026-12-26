@@ -120,6 +120,53 @@ struct VimPresentationHostTests {
         #expect(!bare.showsVimStatus, "a host without a vim layer shows nothing")
     }
 
+    @Test("registers come back for the same account and are gone, saved and live, once its drafts are")
+    func registersGoWithTheAccount() async throws {
+        _ = NSApplication.shared
+        defer { scratch.removePersistentDomain(forName: Self.scratchSuite) }
+        let memory = VimMemory(defaults: scratch)
+        func open(_ text: String, isAccountText: Bool) async throws -> (RectoTextStorage, VimHostState, NSWindow, (String) -> Void) {
+            let storage = RectoTextStorage(documentId: UUID().uuidString, markdown: text)
+            let (host, window) = mount(DocumentBox(text), storage: storage)
+            await settle(host)
+            let view = try #require(storage.textView.nsTextView)
+            let vim = VimHostState(isAccountText: isAccountText, memory: memory)
+            vim.sync(seam: storage.textView, presentation: .vim)
+            return (storage, vim, window, { keys in
+                view.setSelectedRange(NSRange(location: 0, length: 0))
+                for key in keys { view.keyDown(with: Self.key(String(key))) }
+            })
+        }
+
+        let (_, first, firstWindow, pressFirst) = try await open("private\n", isAccountText: true)
+        defer { firstWindow.close() }
+        pressFirst("\"ayy")
+        first.sync(seam: nil, presentation: .vim)
+        #expect(memory.saved.contains("private"))
+
+        let (again, second, secondWindow, pressAgain) = try await open("draft\n", isAccountText: true)
+        defer { secondWindow.close() }
+        pressAgain("\"ap")
+        #expect(again.markdown == "draft\nprivate\n")
+        let (file, third, thirdWindow, pressFile) = try await open("file\n", isAccountText: false)
+        defer { thirdWindow.close() }
+
+        memory.forget()
+        #expect(memory.saved.isEmpty)
+        for state in [first, second, third] {
+            #expect(state.controller.saveState().map { !$0.contains("private") } ?? true)
+        }
+        pressFile("\"ap")
+        #expect(file.markdown == "file\n")
+
+        pressAgain("yy")
+        second.sync(seam: nil, presentation: .vim)
+        #expect(memory.saved.isEmpty, "an account draft still on screen saves nothing more")
+        pressFile("yy")
+        third.sync(seam: nil, presentation: .vim)
+        #expect(memory.saved.contains("file"))
+    }
+
     // MARK: - Helpers
 
     private static func key(_ characters: String) -> NSEvent {

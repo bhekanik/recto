@@ -394,6 +394,10 @@ destroy. Only `mirror-owner` and `device-origin` survive a purge: the first so a
 cold start can still tell whose database this is, the second because it
 identifies the machine rather than the account.
 
+Text copied out of the drafts goes with them. `RectoAuth.onMirrorPurge` runs just
+before every purge, and the app uses it to remove Vim's saved registers and marks
+and to clear the live ones, along with search history and macros.
+
 The `VACUUM` that follows a purge is **best-effort maintenance**. It runs after
 the transaction has committed, so reporting its failure as the failure of the
 identity transition told the caller to retry a decision whose destructive half

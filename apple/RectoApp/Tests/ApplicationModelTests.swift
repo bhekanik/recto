@@ -238,6 +238,18 @@ struct ApplicationModelTests {
     }
 
     @MainActor
+    @Test("signing out with no editor open removes the saved Vim registers")
+    func signOutForgetsRegisters() async throws {
+        let (_, components) = try await signedInModel(transport: TestTransport())
+        let key = "vim.registers"
+        let previous = UserDefaults.standard.string(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        UserDefaults.standard.set(#"{"registers":{"a":{"text":"private"}},"marks":{}}"#, forKey: key)
+        try await components.auth.signOut()
+        #expect(UserDefaults.standard.string(forKey: key) == nil)
+    }
+
+    @MainActor
     @Test("foreground waits for an account switch before starting the new sockets")
     func foregroundStaysStoppedDuringAccountSwitch() async throws {
         let transport = TestTransport()

@@ -189,6 +189,13 @@ public final class RectoAuth {
     self.sessions = sessions
   }
 
+  public var onMirrorPurge: (@MainActor () -> Void)?
+
+  private func purgeMirror(newOwner userId: String?) async throws {
+    onMirrorPurge?()
+    try await store.purgeAndSetMirrorOwner(userId)
+  }
+
   deinit {
     eventListener?.cancel()
     clerkEventForwarder?.cancel()
@@ -390,7 +397,7 @@ public final class RectoAuth {
           status = .blockedByRetainedWork(owner: owner, count: retained)
           return false
         }
-        try await store.purgeAndSetMirrorOwner(userId)
+        try await purgeMirror(newOwner: userId)
         retainedUnsyncedWork = 0
 
       case (nil, let userId?):
@@ -409,7 +416,7 @@ public final class RectoAuth {
         // sign in, who could read it until sync eventually removed it. The
         // explicit-discard path was worse — it skipped the block and then kept
         // the very work the user had just agreed to destroy.
-        try await store.purgeAndSetMirrorOwner(userId)
+        try await purgeMirror(newOwner: userId)
         retainedUnsyncedWork = 0
 
       case (let owner?, nil):
@@ -710,12 +717,12 @@ public final class RectoAuth {
       // The text still has to go: a network error must not leave a signed-out
       // user's drafts readable on a shared Mac. One transaction, so ownership
       // never moves without the rows going with it.
-      try await store.purgeAndSetMirrorOwner(nil)
+      try await purgeMirror(newOwner: nil)
       await sessions?.invalidateAll()
       status = expectedIdentity == nil ? .signedOut : .loading
       throw error
     }
-    try await store.purgeAndSetMirrorOwner(nil)
+    try await purgeMirror(newOwner: nil)
     await sessions?.invalidateAll()
     status = expectedIdentity == nil ? .signedOut : .loading
   }
@@ -811,7 +818,7 @@ public final class RectoAuth {
         status = .signedOut
         return
       }
-      try? await store.purgeAndSetMirrorOwner(nil)
+      try? await purgeMirror(newOwner: nil)
       await sessions?.invalidateAll()
       status = .signedOut
       return
@@ -909,7 +916,7 @@ public final class RectoAuth {
     do {
       // The account is gone; there is nowhere left to sync to, so retaining is
       // pointless and the rows must not outlive it.
-      try await store.purgeAndSetMirrorOwner(nil)
+      try await purgeMirror(newOwner: nil)
     } catch {
       logger.error(
         "purge after account deletion failed: \(error.localizedDescription, privacy: .public)")

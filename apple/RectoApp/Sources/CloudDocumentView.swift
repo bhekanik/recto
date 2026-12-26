@@ -18,7 +18,7 @@ struct CloudDocumentView: View {
     @State private var storage: RectoTextStorage?
     @State private var openingError: String?
     @State private var chrome: EditorHostController
-    @State private var vim = VimHostState()
+    @State private var vim = VimHostState(isAccountText: true)
     @State private var zen = ZenMode()
     @State private var wordCount = DocumentWordCount()
     @State private var lint = ProseLint()

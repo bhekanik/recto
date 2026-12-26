@@ -628,6 +628,26 @@ struct SignOutTests {
     #expect(await sync.events == ["stop"])
   }
 
+  @Test(
+    "every purge of the mirror is announced, and keeping it is not",
+    arguments: ["sign-out", "revoked", "deleted", "other account", "same account"])
+  @MainActor
+  func purgeIsAnnounced(change: String) async throws {
+    let store = try RectoStore.inMemory()
+    try await store.setMirrorOwner("user_A")
+    let auth = RectoAuth(store: store)
+    var announced = 0
+    auth.onMirrorPurge = { announced += 1 }
+    switch change {
+    case "sign-out": try await auth.signOut()
+    case "revoked": await auth.handleSessionRevokedForTesting(previousUserId: "user_A")
+    case "deleted": await auth.handleAccountDeletedForTesting()
+    case "other account": #expect(try await auth.claimMirrorForTesting(userId: "user_B"))
+    default: #expect(try await auth.claimMirrorForTesting(userId: "user_A"))
+    }
+    #expect(announced == (change == "same account" ? 0 : 1))
+  }
+
   @Test("a clean store signs out without ceremony")
   func cleanSignOut() async throws {
     let store = try RectoStore.inMemory()

@@ -433,6 +433,7 @@ final class RectoApplicationModel {
         )
         store = components.store
         auth = components.auth
+        components.auth.onMirrorPurge = { VimMemory.shared.forget() }
         sync = components.sync
         followNetwork()
         registry = components.registry

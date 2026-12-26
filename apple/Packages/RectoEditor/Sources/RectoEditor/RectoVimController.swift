@@ -111,6 +111,8 @@ public final class RectoVimController {
 
     public func restoreState(_ json: String) { engine?.restoreState(json) }
 
+    public func clearState() { engine?.clearState() }
+
     /// Whether a key layer is installed on a live editor.
     public var isAttached: Bool { textView != nil }
 
