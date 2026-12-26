@@ -21,11 +21,7 @@ import { readTree } from "./parse";
 import { charactersIn, textOf } from "./visible-text";
 
 type Block = Range & { kind: string; start: number; code: string | null };
-type Unit = Range & {
-	isList: boolean;
-	endOfFirst: number;
-	startOfLast: number;
-};
+type Unit = Range & { isList: boolean };
 type Shown = Range & {
 	text: string;
 	marks: string;
@@ -45,7 +41,6 @@ type Splice = {
 };
 
 const DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m;
-const BLANK_LINE = /\n[ \t]*\r?\n/;
 const BLANK_LINE_AT_END = /\n[ \t]*\r?\n$/;
 const TEXT_BLOCKS = new Set(["paragraph", "heading", "tableCell", "code"]);
 const OBJECTS = new Set([
@@ -346,16 +341,9 @@ function unitsIn(root: Readonly<Root>, markdown: string): Unit[] {
 		return { from: markdown.lastIndexOf("\n", from - 1) + 1, to };
 	};
 	const units = root.children.flatMap((node): Unit[] => {
-		const place = placeOf(node);
 		const isList = node.type === "list" || node.type === "footnoteDefinition";
-		const items = node.type === "list" ? node.children.map(placeOf) : [place];
-		const isTight = !BLANK_LINE.test(markdown.slice(place.from, place.to));
-		return (isTight ? items : [place]).map((unit) => ({
-			...unit,
-			isList,
-			endOfFirst: isTight ? unit.to : (items[0] ?? unit).to,
-			startOfLast: isTight ? unit.from : (items.at(-1) ?? unit).from,
-		}));
+		const places = node.type === "list" ? node.children : [node];
+		return places.map((place) => ({ ...placeOf(place), isList }));
 	});
 	const last = units.at(-1);
 	if (last) last.to = markdown.length;
@@ -394,8 +382,8 @@ function splice(
 			(previous.isList || !isApart(written, previous, start));
 		const isFollowed =
 			next && stop && (next.isList || !isApart(written, stop, next));
-		const from = isWide ? 0 : isLed ? previous.startOfLast : start.from;
-		const to = isWide ? written.length : isFollowed ? next.endOfFirst : stop.to;
+		const from = isWide ? 0 : isLed ? previous.from : start.from;
+		const to = isWide ? written.length : isFollowed ? next.to : stop.to;
 		const slice = written.slice(from, to);
 		const known = labelled(slice + text);
 		const sources = definitions
@@ -437,17 +425,10 @@ function splice(
 		for (const unit of units.slice(last + 1)) {
 			unit.from += delta;
 			unit.to += delta;
-			unit.endOfFirst += delta;
-			unit.startOfLast += delta;
 		}
 		const joined = { from: start.from, to: stop.to + delta };
 		const isLeft = written.slice(joined.from, joined.to).trim() !== "";
-		const touched = {
-			...joined,
-			isList: true,
-			endOfFirst: joined.to,
-			startOfLast: joined.from,
-		};
+		const touched = { ...joined, isList: true };
 		units.splice(first, last - first + 1, ...(isLeft ? [touched] : []));
 	}
 	return { markdown: written, edits, split };

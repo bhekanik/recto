@@ -29,7 +29,11 @@ import { blocksInRamp, focusBlurStyle } from "@/lib/editor/focus-blur";
 import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
 import type { EditorHandle } from "@/lib/editor/handle";
-import { caretOffsetIn, sentinelsFor } from "@/lib/editor/markdown-caret";
+import {
+	caretInCanonical,
+	caretOffsetIn,
+	sentinelsFor,
+} from "@/lib/editor/markdown-caret";
 import { scrollerOf } from "@/lib/editor/scroller";
 import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
@@ -212,7 +216,7 @@ type Range = { from: number; to: number };
 function offsetInCanonical(
 	text: string,
 	offset: number,
-	canonical = normalizeMarkdown(text),
+	canonical: string,
 ): number | null {
 	const [sentinel] = sentinelsFor(text) ?? [];
 	if (!sentinel) return null;
@@ -767,9 +771,15 @@ export const CodeMirrorEditor = forwardRef<
 		getMarkdownCaret() {
 			const view = viewRef.current;
 			if (!view) return null;
-			const text = view.state.doc.toString();
-			const head = view.state.selection.main.head;
-			return offsetInCanonical(text, head) ?? head;
+			const snapshot = takeSnapshot();
+			const { typed } = snapshot;
+			const canonical = snapshot.toCanonical();
+			const { head } = view.state.selection.main;
+			return (
+				caretInCanonical(typed, head, canonical) ??
+				offsetInCanonical(typed, head, canonical) ??
+				head
+			);
 		},
 		getMarkdownSelection() {
 			const view = viewRef.current;

@@ -11,6 +11,7 @@ import {
 	preserveSourceCtx,
 	remarkStringifyOptionsCtx,
 	rootCtx,
+	serializerCtx,
 } from "@milkdown/core";
 import { slashFactory } from "@milkdown/plugin-slash";
 import { tooltipFactory } from "@milkdown/plugin-tooltip";
@@ -76,7 +77,7 @@ import {
 	splitFrontmatter,
 } from "@/lib/markdown";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
-import { readTree } from "@/lib/markdown/parse";
+import { asideFromTrees, readTree } from "@/lib/markdown/parse";
 import {
 	isShownAs,
 	rangeOfShown,
@@ -108,6 +109,12 @@ import {
 	trimSpacesAround,
 	withoutUnsafeContent,
 } from "./outside-content";
+import {
+	type Marked,
+	type Passage,
+	passageAround,
+	placeInPassage,
+} from "./passage";
 import { replaceMarkdownSelection } from "./replace-selection";
 import { SelectionToolbarView } from "./selection-toolbar-view";
 import { SlashMenuView } from "./slash-menu-view";
@@ -173,6 +180,38 @@ function holdsObject(doc: PMNode, from: number, to: number): boolean {
 		if (isLeaf && !isText && type.name !== "hardbreak") isFound = true;
 	});
 	return isFound;
+}
+
+type Shown = Pick<Passage, "state" | "markdown">;
+
+function caretIn(
+	{ state, markdown }: Shown,
+	write: (doc: PMNode) => string,
+): number | null {
+	const [sentinel] = sentinelsFor(markdown) ?? [];
+	if (!sentinel) return null;
+	const { doc } = state.tr.insertText(sentinel, state.selection.head);
+	return caretOffsetIn(write(doc), sentinel, markdown);
+}
+
+function selectionIn(
+	{ state, markdown }: Shown,
+	write: (doc: PMNode) => string,
+): { from: number; to: number } | null {
+	const sentinels = sentinelsFor(markdown);
+	const marked = sentinels && withMarkedSelection(state, sentinels);
+	if (!marked) return null;
+	const found = rangeBetween(write(marked), sentinels, markdown);
+	const { doc, selection } = state;
+	const { from, to } = selection;
+	const screen = {
+		before: doc.textBetween(0, from),
+		selected: doc.textBetween(from, to),
+		after: doc.textBetween(to, doc.content.size),
+	};
+	const range = found && withoutPadding(markdown, found);
+	if (range && isShownAs(markdown, range, screen.selected)) return range;
+	return holdsObject(doc, from, to) ? null : rangeOfShown(markdown, screen);
 }
 
 function isOutsideContent(tr: Transaction): boolean {
@@ -802,29 +841,44 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			const editor = editorRef.current;
 			const parse = parserRef.current;
 			if (!editor || !parse) return null;
-			const { frontmatter, body } = splitFrontmatter(markdown);
-			const [sentinel] = sentinelsFor(body) ?? [];
-			if (!sentinel) return null;
-			const at = clampOffset(offset - frontmatter.length, body.length);
-			const placeOf = (place: number): number | null => {
-				let found: number | null = null;
-				parse(body.slice(0, place) + sentinel + body.slice(place))?.descendants(
-					(node, pos) => {
-						const index = node.text?.indexOf(sentinel) ?? -1;
-						if (index >= 0) found = pos + index;
-						return found === null;
-					},
-				);
-				return found;
-			};
-			const found = placeOf(at) ?? placeOf(body.lastIndexOf("\n", at - 1) + 1);
-			if (found === null) return null;
 			const { doc } = editor.ctx.get(editorViewCtx).state;
-			return clampOffset(found, doc.content.size);
+			const mark = (text: string, offset: number): Marked | null => {
+				const [sentinel] = sentinelsFor(text) ?? [];
+				if (!sentinel) return null;
+				const doc = parse(
+					text.slice(0, offset) + sentinel + text.slice(offset),
+				);
+				let at = -1;
+				doc?.descendants((node, pos) => {
+					const index = node.text?.indexOf(sentinel) ?? -1;
+					if (index >= 0) at = pos + index;
+					return at < 0;
+				});
+				return at < 0 ? null : { doc, at, size: sentinel.length };
+			};
+			const near = placeInPassage(doc, markdown, offset, parse, mark);
+			if (near !== null) return near;
+			const { frontmatter, body } = splitFrontmatter(markdown);
+			const at = clampOffset(offset - frontmatter.length, body.length);
+			const found =
+				mark(body, at) ?? mark(body, body.lastIndexOf("\n", at - 1) + 1);
+			return found && clampOffset(found.at, doc.content.size);
+		};
+
+		const writeAlone = (editor: Editor, doc: PMNode): string => {
+			const written = editor.ctx.get(serializerCtx)(doc);
+			return seededRef.current.canonical ? normalizeMarkdown(written) : written;
 		};
 
 		const getMarkdownCaret = (): number | null => {
+			const editor = editorRef.current;
+			const view = getViewRef.current();
+			if (!editor || !view) return null;
 			const markdown = readDocumentRef.current();
+			const write = (doc: PMNode) => writeAlone(editor, doc);
+			const near = passageAround(view.state, markdown, write);
+			const found = near && asideFromTrees(() => caretIn(near, write));
+			if (near && found !== null) return near.at + found;
 			const [sentinel] = sentinelsFor(markdown) ?? [];
 			const marked = sentinel ? markCaretRef.current(sentinel) : null;
 			return sentinel && marked !== null
@@ -842,32 +896,22 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					const caret = getMarkdownCaret();
 					return caret === null ? null : { from: caret, to: caret };
 				}
+				const isObject = holdsObject(state.doc, from, to);
+				if (!isObject && !state.doc.textBetween(from, to).trim()) return null;
 				const markdown = readDocumentRef.current();
-				const sentinels = sentinelsFor(markdown);
-				const marked = sentinels && withMarkedSelection(state, sentinels);
-				if (!marked) return null;
+				const alone = (doc: PMNode) => writeAlone(editor, doc);
+				const near = passageAround(state, markdown, alone);
+				const range = near && asideFromTrees(() => selectionIn(near, alone));
+				if (near && range)
+					return { from: near.at + range.from, to: near.at + range.to };
 				const serialize = editor.ctx.get(documentSerializerCtx);
-				const found = rangeBetween(
+				return selectionIn({ state, markdown }, (doc) =>
 					toDocument(
 						seededRef.current,
 						metaRef.current,
-						serialize(marked, markdownSourceKey.getState(state)),
+						serialize(doc, markdownSourceKey.getState(state)),
 					),
-					sentinels,
-					markdown,
 				);
-				const { doc } = state;
-				const screen = {
-					before: doc.textBetween(0, from),
-					selected: doc.textBetween(from, to),
-					after: doc.textBetween(to, doc.content.size),
-				};
-				if (!screen.selected.trim() && !holdsObject(doc, from, to)) return null;
-				const range = found && withoutPadding(markdown, found);
-				if (range && isShownAs(markdown, range, screen.selected)) return range;
-				return holdsObject(doc, from, to)
-					? null
-					: rangeOfShown(markdown, screen);
 			} catch {
 				return null;
 			}
