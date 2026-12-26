@@ -141,8 +141,39 @@ describe("the Lab's trim proposal", () => {
 		);
 	});
 
-	it("makes a hundred cuts at the edges of marks without a full read for each", () => {
-		const draft = `${"This is a **typical paragraph** with _italic phrases_ in it.\n\n".repeat(800)}`;
+	it.each([
+		[
+			"touch",
+			"One **two** **three four** five.\n",
+			["**two**", " **three "],
+			"One **four** five.\n",
+		],
+		[
+			"have only the end of a mark between them",
+			"One _**two**_ _**three four**_ five.\n",
+			["**two**", " _**three "],
+			"One _**four**_ five.\n",
+		],
+		[
+			"cross blocks",
+			"One **two x three**\n\nMid.\n\nEnd **four five six seven**.\n\nTail.\n",
+			["One **two", " three**\n\nMid.\n\nEnd **four "],
+			" **xfive six seven**.\n\nTail.\n",
+		],
+	])("keeps the words around cuts that %s", (_, base, words, expected) => {
+		const cuts = words.map((cut) => ({
+			from: base.indexOf(cut),
+			to: base.indexOf(cut) + cut.length,
+		}));
+		expect(cutting(emptyWritingState(), base, cuts)?.markdown).toBe(expected);
+	});
+
+	it.each([
+		["paragraphs", "This is", "\n\n"],
+		["one list", "- This is", "\n"],
+	])("makes a hundred cuts in %s without a full read for each", (_, start, end) => {
+		const line = `${start} a **typical paragraph** with _italic phrases_ in it.`;
+		const draft = `${line}${end}`.repeat(800);
 		const cuts = [...draft.matchAll(/typical/g)]
 			.filter((_, index) => index % 8 === 0)
 			.map(({ index }) => ({ from: index, to: index + "typical".length }));

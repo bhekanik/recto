@@ -182,7 +182,7 @@ function mappedThrough(
 }
 
 /**
- * Remove `ranges`, which must be ordered and disjoint, and carry `state` along.
+ * Remove `ranges`, which must be ordered, and carry `state` along.
  * Null when the words around one of them would not stay the same.
  */
 export function removingRanges(

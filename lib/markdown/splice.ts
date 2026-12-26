@@ -302,7 +302,12 @@ function splice(
 	isVerbatim: boolean,
 ): Splice | null {
 	const root = bodyOf(readTree(markdown), markdown);
-	const blocks = root.children.map(rangeOf);
+	const blocks = root.children
+		.flatMap((node) => (node.type === "list" ? node.children : node))
+		.map((node) => {
+			const { from, to } = rangeOf(node);
+			return { from: markdown.lastIndexOf("\n", from - 1) + 1, to };
+		});
 	const definitions = definitionsIn(root, markdown);
 	const edits: Edit[] = [];
 	let split = 0;
@@ -372,8 +377,9 @@ function splice(
 			);
 		}
 		const delta = now.length - slice.length;
-		stop.to += delta;
-		for (const block of blocks.slice(last + 1)) {
+		const joined = { from: start.from, to: stop.to + delta };
+		blocks.splice(first, last - first + 1, joined);
+		for (const block of blocks.slice(first + 1)) {
 			block.from += delta;
 			block.to += delta;
 		}
@@ -394,7 +400,13 @@ export function spliceOut(
 	markdown: string,
 	ranges: readonly Range[],
 ): Splice | null {
-	return splice(markdown, ranges, "", true);
+	const apart: Range[] = [];
+	for (const { from, to } of ranges) {
+		const last = apart.at(-1);
+		if (last && from <= last.to) last.to = Math.max(last.to, to);
+		else apart.push({ from, to });
+	}
+	return splice(markdown, apart, "", true);
 }
 
 function balanced(markdown: string, selected: Range, split = 0) {

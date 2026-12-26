@@ -17,6 +17,7 @@ import { parseMarkdown } from "./parse";
 const ROUNDS = 150;
 
 type Token = { source: string; shown: string; marks: string };
+type Cut = { from: number; to: number; first: number; last: number };
 
 function randomFrom(seed: number) {
 	let state = seed;
@@ -93,6 +94,8 @@ function randomDraft(random: (limit: number) => number): Token[] {
 		["# ", " "],
 		["> ", "\n> "],
 		["- ", "\n  "],
+		["1. ", "\n   "],
+		["  - ", "\n    "],
 		["- a\n  - ", "\n    "],
 	];
 	for (let left = 1 + random(3); left > 0; left--) {
@@ -103,7 +106,7 @@ function randomDraft(random: (limit: number) => number): Token[] {
 			syntax("\n  - ");
 		} else syntax(lead);
 		inline("", 3, breaks);
-		syntax("\n\n");
+		syntax(/^ *(?:-|1\.) $/.test(lead) && random(2) ? "\n" : "\n\n");
 	}
 	syntax("[id]: https://x.example/3\n");
 	return tokens;
@@ -149,8 +152,7 @@ function randomRanges(
 	most: number,
 ) {
 	const seen = tokens.flatMap(({ shown }, index) => (shown ? [index] : []));
-	const ranges: { from: number; to: number; first: number; last: number }[] =
-		[];
+	const ranges: Cut[] = [];
 	let next = 0;
 	const start = random(Math.max(1, seen.length - 4));
 	for (let at = start; at < seen.length && ranges.length < most; ) {
@@ -159,16 +161,100 @@ function randomRanges(
 		const isFree = (index: number) =>
 			index >= next &&
 			tokens[index]?.shown === "" &&
-			!/^[\n#>-]|^\s*$/.test(tokens[index]?.source ?? "");
+			!/^\s*(?:$|[#>-]|1\.)/.test(tokens[index]?.source ?? "");
 		while (random(2) && isFree(first - 1)) first--;
 		while (random(2) && isFree(last + 1)) last++;
 		const from = sourceOf(tokens.slice(0, first)).length;
 		const to = sourceOf(tokens.slice(0, last + 1)).length;
 		ranges.push({ from, to, first, last });
 		next = last + 1;
-		at = end + 1 + random(8);
+		at = end + 2 + random(8);
 	}
 	return ranges;
+}
+
+function crowdedRanges(
+	tokens: readonly Token[],
+	random: (limit: number) => number,
+): Cut[] {
+	const seen = tokens.flatMap(({ shown }, index) => (shown ? [index] : []));
+	const offsetOf = (index: number) => sourceOf(tokens.slice(0, index)).length;
+	const isInline = (index: number) =>
+		tokens[index]?.shown === "" && !tokens[index]?.source.includes("\n");
+	const ranges: Cut[] = [];
+	let first = seen[random(seen.length)] ?? 0;
+	for (let left = 2 + random(4); left > 0 && first < tokens.length; left--) {
+		const start = seen.findIndex((index) => index >= first);
+		if (start === -1) break;
+		const end = start + random(random(3) ? 5 : 40);
+		let last = seen[Math.min(seen.length - 1, end)] ?? first;
+		while (random(3) && isInline(last + 1)) last++;
+		ranges.push({
+			from: offsetOf(first),
+			to: offsetOf(last + 1),
+			first,
+			last,
+		});
+		const next = [
+			last + 1,
+			first + random(last - first + 1),
+			last + 2,
+			seen[start + 1 + random(12)] ?? tokens.length,
+		];
+		first = next[random(4)] ?? tokens.length;
+	}
+	return ranges.sort((one, other) => one.from - other.from);
+}
+
+function isCutBy(ranges: readonly Cut[], index: number): boolean {
+	return ranges.some(({ first, last }) => first <= index && index <= last);
+}
+
+function stateAround(
+	tokens: readonly Token[],
+	ranges: readonly Cut[],
+): WritingState {
+	const untouched = tokens.flatMap(({ shown, source }, index) => {
+		const location = sourceOf(tokens.slice(0, index)).length;
+		return shown && !isCutBy(ranges, index)
+			? [{ id: `${index}`, location, length: source.length, source }]
+			: [];
+	});
+	const ghosts = untouched
+		.filter((_, index) => index % 3 === 0)
+		.map(({ source, ...ghost }) => ghost);
+	const alternatives = untouched
+		.filter((_, index) => index % 3 === 1)
+		.map(({ source, ...place }) => ({
+			...place,
+			scope: "word" as const,
+			candidates: [{ id: "now", text: source, author: "human" as const }],
+			activeId: "now",
+			detached: false,
+		}));
+	return { version: 1, ghosts, alternatives };
+}
+
+function expectOnlyCut(
+	tokens: readonly Token[],
+	ranges: readonly Cut[],
+	state: WritingState,
+	cut: { state: WritingState; markdown: string },
+	cause: string,
+) {
+	const left = tokens.filter((_, index) => !isCutBy(ranges, index));
+	expect(shownIn(cut.markdown), cause).toEqual(shownBy(left));
+	const kept = (from: WritingState, draft: string) =>
+		[...from.ghosts, ...from.alternatives].map(({ location, length }) =>
+			draft.slice(location, location + length),
+		);
+	expect(kept(cut.state, cut.markdown), cause).toEqual(
+		kept(state, sourceOf(tokens)),
+	);
+	expect(validateWritingState(cut.state, cut.markdown), cause).toEqual(
+		cut.state,
+	);
+	expect(cut.state.alternatives.some(({ detached }) => detached)).toBe(false);
 }
 
 function draftsFrom(seed: number, rounds: number) {
@@ -188,28 +274,7 @@ it.each([1, 2, 3])("cuts only the marked words (seed %i)", (seed) => {
 	let refused = 0;
 	for (const { tokens, markdown } of drafts) {
 		const ranges = randomRanges(tokens, random, 1 + random(5));
-		const untouched = tokens.flatMap(({ shown, source }, index) => {
-			const isCut = ranges.some(
-				({ first, last }) => first <= index && index <= last,
-			);
-			const location = sourceOf(tokens.slice(0, index)).length;
-			return shown && !isCut
-				? [{ id: `${index}`, location, length: source.length, source }]
-				: [];
-		});
-		const ghosts = untouched
-			.filter((_, index) => index % 3 === 0)
-			.map(({ source, ...ghost }) => ghost);
-		const alternatives = untouched
-			.filter((_, index) => index % 3 === 1)
-			.map(({ source, ...place }) => ({
-				...place,
-				scope: "word" as const,
-				candidates: [{ id: "now", text: source, author: "human" as const }],
-				activeId: "now",
-				detached: false,
-			}));
-		const state: WritingState = { version: 1, ghosts, alternatives };
+		const state = stateAround(tokens, ranges);
 		const cut = removingRanges(state, markdown, ranges);
 		const pending = ranges.map(({ from, to }, index) => ({
 			id: `cut ${index}`,
@@ -217,7 +282,7 @@ it.each([1, 2, 3])("cuts only the marked words (seed %i)", (seed) => {
 			length: to - from,
 		}));
 		let single: typeof cut = {
-			state: { ...state, ghosts: [...ghosts, ...pending] },
+			state: { ...state, ghosts: [...state.ghosts, ...pending] },
 			markdown,
 		};
 		for (const { id } of pending.toReversed()) {
@@ -232,20 +297,23 @@ it.each([1, 2, 3])("cuts only the marked words (seed %i)", (seed) => {
 			refused++;
 			continue;
 		}
-		const left = tokens.filter(
-			(_, index) =>
-				!ranges.some(({ first, last }) => first <= index && index <= last),
-		);
-		expect(shownIn(cut.markdown), cause).toEqual(shownBy(left));
-		const kept = (from: WritingState, draft: string) =>
-			[...from.ghosts, ...from.alternatives].map(({ location, length }) =>
-				draft.slice(location, location + length),
-			);
-		expect(kept(cut.state, cut.markdown), cause).toEqual(kept(state, markdown));
-		expect(validateWritingState(cut.state, cut.markdown), cause).toEqual(
-			cut.state,
-		);
-		expect(cut.state.alternatives.some(({ detached }) => detached)).toBe(false);
+		expectOnlyCut(tokens, ranges, state, cut, cause);
+	}
+	expect(refused).toBeLessThan(15);
+});
+
+it.each([
+	1, 2, 3,
+])("cuts ranges that touch, overlap or cross blocks (seed %i)", (seed) => {
+	const { random, drafts } = draftsFrom(seed, ROUNDS);
+	let refused = 0;
+	for (const { tokens, markdown } of drafts) {
+		const ranges = crowdedRanges(tokens, random);
+		const state = stateAround(tokens, ranges);
+		const cut = removingRanges(state, markdown, ranges);
+		const cause = JSON.stringify({ markdown, ranges, cut: cut?.markdown });
+		if (cut) expectOnlyCut(tokens, ranges, state, cut, cause);
+		else refused++;
 	}
 	expect(refused).toBeLessThan(15);
 });
