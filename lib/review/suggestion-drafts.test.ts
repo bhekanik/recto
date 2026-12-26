@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TextSnapshot } from "@/lib/editor/text-snapshot";
+import { computePatch, encodePatch } from "@/lib/history/patch";
 import type { RecoverableDraft, SuggestionBase } from "@/lib/sync/draft-buffer";
 import { createMemoryStorage } from "@/lib/sync/memory-storage";
 import {
@@ -67,11 +68,15 @@ it("leaves an older draft on the device when newer unsent words replaced the sam
 });
 
 it("keeps an undo of words whose save was not answered, also when the owner wrote on", () => {
-	const sent = { nodeId: "sent", markdown: OLDER.replace("quiet", "still") };
+	const suggested = OLDER.replace("quiet", "still");
+	const sent = [suggested, OLDER].map((text, index) => ({
+		nodeId: ["sent", "undo"][index] ?? "",
+		patch: encodePatch(computePatch(OLDER, text)),
+	}));
 	const undone = draft("undo", OLDER, OLDER, { sent });
 	for (const boats of ["boats", "ships"]) {
 		const server = {
-			markdown: sent.markdown.replace("boats", boats),
+			markdown: suggested.replace("boats", boats),
 			headNodeId: "sent",
 			baseNodeId: "server",
 			baseMarkdown: OLDER.replace("boats", boats),

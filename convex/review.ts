@@ -539,14 +539,10 @@ async function forkUnder(
 	ctx: MutationCtx,
 	parent: Doc<"docNodes">,
 	path: HistoryPath,
-	currentNodeId: string,
 	ownOrigin: string,
+	wasOwnerText: (nodeId: string) => Promise<boolean>,
 ): Promise<string | null> {
-	if (
-		!isReviewNode(parent) ||
-		parent.origin !== ownOrigin ||
-		parent.nodeId === currentNodeId
-	) {
+	if (parent.origin !== ownOrigin || (await wasOwnerText(parent.nodeId))) {
 		return parent.nodeId;
 	}
 	const branch = parent.branchId && (await ctx.db.get(parent.branchId));
@@ -625,16 +621,13 @@ export const reviewerAppend = mutation({
 		if (!parent) refuseUnknownParent();
 		const path = await HistoryPath.open(ctx, args.documentId);
 		path.add(parent);
+		const wasOwnerText = (nodeId: string) =>
+			wasOwnerTextSince(accessSince, nodeId, doc.currentNodeId, path);
 		if (
 			isReviewNode(parent) &&
 			parent.origin !== ownOrigin &&
 			parent.nodeId !== sharedHeadNodeId &&
-			!(await wasOwnerTextSince(
-				accessSince,
-				parent.nodeId,
-				doc.currentNodeId,
-				path,
-			))
+			!(await wasOwnerText(parent.nodeId))
 		) {
 			refuseUnknownParent();
 		}
@@ -670,7 +663,7 @@ export const reviewerAppend = mutation({
 				: await ownOpenBranch();
 		const held = branch ? await heldBy(branch, path) : { nodes: 0, bytes: 0 };
 		const forkNodeId =
-			(await forkUnder(ctx, parent, path, doc.currentNodeId, ownOrigin)) ??
+			(await forkUnder(ctx, parent, path, ownOrigin, wasOwnerText)) ??
 			undefined;
 
 		const node: NewDocNode = {

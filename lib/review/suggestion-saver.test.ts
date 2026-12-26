@@ -100,11 +100,33 @@ describe("SuggestionSaver", () => {
 		}
 	});
 
+	it("names every save that got no answer, until one does", async () => {
+		const { saver, calls, answer } = setup();
+		const texts = ["Owner text. One.", "Owner text.", "Owner text. Two."];
+		for (const [index, text] of texts.entries()) {
+			saver.save(text, null);
+			await answer(index, new Error("no answer"));
+		}
+		const sent = saver.base.sent ?? [];
+		expect(sent.map(({ nodeId }) => nodeId)).toEqual(
+			calls.map(({ node }) => node.nodeId),
+		);
+		expect(sent.map(({ patch }) => applyPatch("Owner text.", patch))).toEqual(
+			texts,
+		);
+
+		saver.retry();
+		await answer(3);
+		expect(calls[3]?.node).toEqual(calls[2]?.node);
+		expect(saver.base.sent).toBeUndefined();
+	});
+
 	it("still takes them back when a later text is refused", async () => {
 		const { saver, calls, answer } = setup();
 		saver.save("Owner text. One.", null);
 		await answer(0, new Error("no answer"));
 		saver.save("Owner text. Too long.", null);
+		expect(saver.base.sent?.[0]?.nodeId).toBe(calls[0]?.node.nodeId);
 		await answer(
 			1,
 			new ConvexError({ code: "too_large", message: "Too long." }),

@@ -1,4 +1,5 @@
 import type { TextSnapshot } from "@/lib/editor/text-snapshot";
+import { applyPatch } from "@/lib/history/patch";
 import {
 	claimDrafts,
 	clearDraft,
@@ -75,14 +76,10 @@ export class SuggestionBackup {
 		if (this.isReplaced) return;
 		this.isEmpty = false;
 		const markdown = text.isSerialized ? text.toCanonical() : text.typed;
-		const { sent } = suggestedOn;
 		const isStored = saveDraft(this.scope, markdown, newProjectionId(), {
 			kind: "draft",
 			asTyped: !text.isSerialized,
-			suggestedOn: {
-				...suggestedOn,
-				sent: sent?.markdown === markdown ? { nodeId: sent.nodeId } : sent,
-			},
+			suggestedOn,
 		});
 		if (isStored) {
 			dropFromMemory(this.scope);
@@ -145,14 +142,14 @@ export function recoverSuggestions(
 
 function startOf(
 	server: ServerText,
-	{ markdown, suggestedOn }: RecoverableDraft,
+	{ suggestedOn }: RecoverableDraft,
 ): string {
 	if (!suggestedOn) return server.markdown;
-	const { sent, startedFrom } = suggestedOn;
-	if (sent && sent.nodeId === server.headNodeId) {
-		return sent.markdown ?? markdown;
-	}
-	return startedFrom ?? suggestedOn.markdown;
+	const { markdown, sent, startedFrom } = suggestedOn;
+	const arrived = sent?.find(({ nodeId }) => nodeId === server.headNodeId);
+	return arrived
+		? applyPatch(markdown, arrived.patch)
+		: (startedFrom ?? markdown);
 }
 
 export function openSuggestions(

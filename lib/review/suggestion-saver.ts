@@ -36,7 +36,7 @@ export class SuggestionSaver {
 	private branchMarkdown: string;
 	private startedFrom: string;
 	private wanted: { markdown: string; selection: NodeSelection } | null = null;
-	private unanswered: { node: SuggestionNode; markdown: string } | null = null;
+	private unanswered: { node: SuggestionNode; markdown: string }[] = [];
 	private isSending = false;
 	private isHeld = false;
 	private failure: Refusal | null = null;
@@ -67,7 +67,8 @@ export class SuggestionSaver {
 	/** A save with no answer may be on the server, so it is always followed up. */
 	private get textToSend() {
 		const isSaved =
-			this.wanted?.markdown === this.branchMarkdown && !this.unanswered;
+			this.wanted?.markdown === this.branchMarkdown &&
+			this.unanswered.length === 0;
 		return isSaved ? null : this.wanted;
 	}
 
@@ -77,11 +78,11 @@ export class SuggestionSaver {
 			markdown: this.parentMarkdown,
 			startedFrom:
 				this.startedFrom === this.parentMarkdown ? undefined : this.startedFrom,
-			sent: this.unanswered
-				? {
-						nodeId: this.unanswered.node.nodeId,
-						markdown: this.unanswered.markdown,
-					}
+			sent: this.unanswered.length
+				? this.unanswered.map(({ node: { nodeId, patch } }) => ({
+						nodeId,
+						patch,
+					}))
 				: undefined,
 		};
 	}
@@ -120,11 +121,10 @@ export class SuggestionSaver {
 			this.onChange({ isPending: true, failure: this.failure });
 			const { markdown, selection } = next;
 			const earlier = this.unanswered;
-			const node =
-				earlier?.markdown === markdown
-					? earlier.node
-					: this.nextNode(markdown, selection);
-			this.unanswered = { node, markdown };
+			const last = earlier.at(-1);
+			const isRepeat = last?.markdown === markdown;
+			const node = isRepeat ? last.node : this.nextNode(markdown, selection);
+			if (!isRepeat) this.unanswered = [...earlier, { node, markdown }];
 			try {
 				await this.send(node);
 			} catch (error) {
@@ -135,7 +135,7 @@ export class SuggestionSaver {
 				this.onChange({ isPending: true, failure: this.failure });
 				return;
 			}
-			this.unanswered = null;
+			this.unanswered = [];
 			this.parentNodeId = node.nodeId;
 			this.parentMarkdown = markdown;
 			this.branchMarkdown = markdown;

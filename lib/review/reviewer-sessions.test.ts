@@ -401,6 +401,26 @@ describe("a reviewer who comes back", () => {
 		expect((await s.diff(other._id)).hasConflicts).toBe(false);
 	});
 
+	it("suggests only the new words when the owner rejected such a suggestion and wrote on from it", async () => {
+		const s = await setup();
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		const left = TEXT.replace("quiet", "still");
+		await s.headWasLeftOn(branch.headNodeId, left);
+		await s.reject();
+		const visit = await s.open(REVIEWER);
+		await s.ownerWrites(left.replace("still", "calm"));
+		await visit.replace("boats", "ships");
+
+		const [later] = await s.branches();
+		if (!later) throw new Error("No open branch");
+		expect((await s.diff(later._id)).hasConflicts).toBe(false);
+		expect((await s.open(REVIEWER)).markdown).toBe(
+			TEXT.replace("quiet", "calm").replace("boats", "ships"),
+		);
+	});
+
 	it("saves words written on such a suggestion after the owner wrote on from it", async () => {
 		const s = await setup();
 		await s.share(OTHER.email, "suggester");
