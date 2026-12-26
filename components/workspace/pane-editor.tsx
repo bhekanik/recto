@@ -345,13 +345,18 @@ export function PaneEditor({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: loadedEditors re-applies the marks into an editor that just mounted
 	useEffect(() => {
 		if (!documentId || markdown === null || leaf.mode === "preview") return;
-		const timer = setTimeout(() => {
-			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-			const live = handle?.getCanonicalMarkdown() ?? markdown;
-			const marks = writingMarksFor(live, getDocumentHistory(documentId));
-			cmRef.current?.setWritingMarks(marks);
-			richRef.current?.setWritingMarks(marks);
-		}, 200);
+		let timer: ReturnType<typeof setTimeout>;
+		const drawOnceSettled = () => {
+			timer = setTimeout(() => {
+				const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
+				if (handle?.hasUnreportedEdit?.()) return drawOnceSettled();
+				const live = handle?.getCanonicalMarkdown() ?? markdown;
+				const marks = writingMarksFor(live, getDocumentHistory(documentId));
+				cmRef.current?.setWritingMarks(marks);
+				richRef.current?.setWritingMarks(marks);
+			}, 200);
+		};
+		drawOnceSettled();
 		return () => clearTimeout(timer);
 	}, [documentId, markdown, leaf.mode, loadedEditors, getDocumentHistory]);
 
