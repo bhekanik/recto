@@ -62,6 +62,17 @@ describe("spelling and grammar", () => {
 		]);
 	});
 
+	it.each([
+		"A well-known shop shut.",
+		"Our state-of-the-art kit came.",
+		"---\ntitle: x\n---\n\nMy mother-in-law came.",
+	])("finds a repeated word in a draft that opens %j", async (opening) => {
+		const found = await check(
+			`${opening}\n\nThe the shop is open. When it shut, the the owner left.`,
+		);
+		expect(found.map((issue) => issue.text)).toEqual(["The the", "the the"]);
+	});
+
 	it("names the article the writer needs", async () => {
 		const [issue] = await check("She ate a apple.");
 		expect(issue).toMatchObject({

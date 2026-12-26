@@ -44,6 +44,7 @@ const CATEGORY_BY_KIND: Record<string, IssueCategory | null> = {
 const MAX_FIXES = 4;
 const MIN_WORDS_FOR_LANGUAGE = 20;
 const FOREIGN_SHARE = 0.4;
+const LEAD_IN = `${"word ".repeat(100)}\n\n`;
 
 export type Proofreader = {
 	proofread: (
@@ -153,7 +154,7 @@ export async function createProofreader(
 			);
 			const source = withoutFrontmatter(markdown);
 			const targets = linkTargets(markdown);
-			const groups = await linter.organizedLints(source, {
+			const groups = await linter.organizedLints(LEAD_IN + source, {
 				language: "markdown",
 			});
 			const issues: FoundIssue[] = [];
@@ -161,7 +162,8 @@ export async function createProofreader(
 			for (const [rule, lints] of Object.entries(groups)) {
 				for (const lint of lints) {
 					const span = lint.span();
-					const { start: from, end: to } = span;
+					const from = span.start - LEAD_IN.length;
+					const to = span.end - LEAD_IN.length;
 					span.free();
 					const kind = lint.lint_kind();
 					const mapped = CATEGORY_BY_KIND[kind];
@@ -170,6 +172,7 @@ export async function createProofreader(
 					const word = text.replace(/['’]s?$/, "").toLowerCase();
 					const skip =
 						category === null ||
+						from < 0 ||
 						from >= to ||
 						targets.some(([start, end]) => from < end && to > start) ||
 						(category === "spelling" &&

@@ -1598,6 +1598,7 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 - **Positions are exact.** Each editor gives the text it wants checked and keeps the map back to its own positions. Rich mode no longer searches the document for the words, which could mark the wrong copy. A correction applies only if the words are unchanged.
 - **Corrections win over style notes** when both cover the same words.
 - **Opinionated Harper rules are off:** `UseTitleCase`, `OxfordComma`, `LongSentences`, `DisjointPrefixes` and `Expand*`. They caused most of the false reports over 20,000 words of our own prose.
+- **Harper gets 100 plain words before the draft.** Without them, a hyphen in the first words hides repeated words later on. See `docs/issues/harper-repeated-words.md`.
 - **The browser's spelling check is the fallback** when Harper cannot load, or when more than 40% of the words are unknown. Harper's `isLikelyEnglish` accepted a French sentence, so we do not use it.
 - **Settings that belong to the writer sync** (English, audience, dictionary, checks turned off). Dismissed issues stay on the device.
 - **Meaning-level checks are Lab passes** (`proofread`, `tone`, `metaphors`), behind the same consent as the rest of the Lab.
