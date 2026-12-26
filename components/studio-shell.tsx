@@ -1151,6 +1151,7 @@ function StudioWorkspace() {
 	const panelOpen =
 		sideTool !== null || (activeDocIsOwned && alternatives.targets !== null);
 	const chromeHidden = zen && !chromeRevealed;
+	const hasSaveFailed = Boolean(activeSync?.blockedWrite);
 	// Quiet chrome fades slowly out and quickly back, like the Mac app. The status
 	// bar keeps a trace: the word count and saved state are safety nets.
 	const quietFade = quiet
@@ -1167,9 +1168,11 @@ function StudioWorkspace() {
 	const bottomChromeClass = cn(
 		"z-30 transition-[transform,opacity] duration-[var(--motion-base)] ease-[var(--ease-out)] motion-reduce:transition-none",
 		zen ? "fixed inset-x-0 bottom-0" : "shrink-0",
-		chromeHidden && "pointer-events-none translate-y-full opacity-0",
+		chromeHidden &&
+			!hasSaveFailed &&
+			"pointer-events-none translate-y-full opacity-0",
 		!zen && quietFade,
-		quiet && "opacity-30",
+		quiet && !hasSaveFailed && "opacity-30",
 	);
 
 	return (
@@ -1426,7 +1429,7 @@ function StudioWorkspace() {
 					<LabBar lab={lab} />
 				)}
 
-				{!showEmpty && statusVisible && activeSync && (
+				{!showEmpty && (statusVisible || hasSaveFailed) && activeSync && (
 					<div className={bottomChromeClass} {...chromeHoverProps}>
 						<SyncStatusBar
 							sync={activeSync}
