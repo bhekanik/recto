@@ -5,12 +5,14 @@ import { buttonVariants } from "@/components/ui/button";
 type RecoveryPageProps = {
 	title: string;
 	description: string;
+	documentsHref?: string;
 	children?: ReactNode;
 };
 
 export function RecoveryPage({
 	title,
 	description,
+	documentsHref = "/",
 	children,
 }: RecoveryPageProps) {
 	return (
@@ -25,7 +27,7 @@ export function RecoveryPage({
 				{description}
 			</p>
 			<div className="mt-[var(--space-6)] flex flex-wrap items-center justify-center gap-[var(--space-2)]">
-				<a href="/" className={buttonVariants({ size: "lg" })}>
+				<a href={documentsHref} className={buttonVariants({ size: "lg" })}>
 					Open your documents
 				</a>
 				{children}

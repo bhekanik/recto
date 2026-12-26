@@ -3,6 +3,7 @@ import { normalizeMarkdown } from "@/lib/markdown";
 import {
 	claimItems,
 	dropItem,
+	getTabId,
 	holdsItem,
 	KEPT_SLOT_PREFIX,
 	ownSlot,
@@ -173,6 +174,17 @@ export function loadDraft(documentId: string): DraftRecord | null {
 	if (strandedInOwnSlot.has(own)) return null;
 	const draft = readDraft(adoptedInPlace.get(own)?.key ?? own);
 	return draft && { ...draft, projectionId: projectionIdOf(draft) };
+}
+
+/** Whether this tab holds text that the server has not confirmed. */
+export function hasDraftInThisTab(): boolean {
+	const ownSuffix = `:${getTabId()}`;
+	return storageKeys().some(
+		(key) =>
+			key.startsWith(DRAFT_PREFIX) &&
+			key.endsWith(ownSuffix) &&
+			readDraft(key) !== null,
+	);
 }
 
 /** Clear this tab's draft after successful sync. */

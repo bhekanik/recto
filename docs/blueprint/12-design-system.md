@@ -360,7 +360,7 @@ Each component lists its **intent** and its **states**. Components consume the t
 - **Treatment:** dialogs on `--color-bg-overlay` over a low-alpha scrim, centered, `--radius-lg`; toasts on `--color-bg-raised` anchored bottom-trailing above the status bar; semantic color only when the toast reports success/warning/error (§2.4).
 - **Recovery:** an action that removes someone's access or work asks first and states what really happens on the server. A failed action keeps its dialog open, says what is still true and lets the writer try again. A short question, such as deleting a version or a comment or rejecting suggestions, closes first; a toast then reports a failure, and the panel behind stays open. Error toasts stay for 10 seconds and can be dismissed; a toast with an action, such as `Undo`, stays for 8; other toasts leave after 3.
 - **Sharing:** Recto sends no email. After adding a person, the dialog says so and offers the document link to copy.
-- **Whole-page failures:** a page that doesn't exist and a page that crashes both use `components/recovery-page.tsx`. It says what happened in plain words and always offers "Open your documents".
+- **Whole-page failures:** a page that doesn't exist and a page that crashes both use `components/recovery-page.tsx`. It says what happened in plain words and always offers "Open your documents". The crash page can follow any fault, so it names no cause, and it mentions text kept in this browser only when this tab holds some. From a crash, "Open your documents" goes to `/?documents`: one empty pane with the document list open. The saved panes are left behind, because the document that crashed can be one of them.
 
 ### 6.11 Empty states
 
