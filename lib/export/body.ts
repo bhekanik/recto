@@ -5,6 +5,7 @@ import { unified } from "unified";
 import { visit } from "unist-util-visit";
 
 import { parseBody } from "@/lib/markdown";
+import { htmlLineBreaks } from "./line-breaks";
 import { EXPORT_SANITIZE_SCHEMA } from "./sanitize";
 
 /** Origin against which root-relative URLs are absolutized for export. */
@@ -74,6 +75,7 @@ export function addHeadingIds(tree: HastRoot): void {
  * URLs are absolutized. Frontmatter is stripped.
  */
 const bodyProcessor = unified()
+	.use(htmlLineBreaks)
 	.use(remarkRehype, { allowDangerousHtml: false })
 	.use(() => absolutizeUrls(appOrigin()))
 	.use(rehypeSanitize, EXPORT_SANITIZE_SCHEMA);

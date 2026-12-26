@@ -60,6 +60,19 @@ describe("generateDocxBlob", () => {
 		expect(documentXml).toContain("done task");
 	});
 
+	it("turns a <br> into a Word line break, and leaves other text alone", async () => {
+		const xml = await unzipEntry(
+			await generateDocxBlob(
+				"<br>\n\n| a |\n| --- |\n| three<br>four |\n\n> <br/>\n\n`<br>`\n",
+				"T",
+			),
+			"word/document.xml",
+		);
+		expect(xml.match(/<w:br\/>/g)).toHaveLength(3);
+		expect(xml.match(/&lt;br\/?&gt;/g)).toHaveLength(1);
+		expect(xml).toMatch(/three[\s\S]*<w:br\/>[\s\S]*four/);
+	});
+
 	it("never renders frontmatter into the document body", async () => {
 		const blob = await generateDocxBlob(FIXTURE, "Fallback");
 		const documentXml = await unzipEntry(blob, "word/document.xml");

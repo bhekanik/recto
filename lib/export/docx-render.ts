@@ -9,6 +9,7 @@ import { SKIP, visit } from "unist-util-visit";
 
 import { stripFlagsFromMdast } from "../markdown/flags";
 import { parseBody, splitFrontmatter } from "../markdown/frontmatter";
+import { htmlLineBreaks } from "./line-breaks";
 import { isSafeLinkUrl } from "./sanitize";
 
 /**
@@ -160,6 +161,7 @@ export async function renderDocx(
 	const processor = unified()
 		// remark-docx prints raw HTML as text; a writing flag is not prose.
 		.use(() => stripFlagsFromMdast)
+		.use(htmlLineBreaks)
 		.use(() => imagesToLinks(origin))
 		.use(() => absolutizeLinkUrls(origin))
 		.use(() => unwrapUnsafeLinks(origin))

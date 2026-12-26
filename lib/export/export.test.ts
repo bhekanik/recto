@@ -51,6 +51,17 @@ describe("generateExportHtml", () => {
 			expect(text).toMatch(/Intro the writer typed\.[\s\S]*Body\./);
 	});
 
+	it("keeps a line break the writer put in a table cell or on its own line", () => {
+		const md =
+			"one<BR>two\n\n<br />\n\n| a |\n| --- |\n| three<br>four |\n\n`<br>`\n";
+		for (const html of [generateExportHtml(md, "T"), generateEmailHtml(md)]) {
+			expect(html).toMatch(/one<br>\s*two/);
+			expect(html).toMatch(/three<br>\s*four/);
+			expect(html).toMatch(/<p[^>]*><br>\s*<\/p>/);
+			expect(html).toMatch(/&#x3C;br><\/code>/);
+		}
+	});
+
 	it("keeps footnote and heading links inside the page, each with a target", () => {
 		const md =
 			"One[^1], [first](#café-notes), [second](#café-notes-1), [top](/doc/abc).\n\n## Café *notes*\n\n## Café notes!\n\n[^1]: The note.\n";
