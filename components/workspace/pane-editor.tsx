@@ -859,7 +859,7 @@ export function PaneEditor({
 				} else {
 					if (!handle) return false;
 					if (handle === richRef.current && !handle.getPmView()) return false;
-					focusEditor(handle);
+					focusEditor(handle, () => isActiveRef.current);
 				}
 			}
 			focusedDocumentRef.current = documentId;
