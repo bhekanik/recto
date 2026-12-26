@@ -4,6 +4,7 @@ import { standardKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import {
+	ChangeSet,
 	Compartment,
 	EditorState,
 	type Extension,
@@ -23,6 +24,7 @@ import { getCM, Vim, vim } from "@replit/codemirror-vim";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import type { BridgeSession } from "@/lib/bridge/coordinator";
 import { bridgeOrigin } from "@/lib/bridge/protocol";
+import { applyEdits, carryEdits, carryOffset } from "@/lib/editor/carry-edits";
 import { blocksInRamp, focusBlurStyle } from "@/lib/editor/focus-blur";
 import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
@@ -715,6 +717,41 @@ export const CodeMirrorEditor = forwardRef<
 					: [bridgeOrigin.of(1)],
 			});
 			programmaticRef.current = false;
+		},
+		takeChanges(this: EditorHandle, markdownText: string) {
+			const view = viewRef.current;
+			if (!view) return;
+			const { doc } = view.state;
+			const before = takeSnapshot().toCanonical();
+			const typed = doc.toString();
+			if (typed.trim() === "") {
+				this.seed(markdownText, { programmatic: true });
+				return;
+			}
+			const ended = typed.endsWith("\n") ? typed : `${typed}\n`;
+			const edits = carryEdits(ended, before, markdownText);
+			const caret = this.getMarkdownCaret?.() ?? before.length;
+			const carried = applyEdits(ended, edits);
+			if (
+				normalizeMarkdown(carried) !== markdownText ||
+				/\s&#x20;|&#x20;[^\S\n]/.test(carried)
+			) {
+				this.seed(markdownText, { programmatic: true });
+				this.importMarkdownCaret?.(
+					markdownText,
+					carryOffset(before, markdownText, caret),
+				);
+				return;
+			}
+			bridgeSessionRef.current?.setMarkdown(markdownText);
+			isEditedRef.current = false;
+			view.dispatch({
+				changes: ChangeSet.of(
+					{ from: doc.length, insert: ended.slice(typed.length) },
+					doc.length,
+				).compose(ChangeSet.of(edits, ended.length)),
+				annotations: [bridgeOrigin.of(1), Transaction.addToHistory.of(false)],
+			});
 		},
 		getCanonicalMarkdown() {
 			return takeSnapshot().toCanonical();

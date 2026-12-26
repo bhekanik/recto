@@ -25,6 +25,8 @@ import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import type { WorkspaceState } from "@/lib/workspace/types";
 
+const SAVE_WAIT_MS = 5_000;
+
 type AiPopoverState = {
 	open: boolean;
 	selection: AiTransformSnapshot | null;
@@ -120,6 +122,44 @@ export function useAiFeatures({
 		getDocMarkdown: getActiveMarkdown,
 		getSourceNodeId: () => getController()?.currentNodeId ?? null,
 	});
+	const activeDocIdRef = useRef(activeDocId);
+	activeDocIdRef.current = activeDocId;
+	const isAiEnabledRef = useRef(effectiveAiEnabled);
+	useEffect(() => {
+		isAiEnabledRef.current = effectiveAiEnabled;
+		return () => {
+			isAiEnabledRef.current = false;
+		};
+	}, [effectiveAiEnabled]);
+	const savingForReviewRef = useRef(new Set<Id<"documents"> | null>());
+	const runReview = aiReview.run;
+	const reviewSavedText = useCallback(async () => {
+		const saving = savingForReviewRef.current;
+		const isWanted = () =>
+			activeDocIdRef.current === activeDocId && isAiEnabledRef.current;
+		if (!isWanted() || saving.has(activeDocId)) return;
+		getController()?.flush();
+		const isUnsaved = () => {
+			const history = getController();
+			return history?.hasQueuedWrites() || history?.hasPendingDraft();
+		};
+		const deadline = Date.now() + SAVE_WAIT_MS;
+		saving.add(activeDocId);
+		while (isWanted() && isUnsaved() && Date.now() < deadline) {
+			await new Promise((resolve) => window.setTimeout(resolve, 100));
+		}
+		saving.delete(activeDocId);
+		if (!isWanted()) return;
+		const history = getController();
+		if (isUnsaved() || history?.getHeadNodeId() !== history?.currentNodeId) {
+			toast(
+				"The review did not start because your text is not saved yet. Check your connection, then try again.",
+				"error",
+			);
+			return;
+		}
+		await runReview();
+	}, [activeDocId, getController, runReview]);
 	const [assistView, setAssistView] = useState<AssistView>("menu");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: another document starts from the menu
 	useEffect(() => setAssistView("menu"), [activeDocId]);
@@ -259,7 +299,7 @@ export function useAiFeatures({
 		aiTransform,
 		aiPopover,
 		setAiPopover,
-		aiReview,
+		aiReview: { ...aiReview, run: reviewSavedText },
 		assistView,
 		setAssistView,
 		summonAiTransform,

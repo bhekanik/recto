@@ -70,6 +70,7 @@ const studio = vi.hoisted(() => ({
 	raw: [] as unknown[],
 	typed: "",
 	head: "",
+	held: "",
 	store: "",
 	activePaneId: "1",
 	generation: 0,
@@ -137,6 +138,7 @@ vi.mock("@/lib/workspace/workspace-context", async () => {
 		getHeadNodeId: () => "head",
 		materializeAt: () => studio.head,
 		getRecordedText: () => studio.head,
+		getHeldText: () => studio.held || null,
 	};
 	const getDocumentHistory = () => history;
 	return {
@@ -168,6 +170,7 @@ beforeEach(() => {
 	studio.previewed.length = 0;
 	studio.toasts.length = 0;
 	studio.activePaneId = "1";
+	studio.held = "";
 	studio.isViewLive = true;
 	studio.viewState = { selection: null, scrollTop: 0 };
 	studio.setMode = (paneId, mode) => {
@@ -310,6 +313,21 @@ it("hands the newest words to the pane the writer moves to", async () => {
 	rich(1).type("One two three.\n");
 	await activate("1");
 	expect(rich(0).text).toBe("One two three.\n");
+});
+
+it("commits nothing when the writer opens or picks a pane showing another device's text", async () => {
+	const { rich } = await open("One.\n", "rich");
+	const flushes: (boolean | undefined)[] = [];
+	studio.held = "One, from another device.\n";
+	publish(studio.held);
+	studio.sync.flushHistory = (opts?: { typedOnly?: boolean }) =>
+		flushes.push(opts?.typedOnly);
+	modes = ["rich", "rich"];
+	await activate("2");
+	expect(rich(1).text).toBe(studio.held);
+	await activate("1");
+	expect(rich(0).text).toBe(studio.held);
+	expect(new Set(flushes)).toEqual(new Set([true]));
 });
 
 it("records the text of the pane typed in, not of the active one", async () => {

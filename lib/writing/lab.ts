@@ -44,15 +44,15 @@ export type LabProposal = {
 	walking: number | null;
 };
 
-/** Cuts that fit `length`, in order, none overlapping the one before. */
+/** Cuts that fit `length`, in order, none overlapping a kept one before it. */
 export function fittingCuts(cuts: readonly LabCut[], length: number): LabCut[] {
 	const sorted = cuts
 		.filter((cut) => cut.from >= 0 && cut.to > cut.from && cut.to <= length)
 		.sort((a, b) => a.from - b.from);
-	return sorted.filter((cut, index) => {
-		const before = sorted[index - 1];
-		return !before || before.to <= cut.from;
-	});
+	const fitting: LabCut[] = [];
+	for (const cut of sorted)
+		if (cut.from >= (fitting.at(-1)?.to ?? 0)) fitting.push(cut);
+	return fitting;
 }
 
 export function proposalFor(

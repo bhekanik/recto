@@ -78,7 +78,7 @@ export type DocumentSyncState = {
 	handleEditorChange: (change?: PaneChange) => void;
 	flushMarkdown: () => Promise<void>;
 	recordHistory: (opts?: { structural?: boolean }) => void;
-	flushHistory: () => void;
+	flushHistory: HistoryController["flush"];
 	hasUnstoredWork: () => boolean;
 	/** Set when the document could not be opened, until the writer tries again. */
 	retryOpen: (() => void) | null;
@@ -274,6 +274,7 @@ function OwnerSyncHost({
 			kind?: ProjectionKind;
 			pointerNodeId?: string;
 			resolvedProjectionId?: string;
+			serverMarkdown?: string;
 		}) => {
 			// Publish first: this is how the text reaches a preview-only pane, and
 			// nothing may be treated as accepted before it has.
@@ -282,6 +283,12 @@ function OwnerSyncHost({
 			setProjectionGeneration(
 				`${hostInstanceIdRef.current}:${documentId}:${projectionCountRef.current}`,
 			);
+			if (projection.serverMarkdown !== undefined) {
+				acceptRemoteProjection(
+					projection.serverMarkdown,
+					projection.serverUpdatedAt,
+				);
+			}
 			if (projection.source === "server") {
 				acceptRemoteProjection(
 					projection.markdown,
