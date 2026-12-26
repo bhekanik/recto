@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { contextOf, markLocator } from "./locate";
+import { contextOf, markLocator, marksIn } from "./locate";
 import type { WritingMark } from "./marks";
 
 function mark(markdown: string, phrase: string, nth = 0): WritingMark {
@@ -66,5 +66,33 @@ describe("finding a Markdown passage in the rich editor", () => {
 		const other = mark("Mind the gap here", "gap");
 		expect(seen([{ text: "Unrelated: gap, gap.", pos: 0 }], other)).toBeNull();
 		expect(seen([{ text: "No such word.", pos: 0 }], other)).toBeNull();
+	});
+});
+
+describe("placing marks in text that is not tidy yet", () => {
+	const tidy =
+		"It’s a pillar.\n\nSee [the pillar](https://a.b/pillar) of *salt*.";
+	const typed =
+		"It&rsquo;s a pillar.\n\nSee   [the pillar](https://a.b/pillar) of _salt_.";
+	const drawn = (marks: WritingMark[]) =>
+		marksIn(typed, marks).map(({ from, to }) => [from, typed.slice(from, to)]);
+
+	it("marks the same words where they are now", () => {
+		expect(
+			drawn([
+				mark(tidy, "pillar"),
+				mark(tidy, "pillar", 1),
+				mark(tidy, "the pillar](https://a.b/pillar) of *salt"),
+			]),
+		).toEqual([
+			[typed.indexOf("pillar"), "pillar"],
+			[typed.indexOf("pillar]("), "pillar"],
+			[typed.indexOf("the pillar"), "the pillar](https://a.b/pillar) of _salt"],
+		]);
+	});
+
+	it("leaves marks alone when the text is the same", () => {
+		const marks = [mark(tidy, "pillar"), mark(tidy, "salt")];
+		expect(marksIn(tidy, marks)).toEqual(marks);
 	});
 });

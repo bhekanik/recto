@@ -87,3 +87,31 @@ export function markLocator(
 			: { from, to: last + 1 };
 	};
 }
+
+function seenRunsOf(markdown: string): TextRun[] {
+	const runs: TextRun[] = [];
+	let from = 0;
+	for (const { index, 0: unseen } of markdown.matchAll(UNSEEN)) {
+		runs.push({ text: markdown.slice(from, index), pos: from });
+		from = index + unseen.length;
+	}
+	return [...runs, { text: markdown.slice(from), pos: from }];
+}
+
+export function marksIn(
+	shown: string,
+	marks: readonly WritingMark[],
+): WritingMark[] {
+	let locate: ReturnType<typeof markLocator> | undefined;
+	return marks.flatMap((mark) => {
+		const { from, to, text, context } = mark;
+		if (
+			!context ||
+			(shown.startsWith(text, from) && shown.startsWith(context.after, to))
+		)
+			return [mark];
+		locate ??= markLocator(seenRunsOf(shown));
+		const range = locate(mark);
+		return range ? [{ ...mark, ...range }] : [];
+	});
+}

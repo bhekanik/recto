@@ -33,7 +33,7 @@ import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
 import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
 import { normalizeMarkdown } from "@/lib/markdown";
-import { flagPlaceAfter } from "@/lib/markdown/flag-place";
+import { flagPlaceIn } from "@/lib/markdown/flag-place";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
 import {
 	clampOffset,
@@ -49,6 +49,7 @@ import {
 } from "@/lib/review/comment-decorations-cm";
 import { dispatchOpenComment } from "@/lib/review/summon";
 import { askLink } from "@/lib/ui/ask";
+import { marksIn } from "@/lib/writing/locate";
 import type { WritingMark } from "@/lib/writing/marks";
 import {
 	currentMetaphor,
@@ -769,7 +770,10 @@ export const CodeMirrorEditor = forwardRef<
 					effects: EditorView.scrollIntoView(range.from, { y: "center" }),
 				});
 			},
-			flagPlace: flagPlaceAfter,
+			flagPlace(markdown, range, note) {
+				const view = viewRef.current;
+				return view && flagPlaceIn(takeSnapshot().typed, markdown, range, note);
+			},
 		},
 		setWritingMarks(marks: WritingMark[]) {
 			const view = viewRef.current;
@@ -779,7 +783,9 @@ export const CodeMirrorEditor = forwardRef<
 		setLabMarks(marks: WritingMark[]) {
 			const view = viewRef.current;
 			if (!view) return;
-			view.dispatch({ effects: setLabMarks.of(marks) });
+			view.dispatch({
+				effects: setLabMarks.of(marksIn(takeSnapshot().typed, marks)),
+			});
 		},
 		setCommentHighlights(highlights: CommentHighlight[]) {
 			const view = viewRef.current;

@@ -27,8 +27,8 @@ import {
 	writingPlugin,
 } from "@/lib/editor/milkdown/writing-plugin";
 import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
-import { CANONICAL_STRINGIFY } from "@/lib/markdown";
-import { flagPlaceAfter } from "@/lib/markdown/flag-place";
+import { CANONICAL_STRINGIFY, normalizeMarkdown } from "@/lib/markdown";
+import { flagPlaceIn } from "@/lib/markdown/flag-place";
 import { findFlags } from "@/lib/markdown/flags";
 import type { LabMarksDetail } from "./lab";
 
@@ -127,16 +127,24 @@ function openCode(mode: Mode, doc: string): Surface {
 		parent: document.body,
 	});
 	const read = () => view.state.doc.toString();
+	let snapshot = { typed: "", canonical: "" };
+	const canonical = () => {
+		const typed = read();
+		if (snapshot.typed !== typed)
+			snapshot = { typed, canonical: normalizeMarkdown(typed).trimEnd() };
+		return snapshot.canonical;
+	};
 	return {
 		mode,
 		read,
 		handle: {
-			...createPreviewHandle(read),
+			...createPreviewHandle(canonical),
 			readOnly: false,
 			flags: codeMirrorFlagEditing(() => view),
 			metaphor: {
 				reveal() {},
-				flagPlace: flagPlaceAfter,
+				flagPlace: (markdown, range, note) =>
+					flagPlaceIn(read(), markdown, range, note),
 			},
 		},
 		type(words, insert) {
@@ -184,10 +192,13 @@ function mountLab({ handle, mode }: Surface) {
 async function findMetaphors(
 	lab: ReturnType<typeof mountLab>,
 	surface: Surface,
-	found: readonly string[],
+	phrases: readonly string[],
 	skip: number | readonly number[] = 0,
 ) {
-	const text = surface.read();
+	const text = surface.handle.getCanonicalMarkdown();
+	const found = phrases.map((phrase) =>
+		text.includes(phrase) ? phrase : normalizeMarkdown(phrase).trim(),
+	);
 	const start = (phrase: string, group: number) => {
 		let from = text.indexOf(phrase);
 		const times = typeof skip === "number" ? skip : (skip[group] ?? 0);
@@ -470,7 +481,7 @@ describe.each(MODES)("in %s, a metaphor flag", (mode) => {
 		await findMetaphors(lab, surface, ["pillar](https://a.b/3)", "pillar"]);
 		vi.useFakeTimers();
 		surface.type("Paragraph 0", "The first");
-		surface.read();
+		surface.handle.getCanonicalMarkdown();
 		parsed.mockClear();
 		act(() => {
 			window.dispatchEvent(

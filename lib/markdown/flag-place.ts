@@ -34,25 +34,6 @@ export function textBlockAt(markdown: string, range: Range): Range | undefined {
 	return lastBlockIn(textBlocksOf(markdown), range);
 }
 
-export function flagPlaceAfter(
-	markdown: string,
-	range: Range,
-	note: string,
-): number | null {
-	const node = lastBlockIn(textBlocksOf(markdown), range)?.node;
-	const at =
-		node && "children" in node
-			? node.children.at(-1)?.position?.end.offset
-			: undefined;
-	if (at === undefined) return null;
-	const flags = findFlags(markdown).length;
-	const flagged =
-		markdown.slice(0, at) +
-		flagInsertion(markdown, at, note) +
-		markdown.slice(at);
-	return findFlags(flagged).length === flags + 1 ? at : null;
-}
-
 export function lettersOfBlockAt(
 	markdown: string,
 	range: Range,
@@ -66,4 +47,26 @@ export function lettersOfBlockAt(
 			from < block.from && lettersOf(textOf(node)) === letters,
 	).length;
 	return { letters, sameBefore };
+}
+
+export function flagPlaceIn(
+	shown: string,
+	markdown: string,
+	range: Range,
+	note: string,
+): number | null {
+	const wanted = lettersOfBlockAt(markdown, range);
+	if (!wanted) return null;
+	const node = textBlocksOf(shown).filter(
+		(block) => lettersOf(textOf(block.node)) === wanted.letters,
+	)[wanted.sameBefore]?.node;
+	const at =
+		node && "children" in node
+			? node.children.at(-1)?.position?.end.offset
+			: undefined;
+	if (at === undefined) return null;
+	const flags = findFlags(shown).length;
+	const flagged =
+		shown.slice(0, at) + flagInsertion(shown, at, note) + shown.slice(at);
+	return findFlags(flagged).length === flags + 1 ? at : null;
 }
