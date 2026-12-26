@@ -273,7 +273,7 @@ describe("AI runs that never settle", () => {
 		).resolves.toEqual({ cancelled: true });
 		await expect(
 			writer.mutation(api.ai.runs.acknowledge, { requestId }),
-		).resolves.toEqual({ acknowledged: true });
+		).resolves.toMatchObject({ acknowledged: true });
 		await expect(
 			t.mutation(internal.review.applyAiReview, {
 				runId,
@@ -1092,6 +1092,32 @@ describe("AI run durability", () => {
 		);
 	});
 
+	it.each([
+		["transform", { acknowledged: false, errorCode: "ai_text_too_long" }],
+		["review", { acknowledged: true }],
+		["lab", { acknowledged: true }],
+	] as const)("answers a failed %s so that no tab applies half of it", async (kind, answer) => {
+		const t = convexTest(schema, modules);
+		const { runId } = await seedRun(t);
+		await t.run((ctx) =>
+			ctx.db.patch(runId, {
+				kind,
+				status: "failed",
+				errorCode: "ai_text_too_long",
+			}),
+		);
+		const run = await t.run((ctx) => ctx.db.get(runId));
+		const acknowledge = () =>
+			t.withIdentity({ subject: USER }).mutation(api.ai.runs.acknowledge, {
+				requestId: run?.requestId ?? "",
+			});
+		await expect(acknowledge()).resolves.toEqual({
+			...answer,
+			status: "failed",
+		});
+		await expect(acknowledge()).resolves.toMatchObject({ acknowledged: true });
+	});
+
 	it("serializes random ids across tabs and keeps failed acknowledgement locked", async () => {
 		const t = convexTest(schema, modules);
 		registerRateLimiter(t);
@@ -1270,6 +1296,27 @@ describe("AI run durability", () => {
 		}));
 		expect(rows.comments).toHaveLength(1);
 		expect(rows.branches).toHaveLength(1);
+	});
+
+	it("places the comments that fit and drops the ones that are too long", async () => {
+		const t = convexTest(schema, modules);
+		const { documentId, runId } = await seedReviewRun(t);
+		const anchor = { quote: "source", prefix: "", suffix: "", offsetHint: 0 };
+		const result = await t.mutation(internal.review.applyAiReview, {
+			runId,
+			userId: USER,
+			documentId,
+			sourceNodeId: "source",
+			sourceText: "source",
+			comments: [
+				{ anchor, body: "x".repeat(20_001) },
+				{ anchor, body: "Clarify this." },
+			],
+			commentsTotal: 2,
+			editsApplied: 0,
+			editsTotal: 0,
+		});
+		expect(result).toMatchObject({ commentsPlaced: 1, commentsDropped: 1 });
 	});
 
 	it("does not apply an old review after consent is revoked and reaccepted", async () => {
@@ -1786,7 +1833,7 @@ describe("AI run durability", () => {
 		const first = await t.mutation(internal.ai.runs.cleanupDeletedDocument, {
 			documentId,
 		});
-		expect(first).toEqual({ done: false, deleted: 1 });
+		expect(first).toEqual({ done: false, deleted: 64 });
 		let result = first;
 		for (let attempt = 0; attempt < 10 && !result.done; attempt += 1) {
 			result = await t.mutation(internal.ai.runs.cleanupDeletedDocument, {

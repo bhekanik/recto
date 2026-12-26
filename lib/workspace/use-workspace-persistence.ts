@@ -14,6 +14,7 @@ import { useDebouncedCallback } from "use-debounce";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { FOCUS_PANE_EVENT } from "@/lib/events";
+import { isDocumentListLink } from "@/lib/handoff/document-link";
 import type { Mode } from "@/lib/modes/types";
 import { writeAccountItem } from "@/lib/studio/account-storage";
 import { createDefaultWorkspace } from "./defaults";
@@ -203,6 +204,8 @@ export function useWorkspacePersistence({
 		if (deviceWorkspace === null && legacyWorkspace === undefined) return;
 		if (hydratedRef.current) return;
 
+		const isAtList = isDocumentListLink();
+
 		const unsaved = userId ? readUnsavedLayout(userId) : null;
 		const kept = unsaved === null ? null : parseStoredLayout(unsaved);
 		const stored: StoredLayout | null =
@@ -213,12 +216,12 @@ export function useWorkspacePersistence({
 
 		const finish = (state: WorkspaceState) => {
 			setWorkspace(state);
-			if (kept) scheduleSave(state);
+			if (kept || isAtList) scheduleSave(state);
 			hydratedRef.current = true;
 			setHydrated(true);
 		};
 
-		if (stored === null) {
+		if (stored === null || isAtList) {
 			finish(createDefaultWorkspace());
 			return;
 		}

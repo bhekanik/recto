@@ -38,6 +38,7 @@ function setup() {
 			baseNodeId: "base",
 			baseMarkdown: "Quiet.",
 			enabled: true,
+			canSuggest: true,
 		});
 		return null;
 	};
@@ -114,5 +115,21 @@ it("tries again with the text on screen, and takes the failure away at once", as
 	act(() => history().retryBlockedWrite());
 	expect(send.mock.lastCall?.[0].patch).toContain("Two");
 	expect(history().blockedWrite).toBeNull();
+	unmount();
+});
+
+it("stores the words typed right after an undo", async () => {
+	const { history, type, unmount } = setup();
+	type("Quiet. One.");
+	act(() => history().flush());
+	await act(async () => answer());
+	act(() => history().undo());
+	await act(async () => answer());
+
+	send.mockClear();
+	type("Quiet. Two.");
+	expect(history().hasPendingWrites).toBe(true);
+	act(() => history().flush());
+	expect(send.mock.lastCall?.[0].patch).toContain("Two");
 	unmount();
 });

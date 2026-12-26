@@ -65,6 +65,11 @@ describe("findFlags", () => {
 		);
 	});
 
+	it("finds a flag in a first passage between two rules", () => {
+		const md = "---\n\nBorn in <!--flag-->.\n\n---\n\nBody.\n";
+		expect(findFlags(md)).toHaveLength(1);
+	});
+
 	it("covers the guard in front of a line-start flag", () => {
 		const md = `${FLAG_GUARD}<!--flag: who--> was born\n`;
 		const flag = onlyFlag(md);

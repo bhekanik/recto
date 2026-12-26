@@ -2,10 +2,11 @@ import { type Extension, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
 
 /**
- * A located comment highlight in the CURRENT canonical Markdown — offsets are
- * resolved by `locateAnchor` (lib/review/anchor.ts) against the live editor text
- * before being pushed here. Orphaned comments (anchor lost) carry no range and so
- * are simply absent from this list.
+ * A located comment highlight — offsets are resolved by `locateAnchor`
+ * (lib/review/anchor.ts) against the canonical Markdown, and the editor handle
+ * turns them into places in the text it shows before they reach this field.
+ * Orphaned comments (anchor lost) carry no range and so are simply absent from
+ * this list.
  */
 export type CommentHighlight = {
 	commentId: string;
@@ -18,9 +19,8 @@ export type CommentHighlight = {
 export const setCommentHighlights = StateEffect.define<CommentHighlight[]>();
 
 /**
- * Display-only comment highlights for the source surfaces (raw + vim). CM's
- * document string IS the canonical Markdown, so anchor offsets map 1:1 onto
- * positions — this field just turns `{from,to}` into marks (mirror of the prose-lint
+ * Display-only comment highlights for the source surfaces (raw + vim). This
+ * field turns `{from,to}` into marks (mirror of the prose-lint
  * `lint-extension.ts`). Decorations re-map through edits (`deco.map(tr.changes)`) so
  * highlights stay aligned until the next debounced re-locate lands; they never
  * participate in the edit itself. The colour is a distinct OKLCH token from the

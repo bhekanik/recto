@@ -194,7 +194,7 @@ describe("plan 013 — document delete GC", () => {
 		const first = await t.mutation(internal.documentCleanup.run, {
 			documentId,
 		});
-		expect(first).toEqual({ done: false, deleted: 1 });
+		expect(first).toEqual({ done: false, deleted: 64 });
 		const second = await t.mutation(internal.documentCleanup.run, {
 			documentId,
 		});
@@ -694,6 +694,44 @@ describe("plan 013 — document delete GC", () => {
 		expect(await exists(t, unused.id)).toBe(false);
 	});
 
+	it("orphanSweep keeps every file a skipped history could use and sweeps the newer ones", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const { documentId } = await owner.mutation(api.documents.create, {
+			title: "Broken history",
+		});
+		const shared = await storeImage(t);
+		const full = imageMarkdown(shared.url);
+		const cut = full.length - 9;
+		await t.run(async (ctx) => {
+			await ctx.db.insert("blobs", {
+				storageId: shared.id,
+				ownerUserId: "another-user",
+				kind: "upload",
+				createdAt: Date.now(),
+			});
+			await ctx.db.insert("docNodes", {
+				documentId,
+				nodeId: "half",
+				parentNodeId: "missing",
+				patch: encodePatch({ from: cut, to: cut, insert: full.slice(cut) }),
+				selection: null,
+				origin: "test",
+				createdAt: 0,
+			});
+		});
+		const newer = await storeImage(t);
+
+		await sweep(t);
+
+		expect(await exists(t, shared.id)).toBe(true);
+		expect(await exists(t, newer.id)).toBe(false);
+		const run = await t.run((ctx) => ctx.db.query("migrationProgress").first());
+		expect(run?.done).toBe(true);
+		expect(JSON.parse(String(run?.cursor))).toMatchObject({ skipped: 1 });
+	});
+
 	it("orphanSweep skips a document that stops it twice and still indexes the rest", async () => {
 		const t = convexTest(schema, modules);
 		const owner = t.withIdentity(OWNER);
@@ -710,6 +748,7 @@ describe("plan 013 — document delete GC", () => {
 			});
 		});
 		vi.useFakeTimers();
+		vi.advanceTimersByTime(5);
 		await t.mutation(internal.files.orphanSweep, { graceMs: 0 });
 		vi.clearAllTimers();
 		for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -732,7 +771,8 @@ describe("plan 013 — document delete GC", () => {
 		expect(state.references.map((row) => row.sourceId)).toEqual([
 			other.documentId,
 		]);
-		expect(await exists(t, unused.id)).toBe(true);
+		expect(await exists(t, image.id)).toBe(true);
+		expect(await exists(t, unused.id)).toBe(false);
 		expect(errors).toHaveBeenCalledWith(
 			"orphanSweep: history skipped after 2 stopped attempts",
 			documentId,

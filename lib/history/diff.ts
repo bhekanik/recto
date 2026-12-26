@@ -1,4 +1,5 @@
 import { diffWordsWithSpace, diffLines as jsDiffLines } from "diff";
+import { isSuggestionOrigin } from "./origin";
 
 export type DiffLine = { type: "add" | "del" | "same"; text: string };
 
@@ -201,7 +202,7 @@ export function nodeLabel(
 	if (parentNodeId == null) return "Document created";
 	if (origin === "restore") return "Restored a version";
 	// AI transforms tag their node `ai:<instruction label>` (plan 009).
-	if (origin?.startsWith("ai:")) {
+	if (origin?.startsWith("ai:") && !isSuggestionOrigin(origin)) {
 		const label = origin.slice(3).trim();
 		return label ? `Assist: ${label}` : "Assist edit";
 	}

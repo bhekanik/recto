@@ -3,7 +3,7 @@ import { unified } from "unified";
 import { SKIP, visit } from "unist-util-visit";
 
 import { maskNonProse } from "@/lib/lint/analyze";
-import { parseMarkdown } from "@/lib/markdown/parse";
+import { parseBody } from "@/lib/markdown/frontmatter";
 import type { DraftStats, FoundIssue, Range, ReadingAudience } from "./types";
 
 export const HARD_SENTENCE_RULE = "hard-sentence";
@@ -68,7 +68,7 @@ export function measureReadability(
 	const issues: FoundIssue[] = [];
 	const limits = LIMITS[audience];
 
-	visit(parseMarkdown(markdown), (node) => {
+	visit(parseBody(markdown), (node) => {
 		if (node.type === "text" || node.type === "inlineCode")
 			stats.characters += node.value.length;
 		if (node.type !== "paragraph") return;
