@@ -15,6 +15,7 @@ enum Migrations {
   static let v9 = "v9-document-overflow"
   static let v10 = "v10-overflow-moves"
   static let v11 = "v11-node-writing-state"
+  static let v12 = "v12-server-draft"
 
   static func migrator() -> DatabaseMigrator {
     // Deliberately NOT `eraseDatabaseOnSchemaChange`, even in DEBUG: BK
@@ -194,6 +195,11 @@ enum Migrations {
       try db.alter(table: "documents") { t in
         t.add(column: "editorIngressRevision", .integer)
       }
+      try db.execute(
+        sql: """
+          UPDATE documents SET editorIngressRevision = draftRevision
+          WHERE draftMarkdown IS NOT NULL
+          """)
     }
 
     migrator.registerMigration(v6) { db in
@@ -254,6 +260,29 @@ enum Migrations {
 
     migrator.registerMigration(v11) { db in
       try db.alter(table: "doc_nodes") { t in t.add(column: "writing", .text) }
+    }
+
+    migrator.registerMigration(v12) { db in
+      try db.alter(table: "documents") { t in
+        t.add(column: "draftFromServer", .boolean).notNull().defaults(to: false)
+        // Left empty: earlier builds could record a server time without taking
+        // in its text, so every body is read once more.
+        t.add(column: "serverBodySeenAt", .double)
+      }
+      try db.execute(
+        sql: """
+          UPDATE documents
+          SET draftFromServer = 1,
+            syncState = CASE syncState WHEN 'pending' THEN 'synced' ELSE syncState END
+          WHERE draftMarkdown IS NOT NULL
+            AND editorIngressRevision IS NULL
+            AND draftSelectionAnchor IS NULL
+            AND draftSelectionHead IS NULL
+            AND queueBlockedReason IS NULL
+            AND remoteMarkdownHeadNodeId = localHeadNodeId
+            AND syncState <> 'diverged'
+            AND NOT EXISTS (SELECT 1 FROM outbox WHERE documentLocalId = documents.localId)
+          """)
     }
 
     return migrator

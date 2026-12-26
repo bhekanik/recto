@@ -353,7 +353,7 @@ async function purgeReviewerNodes(
  * progress anywhere: there is no cursor to resume from, only "what is still
  * there".
  *
- * `granteeEmail` is the caller's email from the verified JWT, needed for the
+ * `granteeEmail` is the caller's email, unless it is not verified, needed for the
  * invites other people addressed to them by email but which were never claimed
  * (`documentShares.granteeUserId` is only filled in on first access).
  */
@@ -508,6 +508,7 @@ export const purgeData = internalMutation({
 									.withIndex("by_grantee_email", (q) =>
 										q.eq("granteeEmail", email),
 									)
+									.filter((q) => q.eq(q.field("granteeUserId"), undefined))
 									.take(n),
 						]
 					: []),

@@ -172,4 +172,24 @@ describe("SyncStatusBar", () => {
 		expect(onDiscard).not.toHaveBeenCalled();
 		s.unmount();
 	});
+
+	it("tells a reviewer whose suggestions are full what to do, and lets them try again", () => {
+		const message = "Ask its owner to accept or reject them, then try again.";
+		const s = mount({
+			syncStatus: "saved",
+			hasPendingWrites: true,
+			blockedWrite: {
+				...STUMBLED,
+				message,
+				code: "review_full",
+				isExplained: true,
+			},
+			retryBlockedWrite: () => {},
+			resolveBlockedWrite: () => {},
+		});
+		s.click(s.findButton("Not synced"));
+		expect(s.text()).toContain(message);
+		expect(s.findButton("Try again")).toBeDefined();
+		s.unmount();
+	});
 });

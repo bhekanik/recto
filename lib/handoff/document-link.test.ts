@@ -148,31 +148,31 @@ describe("resolveDocumentDeepLink", () => {
 		).toEqual({ kind: "open", documentId: id });
 	});
 
-	it("clears when the id is not listed and access is denied", () => {
+	it("is broken when the id is not listed and access is denied", () => {
 		expect(
 			resolveDocumentDeepLink({
 				param: id,
 				listedIds: new Set(),
 				access: null,
 			}),
-		).toEqual({ kind: "clear" });
+		).toEqual({ kind: "broken" });
 	});
 
-	it("clears implausible params without waiting", () => {
+	it("is broken for implausible params, without waiting", () => {
 		expect(
 			resolveDocumentDeepLink({
 				param: "../etc",
 				listedIds: new Set(),
 				access: undefined,
 			}),
-		).toEqual({ kind: "clear" });
+		).toEqual({ kind: "broken" });
 		expect(
 			resolveDocumentDeepLink({
 				param: "short",
 				listedIds: new Set(),
 				access: undefined,
 			}),
-		).toEqual({ kind: "clear" });
+		).toEqual({ kind: "broken" });
 		expect(isPlausibleDocumentId(id)).toBe(true);
 	});
 

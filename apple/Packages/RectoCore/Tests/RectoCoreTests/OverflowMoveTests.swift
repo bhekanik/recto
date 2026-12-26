@@ -143,4 +143,54 @@ struct OverflowMoveTests {
     #expect(try await reopened.store.documentsWithUnsyncedOverflow().map(\.localId) == [f.localId])
     #expect(try await reopened.store.pendingJobs().contains { $0.kind == .commitEdit })
   }
+
+  @Test("ending a conflict on the web's branch loses no moved text", arguments: [false, true])
+  func conflictKeepsMovedText(throughHistory: Bool) async throws {
+    let directory = Harness.makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let server = InMemoryTransport()
+    let seeded = await server.seedDocument(title: "moves")
+    let base = try await server.commitFromOtherClient(
+      documentId: seeded.documentId, parentNodeId: seeded.rootNodeId, markdown: "Keep.")
+    let harness = try Harness(directory: directory, transport: server)
+    try await harness.sync.mirrorLibrary(await server.summaries())
+    let localId = try #require(try await harness.store.documents().first?.localId)
+    let session = DocumentSession(
+      documentLocalId: localId, store: harness.store, sync: harness.sync, origin: "test",
+      schedulesTimers: false)
+    try await session.open()
+    func notes() throws -> String { try harness.store.overflow(localId: localId).markdown }
+
+    let empty = try harness.store.overflow(localId: localId)
+    _ = try harness.store.saveOverflow(
+      localId: localId, markdown: "Back.", expectedGeneration: empty.generation)
+    try await session.applyLocalChange(markdown: "Keep. Cut.", selection: nil, structural: true)
+    #expect(try await session.moveToOverflow(
+      expectedMarkdown: "Keep. Cut.", range: range(of: " Cut.", in: "Keep. Cut.")))
+    let stashed = try harness.store.overflow(localId: localId)
+    #expect(try await session.moveFromOverflow(
+      expectedMarkdown: "Keep.", replacing: NSRange(location: 5, length: 0),
+      notesText: "Back.", notesLocation: range(of: "Back.", in: stashed.markdown).location,
+      notesGeneration: stashed.generation))
+    let mine = try #require(await session.currentState?.head)
+    #expect(try !notes().contains("Back."))
+
+    let web = try await server.commitFromOtherClient(
+      documentId: seeded.documentId, parentNodeId: base, markdown: "Web.")
+    try await harness.sync.reconcileHead(localId: localId)
+    try #require(try await harness.store.document(localId: localId)?.syncState == .diverged)
+    if throughHistory {
+      try await session.navigate(to: web)
+    } else {
+      try await session.resolveDivergenceKeepingRemote()
+    }
+
+    #expect(try await harness.store.document(localId: localId)?.markdown == "Web.")
+    #expect(try notes().components(separatedBy: "Back.").count == 2)
+    #expect(try notes().components(separatedBy: "Cut.").count == 2)
+
+    try await session.navigate(to: mine)
+    #expect(try !notes().contains("Back."))
+    #expect(try notes().components(separatedBy: "Cut.").count == 2)
+  }
 }

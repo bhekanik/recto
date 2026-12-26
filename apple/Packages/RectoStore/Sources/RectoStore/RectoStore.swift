@@ -12,12 +12,20 @@ public enum StoreError: Error, Equatable, Sendable {
   case rootSnapshotMismatch(String)
   /// A scheduled write arrived with a draft revision the document has moved past.
   case staleGeneration(expected: Int, actual: Int)
-  /// A resolution's expectations no longer hold — the divergence moved under it.
+  /// A resolution's expectations no longer hold — the divergence or the text
+  /// typed here moved under it.
   case resolutionRaced(String)
   /// The row still holds work that exists nowhere else.
   case hasLocalWork(String)
   /// An auth transition has exclusive ownership of the local mirror.
   case localMutationsFrozen
+}
+
+extension StoreError: LocalizedError {
+  public var errorDescription: String? {
+    guard case .resolutionRaced = self else { return nil }
+    return "This document changed while you were choosing. Compare the versions and choose again."
+  }
 }
 
 /// A synchronous boundary around Store mutations that originate in product UI.
@@ -73,8 +81,6 @@ private final class LocalMutationFence: Sendable {
 public enum QueueBlockReason: String, Sendable, CaseIterable {
   /// Durable: both heads are kept and the user chooses.
   case diverged
-  /// Durable: the document is gone from the server.
-  case removed
   /// Durable for the length of one resolution: the queue is being rewritten.
   case resolving
   /// Provisional: `commitEdit` was answered `diverged` by the server.
@@ -87,7 +93,7 @@ public enum QueueBlockReason: String, Sendable, CaseIterable {
   public var isProvisional: Bool {
     switch self {
     case .commitRejected, .pointerMoveRejected, .draftHeadMoved: true
-    case .diverged, .removed, .resolving: false
+    case .diverged, .resolving: false
     }
   }
 
@@ -248,23 +254,57 @@ public actor RectoStore {
     }
   }
 
-  /// Documents whose queue is held for one of `reasons`, oldest first.
+  /// Documents whose queue is held with nobody left to release it, and documents
+  /// with an empty queue that never settled, oldest first.
   ///
   /// A provisional barrier belongs to the reconciliation that follows the job
   /// which wrote it; a crash in between leaves one with no owner, and nothing
   /// else ever looks at a blocked document. `start()` sweeps them.
-  public func documentsBlocked(byReasons reasons: [QueueBlockReason]) throws -> [String] {
-    guard !reasons.isEmpty else { return [] }
-    return try writer.read { db in
-      let placeholders = databaseQuestionMarks(count: reasons.count)
+  public func documentsNeedingReconciliation() throws -> [String] {
+    try writer.read { db in
+      let provisional = QueueBlockReason.provisional.map(\.rawValue)
       return try String.fetchAll(
         db,
         sql: """
           SELECT localId FROM documents
-          WHERE queueBlockedReason IN (\(placeholders)) AND deletedAt IS NULL
+          WHERE deletedAt IS NULL AND (
+            queueBlockedReason IN (\(databaseQuestionMarks(count: provisional.count)))
+            OR (queueBlockedReason = 'diverged' AND syncState <> 'diverged')
+            OR (queueBlockedReason IS NULL AND syncState IN ('failed', 'pending', 'syncing')
+              AND NOT EXISTS (SELECT 1 FROM outbox WHERE documentLocalId = documents.localId))
+          )
           ORDER BY updatedAt
           """,
-        arguments: StatementArguments(reasons.map(\.rawValue)))
+        arguments: StatementArguments(provisional))
+    }
+  }
+
+  public func restoreAbandonedResolutions(except active: Set<String>) throws -> Bool {
+    try writer.write { db in
+      let abandoned = try DocumentRecord
+        .filter(Column("queueBlockedReason") == QueueBlockReason.resolving.rawValue)
+        .fetchAll(db)
+        .filter { !active.contains($0.localId) }
+      for var document in abandoned {
+        document.queueBlockedReason =
+          (document.syncState == .diverged ? QueueBlockReason.diverged : .commitRejected).rawValue
+        try document.update(db, columns: ["queueBlockedReason"])
+      }
+      return !abandoned.isEmpty
+    }
+  }
+
+  public func releaseProvisionalBarrier(documentLocalId: String) throws -> Bool {
+    try writer.write { db in
+      let provisional = QueueBlockReason.provisional.map(\.rawValue)
+      try db.execute(
+        sql: """
+          UPDATE documents SET queueBlockedReason = NULL
+          WHERE localId = ?
+            AND queueBlockedReason IN (\(databaseQuestionMarks(count: provisional.count)))
+          """,
+        arguments: StatementArguments([documentLocalId] + provisional))
+      return db.changesCount > 0
     }
   }
 
@@ -490,10 +530,11 @@ public actor RectoStore {
 
   /// Move the head to an existing node (undo, redo, navigate, adopt-remote).
   ///
-  /// `expectedHeadNodeId` is a compare-and-set. Two windows share one session
-  /// actor but that actor suspends at every `await`, so a navigation that
-  /// materialized its target can find the head already moved by a keystroke from
-  /// the other window; moving it anyway would strand the newer node's queued job.
+  /// `expectedHeadNodeId` and `expectedDraftRevision` are a compare-and-set. Two
+  /// windows share one session actor but that actor suspends at every `await`, so
+  /// a navigation that materialized its target can find the head already moved, or
+  /// new text in the draft; moving anyway would strand the newer node's queued job
+  /// or delete that text.
   @discardableResult
   public func moveHead(
     documentLocalId: String,
@@ -502,6 +543,7 @@ public actor RectoStore {
     wordCount: Int,
     title: String? = nil,
     expectedHeadNodeId: String?,
+    expectedDraftRevision: Int? = nil,
     job: OutboxJob?,
     clearDivergence: Bool = false,
     overflowLeaving: [String] = [],
@@ -516,6 +558,10 @@ public actor RectoStore {
         if let expectedHeadNodeId, document.localHeadNodeId != expectedHeadNodeId {
           throw StoreError.headMoved(
             expected: expectedHeadNodeId, actual: document.localHeadNodeId)
+        }
+        if let expectedDraftRevision, document.draftRevision != expectedDraftRevision {
+          throw StoreError.staleGeneration(
+            expected: expectedDraftRevision, actual: document.draftRevision)
         }
         guard
           var node = try DocNodeRecord.fetchOne(
@@ -549,6 +595,7 @@ public actor RectoStore {
         }
         try document.update(db)
 
+        try Self.deleteDraftJobs(db, documentLocalId: documentLocalId)
         if var job { try job.insert(db) }
         try Self.trimMaterializationCache(db, documentLocalId: documentLocalId)
         return document
@@ -583,21 +630,28 @@ public actor RectoStore {
         throw StoreError.staleGeneration(
           expected: expectedDraftRevision, actual: document.draftRevision)
       }
+      if try Self.keepUneditedServerDraft(db, &document, markdown: markdown, selection: selection) {
+        return document.draftRevision
+      }
+      document.draftFromServer = false
       document.draftMarkdown = (markdown as NSString).isEqual(to: document.markdown) ? nil : markdown
       document.draftSelectionAnchor = selection?.anchor
       document.draftSelectionHead = selection?.head
       document.wordCount = wordCount
       if document.titleMode == .derived, let title { document.title = title }
       document.updatedAt = now
-      if document.draftMarkdown != nil,
+      if document.draftMarkdown != nil || job != nil,
         document.syncState == .synced || document.syncState == .syncing
       {
         document.syncState = .pending
       }
+      if document.draftMarkdown == nil || job != nil {
+        try Self.deleteDraftJobs(db, documentLocalId: documentLocalId)
+      }
       document.draftRevision += 1
       document.editorIngressRevision = document.draftMarkdown == nil ? nil : document.draftRevision
       document.editorIngressAcknowledged = false
-      if document.draftMarkdown == nil,
+      if document.draftMarkdown == nil, job == nil,
         document.syncState == .pending,
         document.queueBlockedReason == nil,
         document.remoteHeadNodeId == document.localHeadNodeId,
@@ -609,6 +663,26 @@ public actor RectoStore {
       if var job { try job.insert(db) }
       return document.draftRevision
     }
+  }
+
+  /// A queued draft save is a snapshot of text that has no node. Once that text is
+  /// replaced or gone, sending it writes deleted text over the server's.
+  private static func deleteDraftJobs(_ db: Database, documentLocalId: String) throws {
+    _ = try OutboxJob
+      .filter(Column("documentLocalId") == documentLocalId)
+      .filter(Column("kind") == OutboxKind.draftSave.rawValue)
+      .deleteAll(db)
+  }
+
+  private static func keepUneditedServerDraft(
+    _ db: Database, _ document: inout DocumentRecord, markdown: String, selection: NodeSelection?
+  ) throws -> Bool {
+    guard document.holdsServerDraft, (document.displayMarkdown as NSString).isEqual(to: markdown)
+    else { return false }
+    document.draftSelectionAnchor = selection?.anchor
+    document.draftSelectionHead = selection?.head
+    try document.update(db)
+    return true
   }
 
   /// Synchronous write-ahead boundary for AppKit's synchronous text callback.
@@ -636,6 +710,10 @@ public actor RectoStore {
         guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId) else {
           throw StoreError.documentNotFound(documentLocalId)
         }
+        if try Self.keepUneditedServerDraft(db, &document, markdown: markdown, selection: selection) {
+          return document.draftRevision
+        }
+        document.draftFromServer = false
         document.draftMarkdown = markdown
         document.draftSelectionAnchor = selection?.anchor
         document.draftSelectionHead = selection?.head
@@ -718,6 +796,7 @@ public actor RectoStore {
         throw StoreError.documentNotFound(documentLocalId)
       }
       guard document.titleMode == .derived,
+        !document.holdsServerDraft,
         document.draftRevision >= expectedDraftRevision,
         (document.displayMarkdown as NSString).isEqual(to: markdown)
       else { return false }
@@ -780,44 +859,62 @@ public actor RectoStore {
     }
   }
 
-  /// Adopt the server's stored body as a pending draft.
-  ///
-  /// Only ever called when the server stamped that body with the node it belongs
-  /// to (`documents.markdownHeadNodeId`) AND that stamp is our head AND the
-  /// server's `updatedAt` is ahead of what we have seen. Text whose provenance is
-  /// unknown or points at another branch is NOT the head's text, and treating it
-  /// as such is how one device's draft silently overwrites another's branch.
-  public func adoptServerDraft(
-    documentLocalId: String,
-    markdown: String,
-    wordCount: Int,
-    title: String? = nil,
-    stampedHeadNodeId: String,
-    remoteUpdatedAt: Double,
-    now: Double = Date().timeIntervalSince1970 * 1000
-  ) throws -> Bool {
-    try writer.write { db in
-      guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId) else {
-        throw StoreError.documentNotFound(documentLocalId)
-      }
-      guard document.localHeadNodeId == stampedHeadNodeId,
-        document.draftMarkdown == nil,
-        try OutboxJob.filter(Column("documentLocalId") == documentLocalId).fetchCount(db) == 0,
-        remoteUpdatedAt > (document.remoteUpdatedAt ?? -1)
-      else { return false }
+  /// The body the server stores for a document, with the node it was written for.
+  public struct ServerBody: Sendable, Equatable {
+    public var markdown: String
+    public var wordCount: Int
+    public var title: String?
+    /// `documents.markdownHeadNodeId`. `nil` when the server does not know.
+    public var headNodeId: String?
+    public var updatedAt: Double
 
-      document.draftMarkdown = (markdown as NSString).isEqual(to: document.markdown) ? nil : markdown
-      document.draftSelectionAnchor = nil
-      document.draftSelectionHead = nil
-      document.wordCount = wordCount
-      if document.titleMode == .derived, let title { document.title = title }
-      document.remoteMarkdownHeadNodeId = stampedHeadNodeId
-      document.remoteUpdatedAt = remoteUpdatedAt
-      document.draftRevision += 1
-      document.updatedAt = now
-      try document.update(db)
-      return true
+    public init(
+      markdown: String, wordCount: Int, title: String? = nil, headNodeId: String?,
+      updatedAt: Double
+    ) {
+      self.markdown = markdown
+      self.wordCount = wordCount
+      self.title = title
+      self.headNodeId = headNodeId
+      self.updatedAt = updatedAt
     }
+  }
+
+  /// Take the server's stored body in as a server draft. The caller has checked
+  /// that the server's head is ours.
+  ///
+  /// Text whose provenance is unknown or points at another branch is NOT the
+  /// head's text, and treating it as such is how one device's draft silently
+  /// overwrites another's branch. It counts as seen and is never shown.
+  ///
+  /// With local work in the way, nothing is recorded, so the next check looks at
+  /// the same body again.
+  private static func takeServerBody(
+    _ body: ServerBody, into document: inout DocumentRecord, queueIsEmpty: Bool, now: Double
+  ) {
+    guard body.updatedAt > (document.serverBodySeenAt ?? -1) else { return }
+    guard body.headNodeId == document.localHeadNodeId else {
+      document.serverBodySeenAt = body.updatedAt
+      return
+    }
+    guard queueIsEmpty, !document.hasLocalDraft else { return }
+    document.remoteMarkdownHeadNodeId = body.headNodeId
+    document.serverBodySeenAt = body.updatedAt
+    let title = document.titleMode == .derived ? body.title ?? document.title : document.title
+    guard
+      !(body.markdown as NSString).isEqual(to: document.displayMarkdown)
+        || document.wordCount != body.wordCount || document.title != title
+    else { return }
+    document.draftMarkdown =
+      (body.markdown as NSString).isEqual(to: document.markdown) ? nil : body.markdown
+    document.draftFromServer = document.draftMarkdown != nil
+    document.editorIngressRevision = nil
+    document.draftSelectionAnchor = nil
+    document.draftSelectionHead = nil
+    document.wordCount = body.wordCount
+    document.title = title
+    document.draftRevision += 1
+    document.updatedAt = now
   }
 
   /// Delete a document that vanished from the server — but only if this device
@@ -830,7 +927,7 @@ public actor RectoStore {
   public func deleteRemotelyRemovedDocument(localId: String) throws -> Bool {
     try writer.write { db in
       guard let document = try DocumentRecord.fetchOne(db, key: localId) else { return true }
-      guard document.draftMarkdown == nil,
+      guard !document.hasLocalDraft,
         try OutboxJob.filter(Column("documentLocalId") == localId).fetchCount(db) == 0,
         try !Self.hasUnsyncedOverflow(db, localId: localId)
       else { return false }
@@ -887,6 +984,7 @@ public actor RectoStore {
     wordCount: Int,
     remoteUpdatedAt: Double?,
     remotePointerRevision: Double?,
+    serverDraft: String? = nil,
     now: Double = Date().timeIntervalSince1970 * 1000
   ) throws -> Bool {
     try orderedEditorReceipts.withLock { receipts in
@@ -895,7 +993,8 @@ public actor RectoStore {
           throw StoreError.documentNotFound(documentLocalId)
         }
         guard document.localHeadNodeId == observedLocalHeadNodeId,
-          document.draftMarkdown == nil,
+          !document.hasLocalDraft,
+          (remotePointerRevision ?? .infinity) >= (document.remotePointerRevision ?? 0),
           try OutboxJob.filter(Column("documentLocalId") == documentLocalId).fetchCount(db) == 0
         else { return nil }
         guard
@@ -911,9 +1010,19 @@ public actor RectoStore {
 
         document.localHeadNodeId = remoteHeadNodeId
         document.remoteHeadNodeId = remoteHeadNodeId
-        if let remoteUpdatedAt { document.remoteUpdatedAt = remoteUpdatedAt }
+        if let remoteUpdatedAt {
+          document.remoteUpdatedAt = remoteUpdatedAt
+          document.serverBodySeenAt = remoteUpdatedAt
+        }
         if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
         document.markdown = markdown
+        document.draftMarkdown = serverDraft.flatMap {
+          ($0 as NSString).isEqual(to: markdown) ? nil : $0
+        }
+        document.draftFromServer = document.draftMarkdown != nil
+        document.editorIngressRevision = nil
+        document.draftSelectionAnchor = nil
+        document.draftSelectionHead = nil
         document.wordCount = wordCount
         document.divergedRemoteHeadNodeId = nil
         document.queueBlockedReason = nil
@@ -937,14 +1046,16 @@ public actor RectoStore {
   /// saw. Every field here is compared inside the transaction.
   public struct ResolutionExpectation: Sendable, Equatable {
     public var localHeadNodeId: String
+    public var draftRevision: Int
     public var divergedRemoteHeadNodeId: String
     public var remotePointerRevision: Double?
 
     public init(
-      localHeadNodeId: String, divergedRemoteHeadNodeId: String,
+      localHeadNodeId: String, draftRevision: Int, divergedRemoteHeadNodeId: String,
       remotePointerRevision: Double?
     ) {
       self.localHeadNodeId = localHeadNodeId
+      self.draftRevision = draftRevision
       self.divergedRemoteHeadNodeId = divergedRemoteHeadNodeId
       self.remotePointerRevision = remotePointerRevision
     }
@@ -954,6 +1065,7 @@ public actor RectoStore {
     _ db: Database, _ document: DocumentRecord, _ expected: ResolutionExpectation
   ) throws {
     guard document.localHeadNodeId == expected.localHeadNodeId,
+      document.draftRevision == expected.draftRevision,
       document.divergedRemoteHeadNodeId == expected.divergedRemoteHeadNodeId,
       document.remotePointerRevision == expected.remotePointerRevision
     else {
@@ -961,16 +1073,43 @@ public actor RectoStore {
     }
   }
 
+  public struct PendingDraft: Sendable {
+    public var node: DocNodeRecord
+    public var markdown: String
+    public var job: OutboxJob
+
+    public init(node: DocNodeRecord, markdown: String, job: OutboxJob) {
+      self.node = node
+      self.markdown = markdown
+      self.job = job
+    }
+  }
+
+  private static func keep(_ draft: PendingDraft?, _ db: Database, now: Double) throws {
+    guard var draft else { return }
+    draft.node.materialized = draft.markdown
+    draft.node.materializedAt = now
+    try draft.node.save(db)
+    try draft.job.insert(db)
+  }
+
   /// Rewrite the queue of a branch that is no longer the head.
   ///
   /// Commits become node-only uploads (`docNodes.append`) so the text survives
   /// without contesting the pointer; drafts and pointer moves are dropped
-  /// outright, because both would push the discarded branch back.
-  private static func demoteBranchJobs(_ db: Database, documentLocalId: String) throws {
+  /// outright, because both would push the discarded branch back. A draft typed
+  /// on `keptHeadNodeId` belongs to the branch that stays.
+  private static func demoteBranchJobs(
+    _ db: Database, documentLocalId: String, keepingDraftOn keptHeadNodeId: String? = nil
+  ) throws {
     try db.execute(
-      sql: "DELETE FROM outbox WHERE documentLocalId = ? AND kind IN (?, ?)",
+      sql: """
+        DELETE FROM outbox WHERE documentLocalId = ?
+          AND (kind = ? OR (kind = ? AND (? IS NULL OR baseHeadNodeId IS NOT ?)))
+        """,
       arguments: [
         documentLocalId, OutboxKind.pointerMove.rawValue, OutboxKind.draftSave.rawValue,
+        keptHeadNodeId, keptHeadNodeId,
       ])
     try db.execute(
       sql:
@@ -989,9 +1128,12 @@ public actor RectoStore {
   public func resolveKeepingRemote(
     documentLocalId: String,
     expecting: ResolutionExpectation,
+    draft: PendingDraft? = nil,
     markdown: String,
     wordCount: Int,
     title: String? = nil,
+    overflowLeaving: [String] = [],
+    overflowEntering: [String] = [],
     now: Double = Date().timeIntervalSince1970 * 1000
   ) throws {
     try orderedEditorReceipts.withLock { receipts in
@@ -1008,11 +1150,15 @@ public actor RectoStore {
           throw StoreError.nodeNotFound(document: documentLocalId, node: remoteHeadNodeId)
         }
 
+        try Self.keep(draft, db, now: now)
         try Self.demoteBranchJobs(db, documentLocalId: documentLocalId)
 
         node.materialized = markdown
         node.materializedAt = now
         try node.update(db)
+        try Self.shiftOverflowMoves(
+          db, documentLocalId: documentLocalId, leaving: overflowLeaving, entering: overflowEntering,
+          onlyAdding: true)
 
         document.localHeadNodeId = remoteHeadNodeId
         document.markdown = markdown
@@ -1025,10 +1171,14 @@ public actor RectoStore {
         document.editorIngressAcknowledged = false
         document.divergedRemoteHeadNodeId = nil
         document.queueBlockedReason = nil
+        // The other branch can hold a server draft that was never shown here. One
+        // below the revision that was seen makes the server refuse every move
+        // until a reconciliation has taken that text in.
+        document.remotePointerRevision = (document.remotePointerRevision ?? 0) - 1
         document.draftRevision += 1
-        document.syncState =
-          try OutboxJob.filter(Column("documentLocalId") == documentLocalId).fetchCount(db) == 0
-          ? .synced : .pending
+        // Not `.synced` even with an empty queue: the other branch can hold a
+        // server draft that only the reconciliation after this one takes in.
+        document.syncState = .pending
         document.updatedAt = now
         try document.update(db)
         try Self.trimMaterializationCache(db, documentLocalId: documentLocalId)
@@ -1047,6 +1197,7 @@ public actor RectoStore {
   public func resolveKeepingLocal(
     documentLocalId: String,
     expecting: ResolutionExpectation,
+    draft: PendingDraft? = nil,
     remoteMarkdown: String,
     remoteWordCount: Int,
     rebasedNode: DocNodeRecord,
@@ -1070,6 +1221,7 @@ public actor RectoStore {
           throw StoreError.nodeNotFound(document: documentLocalId, node: remoteHeadNodeId)
         }
 
+        try Self.keep(draft, db, now: now)
         try Self.demoteBranchJobs(db, documentLocalId: documentLocalId)
 
         base.materialized = remoteMarkdown
@@ -1236,7 +1388,10 @@ public actor RectoStore {
   public func unsyncedWorkCount() throws -> Int {
     try writer.read { db in
       let jobs = try OutboxJob.fetchCount(db)
-      let drafts = try DocumentRecord.filter(Column("draftMarkdown") != nil).fetchCount(db)
+      let drafts = try DocumentRecord
+        .filter(Column("draftMarkdown") != nil)
+        .filter(Column("draftFromServer") == false || Column("editorIngressRevision") != nil)
+        .fetchCount(db)
       let overflow = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM document_overflow WHERE generation != acknowledgedGeneration OR pending IS NOT NULL OR remoteMarkdown IS NOT NULL") ?? 0
       return jobs + drafts + overflow
     }
@@ -1427,10 +1582,21 @@ public actor RectoStore {
   /// row, so an export/recovery path can still reach it.
   public func parkJob(id: Int64, reason: String) throws {
     try writer.write { db in
+      try Self.markDocumentFailed(db, jobId: id)
       try db.execute(
         sql: "UPDATE outbox SET lastError = ?, nextAttemptAt = ?, attempts = attempts + 1 WHERE id = ?",
         arguments: [reason, Self.parkedForever, id])
     }
+  }
+
+  private static func markDocumentFailed(_ db: Database, jobId: Int64) throws {
+    try db.execute(
+      sql: """
+        UPDATE documents SET syncState = 'failed'
+        WHERE syncState <> 'diverged'
+          AND localId = (SELECT documentLocalId FROM outbox WHERE id = ?)
+        """,
+      arguments: [jobId])
   }
 
   /// Far enough in the future that nothing retries it, near enough that it is an
@@ -1456,8 +1622,38 @@ public actor RectoStore {
     try writer.write { db in
       _ = try OutboxJob.deleteOne(db, key: id)
       try db.execute(
-        sql: "UPDATE documents SET queueBlockedReason = ? WHERE localId = ?",
+        sql: """
+          UPDATE documents
+          SET queueBlockedReason =
+            CASE queueBlockedReason WHEN 'resolving' THEN 'resolving' ELSE ? END
+          WHERE localId = ?
+          """,
         arguments: [reason, documentLocalId])
+    }
+  }
+
+  public func rewriteRefusedQueue(
+    documentLocalId: String, observedQueue: [OutboxJob],
+    queue: [OutboxJob], reparented: [DocNodeRecord]
+  ) throws -> Bool {
+    try writer.write { db in
+      guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId),
+        try OutboxJob.filter(Column("documentLocalId") == documentLocalId)
+          .order(Column("id")).fetchAll(db) == observedQueue
+      else { return false }
+      for job in observedQueue { _ = try job.delete(db) }
+      for var job in queue {
+        job.id = nil
+        try job.insert(db)
+      }
+      for node in reparented {
+        try node.update(db, columns: ["parentNodeId", "patch", "writing"])
+      }
+      if document.syncState != .diverged {
+        document.syncState = queue.contains { $0.lastError != nil } ? .failed : .pending
+        try document.update(db, columns: ["syncState"])
+      }
+      return true
     }
   }
 
@@ -1470,6 +1666,7 @@ public actor RectoStore {
   /// single-slot replay window safe.
   public func failJob(id: Int64, error: String, retryAfter: Double, now: Double = Date().timeIntervalSince1970 * 1000) throws {
     try writer.write { db in
+      try Self.markDocumentFailed(db, jobId: id)
       try db.execute(
         sql: """
           UPDATE outbox
@@ -1491,13 +1688,16 @@ public actor RectoStore {
   /// off the server's branch with no resolver and a `pending` badge.
   ///
   /// The barrier written here is DURABLE: only a resolution clears it.
+  ///
+  /// Returns false when the answer came too late to be a conflict: the user went
+  /// to the server's head, or the job was demoted, while the request was open.
   public func recordCommitDivergence(
     documentLocalId: String,
     jobId: Int64,
     syncedNodeId: String,
     remoteHeadNodeId: String,
     remotePointerRevision: Double?
-  ) throws {
+  ) throws -> Bool {
     try writer.write { db in
       guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId) else {
         throw StoreError.documentNotFound(documentLocalId)
@@ -1506,14 +1706,22 @@ public actor RectoStore {
         .filter(Column("documentLocalId") == documentLocalId)
         .filter(Column("nodeId") == syncedNodeId)
         .updateAll(db, Column("synced").set(to: true))
+      let job = try OutboxJob.fetchOne(db, key: jobId)
+      guard job?.kind == .commitEdit, document.localHeadNodeId != remoteHeadNodeId else {
+        return false
+      }
       _ = try OutboxJob.deleteOne(db, key: jobId)
 
       document.syncState = .diverged
-      document.remoteHeadNodeId = remoteHeadNodeId
-      document.divergedRemoteHeadNodeId = remoteHeadNodeId
-      if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
+      let isOlder = (remotePointerRevision ?? .infinity) < (document.remotePointerRevision ?? 0)
+      if !isOlder || document.remoteHeadNodeId == nil {
+        document.remoteHeadNodeId = remoteHeadNodeId
+        if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
+      }
+      document.divergedRemoteHeadNodeId = document.remoteHeadNodeId
       document.queueBlockedReason = QueueBlockReason.diverged.rawValue
       try document.update(db)
+      return true
     }
   }
 
@@ -1548,27 +1756,145 @@ public actor RectoStore {
 
   public func setSyncState(
     documentLocalId: String,
-    _ state: SyncState,
+    _ state: SyncState?,
     remoteHeadNodeId: String? = nil,
     remoteUpdatedAt: Double? = nil,
     remotePointerRevision: Double? = nil,
-    divergedRemoteHeadNodeId: String?? = nil
+    divergedRemoteHeadNodeId: String?? = nil,
+    serverHoldsOurText: Bool = false
   ) throws {
     try writer.write { db in
       guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId) else {
         throw StoreError.documentNotFound(documentLocalId)
       }
-      document.syncState = state
-      // A divergence and its barrier are one fact; writing them separately is
-      // what let a restart drain past an unresolved conflict.
-      if state == .diverged { document.queueBlockedReason = QueueBlockReason.diverged.rawValue }
-      if let remoteHeadNodeId { document.remoteHeadNodeId = remoteHeadNodeId }
-      if let remoteUpdatedAt { document.remoteUpdatedAt = remoteUpdatedAt }
-      if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
-      if let divergedRemoteHeadNodeId {
-        document.divergedRemoteHeadNodeId = divergedRemoteHeadNodeId
+      if let remoteUpdatedAt {
+        document.remoteUpdatedAt = max(document.remoteUpdatedAt ?? remoteUpdatedAt, remoteUpdatedAt)
+        if serverHoldsOurText {
+          document.serverBodySeenAt = max(document.serverBodySeenAt ?? -1, remoteUpdatedAt)
+        }
+      }
+      let keepsConflict = document.syncState == .diverged && state != .diverged
+      let isOlder = (remotePointerRevision ?? .infinity) < (document.remotePointerRevision ?? 0)
+      if !keepsConflict, !isOlder {
+        if let state { document.syncState = state }
+        // A divergence and its barrier are one fact; writing them separately is
+        // what let a restart drain past an unresolved conflict.
+        if state == .diverged { document.queueBlockedReason = QueueBlockReason.diverged.rawValue }
+        if let remoteHeadNodeId { document.remoteHeadNodeId = remoteHeadNodeId }
+        if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
+        if let divergedRemoteHeadNodeId {
+          document.divergedRemoteHeadNodeId = divergedRemoteHeadNodeId
+        }
       }
       try document.update(db)
+    }
+  }
+
+  public func markSyncedIfSettled(documentLocalId: String) throws -> Bool {
+    try writer.write { db in
+      guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId),
+        [.pending, .syncing, .failed].contains(document.syncState),
+        !document.holdsUnsentText, document.queueBlockedReason == nil,
+        // Only once the heads actually agree. A rejected pointer move leaves them
+        // apart, and calling that "synced" is the lie the badge exists to avoid.
+        document.remoteHeadNodeId == nil || document.remoteHeadNodeId == document.localHeadNodeId,
+        try OutboxJob.filter(Column("documentLocalId") == documentLocalId).fetchCount(db) == 0
+      else { return false }
+      document.syncState = .synced
+      try document.update(db)
+      return true
+    }
+  }
+
+  /// Record what the server holds and take its text in, in ONE transaction. In
+  /// two, the queue can empty in between: the text is refused and its time is
+  /// then recorded, and nothing looks at it again.
+  ///
+  /// Returns nil when the server's head is not ours.
+  public func recordServerCopy(
+    documentLocalId: String, headNodeId: String, body: ServerBody, pointerRevision: Double,
+    now: Double = Date().timeIntervalSince1970 * 1000
+  ) throws -> DocumentRecord? {
+    try writer.write { db in
+      guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId),
+        document.localHeadNodeId == headNodeId,
+        document.divergedRemoteHeadNodeId == nil,
+        pointerRevision >= (document.remotePointerRevision ?? 0)
+      else { return nil }
+      let queueIsEmpty =
+        try OutboxJob.filter(Column("documentLocalId") == documentLocalId).fetchCount(db) == 0
+      document.remoteHeadNodeId = headNodeId
+      // A queued move checks this revision. Recording it now would let the move
+      // overwrite a server draft that this device has not taken in.
+      if queueIsEmpty {
+        document.remoteUpdatedAt = max(document.remoteUpdatedAt ?? body.updatedAt, body.updatedAt)
+        document.remotePointerRevision = pointerRevision
+      }
+      Self.takeServerBody(body, into: &document, queueIsEmpty: queueIsEmpty, now: now)
+      try document.update(db)
+      return document
+    }
+  }
+
+  public enum ReconciledHead: Sendable {
+    case inSync
+    case pending
+    case diverged
+  }
+
+  public func recordReconciledHead(
+    observed: DocumentRecord, _ head: ReconciledHead, remoteHeadNodeId: String,
+    body: ServerBody, remotePointerRevision: Double?,
+    now: Double = Date().timeIntervalSince1970 * 1000
+  ) throws -> DocumentRecord? {
+    try writer.write { db in
+      guard var document = try DocumentRecord.fetchOne(db, key: observed.localId) else {
+        throw StoreError.documentNotFound(observed.localId)
+      }
+      guard document.localHeadNodeId == observed.localHeadNodeId,
+        document.remotePointerRevision == observed.remotePointerRevision,
+        document.divergedRemoteHeadNodeId == observed.divergedRemoteHeadNodeId,
+        document.queueBlockedReason == observed.queueBlockedReason
+      else { return nil }
+
+      if head == .inSync, document.divergedRemoteHeadNodeId != nil {
+        // The user left the conflict by going to the other branch, which is the
+        // same choice as keeping it. Jobs written for the old branch would move
+        // the server and overwrite the text there.
+        try Self.demoteBranchJobs(
+          db, documentLocalId: observed.localId, keepingDraftOn: document.localHeadNodeId)
+      }
+      let queue = try OutboxJob.filter(Column("documentLocalId") == observed.localId).fetchAll(db)
+      let barrier = document.queueBlockedReason.flatMap(QueueBlockReason.init(rawValue:))
+      let barrierEnds = barrier != .resolving
+      let conflictStands =
+        head == .diverged
+        || (head == .pending && document.divergedRemoteHeadNodeId == remoteHeadNodeId)
+      document.remoteHeadNodeId = remoteHeadNodeId
+      // The same rule as in `recordServerCopy`.
+      if head != .inSync || queue.isEmpty {
+        document.remoteUpdatedAt = max(document.remoteUpdatedAt ?? body.updatedAt, body.updatedAt)
+        if let remotePointerRevision { document.remotePointerRevision = remotePointerRevision }
+      }
+      if head == .inSync {
+        Self.takeServerBody(body, into: &document, queueIsEmpty: queue.isEmpty, now: now)
+      }
+      document.divergedRemoteHeadNodeId = conflictStands ? remoteHeadNodeId : nil
+      if conflictStands {
+        document.syncState = .diverged
+        if barrier != .resolving { document.queueBlockedReason = QueueBlockReason.diverged.rawValue }
+      } else {
+        if queue.contains(where: { $0.lastError != nil }) {
+          document.syncState = .failed
+        } else if head == .inSync, queue.isEmpty, !document.holdsUnsentText, barrierEnds {
+          document.syncState = .synced
+        } else {
+          document.syncState = .pending
+        }
+        if barrierEnds { document.queueBlockedReason = nil }
+      }
+      try document.update(db)
+      return document
     }
   }
 
@@ -1681,10 +2007,20 @@ public actor RectoStore {
     try writer.read { try WindowStateRecord.fetchAll($0) }
   }
 
-  /// Remove a document and everything keyed to it. The outbox is deliberately
-  /// untouched: a queued `remove` job has to outlive the row it deletes.
+  /// Remove a document the server no longer has, everything keyed to it, and its
+  /// queued jobs: nothing can send them any more.
   public func deleteDocumentRow(localId: String) throws {
-    _ = try writer.write { db in try DocumentRecord.deleteOne(db, key: localId) }
+    try writer.write { db in
+      _ = try DocumentRecord.deleteOne(db, key: localId)
+      _ = try OutboxJob.filter(Column("documentLocalId") == localId).deleteAll(db)
+    }
+  }
+
+  public func deleteOrphanedJobs(documentLocalId: String) throws -> Bool {
+    try writer.write { db in
+      guard try DocumentRecord.fetchOne(db, key: documentLocalId) == nil else { return false }
+      return try OutboxJob.filter(Column("documentLocalId") == documentLocalId).deleteAll(db) > 0
+    }
   }
 
   /// Close the database so every subsequent read fails — for the fail-closed

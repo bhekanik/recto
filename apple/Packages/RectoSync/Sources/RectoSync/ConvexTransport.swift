@@ -18,7 +18,8 @@ public protocol RectoTransport: Actor {
   /// captured its timestamp.
   func updateCurrentNodeId(
     documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
-    updatedAt: Double, expectedPointerRevision: Double?, title: String?
+    updatedAt: Double, expectedPointerRevision: Double?, title: String?,
+    clientMutationId: String?
   ) async throws -> UpdateCurrentNodeResponse
   func updateMarkdown(
     documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
@@ -245,24 +246,24 @@ public actor ConvexTransport: RectoTransport {
   /// convex-swift has no one-shot query call — a query is always a subscription
   /// (issue #20, no cache either). A single read takes the first value and
   /// cancels, which the publisher's `receiveCancel` turns into an unsubscribe.
-  private func firstValue<T: Sendable>(_ stream: AsyncThrowingStream<T, any Error>) async throws
-    -> T?
+  static func firstValue<T: Sendable>(_ stream: AsyncThrowingStream<T, any Error>) async throws
+    -> T
   {
     for try await value in stream { return value }
-    return nil
+    try Task.checkCancellation()
+    throw RemoteCallError(code: nil, message: "The server closed a read without an answer.")
   }
 
   public func getDocument(documentId: String) async throws -> RemoteDocument? {
-    try await firstValue(
+    try await Self.firstValue(
       stream(
         client.subscribe(
           to: ConvexFunction.documentsGet, with: ["documentId": documentId],
           yielding: RemoteDocument?.self)))
-      ?? nil
   }
 
   public func listNodes(documentId: String, sinceCreatedAt: Double?) async throws -> [RemoteNode] {
-    try await firstValue(nodesStream(documentId: documentId, sinceCreatedAt: sinceCreatedAt)) ?? []
+    try await Self.firstValue(nodesStream(documentId: documentId, sinceCreatedAt: sinceCreatedAt))
   }
 
   public func createDocument(title: String, documentUuid: String) async throws
@@ -288,7 +289,8 @@ public actor ConvexTransport: RectoTransport {
 
   public func updateCurrentNodeId(
     documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
-    updatedAt: Double, expectedPointerRevision: Double?, title: String? = nil
+    updatedAt: Double, expectedPointerRevision: Double?, title: String? = nil,
+    clientMutationId: String? = nil
   ) async throws -> UpdateCurrentNodeResponse {
     var args: [String: ConvexEncodable?] = [
       "documentId": documentId,
@@ -301,6 +303,7 @@ public actor ConvexTransport: RectoTransport {
     // an absent revision is what puts the server back on the wall-clock rule.
     if let expectedPointerRevision { args["expectedPointerRevision"] = expectedPointerRevision }
     if let title { args["title"] = title }
+    if let clientMutationId { args["clientMutationId"] = clientMutationId }
     do {
       return try await client.mutation(ConvexFunction.documentsUpdateCurrentNodeId, with: args)
     } catch {

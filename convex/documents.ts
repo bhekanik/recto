@@ -349,10 +349,28 @@ export const updateCurrentNodeId = mutation({
 		 * caller captured `Date.now()`), revisions cannot. Old clients omit it.
 		 */
 		expectedPointerRevision: v.optional(v.number()),
+		/** Lets a retried move get its first answer again. */
+		clientMutationId: v.optional(v.string()),
 	},
 	handler: async (ctx, args) => {
 		requireId(args.currentNodeId, "currentNodeId");
+		if (args.clientMutationId !== undefined) {
+			requireId(args.clientMutationId, "clientMutationId");
+		}
 		const doc = await requireOwnedDocument(ctx, args.documentId);
+
+		if (
+			args.clientMutationId !== undefined &&
+			doc.lastPointerMove?.clientMutationId === args.clientMutationId
+		) {
+			const { currentNodeId, updatedAt, pointerRevision } = doc.lastPointerMove;
+			return {
+				applied: true as const,
+				currentNodeId,
+				updatedAt,
+				pointerRevision,
+			};
+		}
 
 		// The pointer may only name a node that exists. This used to race the
 		// fire-and-forget append that created it; it no longer can. A navigation
@@ -394,6 +412,14 @@ export const updateCurrentNodeId = mutation({
 			pointerRevision,
 			// This writes the materialization of the node it is pointing at.
 			markdownHeadNodeId: args.currentNodeId,
+			...(args.clientMutationId !== undefined && {
+				lastPointerMove: {
+					clientMutationId: args.clientMutationId,
+					currentNodeId: args.currentNodeId,
+					updatedAt,
+					pointerRevision,
+				},
+			}),
 		};
 		await ctx.db.patch(
 			args.documentId,
@@ -528,7 +554,12 @@ export const commitEdit = mutation({
 			.unique();
 		if (!existing) {
 			requirePatch(args.node.patch);
-			const node = { documentId: args.documentId, ...args.node };
+			const isDiverged = doc.currentNodeId !== args.expectedHeadNodeId;
+			const node = {
+				documentId: args.documentId,
+				...args.node,
+				...(isDiverged && { offHead: true as const }),
+			};
 			if (!(await canRebuildFrom(ctx, node))) {
 				requireNodeFits(node.patch, args.markdown);
 				node.snapshot = args.markdown;
