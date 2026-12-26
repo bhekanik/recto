@@ -35,6 +35,25 @@ describe("safeReplacements", () => {
 			"the",
 			"First.\n\n- **the** cat\n- second",
 		],
+		["The[^1] the cat.\n\n[^1]: Note.", "The[^1] the", "The", null],
+		["The [^1] the cat.\n\n[^1]: Note.", " [^1]", "", null],
+		["A cat.\n\n[^teh]: Note.", "teh", "the", null],
+		[
+			"A cat.[^1]\n\n[^1]: Teh note.",
+			"Teh",
+			"The",
+			"A cat.[^1]\n\n[^1]: The note.",
+		],
+		["Read [teh][] now.\n\n[teh]: https://a.b", "teh", "the", null],
+		["Read [teh] now.\n\n[teh]: https://a.b", "teh", "the", null],
+		["See ![teh].\n\n[teh]: https://a.b", "teh", "the", null],
+		["Read this.\n\n[teh]: https://a.b", "teh", "the", null],
+		[
+			"Read [teh][ref] now.\n\n[ref]: https://a.b",
+			"teh",
+			"the",
+			"Read [the][ref] now.\n\n[ref]: https://a.b",
+		],
 	])("in %j replaces %j with %j", (markdown, words, text, expected) => {
 		expect(replaced(markdown, words, text)).toBe(expected);
 	});

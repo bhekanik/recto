@@ -3,7 +3,9 @@ import { visit } from "unist-util-visit";
 
 import { parseMarkdown } from "./parse";
 
-export type Replacement = { from: number; to: number; text: string };
+type Range = { from: number; to: number };
+
+export type Replacement = Range & { text: string };
 
 const TOKENS = /[\p{L}\p{N}'’-]+|\s+|[^\p{L}\p{N}'’\s-]+/gu;
 const MARKUP = /[*_~`[\]<>\\]/;
@@ -65,8 +67,11 @@ function describe(node: Nodes): string | null {
 			return `reference ${node.identifier} ${node.children.length > 0}`;
 		case "image":
 			return `image ${node.url} ${node.alt}`;
+		case "definition":
+			return `definition ${node.identifier} ${node.url}`;
 		case "imageReference":
 		case "footnoteReference":
+		case "footnoteDefinition":
 			return `${node.type} ${node.identifier}`;
 		case "inlineCode":
 		case "html":
@@ -87,18 +92,49 @@ function inspect(markdown: string): { kept: string; stray: number } {
 	return { kept: kept.join("\n"), stray };
 }
 
-function definitionsIn(root: Root, markdown: string): string {
+type References = { definitions: string; labels: Range[] };
+
+const NO_REFERENCES: References = { definitions: "", labels: [] };
+
+function referencesIn(root: Root, markdown: string): References {
 	const definitions: string[] = [];
-	visit(root, "definition", ({ position }) => {
-		definitions.push(
-			markdown.slice(position?.start.offset, position?.end.offset),
-		);
+	const labels: Range[] = [];
+	visit(root, (node) => {
+		const from = node.position?.start.offset;
+		const to = node.position?.end.offset;
+		if (from === undefined || to === undefined) return;
+		switch (node.type) {
+			case "definition":
+				definitions.push(markdown.slice(from, to));
+				labels.push({ from, to });
+				break;
+			case "footnoteDefinition":
+				definitions.push(`[^${node.label ?? node.identifier}]: Note`);
+				labels.push({
+					from,
+					to: node.children[0]?.position?.start.offset ?? to,
+				});
+				break;
+			case "linkReference":
+			case "imageReference":
+			case "footnoteReference":
+				labels.push({ from, to });
+				break;
+		}
 	});
-	return definitions.map((definition) => `\n\n${definition}`).join("");
+	return {
+		definitions: definitions.map((one) => `\n\n${one}`).join(""),
+		labels,
+	};
 }
 
-function mayBreakMarkup(markdown: string, { from, to, text }: Replacement) {
+function mayBreakMarkup(
+	markdown: string,
+	{ from, to, text }: Replacement,
+	labels: readonly Range[],
+) {
 	if (MARKUP.test(markdown.slice(from, to))) return true;
+	if (labels.some((label) => from < label.to && label.from < to)) return true;
 	const opensAGap = text === "" || /^\s|\s$/.test(text);
 	return (
 		opensAGap && MARKUP.test(markdown.slice(Math.max(0, from - 1), to + 1))
@@ -108,15 +144,15 @@ function mayBreakMarkup(markdown: string, { from, to, text }: Replacement) {
 export function safeReplacements(
 	markdown: string,
 ): (wanted: Replacement) => Replacement | null {
-	let parsed: { root: Root; definitions: string } | undefined;
+	const hasDefinitions = markdown.includes("]:");
+	let root = hasDefinitions ? parseMarkdown(markdown) : undefined;
+	const { definitions, labels } = root
+		? referencesIn(root, markdown)
+		: NO_REFERENCES;
 
 	return (wanted) => {
-		if (!mayBreakMarkup(markdown, wanted)) return wanted;
-		if (!parsed) {
-			const root = parseMarkdown(markdown);
-			parsed = { root, definitions: definitionsIn(root, markdown) };
-		}
-		const { root, definitions } = parsed;
+		if (!mayBreakMarkup(markdown, wanted, labels)) return wanted;
+		root ??= parseMarkdown(markdown);
 		const block = root.children.find(
 			({ position }) => (position?.end.offset ?? 0) >= wanted.to,
 		)?.position;
