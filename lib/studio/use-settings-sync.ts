@@ -18,6 +18,7 @@ import {
 	takeUnsentWithoutAccount,
 	writeAccountSettings,
 } from "@/lib/studio/account-data";
+import { isAccountDeleted } from "@/lib/studio/account-storage";
 import { SETTINGS_STORAGE_KEY } from "@/lib/studio/appearance";
 import {
 	changedSyncedKeys,
@@ -172,13 +173,14 @@ export function useSettingsSync(
 	);
 
 	useEffect(() => {
-		writeLocalStorage(settings);
+		if (!isAccountDeleted(accountRef.current)) writeLocalStorage(settings);
 		storeAccount();
 	}, [settings, storeAccount]);
 
 	const flush = useCallback(async (): Promise<void> => {
 		if (savingRef.current) return;
 		if (userIdRef.current !== accountRef.current) return;
+		if (isAccountDeleted(accountRef.current)) return;
 		const json = serializeSynced(settingsRef.current, unknownRef.current);
 		if (json === serverJsonRef.current) {
 			dirtyRef.current.clear();
@@ -318,7 +320,11 @@ export function useSettingsSync(
 		previousRef.current = settings;
 		if (!isAuthenticated || !hydrated) return;
 
-		const changed = changedSyncedKeys(previous, settings);
+		const server = mergeSyncedJson(previous, serverJsonRef.current ?? "{}");
+		const unlikeServer = new Set(changedSyncedKeys(server, settings));
+		const changed = changedSyncedKeys(previous, settings).filter(
+			(key) => unlikeServer.has(key) || dirtyRef.current.has(key),
+		);
 		if (changed.length === 0) return;
 		markDirty(changed);
 		// A new change is new information: whatever made the last attempt fail is

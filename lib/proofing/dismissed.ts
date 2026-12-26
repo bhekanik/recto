@@ -2,6 +2,11 @@
 
 import { useSyncExternalStore } from "react";
 
+import {
+	onAccountDeleted,
+	writeAccountItem,
+} from "@/lib/studio/account-storage";
+
 const PREFIX = "recto:dismissed-checks:";
 const MAX_PER_DOCUMENT = 2_000;
 const NONE: readonly string[] = [];
@@ -28,13 +33,11 @@ function load(listKey: string): readonly string[] {
 
 function save(listKey: string, keys: readonly string[]): void {
 	cache.set(listKey, keys);
-	try {
-		if (keys.length)
-			window.localStorage.setItem(PREFIX + listKey, JSON.stringify(keys));
-		else window.localStorage.removeItem(PREFIX + listKey);
-	} catch (error) {
-		console.warn("Dismissed checks were not saved on this device", error);
-	}
+	writeAccountItem(
+		listKey.split(":")[0] ?? "",
+		PREFIX + listKey,
+		keys.length ? JSON.stringify(keys) : null,
+	);
 	for (const listener of listeners) listener();
 }
 
@@ -63,20 +66,10 @@ export function dismissalsKey(
 	return userId && documentId ? `${userId}:${documentId}` : null;
 }
 
-export function forgetDismissed(userId: string): void {
+onAccountDeleted(() => {
 	cache.clear();
-	try {
-		const { localStorage } = window;
-		const stored = Array.from({ length: localStorage.length }, (_, index) =>
-			localStorage.key(index),
-		);
-		for (const key of stored)
-			if (key?.startsWith(`${PREFIX}${userId}:`)) localStorage.removeItem(key);
-	} catch (error) {
-		console.warn("Dismissed checks were not removed from this device", error);
-	}
 	for (const listener of listeners) listener();
-}
+});
 
 function subscribe(listener: () => void): () => void {
 	listeners.add(listener);

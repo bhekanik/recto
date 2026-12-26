@@ -1,4 +1,4 @@
-import { forgetDismissed } from "@/lib/proofing/dismissed";
+import { closeAccountStorage, writeAccountItem } from "./account-storage";
 import { SETTINGS_STORAGE_KEY } from "./appearance";
 
 export const SETTINGS_DIRTY_STORAGE_KEY = "recto:settings-dirty";
@@ -33,14 +33,11 @@ export function writeAccountSettings(
 	userId: string,
 	settings: AccountSettings,
 ): void {
-	try {
-		window.localStorage.setItem(
-			accountSettingsKey(userId),
-			JSON.stringify(settings),
-		);
-	} catch (error) {
-		console.warn("Settings are not saved on this device", error);
-	}
+	writeAccountItem(
+		userId,
+		accountSettingsKey(userId),
+		JSON.stringify(settings),
+	);
 }
 
 export function takeUnsentWithoutAccount(): string[] {
@@ -54,13 +51,9 @@ export function takeUnsentWithoutAccount(): string[] {
 }
 
 export function forgetAccount(userId: string): void {
-	forgetDismissed(userId);
+	closeAccountStorage(userId);
 	try {
-		for (const key of [
-			SETTINGS_STORAGE_KEY,
-			SETTINGS_DIRTY_STORAGE_KEY,
-			accountSettingsKey(userId),
-		])
+		for (const key of [SETTINGS_STORAGE_KEY, SETTINGS_DIRTY_STORAGE_KEY])
 			window.localStorage.removeItem(key);
 	} catch (error) {
 		console.warn("Settings were not removed from this device", error);

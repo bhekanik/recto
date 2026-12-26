@@ -8,6 +8,7 @@ import {
 	forgetAccount,
 	SETTINGS_DIRTY_STORAGE_KEY,
 } from "./account-data";
+import { isAccountDeleted } from "./account-storage";
 import { SETTINGS_STORAGE_KEY } from "./appearance";
 import {
 	DEFAULTS,
@@ -565,14 +566,147 @@ describe("a second account on the same browser", () => {
 	});
 
 	it("leaves nothing behind when the account is deleted, and keeps the other's", () => {
+		state.userId = "writer-c";
 		keep("writer-b", theirs, []);
 		dismissIssues("writer-b:document", ["issue"]);
 		const others = [...storageBacking.keys()];
 		state.remote = { json: serializeSynced(mine), updatedAt: 5 };
 		render(mine);
-		dismissIssues("writer-a:document", ["issue"]);
-		forgetAccount("writer-a");
+		dismissIssues("writer-c:document", ["issue"]);
+		forgetAccount("writer-c");
 
 		expect([...storageBacking.keys()]).toEqual(others);
+	});
+});
+
+describe("a deleted account", () => {
+	const words = (theme: StudioSettings["theme"] = DEFAULTS.theme) => ({
+		...DEFAULTS,
+		theme,
+		dictionary: ["Valkyrie"],
+	});
+	const signIn = (userId: string) => {
+		state.userId = userId;
+		state.remote = { json: serializeSynced(words()), updatedAt: 5 };
+		render(DEFAULTS);
+		flushDebounce();
+		saveMock.mockClear();
+	};
+	const answerLater = () => {
+		let answer: (result: SaveResult) => void = () => {};
+		saveMock.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+		);
+		return (result: SaveResult) => act(async () => answer(result));
+	};
+
+	it.each<[string, SaveResult]>([
+		["accepted", { saved: true, conflict: false, updatedAt: 6 }],
+		[
+			"refused for a newer copy",
+			{
+				saved: false,
+				conflict: true,
+				json: serializeSynced(words("dawn")),
+				updatedAt: 6,
+			},
+		],
+	])("stays gone when an open save is %s", async (how, result) => {
+		const userId = `deleted-${how}`;
+		signIn(userId);
+		const answer = answerLater();
+		act(() => setSettingsExternally?.(words("aurora")));
+		flushDebounce();
+		expect(saveMock).toHaveBeenCalledTimes(1);
+
+		forgetAccount(userId);
+		await answer(result);
+		flushDebounce();
+		expect([...storageBacking]).toEqual([]);
+		expect(saveMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("stays gone when a change was taken back just before", () => {
+		signIn("deleted-reverted");
+		act(() => setSettingsExternally?.(words("aurora")));
+		act(() => setSettingsExternally?.(words()));
+		forgetAccount("deleted-reverted");
+		act(() => {
+			window.dispatchEvent(new Event("beforeunload"));
+		});
+		expect([...storageBacking]).toEqual([]);
+	});
+
+	it("stays gone when it was deleted in another tab", async () => {
+		const userId = "deleted-elsewhere";
+		const list = `${userId}:document`;
+		signIn(userId);
+		dismissIssues(list, ["one"]);
+		vi.useRealTimers();
+		vi.resetModules();
+		const otherTab = await import("./account-data");
+		otherTab.forgetAccount(userId);
+		await vi.waitFor(() => expect(isAccountDeleted(userId)).toBe(true));
+
+		act(() => setSettingsExternally?.(words("aurora")));
+		dismissIssues(list, ["two"]);
+		expect([...storageBacking]).toEqual([]);
+	});
+});
+
+describe("settings adopted from the server", () => {
+	const holding = (...dictionary: string[]) => ({
+		json: serializeSynced({ ...DEFAULTS, dictionary }),
+		updatedAt: dictionary.length,
+	});
+	const unsent = () =>
+		JSON.parse(storageBacking.get(accountSettingsKey("writer-a")) ?? "{}")
+			.unsent;
+
+	it.each([
+		["this device already has them", true],
+		["they come from another tab", false],
+	])("are not this device's own changes when %s", (_when, isStored) => {
+		if (isStored)
+			storageBacking.set(
+				accountSettingsKey("writer-a"),
+				JSON.stringify({ json: holding("Odin").json, unsent: [] }),
+			);
+		state.remote = holding("Odin");
+		render(DEFAULTS);
+		expect(unsent()).toEqual([]);
+
+		state.remote = holding("Odin", "Freya");
+		render(DEFAULTS);
+		act(() => vi.advanceTimersByTime(300));
+		state.remote = holding("Odin", "Freya", "Thor");
+		render(DEFAULTS);
+		flushDebounce();
+		expect(latest.dictionary).toEqual(["Odin", "Freya", "Thor"]);
+		expect(saveMock).not.toHaveBeenCalled();
+	});
+
+	it("still sends a change that is taken back while its save is open", async () => {
+		state.remote = holding("Odin");
+		render(DEFAULTS);
+		let answer: (result: SaveResult) => void = () => {};
+		saveMock.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+		);
+		const start = latest;
+		act(() => setSettingsExternally?.({ ...start, theme: "aurora" }));
+		flushDebounce();
+		act(() => setSettingsExternally?.(start));
+		await act(async () =>
+			answer({ saved: true, conflict: false, updatedAt: 9 }),
+		);
+		flushDebounce();
+		expect(sentJson(1).theme).toBe(start.theme);
 	});
 });
