@@ -35,22 +35,6 @@ describe("both insertions at one place stay, the other window's first", () => {
 			"One\n\nTwo\n\nSix\n\nTen\n\nEnd\n",
 		],
 		[
-			"paragraphs with the same last words",
-			"Intro.\n",
-			"Intro.\n\nAlice went home.\n",
-			"Intro.\n\nBob went home.\n",
-			"Intro.\n\nAlice went home.\n\nBob went home.\n",
-		],
-		[
-			"words with the same last word",
-			"We should&#x20;\n",
-			"We should never ship\n",
-			"We should ship\n",
-			"We should never ship ship\n",
-		],
-		["a word after a space", "x\n", "x two&#x20;\n", "x six\n", "x two six\n"],
-		["a typed space", "x\n", "x two\n", "x&#x20;\n", "x two&#x20;\n"],
-		[
 			"words that end in a space",
 			"x&#x20;\n",
 			"x two\n",
@@ -69,8 +53,8 @@ describe("both insertions at one place stay, the other window's first", () => {
 			"Japanese, with no space",
 			"今日\n",
 			"今日は晴れ。\n",
-			"今日明日も晴れ。\n",
-			"今日は晴れ。明日も晴れ。\n",
+			"今日明日は雨。\n",
+			"今日は晴れ。明日は雨。\n",
 		],
 	])("%s", (_name, base, theirs, typed, joined) => {
 		expect(join(base, theirs, typed)).toEqual({
@@ -126,6 +110,86 @@ describe("this window's text stays whole and the notice is due", () => {
 		["an ending", "cat\n", "cat's\n", "cats\n"],
 		["a hyphen", "co\n", "co-op\n", "cow\n"],
 		["words that start the same", "x\n", "x one two\n", "x one six\n"],
+		[
+			"words that end the same",
+			"We should&#x20;\n",
+			"We should never ship\n",
+			"We should ship\n",
+		],
+		[
+			"sentences that end the same",
+			"Start.\n",
+			"Start. Yes, ship it today.\n",
+			"Start. Ship it today.\n",
+		],
+		[
+			"paragraphs that end the same",
+			"Intro.\n",
+			"Intro.\n\nAlice went home.\n",
+			"Intro.\n\nBob went home.\n",
+		],
+		["only a space here", "x\n", "x two\n", "x&#x20;\n"],
+		[
+			"only a paragraph break there",
+			"One.\nTwo.\n",
+			"One.\n\nTwo.\n",
+			"One.\nMore Two.\n",
+		],
+		[
+			"only an indent there",
+			fence("if (x)\nrun();"),
+			fence("if (x)\n    run();"),
+			fence("if (x)\n// note\nrun();"),
+		],
+		[
+			"the same word before two kinds of break",
+			"One.\nTwo.\n",
+			"One.\nAlpha\n\nTwo.\n",
+			"One.\nAlpha\nTwo.\n",
+		],
+		[
+			"a paragraph here whose word goes on there",
+			"Start.\n\nEnd.\n",
+			"Start.\n\nHello world End.\n",
+			"Start.\n\nHello\n\nEnd.\n",
+		],
+		["a written-out space in code", fence("a"), fence("a&#x20;"), fence("a b")],
+		[
+			"words on a line of code",
+			fence("return "),
+			fence("return alpha"),
+			fence("return beta"),
+		],
+		[
+			"a frontmatter value",
+			"---\npublished: \n---\n\nBody.\n",
+			"---\npublished: true\n---\n\nBody.\n",
+			"---\npublished: false\n---\n\nBody.\n",
+		],
+		[
+			"the end of a frontmatter title",
+			"---\ntitle: My\n---\n\nBody.\n",
+			"---\ntitle: My Essay\n---\n\nBody.\n",
+			"---\ntitle: My Novel\n---\n\nBody.\n",
+		],
+		[
+			"words in HTML",
+			'<div class="a">hi</div>\n',
+			'<div class="a b">hi</div>\n',
+			'<div class="a c">hi</div>\n',
+		],
+		[
+			"words in inline code",
+			"Run `cmd`\n",
+			"Run `cmd foo`\n",
+			"Run `cmd bar`\n",
+		],
+		[
+			"two lines that would make a paragraph frontmatter",
+			"One.\n\nTwo.\n",
+			"---\n\nOne.\n\nTwo.\n",
+			"One.\n\n---\n\nTwo.\n",
+		],
 		["an accent", "cafe\n", "cafes\n", "cafe\u0301\n"],
 		[
 			"a letter after an accent",
@@ -202,6 +266,13 @@ describe("text that one window already has from the other", () => {
 
 describe("changes in different places both stay", () => {
 	it.each<[...Case, joined: string]>([
+		[
+			"a title there and a sentence here",
+			"One.\n",
+			"---\ntitle: Mine\n---\n\nOne.\n",
+			"One. Two.\n",
+			"---\ntitle: Mine\n---\n\nOne. Two.\n",
+		],
 		[
 			"a sentence and a list item",
 			"One.\n\n- a\n",

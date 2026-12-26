@@ -124,31 +124,38 @@ export function useAiFeatures({
 	const activeDocIdRef = useRef(activeDocId);
 	activeDocIdRef.current = activeDocId;
 	const isAiEnabledRef = useRef(effectiveAiEnabled);
-	isAiEnabledRef.current = effectiveAiEnabled;
+	useEffect(() => {
+		isAiEnabledRef.current = effectiveAiEnabled;
+		return () => {
+			isAiEnabledRef.current = false;
+		};
+	}, [effectiveAiEnabled]);
 	const savingForReviewRef = useRef(new Set<Id<"documents"> | null>());
 	const runReview = aiReview.run;
 	const reviewSavedText = useCallback(async () => {
 		const saving = savingForReviewRef.current;
-		if (saving.has(activeDocId)) return;
-		if (getController()?.getHeldText() != null) getController()?.flush();
-		const isUnsaved = () => getController()?.hasQueuedWrites() ?? false;
-		if (isUnsaved()) {
-			const isWanted = () =>
-				activeDocIdRef.current === activeDocId && isAiEnabledRef.current;
-			const deadline = Date.now() + SAVE_WAIT_MS;
-			saving.add(activeDocId);
-			while (isWanted() && isUnsaved() && Date.now() < deadline) {
-				await new Promise((resolve) => window.setTimeout(resolve, 100));
-			}
-			saving.delete(activeDocId);
-			if (!isWanted()) return;
-			if (isUnsaved()) {
-				toast(
-					"The review did not start because your text is not saved yet. Check your connection, then try again.",
-					"error",
-				);
-				return;
-			}
+		const isWanted = () =>
+			activeDocIdRef.current === activeDocId && isAiEnabledRef.current;
+		if (!isWanted() || saving.has(activeDocId)) return;
+		getController()?.flush();
+		const isUnsaved = () => {
+			const history = getController();
+			return history?.hasQueuedWrites() || history?.hasPendingDraft();
+		};
+		const deadline = Date.now() + SAVE_WAIT_MS;
+		saving.add(activeDocId);
+		while (isWanted() && isUnsaved() && Date.now() < deadline) {
+			await new Promise((resolve) => window.setTimeout(resolve, 100));
+		}
+		saving.delete(activeDocId);
+		if (!isWanted()) return;
+		const history = getController();
+		if (isUnsaved() || history?.getHeadNodeId() !== history?.currentNodeId) {
+			toast(
+				"The review did not start because your text is not saved yet. Check your connection, then try again.",
+				"error",
+			);
+			return;
 		}
 		await runReview();
 	}, [activeDocId, getController, runReview]);

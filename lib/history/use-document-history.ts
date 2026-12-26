@@ -1710,7 +1710,6 @@ export function useDocumentHistory(args: {
 		inFlightRef.current.clear();
 		unansweredNodeIdsRef.current.clear();
 		unsavedTextNodeIdsRef.current.clear();
-		heldDraftRef.current = null;
 		resyncProjectionIdRef.current = null;
 
 		// The discarded commits created nodes the server never received. Left in
@@ -1918,8 +1917,17 @@ export function useDocumentHistory(args: {
 		let isTheirTextReplaced = false;
 		if (typed !== null) {
 			const held = heldDraftRef.current;
+			// The held draft became the first node typed text stands on. A move to
+			// another node starts a new line of nodes, without that draft.
+			let first = controller?.currentNodeId ?? "";
+			let parent: string | null | undefined = first;
+			while (parent && unsavedTextNodeIdsRef.current.has(parent)) {
+				first = parent;
+				parent = map.get(parent)?.parentNodeId;
+			}
 			const base =
-				held?.revision === confirmedPointerRevisionRef.current
+				held?.revision === confirmedPointerRevisionRef.current &&
+				held.markdown === materializeAt(first)
 					? held.markdown
 					: materializeAt(confirmedHeadNodeIdRef.current ?? "");
 			const join = joinTyped(base, theirs, typed);

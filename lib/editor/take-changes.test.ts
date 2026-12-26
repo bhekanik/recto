@@ -94,16 +94,38 @@ it("shows the other device's first words in an empty Rich document as they are",
 	);
 });
 
-async function openRaw(text: string, caret = text.length) {
+describe("Rich shows only text that the other device's version holds", () => {
+	const TITLED = "---\ntitle: Draft\n---\n";
+	it.each([
+		["a body under a title", TITLED, `${TITLED}\nBody.\n`],
+		["code in place of a title", TITLED, "```py\nif x:\nprint(1)\n```\n"],
+		[
+			"the character that marks the caret",
+			"a \ue002 b\n",
+			"Start.\n\na \ue002 b\n",
+		],
+	])("%s", async (_, saved, incoming) => {
+		const { handle } = await openRich();
+		act(() => handle.seed(saved, { programmatic: true }));
+		act(() => handle.takeChanges?.(incoming));
+		const shown = handle.getPmView()?.state.doc;
+		expect(handle.getCanonicalMarkdown()).toBe(incoming);
+		act(() => handle.seed("", { programmatic: true }));
+		act(() => handle.seed(incoming, { programmatic: true }));
+		expect(shown?.toString()).toBe(handle.getPmView()?.state.doc.toString());
+	});
+});
+
+async function openRaw(text: string, vimEnabled = false) {
 	const ref = createRef<CodeMirrorEditorHandle>();
 	await act(async () =>
-		root.render(createElement(CodeMirrorEditor, { ref, vimEnabled: false })),
+		root.render(createElement(CodeMirrorEditor, { ref, vimEnabled })),
 	);
 	const view = ref.current?.getCmView();
 	if (!ref.current || !view) throw new Error("the editor is not ready");
 	view.dispatch({
 		changes: { from: 0, insert: text },
-		selection: { anchor: caret },
+		selection: { anchor: text.length },
 	});
 	return { handle: ref.current, view };
 }
@@ -130,5 +152,21 @@ describe("Raw puts another device's changes in the text as it was typed", () => 
 		act(() => handle.takeChanges?.("```js\nlet a\n```\n\nStart\n"));
 		expect(view.state.doc.toString()).toBe("```js\nlet a\n```\n\nStart\n");
 		expect(view.state.selection.main.head).toBe("```js\nlet a".length);
+	});
+
+	it.each([
+		["a blank buffer", "", "Hello.\n"],
+		["empty lines", "\n\n", "Hello.\n"],
+		["a written-out space", "One ", "Start.\n\nOne&#x20;\n"],
+	])("shows the text as it is over %s", async (_, text, incoming) => {
+		for (const vimEnabled of [false, true]) {
+			const { handle, view } = await openRaw(text, vimEnabled);
+			act(() => handle.takeChanges?.(incoming));
+			expect(view.state.doc.toString()).toBe(incoming);
+			act(() => root.unmount());
+			root = createRoot(
+				document.body.appendChild(document.createElement("div")),
+			);
+		}
 	});
 });

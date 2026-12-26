@@ -4833,6 +4833,40 @@ describe("two windows were both typed in", () => {
 		s.unmount();
 	});
 
+	it.each<[string, (history: HistoryController, oldNodeId: string) => void]>([
+		["an undo", (history) => history.undo()],
+		["a move to the first node", (history) => history.navigateTo(ROOT)],
+		["a version restore", (history, id) => history.restoreVersion(id)],
+	])("joins against the saved node after %s left the other window's draft", async (_name, leave) => {
+		const { s, handle } = open("Start.\n");
+		const old = node("01OLDNODE0000000000000000", ROOT, "Start.\n");
+		dagRows = [rootNode("Start.\n"), old];
+		s.render({ ...serverAt(ROOT, "Start. Held.\n", 1), updatedAt: 2_000 });
+		await untilJoined();
+		expect(handle.text).toBe("Start. Held.\n");
+
+		s.run(() => leave(s.history, old.nodeId));
+		expect(handle.text).toBe("Start.\n");
+		s.type("Start. Mine.\n");
+		await settle(600);
+		const theirs = node(THEIRS, ROOT, "Start. Theirs.\n");
+		await refuseCommit(theirs);
+		if (outstanding()[0]?.name === NAMES.updatePointer) {
+			await respond(NAMES.updatePointer, {
+				applied: false,
+				currentNodeId: THEIRS,
+				pointerRevision: 2,
+			});
+		} else {
+			await refuseCommit(theirs);
+		}
+		await refuseCommit(theirs);
+		await untilJoined();
+
+		expect(handle.text).toBe("Start. Theirs. Mine.\n");
+		s.unmount();
+	});
+
 	it("adopts the other window's head after a refused undo and a note with no typing", async () => {
 		const one = "Start. One.\n";
 		const first = node("01FIRSTNODE00000000000000", ROOT, one);

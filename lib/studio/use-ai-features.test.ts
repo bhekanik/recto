@@ -57,6 +57,7 @@ function makeController(opts: {
 	heldText: string | null;
 	flushQueuedMs?: number;
 	staysQueued?: boolean;
+	isRefused?: boolean;
 }) {
 	let held = opts.heldText;
 	let queued = false;
@@ -74,7 +75,8 @@ function makeController(opts: {
 	const controller = {
 		currentNodeId: "n1",
 		flush,
-		getHeldText: () => held,
+		getHeadNodeId: () => (opts.isRefused ? null : "n1"),
+		hasPendingDraft: () => false,
 		hasQueuedWrites: () => queued,
 	} as unknown as HistoryController;
 	const save = () => {
@@ -221,6 +223,59 @@ describe("a draft review waits for the text to be saved", () => {
 		await again;
 		expect(mocks.reviewRun).toHaveBeenCalledTimes(1);
 		expect(mocks.toast).toHaveBeenCalledTimes(1);
+	});
+
+	it("does nothing while Assist is off", async () => {
+		const { controller, flush } = makeController({ heldText: "Private." });
+		mountFeatures({
+			activeDocId: DOC_1,
+			effectiveAiEnabled: false,
+			getController: () => controller,
+		});
+
+		await latest.aiReview.run();
+
+		expect(flush).not.toHaveBeenCalled();
+		expect(mocks.reviewRun).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["the text is saved", false],
+		["the wait ends", true],
+	])("stops without a word when the page closes before %s", async (_, staysQueued) => {
+		const { controller } = makeController({ heldText: "Held.", staysQueued });
+		mountFeatures({
+			activeDocId: DOC_1,
+			effectiveAiEnabled: true,
+			getController: () => controller,
+		});
+
+		const pending = latest.aiReview.run();
+		act(() => root.unmount());
+		await vi.advanceTimersByTimeAsync(5_100);
+		await pending;
+
+		expect(mocks.reviewRun).not.toHaveBeenCalled();
+		expect(mocks.toast).not.toHaveBeenCalled();
+	});
+
+	it("tells the writer when the server refused the save", async () => {
+		const { controller } = makeController({
+			heldText: "Held.",
+			isRefused: true,
+		});
+		mountFeatures({
+			activeDocId: DOC_1,
+			effectiveAiEnabled: true,
+			getController: () => controller,
+		});
+
+		const pending = latest.aiReview.run();
+		await vi.advanceTimersByTimeAsync(200);
+		await pending;
+
+		expect(mocks.reviewRun).not.toHaveBeenCalled();
+		expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(NOT_SAVED, "error");
 	});
 
 	it("reviews a second document while the first one waits", async () => {

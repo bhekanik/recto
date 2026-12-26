@@ -12,12 +12,15 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
 const asSeen = (text: string) => text.replaceAll(EDGE_SPACE, " ");
 const asWritten = (text: string) => text.replaceAll(EDGE_SPACE, "&#x20;");
 
-const toLine = (block: RootContent, hidden?: string) =>
-	`${JSON.stringify(block, (key, value) => (key === "position" || key === hidden ? undefined : value))}\n`;
+const toLine = (block: RootContent, isTextHidden = false) =>
+	`${JSON.stringify(block, (key, value) => {
+		if (key === "position") return undefined;
+		return isTextHidden && value?.type === "text" ? "text" : value;
+	})}\n`;
 
-const blocksOf = (text: string, hidden?: string) =>
+const blocksOf = (text: string, isTextHidden = false) =>
 	parseMarkdown(asWritten(text))
-		.children.map((block) => toLine(block, hidden))
+		.children.map((block) => toLine(block, isTextHidden))
 		.join("");
 
 /** Whether each part is whole blocks, the same alone as together. */
@@ -40,11 +43,20 @@ function isBetweenWords(before: string, after: string): boolean {
 	return word === undefined || word.index === before.length;
 }
 
-const firstWord = (text: string) =>
-	segmenter.segment(text.trim()).containing(0)?.segment;
+function edgeWords(text: string) {
+	const parts = [...segmenter.segment(asSeen(text).trim())];
+	const words = parts.filter(({ isWordLike }) => isWordLike);
+	const shown = words.length > 0 ? words : parts;
+	return { first: shown[0]?.segment, last: shown.at(-1)?.segment };
+}
 
-const startsWith = (text: string, start: string) =>
-	text.startsWith(start) && isBetweenWords(start, text.slice(start.length));
+const isBlank = (text: string) => asSeen(text).trim() === "";
+
+/** Whether code holds a literal `&#x20;`, which the mark must not replace. */
+const spellsEdgeSpace = (text: string) => blocksOf(text).includes("&#x20;");
+
+const hasFrontmatter = (text: string) =>
+	parseMarkdown(text).children[0]?.type === "yaml";
 
 /** Both insertions at one place, or null unless each can stay whole. */
 function keepBoth(base: string, place: Range, theirs: string, typed: string) {
@@ -55,11 +67,23 @@ function keepBoth(base: string, place: Range, theirs: string, typed: string) {
 	if (!sides.every((text) => text.endsWith(there.slice(from)))) return null;
 	const cut = (text: string) => text.slice(from, text.length - rest);
 	const [other, own] = [cut(theirs), cut(typed)];
+	if (isBlank(other) || isBlank(own)) return null;
+	const isAtEnd = isBlank(base.slice(place.to));
+	const holds = (text: string, part: string) => {
+		const start = isAtEnd ? asSeen(part).trimEnd() : asSeen(part);
+		const more = asSeen(text).slice(start.length);
+		return (
+			asSeen(text).startsWith(start) &&
+			isBetweenWords(start, more) &&
+			(isAtEnd || !isBlank(more))
+		);
+	};
+	if (holds(own, other)) return typed;
+	if (holds(other, own)) return theirs;
 	const first = other.replace(/[\s\ufdd0]+$/, "");
 	const last = own.replace(/^[\s\ufdd0]+/, "");
-	if (startsWith(asSeen(own), asSeen(first))) return typed;
-	if (last && startsWith(asSeen(other), asSeen(own).trimEnd())) return theirs;
-	if (firstWord(first) === firstWord(last)) return null;
+	const [ends, starts] = [first, last].map(edgeWords);
+	if (ends?.first === starts?.first || ends?.last === starts?.last) return null;
 
 	const before = base.slice(0, place.from) + typed.slice(0, from);
 	const after = typed.slice(typed.length - rest) + base.slice(place.to);
@@ -69,17 +93,17 @@ function keepBoth(base: string, place: Range, theirs: string, typed: string) {
 	if (!block.includes("\n")) {
 		const isSpaced =
 			first !== other || last !== own || WORDS_MEET.test(`${first}\n${last}`);
-		const added = last ? (isSpaced ? " " : "") + last : own;
+		const added = (isSpaced ? " " : "") + last;
 		whole = before + first + added + after;
-		const structure = blocksOf(whole, "value");
+		const structure = blocksOf(whole, true);
 		const isSafe =
-			(isPlain || last === "") &&
+			isPlain &&
 			isBetweenWords(before + first, added + after) &&
 			[other, own].every(
 				(text) =>
 					isBetweenWords(before, text + after) &&
 					isBetweenWords(before + text, after) &&
-					blocksOf(before + text + after, "value") === structure,
+					blocksOf(before + text + after, true) === structure,
 			);
 		if (!isSafe) return null;
 	} else if (line.includes("\n")) {
@@ -105,18 +129,25 @@ function keepBoth(base: string, place: Range, theirs: string, typed: string) {
 
 /** The text of two windows that both typed after `base`. Where both cannot stay whole, `typed` does. */
 export function joinTyped(base: string | null, theirs: string, typed: string) {
-	const read = (text: string) =>
-		normalizeMarkdown(text).replaceAll("&#x20;", EDGE_SPACE);
-	const before = read(base ?? "");
+	const texts = [base ?? "", theirs, typed].map((text) =>
+		normalizeMarkdown(text),
+	);
+	const [before = "", there = "", here = ""] = texts.map((text) =>
+		text.replaceAll("&#x20;", EDGE_SPACE),
+	);
 	const { markdown: joined, conflicts } = mergeBranch(
 		before,
-		read(theirs),
-		read(typed),
+		there,
+		here,
 		undefined,
 		(...place) => keepBoth(before, ...place),
 	);
 	const markdown = asWritten(joined);
-	return base !== null && normalizeMarkdown(markdown) === markdown
+	const [had, theyHave, typedHas] = texts.map(hasFrontmatter);
+	return base !== null &&
+		!texts.some(spellsEdgeSpace) &&
+		normalizeMarkdown(markdown) === markdown &&
+		hasFrontmatter(markdown) === (theyHave === had ? typedHas : theyHave)
 		? { markdown, isTheirTextReplaced: conflicts.length > 0 }
 		: { markdown: typed, isTheirTextReplaced: typed !== theirs };
 }

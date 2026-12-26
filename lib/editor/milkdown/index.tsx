@@ -137,9 +137,13 @@ function toDocument(
 	return seeded.canonical ? normalizeMarkdown(markdown) : markdown;
 }
 
-/** All that a reader sees of a document, without its spaces and empty lines. */
-function inkOf(markdown: string): string {
-	return markdown.replace(/<br \/>|&#x20;|\s+/g, "");
+/** Whether `shown` is `markdown`, but for an empty paragraph the writer has the caret in. */
+function isShownAs(shown: string, markdown: string, marked: string): boolean {
+	if (shown === markdown) return true;
+	const [without, open] = ["", "<br />\n\n"].map((line) =>
+		marked.replace(`\n\n${CARET_SENTINEL}\n\n`, `\n\n${line}`),
+	);
+	return without === markdown && open === shown;
 }
 
 const rectoSlash = slashFactory("RECTO_SLASH");
@@ -800,13 +804,17 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				const marked = markCaretRef.current();
 				const caret = marked === null ? null : caretOffsetIn(marked, before);
 				this.seed(markdown, { programmatic: true });
-				if (marked === null || before.trim() === "") return;
+				if (marked === null || !splitFrontmatter(before).body.trim()) return;
 
 				const edits = carryEdits(marked, before, markdown);
 				const { body } = splitFrontmatter(applyEdits(marked, edits));
 				if (
 					showMarkedRef.current(body) &&
-					inkOf(readDocumentRef.current()) === inkOf(markdown)
+					isShownAs(
+						readDocumentRef.current(),
+						markdown,
+						markCaretRef.current() ?? "",
+					)
 				) {
 					return;
 				}

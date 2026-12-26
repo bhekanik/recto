@@ -997,10 +997,12 @@ headless saves outright. That is a follow-up, deliberately not in this change.
   unchanged, the other device's first, and they are either plain words on one
   line between whole words, or whole paragraphs of plain text. The result is
   parsed again: its blocks must be the blocks of both sides, in canonical
-  Markdown. Text that one side already has from the other stays once. In all
-  other cases, such as two list items, table rows, code blocks or additions that
-  start with the same word, the text on screen stays whole, the other text is in
-  History, and a notice says so. The same is true when the shared text is gone.
+  Markdown. An addition that starts with the whole other addition stays once. In
+  all other cases, such as two list items, table rows, words in code, HTML or
+  frontmatter, an addition of only spaces or line breaks, or additions that
+  start or end with the same word, the text on screen stays whole, the other
+  text is in History, and a notice says so. The same is true when the shared
+  text is gone.
   The join never builds text from pieces of the two additions; that broke
   tables, code and emoji. The joined text goes out as an ordinary child of the
   new head, and the draft copy in the browser holds it until the server has it.

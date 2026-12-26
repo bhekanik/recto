@@ -681,10 +681,18 @@ export const CodeMirrorEditor = forwardRef<
 			const { doc } = view.state;
 			const before = takeSnapshot().toCanonical();
 			const typed = doc.toString();
+			if (typed.trim() === "") {
+				this.seed(markdownText, { programmatic: true });
+				return;
+			}
 			const ended = typed.endsWith("\n") ? typed : `${typed}\n`;
 			const edits = carryEdits(ended, before, markdownText);
 			const caret = this.getMarkdownCaret?.() ?? before.length;
-			if (normalizeMarkdown(applyEdits(ended, edits)) !== markdownText) {
+			const carried = applyEdits(ended, edits);
+			if (
+				normalizeMarkdown(carried) !== markdownText ||
+				/\s&#x20;|&#x20;[^\S\n]/.test(carried)
+			) {
 				this.seed(markdownText, { programmatic: true });
 				this.importMarkdownCaret?.(
 					markdownText,
