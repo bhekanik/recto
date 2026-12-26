@@ -26,3 +26,13 @@ export function readTree(markdown: string): Readonly<Root> {
 	latest = [{ markdown, root }, ...others].slice(0, 2);
 	return root;
 }
+
+/** Runs `work`, whose own small texts do not take the place of the kept trees. */
+export function asideFromTrees<T>(work: () => T): T {
+	const kept = latest;
+	try {
+		return work();
+	} finally {
+		latest = kept;
+	}
+}
