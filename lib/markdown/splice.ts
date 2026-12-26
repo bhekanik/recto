@@ -17,21 +17,34 @@ import {
 	withStars,
 } from "./cut-marks";
 import { bodyOf } from "./frontmatter";
-import { readTree } from "./parse";
-import { charactersIn, textOf } from "./visible-text";
+import { parseMarkdown, readTree } from "./parse";
+import { stringifyMdast } from "./serialize";
+import {
+	charactersIn,
+	parsePassage,
+	readVisible,
+	TEXT_BLOCKS,
+	textOf,
+} from "./visible-text";
 
 type Block = Range & { kind: string; start: number; code: string | null };
+type Area = Range & { kind: string; isText: boolean };
 type Unit = Range & { isList: boolean };
 type Shown = Range & {
 	text: string;
 	marks: string;
 	kind: string;
+	/** The kind of the block that holds it. */
+	block: string;
 	isObject: boolean;
 };
 type Reading = {
 	markdown: string;
+	tree: Root;
+	/** `tree` without its frontmatter. */
 	root: Readonly<Root>;
 	blocks: Block[];
+	areas: Area[];
 	shown: Shown[];
 };
 type Splice = {
@@ -39,10 +52,41 @@ type Splice = {
 	edits: Edit[];
 	split: number;
 };
+type Rules = {
+	isVerbatim?: boolean;
+	/** The marks around the range must still hold all of the new text. */
+	isHeld?: boolean;
+};
 
+export type Surroundings = {
+	draft: string;
+	definitions: string;
+	/** What to add to a place in `draft` to get the place in the document. */
+	shift: number;
+	/** Reads each text once, however often it is asked for. */
+	read: typeof read;
+};
+
+const ESCAPED_OR_SIGN =
+	/\\[!-/:-@[-`{-~]|&(?:#x?[\da-f]+|[a-z][a-z\d]*);|[!-/:-@[-`{-~]/gi;
+const NUMBERED_CHARACTER = /(?<!\\)&#x[\dA-F]+;/;
+const BLOCK_MARK = /^(?:#{1,6}|[-*+>]|\d{1,9}[.)])[ \t]/;
+const MARKED_LINE = /\n[ \t]*(?=(?:#{1,6}|[-*+>]|\d{1,9}[.)])[ \t])/g;
+const LINE_START = /(?:^|\n)[ \t>]*$/;
+const CHARACTER_BETWEEN = /(?<=[\p{L}\p{M}\p{N}])[*~](?=[\p{L}\p{N}])/gu;
+const EMPTY_TAG = /^<(?:br|hr|img|input|wbr)\b|\/>$/i;
 const DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m;
+const BLANK_LINE = /\n[ \t]*\r?\n/;
 const BLANK_LINE_AT_END = /\n[ \t]*\r?\n$/;
-const TEXT_BLOCKS = new Set(["paragraph", "heading", "tableCell", "code"]);
+const BLANK_LINE_AT_START = /^[ \t]*\r?\n[ \t]*(?:\r?\n|$)/;
+/** The order in which Rich writes marks that hold the same words. */
+const RICH_ORDER = [
+	["emphasis"],
+	["strong"],
+	["link", "linkReference"],
+	["delete"],
+	["inlineCode"],
+];
 const OBJECTS = new Set([
 	"image",
 	"imageReference",
@@ -57,16 +101,20 @@ function showsAnything(node: Nodes): boolean {
 }
 
 function read(markdown: string): Reading {
-	const root = bodyIn(markdown);
+	const tree = parseMarkdown(markdown);
+	const root = bodyOf(tree, markdown);
 	const blocks: Block[] = [];
+	const areas: Area[] = [];
 	const objects: Shown[] = [];
-	const walk = (node: Nodes, outer: string) => {
+	const walk = (node: Nodes, outer: string, block?: string) => {
 		const range = rangeOf(node);
 		const kind = `${outer}/${node.type}${"depth" in node ? node.depth : ""}${
 			"ordered" in node ? node.ordered : ""
 		}${"checked" in node ? node.checked : ""}`;
 		const [first = node] = "children" in node ? node.children : [];
-		if (TEXT_BLOCKS.has(node.type))
+		const isText = TEXT_BLOCKS.has(node.type);
+		if (!block && outer) areas.push({ ...range, kind, isText });
+		if (isText)
 			blocks.push({
 				...range,
 				kind,
@@ -82,20 +130,32 @@ function read(markdown: string): Reading {
 				}${"value" in node ? node.value : ""}`,
 				marks: "",
 				kind,
+				block: block ?? kind,
 				isObject: true,
 			});
 		if ("children" in node)
-			for (const child of node.children) walk(child, kind);
+			for (const child of node.children)
+				walk(child, kind, block ?? (isText ? kind : undefined));
 	};
 	walk(root, "");
 	let next = 0;
 	const characters = charactersIn(markdown, markdown, root).map((shown) => {
 		while ((blocks[next]?.to ?? markdown.length) <= shown.from) next++;
-		return { ...shown, kind: blocks[next]?.kind ?? "", isObject: false };
+		const kind = blocks[next]?.kind ?? "";
+		return { ...shown, kind, block: kind, isObject: false };
 	});
 	const shown = [...characters, ...objects];
 	if (objects.length) shown.sort((one, other) => one.from - other.from);
-	return { markdown, root, blocks, shown };
+	return { markdown, tree, root, blocks, areas, shown };
+}
+
+function readerOf(): typeof read {
+	const known = new Map<string, Reading>();
+	return (markdown) => {
+		const reading = known.get(markdown) ?? read(markdown);
+		known.set(markdown, reading);
+		return reading;
+	};
 }
 
 function textIn(shown: readonly Pick<Shown, "text">[]): string {
@@ -246,12 +306,28 @@ function splitsCharacter({ shown }: Reading, markdown: string, at: number) {
 	);
 }
 
+function holds(
+	old: Reading,
+	written: Reading,
+	selected: Range,
+	inserted: Range,
+): boolean {
+	const around = ({ root, markdown }: Reading, range: Range) => {
+		const { starts, shared } = marksCutBy(root, markdown, range);
+		return starts.slice(0, shared).map(({ key, from, content, to }) => {
+			const end = markdown.length - to;
+			return [key, from, content.from - from, end].join(" ");
+		});
+	};
+	const now = around(written, inserted);
+	return around(old, selected).every((mark, index) => mark === now[index]);
+}
+
 function spliceIn(
-	markdown: string,
-	definitions: string,
+	{ draft: markdown, definitions, read }: Omit<Surroundings, "shift">,
 	selected: Range,
 	text: string,
-	isVerbatim: boolean,
+	{ isVerbatim = false, isHeld = false }: Rules,
 ): Splice | null {
 	const old = read(markdown);
 	if (
@@ -264,13 +340,14 @@ function spliceIn(
 		markdown,
 		selected,
 	);
-	const readings = readingsOf(text, definitions, isInCode);
+	const all = readingsOf(text, definitions, isInCode);
+	const readings = isHeld && isInCode ? all.slice(-1) : all;
 	const canEncode = text && isInText && !isVerbatim;
 	const inserts = [text, ...(canEncode ? encodedEnds(text) : [])];
 	const isExact = range.from === selected.from && range.to === selected.to;
 	if (isVerbatim && !isExact) return null;
 	const tried = new Set<string>();
-	const levels = isInText ? shared : 0;
+	const levels = isInText && !isHeld ? shared : 0;
 	for (let split = 0; split <= levels; split++)
 		for (const mark of [(one: Mark) => one, withStars]) {
 			const marksIn = (marks: Mark[]) =>
@@ -294,7 +371,11 @@ function spliceIn(
 					const written = applied(plain, joins);
 					if (tried.has(written)) continue;
 					tried.add(written);
-					if (isSound(old, read(written), range, text, isInText, readings))
+					const now = read(written);
+					if (
+						isSound(old, now, range, text, isInText, readings) &&
+						(!isHeld || holds(old, now, range, follow(inserted, joins)))
+					)
 						return {
 							markdown: written,
 							edits: [...edits, ...joins],
@@ -307,7 +388,11 @@ function spliceIn(
 }
 
 function definitionsIn(root: Readonly<Root>, markdown: string) {
-	const definitions: (Range & { identifier: string; source: string })[] = [];
+	const definitions: (Range & {
+		identifier: string;
+		source: string;
+		isNote: boolean;
+	})[] = [];
 	const walk = (node: Nodes) => {
 		if (node.type === "definition" || node.type === "footnoteDefinition") {
 			const { identifier } = node;
@@ -315,7 +400,8 @@ function definitionsIn(root: Readonly<Root>, markdown: string) {
 				node.type === "definition"
 					? markdown.slice(rangeOf(node).from, rangeOf(node).to)
 					: `[^${identifier}]: x`;
-			definitions.push({ ...rangeOf(node), identifier, source });
+			const isNote = node.type === "footnoteDefinition";
+			definitions.push({ ...rangeOf(node), identifier, source, isNote });
 		}
 		if ("children" in node && !TEXT_BLOCKS.has(node.type))
 			for (const child of node.children) walk(child);
@@ -345,14 +431,98 @@ function unitsIn(root: Readonly<Root>, markdown: string): Unit[] {
 		const { from, to } = rangeOf(node);
 		return { from: markdown.lastIndexOf("\n", from - 1) + 1, to };
 	};
+	const partsOf = (node: Nodes): Nodes[] =>
+		(node.type === "list" || node.type === "blockquote") && node.children.length
+			? node.children.flatMap(partsOf)
+			: [node];
 	const units = root.children.flatMap((node): Unit[] => {
-		const isList = node.type === "list" || node.type === "footnoteDefinition";
-		const places = node.type === "list" ? node.children : [node];
-		return places.map((place) => ({ ...placeOf(place), isList }));
+		const isList = ["list", "blockquote", "footnoteDefinition"].includes(
+			node.type,
+		);
+		return partsOf(node).map((part) => ({ ...placeOf(part), isList }));
 	});
 	const last = units.at(-1);
 	if (last) last.to = markdown.length;
 	return units;
+}
+
+function surroundingsOf(
+	markdown: string,
+	units: readonly Unit[],
+	definitions: ReturnType<typeof definitionsIn>,
+	range: Range,
+	texts: readonly string[],
+) {
+	const first = units.findLastIndex(({ from }) => from <= range.from);
+	const last = units.findIndex(({ to }) => to >= range.to);
+	const [start, stop] = [units[first], units[last]];
+	const isWide =
+		!start ||
+		!stop ||
+		[markdown.slice(range.from, range.to), ...texts].some((part) =>
+			DEFINITION.test(part),
+		) ||
+		definitions.some(({ from, to }) => from < stop.to && start.from < to);
+
+	const [previous, next] = [units[first - 1], units[last + 1]];
+	const isLed =
+		previous &&
+		start &&
+		(previous.isList || !isApart(markdown, previous, start));
+	const isFollowed =
+		next && stop && (next.isList || !isApart(markdown, stop, next));
+	const from = isWide ? 0 : isLed ? previous.from : start.from;
+	const to = isWide ? markdown.length : isFollowed ? next.to : stop.to;
+	const slice = markdown.slice(from, to);
+	const known = labelled(slice + texts.join(""));
+	const sources = definitions
+		.filter(({ identifier }) => known.includes(`${labelled(identifier)}]`))
+		.map(({ source }) => source)
+		.join("\n\n");
+	const lead = from === 0 ? "" : "x\n\n";
+	const tail = `\n\nx${isWide ? "" : `\n\n${sources}`}`;
+	return {
+		isWide,
+		first,
+		last,
+		start,
+		stop,
+		from,
+		to,
+		slice,
+		sources,
+		lead,
+		tail,
+	};
+}
+
+/**
+ * The blocks around `range` as a draft of their own, with the link definitions
+ * that they and `texts` use. A change in the range can touch nothing else.
+ */
+export function surroundings(
+	markdown: string,
+	range: Range,
+	texts: readonly string[],
+): Surroundings {
+	const root = bodyOf(readTree(markdown), markdown);
+	const units = unitsIn(root, markdown);
+	const definitions = definitionsIn(root, markdown);
+	const isAround = ({ from, to }: Range) =>
+		from <= range.from && range.to <= to;
+	const { from, slice, sources, lead, tail } = surroundingsOf(
+		markdown,
+		units,
+		definitions.filter((one) => !one.isNote || !isAround(one)),
+		range,
+		texts,
+	);
+	return {
+		draft: lead + slice + tail,
+		definitions: sources,
+		shift: from - lead.length,
+		read: readerOf(),
+	};
 }
 
 function splice(
@@ -369,41 +539,15 @@ function splice(
 	let written = markdown;
 	let pending = [...ranges];
 	for (let range = pending.pop(); range; range = pending.pop()) {
-		const first = units.findLastIndex(({ from }) => from <= range.from);
-		const last = units.findIndex(({ to }) => to >= range.to);
-		const [start, stop] = [units[first], units[last]];
-		const isWide =
-			!start ||
-			!stop ||
-			[written.slice(range.from, range.to), text].some((part) =>
-				DEFINITION.test(part),
-			) ||
-			definitions.some(({ from, to }) => from < stop.to && start.from < to);
-
-		const [previous, next] = [units[first - 1], units[last + 1]];
-		const isLed =
-			previous &&
-			start &&
-			(previous.isList || !isApart(written, previous, start));
-		const isFollowed =
-			next && stop && (next.isList || !isApart(written, stop, next));
-		const from = isWide ? 0 : isLed ? previous.from : start.from;
-		const to = isWide ? written.length : isFollowed ? next.to : stop.to;
-		const slice = written.slice(from, to);
-		const known = labelled(slice + text);
-		const sources = definitions
-			.filter(({ identifier }) => known.includes(`${labelled(identifier)}]`))
-			.map(({ source }) => source)
-			.join("\n\n");
-		const lead = from === 0 ? "" : "x\n\n";
-		const tail = `\n\nx${isWide ? "" : `\n\n${sources}`}`;
+		const around = surroundingsOf(written, units, definitions, range, [text]);
+		const { first, last, start, stop, from, to, slice, sources } = around;
+		const { lead, tail } = around;
 		const shift = from - lead.length;
 		const spliced = spliceIn(
-			lead + slice + tail,
-			sources,
+			{ draft: lead + slice + tail, definitions: sources, read },
 			{ from: range.from - shift, to: range.to - shift },
 			text,
-			isVerbatim,
+			{ isVerbatim },
 		);
 		if (!spliced) return null;
 		const steps = spliced.edits.map(({ from, to, insert }) => ({
@@ -416,7 +560,7 @@ function splice(
 		pending = pending.map((earlier) => follow(earlier, steps));
 		const now = spliced.markdown.slice(lead.length, -tail.length);
 		written = written.slice(0, from) + now + written.slice(to);
-		if (isWide) {
+		if (around.isWide || !start || !stop) {
 			const rest = splice(written, pending, text, isVerbatim);
 			return (
 				rest && {
@@ -462,6 +606,271 @@ export function spliceMarkdown(
 	return checked(markdown, splice(markdown, [range], text, isVerbatim));
 }
 
+function isBlockMarked(markdown: string, { from, to }: Range): boolean {
+	return (
+		LINE_START.test(markdown.slice(0, from)) &&
+		BLOCK_MARK.test(markdown.slice(from, to))
+	);
+}
+
+/**
+ * Whether each block outside `range` is still as it was, and also the block
+ * around `range` when it is in one block of text.
+ */
+function keepsOthers(
+	old: Reading,
+	now: Reading,
+	range: Range,
+	inserted: Range,
+): boolean {
+	const idOf = ({ kind, from, to }: Area) => `${kind} ${from} ${to}`;
+	const areas = new Set(now.areas.map(idOf));
+	const growth = now.markdown.length - old.markdown.length;
+	const isInOne =
+		old.areas.filter(
+			({ isText, from, to }) => isText && from < range.to && range.from < to,
+		).length === 1;
+	return old.areas.every((area) => {
+		const { kind, isText } = area;
+		const [from, to] = [area.from + growth, area.to + growth];
+		if (area.to <= range.from) return areas.has(idOf(area));
+		if (area.from >= range.to) return areas.has(idOf({ ...area, from, to }));
+		const isBefore = area.from < range.from;
+		const isAfter = area.to > range.to;
+		if (!isInOne || !isText || (!isBefore && !isAfter)) return true;
+		return now.areas.some(
+			(one) =>
+				one.kind === kind &&
+				(isBefore ? one.from === area.from : one.from <= inserted.to) &&
+				(isAfter ? one.to === to : one.to >= inserted.from),
+		);
+	});
+}
+
+function richOrder({ type }: Nodes): number {
+	return RICH_ORDER.findIndex((types) => types.includes(type));
+}
+
+function ordersIn(node: Nodes): number[] {
+	const inner = "children" in node ? node.children.flatMap(ordersIn) : [];
+	return [richOrder(node), ...inner].filter((order) => order >= 0);
+}
+
+/**
+ * Whether Rich keeps the marks in `inserted` as they are written. It joins
+ * marks of one kind that hold or touch each other, and it has its own order
+ * for marks that hold the same words.
+ */
+function isKeptByRich(root: Readonly<Root>, inserted: Range): boolean {
+	const isOwn = (node: Nodes | undefined) => {
+		if (!node) return false;
+		const { from, to } = rangeOf(node);
+		return inserted.from <= from && to <= inserted.to;
+	};
+	const isKept = (node: Nodes, outer: number[], isAlone: boolean): boolean => {
+		const order = richOrder(node);
+		const isMark = order >= 0;
+		if (isMark && isOwn(node)) {
+			if (outer.includes(order)) return false;
+			if (isAlone && order < (outer.at(-1) ?? 0)) return false;
+		}
+		if (!("children" in node)) return true;
+		const children: Nodes[] = node.children;
+		const marks = isMark ? [...outer, order] : outer;
+		return children.every((child, index) => {
+			const next = children[index + 1];
+			const isTouching =
+				next &&
+				(isOwn(child) || isOwn(next)) &&
+				richOrder(child) >= 0 &&
+				richOrder(next) >= 0;
+			const inNext = isTouching ? ordersIn(next) : [];
+			return (
+				!ordersIn(child).some((one) => inNext.includes(one)) &&
+				isKept(child, marks, isMark && children.length === 1)
+			);
+		});
+	};
+	return isKept(root, [], false);
+}
+
+function tagOf({ isObject, text }: Shown): string {
+	return (isObject && /^html (?!\s*<!--)([\s\S]*)/.exec(text)?.[1]) || "";
+}
+
+function tagsIn(shown: readonly Shown[]): string[] {
+	return shown.map(tagOf).filter(Boolean);
+}
+
+/** The tags in `tags` without a partner, in their order. */
+function openTags(tags: readonly string[]): string {
+	const open: string[] = [];
+	for (const tag of tags) {
+		const [, slash = "", name = ""] = /^<(\/?)([a-z][\w-]*)/i.exec(tag) ?? [];
+		if (EMPTY_TAG.test(tag)) continue;
+		if (slash && open.at(-1) === name) open.pop();
+		else open.push(slash + name);
+	}
+	return open.join();
+}
+
+/**
+ * `text` with a backslash before each sign that is a character and not a mark:
+ * a `*` or `~` between two letters or digits, and all in a tag not in `tags`.
+ * `root` is `text` after `lead`, read as Markdown.
+ */
+function withCharacters(
+	text: string,
+	tags: readonly string[],
+	root: Nodes,
+	lead: number,
+): string {
+	const taken: Range[] = [];
+	const edits: Edit[] = [];
+	const walk = (node: Nodes) => {
+		const { from, to } = rangeOf(node);
+		const place = { from: from - lead, to: to - lead };
+		const isLink = node.type === "link" || node.type === "linkReference";
+		const last = isLink ? node.children.at(-1) : undefined;
+		const isLabel =
+			node.type === "linkReference" && node.referenceType !== "full";
+		const isWhole = isLabel || (isLink && text[place.from] !== "[");
+		if (last && !isWhole)
+			taken.push({ ...place, from: rangeOf(last).to - lead });
+		else if (isWhole || (node.type !== "text" && !("children" in node)))
+			taken.push(place);
+		if (node.type === "html" && !/^\s*<!--/.test(node.value))
+			if (!tags.includes(node.value) && to - lead <= text.length)
+				edits.push({
+					...place,
+					insert: node.value.replace(ESCAPED_OR_SIGN, (found) =>
+						found.length > 1 ? found : `\\${found}`,
+					),
+				});
+		if ("children" in node) node.children.forEach(walk);
+	};
+	walk(root);
+	for (const { index, 0: sign } of text.matchAll(CHARACTER_BETWEEN))
+		if (!taken.some(({ from, to }) => from <= index && index < to))
+			edits.push({ from: index, to: index + 1, insert: `\\${sign}` });
+	return applied(
+		text,
+		edits.sort((one, other) => other.from - one.from),
+	);
+}
+
+/**
+ * Put the wording `text` in `range` of `around`, written as Rich writes it.
+ * Null unless the marks around it hold all of it, a reader sees all of its
+ * words, and the blocks still show the same when they are written again.
+ */
+export function spliceWording(
+	around: Surroundings,
+	range: Range,
+	text: string,
+): Splice | null {
+	const { draft, definitions } = around;
+	const old = around.read(draft);
+	const isBlock = isBlockMarked(draft, range);
+	const { isInCode } = marksCutBy(old.root, draft, range);
+	const lead = isBlock ? "" : "x ";
+	const tags = tagsIn(
+		old.shown.filter(({ from, to }) => range.from <= from && to <= range.to),
+	);
+	const inLine = bodyIn(`x ${text}\n\n${definitions}`);
+	const typed = isInCode
+		? text
+		: withCharacters(text, tags, inLine, "x ".length);
+	const alone = (wording: string) => `${lead}${wording}\n\n${definitions}`;
+	const shownAlone = (wording: string) =>
+		read(alone(wording)).shown.filter(
+			({ from }) => lead.length <= from && from < lead.length + wording.length,
+		);
+	const asMarkdown = shownAlone(typed);
+	const isPlain =
+		!isBlock && asMarkdown.every(({ marks, isObject }) => !marks && !isObject);
+	const escaped = typed
+		.trim()
+		.replace(ESCAPED_OR_SIGN, (found) =>
+			found.length > 1 ? found : `\\${found}`,
+		);
+	const wanted = isPlain ? shownAlone(escaped) : asMarkdown;
+
+	const put = (wording: string) => {
+		const spliced = spliceIn(around, range, wording, {
+			isVerbatim: true,
+			isHeld: true,
+		});
+		if (!spliced) return null;
+		const now = around.read(spliced.markdown);
+		const inserted = follow(range, spliced.edits);
+		const again = around.read(stringifyMdast(now.tree));
+		const first = now.shown.findIndex(({ from }) => from >= inserted.from);
+		const last = now.shown.findLastIndex(({ to }) => to <= inserted.to);
+		return { spliced, now, again, inserted, first, last };
+	};
+	const written = () => {
+		if (isInCode) return text;
+		if (!isPlain) {
+			const root = parseMarkdown(alone(typed));
+			const children = root.children.filter(
+				(child) => rangeOf(child).from < lead.length + typed.length,
+			);
+			return stringifyMdast({ ...root, children })
+				.slice(lead.length)
+				.trim();
+		}
+		const there = put(escaped);
+		const from = there?.again.shown[there.first]?.from;
+		const to = there?.again.shown[there.last]?.to;
+		return there?.again.markdown.slice(from, to) ?? "";
+	};
+
+	const wording = written();
+	const isApartFromText =
+		BLANK_LINE_AT_END.test(`\n\n${draft.slice(0, range.from)}`) &&
+		BLANK_LINE_AT_START.test(draft.slice(range.to));
+	const isWritable =
+		(isInCode || !NUMBERED_CHARACTER.test(wording)) &&
+		(isApartFromText || !BLANK_LINE.test(wording));
+	const there = wording && isWritable ? put(wording) : null;
+	if (!there) return null;
+	const { spliced, now, again, inserted, first, last } = there;
+	const block = old.shown.find(({ from }) => from >= range.from)?.block;
+	const added = now.shown.slice(first, last + 1);
+	const start = (again.shown[first]?.from ?? 0) - (added[0]?.from ?? 0);
+	const isSure =
+		added.length > 0 &&
+		(isInCode
+			? textIn(added) === text.replace(/\s/g, "")
+			: textIn(added) === textIn(wanted) &&
+				wanted.every(({ marks }, index) =>
+					added[index]?.marks.endsWith(marks),
+				)) &&
+		added.every((shown) => isBlock || shown.block === block) &&
+		openTags(tagsIn(added)) === openTags(tags) &&
+		keepsOthers(old, now, range, inserted) &&
+		isKeptByRich(now.root, inserted) &&
+		again.markdown.startsWith(wording, start + inserted.from) &&
+		again.shown.length === now.shown.length &&
+		now.shown.every(({ text, marks, kind }, index) => {
+			const other = again.shown[index];
+			return (
+				text === other?.text && marks === other.marks && kind === other.kind
+			);
+		});
+	return isSure ? spliced : null;
+}
+
+/** Put `text` in `range` of `draft`, the blocks around it, as it is written. */
+export function spliceBack(
+	around: Surroundings,
+	range: Range,
+	text: string,
+): Splice | null {
+	return spliceIn(around, range, text, { isVerbatim: true });
+}
+
 export function spliceOut(
 	markdown: string,
 	ranges: readonly Range[],
@@ -476,8 +885,12 @@ export function spliceOut(
 	return checked(markdown, splice(markdown, apart, "", true));
 }
 
-function balanced(markdown: string, selected: Range, split = 0) {
-	const root = bodyOf(readTree(markdown), markdown);
+function balanced(
+	root: Readonly<Root>,
+	markdown: string,
+	selected: Range,
+	split = 0,
+) {
 	const { range, shared, starts, ends } = marksCutBy(root, markdown, selected);
 	const kept = shared - split;
 	const [first, last] = [starts.slice(kept), ends.slice(kept)];
@@ -500,14 +913,50 @@ function balanced(markdown: string, selected: Range, split = 0) {
 }
 
 export function passageIn(markdown: string, selected: Range): string {
-	return balanced(markdown, selected).text;
+	const root = bodyOf(readTree(markdown), markdown);
+	return balanced(root, markdown, selected).text;
 }
 
 export function wordingIn(
-	markdown: string,
+	{ draft, read }: Surroundings,
 	passage: Range,
 	split: number,
 ): string {
-	const { text, before, after } = balanced(markdown, passage, split);
+	const { text, before, after } = balanced(
+		read(draft).root,
+		draft,
+		passage,
+		split,
+	);
 	return " ".repeat(before) + text + " ".repeat(after);
+}
+
+/**
+ * `text`, a wording of `passage`, as a reader sees it there, with the mark of
+ * its block. `original` is the first wording.
+ */
+export function shownWording(
+	markdown: string,
+	passage: Range,
+	text: string,
+	original: string,
+): string {
+	const root = bodyOf(readTree(markdown), markdown);
+	if (marksCutBy(root, markdown, passage).isInCode) return text;
+	const isOnShow = markdown.slice(passage.from, passage.to) === text;
+	const lead = "x ";
+	const line = (isOnShow ? passageIn(markdown, passage) : text).replace(
+		MARKED_LINE,
+		" ",
+	);
+	const wording = isOnShow
+		? line
+		: withCharacters(
+				line,
+				tagsIn(read(lead + original).shown),
+				parsePassage(lead + line, markdown),
+				lead.length,
+			);
+	const shown = readVisible(lead + wording, markdown).text.slice(lead.length);
+	return shown.trim() || text;
 }
