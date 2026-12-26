@@ -81,12 +81,14 @@ export function isPlausibleDocumentId(value: string): boolean {
 export type DeepLinkResolution =
 	| { kind: "wait" }
 	| { kind: "open"; documentId: string }
-	| { kind: "clear" };
+	| { kind: "clear" }
+	| { kind: "broken" };
 
 /**
  * Decide what `?doc=` should do once the workspace and document list have
  * loaded. `access` is the share-state query: undefined still in flight, null
- * no access, object the signed-in user can open it (owner or grantee).
+ * no access, object the signed-in user can open it (owner or grantee). A link
+ * that opens nothing is `broken`; `clear` means there was no link.
  */
 export function resolveDocumentDeepLink(args: {
 	param: string | null;
@@ -94,11 +96,11 @@ export function resolveDocumentDeepLink(args: {
 	access: { role: string } | null | undefined;
 }): DeepLinkResolution {
 	if (args.param === null || args.param.length === 0) return { kind: "clear" };
-	if (!isPlausibleDocumentId(args.param)) return { kind: "clear" };
+	if (!isPlausibleDocumentId(args.param)) return { kind: "broken" };
 	if (args.listedIds.has(args.param)) {
 		return { kind: "open", documentId: args.param };
 	}
 	if (args.access === undefined) return { kind: "wait" };
 	if (args.access !== null) return { kind: "open", documentId: args.param };
-	return { kind: "clear" };
+	return { kind: "broken" };
 }

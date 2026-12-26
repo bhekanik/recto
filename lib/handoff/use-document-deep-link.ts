@@ -1,10 +1,11 @@
 "use client";
 
-import { useQuery } from "convex/react";
 import { useEffect, useRef, useState } from "react";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { useAccessQuery } from "@/lib/review/use-access-query";
+import { toast } from "@/lib/ui/toast";
 
 import {
 	isPlausibleDocumentId,
@@ -15,7 +16,8 @@ import {
 
 /**
  * Apply `/?doc=<id>` once the workspace has hydrated, then strip the param
- * with `history.replaceState` so a refresh does not re-apply it. Returns true
+ * with `history.replaceState` so a refresh does not re-apply it. A link that
+ * opens nothing says so and leaves the workspace as it was. Returns true
  * once there is no link left to apply.
  */
 export function useDocumentDeepLink(args: {
@@ -42,10 +44,11 @@ export function useDocumentDeepLink(args: {
 		isPlausibleDocumentId(param) &&
 		!listed;
 
-	const access = useQuery(
+	const answer = useAccessQuery(
 		api.review.documentShareState,
 		needsAccessQuery ? { documentId: param as Id<"documents"> } : "skip",
 	);
+	const access = answer instanceof Error ? null : answer;
 
 	useEffect(() => {
 		if (applied.current) return;
@@ -73,6 +76,12 @@ export function useDocumentDeepLink(args: {
 			args.setPaneDocument(
 				args.activePaneId,
 				resolution.documentId as Id<"documents">,
+			);
+		}
+		if (resolution.kind === "broken") {
+			toast(
+				"That link didn't open a document. It may be wrong, or the document isn't shared with you.",
+				"info",
 			);
 		}
 		window.history.replaceState(

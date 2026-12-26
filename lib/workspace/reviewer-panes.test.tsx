@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { createMemoryStorage } from "@/lib/sync/memory-storage";
+import { openDocumentIdsFromTree } from "./queries";
 import type { PaneLeaf } from "./types";
 
 const DOC_ID = "shared" as Id<"documents">;
@@ -41,13 +42,30 @@ const answers: Record<string, unknown> = {
 	"documents:list": [],
 	"review:listSharedWithMe": [{ _id: DOC_ID, title: "Shared" }],
 	"review:documentShareState": { role: "suggester", shared: true },
-	"review:getReviewerDocument": { markdown: SHARED, baseNodeId: "base" },
+	"review:getReviewerDocument": {
+		title: "Shared",
+		markdown: SHARED,
+		baseNodeId: "base",
+		suggestions: null,
+	},
 };
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ userId: "reviewer" }) }));
 vi.mock("convex/react", () => ({
 	useQuery: (query: Parameters<typeof getFunctionName>[0], args: unknown) =>
 		args === "skip" ? undefined : answers[getFunctionName(query)],
+	useQuery_experimental: (request: {
+		query: Parameters<typeof getFunctionName>[0];
+		args: unknown;
+	}) => {
+		const data = answers[getFunctionName(request.query)];
+		if (request.args === "skip" || data === undefined) {
+			return { status: "pending" };
+		}
+		return data instanceof Error
+			? { status: "error", error: data }
+			: { status: "success", data };
+	},
 	useMutation:
 		(mutation: Parameters<typeof getFunctionName>[0]) =>
 		async (args: { patch: string }) => {
@@ -55,6 +73,11 @@ vi.mock("convex/react", () => ({
 				appended.push(args);
 			return { branchId: "branch" };
 		},
+}));
+
+const toasts = vi.hoisted(() => [] as string[]);
+vi.mock("@/lib/ui/toast", () => ({
+	toast: (message: string) => toasts.push(message),
 }));
 
 const { WorkspaceProvider, useWorkspace } = await import("./workspace-context");
@@ -71,43 +94,70 @@ function paneEditor() {
 	return editor as typeof editor & EditorHandle;
 }
 
-describe("a reviewer with one document in two panes", () => {
-	afterEach(() => vi.unstubAllGlobals());
+const answersAtStart = { ...answers };
+const wait = (ms: number) =>
+	act(() => new Promise((resolve) => setTimeout(resolve, ms)));
 
-	it("suggests the words of the pane they were typed in", async () => {
-		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-		vi.stubGlobal("localStorage", createMemoryStorage());
-		let context: ReturnType<typeof useWorkspace> | undefined;
-		function Inside() {
-			context = useWorkspace();
-			return null;
-		}
-		const root = createRoot(document.createElement("div"));
-		await act(async () => {
+async function mountWorkspace() {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	vi.stubGlobal("localStorage", createMemoryStorage());
+	let context: ReturnType<typeof useWorkspace> | undefined;
+	function Inside() {
+		context = useWorkspace();
+		return null;
+	}
+	const root = createRoot(document.createElement("div"));
+	const render = () =>
+		act(async () => {
 			root.render(
 				<WorkspaceProvider enabled>
 					<Inside />
 				</WorkspaceProvider>,
 			);
 		});
+	await render();
+	return {
+		render,
+		context: () => {
+			if (!context) throw new Error("no workspace");
+			return context;
+		},
+		openIds: () =>
+			context?.workspace
+				? openDocumentIdsFromTree(context.workspace.paneTree)
+				: [],
+		unmount: () => act(() => root.unmount()),
+	};
+}
+
+afterEach(() => {
+	Object.assign(answers, answersAtStart);
+	appended.length = 0;
+	toasts.length = 0;
+	vi.unstubAllGlobals();
+});
+
+describe("a reviewer with one document in two panes", () => {
+	it("suggests the words of the pane they were typed in", async () => {
+		const { context, unmount } = await mountWorkspace();
 		const first = paneEditor();
 		const second = paneEditor();
 		for (const [paneId, editor] of [
 			["first", first],
 			["second", second],
 		] as const) {
-			context?.registry.registerPane(DOC_ID, {
+			context().registry.registerPane(DOC_ID, {
 				paneId,
 				mode: "raw",
 				richRef: { current: null },
 				cmRef: { current: editor as never },
 			});
 		}
-		await act(() => new Promise((resolve) => setTimeout(resolve, 120)));
+		await wait(120);
 		first.text = "Shared text. SUGGESTED\n";
 		second.text = SHARED;
 
-		const sync = context?.getDocumentSync(DOC_ID);
+		const sync = context().getDocumentSync(DOC_ID);
 		act(() => {
 			sync?.handleEditorChange({ handle: first });
 			sync?.flushHistory();
@@ -115,6 +165,70 @@ describe("a reviewer with one document in two panes", () => {
 		expect(appended.map(({ patch }) => patch)).toEqual([
 			expect.stringContaining("SUGGESTED"),
 		]);
-		act(() => root.unmount());
+		unmount();
+	});
+});
+
+describe("a draft whose share ends", () => {
+	const endShare = () =>
+		Object.assign(answers, {
+			"review:listSharedWithMe": [],
+			"review:documentShareState": null,
+			"review:getReviewerDocument": null,
+		});
+
+	it("stays open with the reviewer's text when it was on screen", async () => {
+		const { render, context, openIds, unmount } = await mountWorkspace();
+		const editor = paneEditor();
+		context().registry.registerPane(DOC_ID, {
+			paneId: "second",
+			mode: "raw",
+			richRef: { current: null },
+			cmRef: { current: editor as never },
+		});
+		await wait(120);
+		editor.text = "Shared text. Mine.\n";
+		act(() => {
+			context().getDocumentSync(DOC_ID)?.handleEditorChange({ handle: editor });
+			context().getDocumentSync(DOC_ID)?.flushHistory();
+		});
+		endShare();
+		await render();
+		await wait(20);
+
+		expect(openIds()).toEqual([DOC_ID]);
+		expect(context().getDocumentSync(DOC_ID)).toMatchObject({
+			markdown: "Shared text. Mine.\n",
+			share: { title: "Shared", hasEnded: true },
+		});
+		expect(editor.text).toBe("Shared text. Mine.\n");
+		expect(toasts).toEqual([]);
+		unmount();
+	});
+
+	it("closes, and says so, when its text had not loaded", async () => {
+		answers["review:getReviewerDocument"] = undefined;
+		const { render, openIds, unmount } = await mountWorkspace();
+		expect(openIds()).toEqual([DOC_ID]);
+		endShare();
+		await render();
+		expect(openIds()).toEqual([]);
+		expect(toasts).toEqual(['"Shared" is no longer shared with you.']);
+		unmount();
+	});
+
+	it("offers to try again when the draft can't be read, instead of failing the page", async () => {
+		answers["review:getReviewerDocument"] = new Error("Server Error");
+		const { render, context, unmount } = await mountWorkspace();
+		const failed = context().getDocumentSync(DOC_ID);
+		expect(failed?.markdown).toBeNull();
+		Object.assign(answers, answersAtStart);
+		await act(async () => failed?.retryOpen?.());
+		await render();
+		expect(context().getDocumentSync(DOC_ID)).toMatchObject({
+			markdown: SHARED,
+			retryOpen: null,
+		});
+		unmount();
 	});
 });
