@@ -431,9 +431,9 @@ final class CloudDocumentModel {
         keeping = nil
         preview = nil
         let current = edits.lastAcceptedMarkdown
-        for (edit, origin) in held {
-            let text = RectoTextStorage.replaying(
-                edit.markdown, typedOver: shown ?? current, changing: known, onto: current)
+        let texts = RectoTextStorage.replaying(
+            held.map(\.edit.markdown), typedOver: shown ?? current, changing: known, onto: current)
+        for ((edit, origin), text) in zip(held, texts) {
             guard !(text as NSString).isEqual(to: edits.lastAcceptedMarkdown) else { continue }
             edits.accept(markdown: text, structural: edit.structural, origin: origin, takenBeforeFreeze: true)
         }
@@ -768,35 +768,6 @@ final class CloudDocumentModel {
 }
 
 extension NSRange {
-    func carried(from old: String, to new: String) -> NSRange? {
-        let old = old as NSString
-        let new = new as NSString
-        guard upperBound <= old.length else { return nil }
-        var start = 0
-        while start < min(old.length, new.length), old.character(at: start) == new.character(at: start) { start += 1 }
-        var end = 0
-        while end < min(old.length, new.length),
-              old.character(at: old.length - end - 1) == new.character(at: new.length - end - 1) { end += 1 }
-        let moved: NSRange
-        if start >= upperBound {
-            moved = self
-        } else if end >= old.length - location {
-            moved = NSRange(location: location + new.length - old.length, length: length)
-        } else {
-            return nil
-        }
-        return Self.splitsWord(old, at: location) == Self.splitsWord(new, at: moved.location)
-            && Self.splitsWord(old, at: upperBound) == Self.splitsWord(new, at: moved.upperBound) ? moved : nil
-    }
-
-    private static func splitsWord(_ text: NSString, at location: Int) -> Bool {
-        guard location > 0, location < text.length else { return false }
-        return [location - 1, location].allSatisfy { index in
-            text.substring(with: text.rangeOfComposedCharacterSequence(at: index))
-                .allSatisfy { $0.isLetter || $0.isNumber }
-        }
-    }
-
     func shifted(through patch: TextPatch) -> NSRange? {
         let delta = patch.insert.count - (patch.to - patch.from)
         if patch.to <= location { return NSRange(location: location + delta, length: length) }

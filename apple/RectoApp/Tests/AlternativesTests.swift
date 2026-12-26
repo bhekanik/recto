@@ -365,6 +365,16 @@ struct AlternativesTests {
         ("Much of the tension in design.", "tension", "Much of the tension in all design.", 12),
         ("Much of the tension in design.", "tension", "Much of the tensions in design.", nil),
         ("Much of the tension in design.", "tension", "Much of the tension in design.", 12),
+        ("Much of the tension in design.", " tension", "Much of the true tension in design.", 16),
+        ("Much of the tension in design.", "tension ", "Much of the tension all in design.", 12),
+        ("A small plan with tension here.", "tension", "A tiny plan with tension here now.", 17),
+        ("We need care now.", "care", "We need careful care now.", 16),
+        ("tension in design.", "tension", "tensions and tension in design.", 13),
+        ("a tension", "tension", "atension", nil),
+        ("東京", "東京", "東京の", 0),
+        ("東京。", "東京", "新東京。", 1),
+        ("Hi 👋 there", "Hi 👋", "Hi 👋🏽 there", nil),
+        ("Go 👨 now", "👨", "Go 👨‍👩‍👧 now", nil),
     ] as [(String, String, String, Int?)])
     func carried(old: String, selected: String, new: String, location: Int?) {
         let moved = (old as NSString).range(of: selected).carried(from: old, to: new)

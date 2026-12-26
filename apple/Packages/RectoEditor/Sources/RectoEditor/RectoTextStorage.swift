@@ -321,7 +321,7 @@ public final class RectoTextStorage {
         let base = compositionHold.viewText
         let composed = textView.string
         var accepted: MarkdownTextMutation?
-        let merged = Self.replaying(composed, typedOver: base, onto: markdown)
+        let merged = Self.replaying([composed], typedOver: base, onto: markdown)[0]
         if !Self.hasSameUTF16(composed, markdown), !Self.hasSameUTF16(merged, markdown) {
             let patch = MarkdownTextPatch.diff(from: markdown, to: merged)
             let mutation = MarkdownTextMutation(range: patch.range, replacement: patch.replacement)
