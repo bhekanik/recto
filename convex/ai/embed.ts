@@ -8,11 +8,11 @@ import { aiError, errorCode } from "./errors";
 import {
 	AI_EMBEDDING_DIM,
 	AI_EMBEDDING_MODEL,
-	completedProviderOutcomeIsUnknown,
 	createProvider,
 	flushProvider,
 	ProviderUsageSettlementError,
 	parseProviderUsage,
+	providerOutcomeIsUnknown,
 } from "./provider";
 import {
 	requestHash,
@@ -137,6 +137,8 @@ async function runEmbedding(
 			documentId: args.documentId,
 			platform: args.platform,
 			traceContent: args.traceContent,
+			traceAllowed: async () =>
+				await ctx.runQuery(internal.ai.runs.traceAllowed, { runId, userId }),
 		});
 		const started = await ctx.runMutation(
 			internal.ai.runs.markProviderStarted,
@@ -210,7 +212,7 @@ async function runEmbedding(
 			runId,
 			userId,
 			errorCode: errorCode(failure),
-			outcomeUnknown: completedProviderOutcomeIsUnknown(failure),
+			outcomeUnknown: providerOutcomeIsUnknown(failure),
 		});
 		throw error;
 	} finally {

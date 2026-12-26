@@ -7,6 +7,7 @@ import schema from "./schema";
 const modules: Record<string, () => Promise<unknown>> = {
 	"./schema.ts": () => import("./schema"),
 	"./http.ts": () => import("./http"),
+	"./ai/runs.ts": () => import("./ai/runs"),
 	"./files.ts": () => import("./files"),
 	"./account.ts": () => import("./account"),
 	"./accountGuard.ts": () => import("./accountGuard"),
@@ -182,5 +183,49 @@ describe("POST /upload-image-legacy", () => {
 		expect(await t.run((ctx) => ctx.db.query("blobs").collect())).toHaveLength(
 			0,
 		);
+	});
+});
+
+describe("POST /ai/transform before a run is reserved", () => {
+	const post = (body: string) => ({
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body,
+	});
+	const request = {
+		requestId: "request",
+		documentId: "not-a-document",
+		sourceNodeId: "node",
+		sourceHash: "hash",
+		instruction: "Shorten",
+		selection: "text",
+		platform: "web",
+		traceContent: false,
+	};
+
+	it.each([
+		[
+			"a signed-out writer",
+			null,
+			JSON.stringify(request),
+			401,
+			"unauthenticated",
+		],
+		["broken JSON", OWNER, "{", 400, "invalid_argument"],
+		["a missing field", OWNER, "{}", 400, "invalid_argument"],
+		[
+			"an unknown document",
+			OWNER,
+			JSON.stringify(request),
+			404,
+			"document_not_found",
+		],
+	] as const)("refuses %s with a code", async (_name, identity, body, status, code) => {
+		const t = convexTest(schema, modules);
+		const caller = identity ? t.withIdentity(identity) : t;
+		const response = await caller.fetch("/ai/transform", post(body));
+
+		expect(response.status).toBe(status);
+		expect(await response.json()).toMatchObject({ code });
 	});
 });

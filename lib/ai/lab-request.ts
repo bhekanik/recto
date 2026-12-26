@@ -35,7 +35,8 @@ export type LabRequestDeps = {
 	acknowledge: (requestId: string) => Promise<boolean>;
 };
 
-const STILL_RUNNING = "Assist is still working on this document.";
+const STILL_RUNNING =
+	"Assist is still working on this document. If it never finishes, you can start again about half an hour after it began.";
 const UNCLAIMED = "The result could not be loaded. Try again.";
 
 /** The server's refusals, in words the writer can act on (`AIClient.explain`). */
@@ -98,11 +99,13 @@ export async function runLabRequest<T>(
 		if (leftover) {
 			if (
 				leftover.status === "reserved" ||
-				leftover.status === "provider_started"
+				leftover.status === "provider_started" ||
+				leftover.status === "outcome_unknown"
 			)
 				return fail(STILL_RUNNING);
-			await deps.acknowledge(leftover.requestId);
+			const cleared = await deps.acknowledge(leftover.requestId);
 			if (!current()) return { status: "stale" };
+			if (!cleared) return fail(STILL_RUNNING);
 		}
 		const sourceHash = await sha256Text(source.markdown);
 		if (!current() || !owner.markSent(ticket)) return { status: "stale" };
