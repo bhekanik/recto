@@ -1,3 +1,4 @@
+@preconcurrency import ConvexMobile
 import Foundation
 import RectoHistory
 import RectoStore
@@ -72,7 +73,7 @@ public actor InMemoryTransport: RectoTransport {
   public private(set) var delayedCallsStarted = 0
   private var failingBodyReads: [String: Int] = [:]
   private var bodyReadWaiters: [CheckedContinuation<Void, Never>] = []
-  private var bodyReadsAreDelayed = false
+  private var bodyReadsToDelay = 0
   public private(set) var delayedBodyReadsStarted = 0
   public private(set) var cancelledBodyReads = 0
   public private(set) var documentStreamStarts = 0
@@ -125,17 +126,18 @@ public actor InMemoryTransport: RectoTransport {
     failingBodyReads[documentId] = count
   }
 
-  public func delayBodyReads() { bodyReadsAreDelayed = true }
+  public func delayBodyReads(count: Int = .max) { bodyReadsToDelay = count }
 
   public func releaseBodyReads() {
-    bodyReadsAreDelayed = false
+    bodyReadsToDelay = 0
     let waiters = bodyReadWaiters
     bodyReadWaiters.removeAll()
     for waiter in waiters { waiter.resume() }
   }
 
   private func awaitBodyReadGate() async {
-    guard bodyReadsAreDelayed else { return }
+    guard bodyReadsToDelay > 0 else { return }
+    bodyReadsToDelay -= 1
     delayedBodyReadsStarted += 1
     await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
@@ -275,6 +277,43 @@ public actor InMemoryTransport: RectoTransport {
     return try materialize(nodeId, index)
   }
 
+  private struct SentCommit: Decodable {
+    let documentId: String
+    let node: RemoteNode
+    let markdown: String
+    let wordCount: Double
+    let title: String?
+    let expectedHeadNodeId: String
+    let clientMutationId: String
+    let textSeenAt: Double?
+  }
+
+  private struct SentPointerMove: Decodable {
+    let documentId: String
+    let currentNodeId: String
+    let markdown: String
+    let wordCount: Double
+    let updatedAt: Double
+    let expectedPointerRevision: Double?
+    let title: String?
+    let clientMutationId: String?
+    let textSeenAt: Double?
+  }
+
+  private struct SentDraftSave: Decodable {
+    let documentId: String
+    let markdown: String
+    let wordCount: Double
+    let expectedUpdatedAt: Double
+    let expectedHeadNodeId: String?
+    let title: String?
+    let textSeenAt: Double?
+  }
+
+  private func received<T: Decodable>(_ args: [String: ConvexEncodable?]) throws -> T {
+    try JSONDecoder().decode(T.self, from: Data(args.convexEncode().utf8))
+  }
+
   // MARK: - RectoTransport
 
   public func createDocument(title: String, documentUuid: String) async throws
@@ -296,7 +335,8 @@ public actor InMemoryTransport: RectoTransport {
     return response
   }
 
-  public func commitEdit(_ request: CommitEditRequest) async throws -> CommitEditResponse {
+  public func commitEdit(_ commit: CommitEditRequest) async throws -> CommitEditResponse {
+    let request: SentCommit = try received(commit.convexArgs)
     try applyPreFault()
     commitAttempts.append(request.clientMutationId)
     if faults.first == .headlessDivergence {
@@ -309,7 +349,7 @@ public actor InMemoryTransport: RectoTransport {
     // are the same fact stated twice. If they disagree the caller is confused,
     // and inserting the node anyway would put an unmaterializable row in the DAG
     // forever.
-    guard request.parentNodeId == request.expectedHeadNodeId else {
+    guard request.node.parentNodeId == request.expectedHeadNodeId else {
       throw TransportFault.misparentedNode
     }
 
@@ -317,23 +357,19 @@ public actor InMemoryTransport: RectoTransport {
     if let last = document.lastCommit, last.clientMutationId == request.clientMutationId {
       return CommitEditResponse(
         committed: true, headNodeId: last.headNodeId, updatedAt: last.updatedAt,
-        pointerRevision: last.pointerRevision)
+        pointerRevision: last.pointerRevision, isReplay: true)
     }
 
+    if document.currentNodeId == request.expectedHeadNodeId {
+      keepUnseenDraft(of: document, replacedBy: request.markdown, textSeenAt: request.textSeenAt)
+    }
     // The node row is inserted regardless of the head check: the DAG is
     // append-only, so a node is never wrong — only the pointer is contended.
-    if !(nodes[request.documentId] ?? []).contains(where: { $0.nodeId == request.nodeId }) {
-      nodes[request.documentId, default: []].append(
-        RemoteNode(
-          nodeId: request.nodeId, parentNodeId: request.parentNodeId, patch: request.patch,
-          snapshot: request.snapshot,
-          selection: request.selection.map {
-            RemoteNode.Selection(anchor: Double($0.anchor), head: Double($0.head))
-          },
-          origin: request.origin, createdAt: request.createdAt, writing: request.writing))
+    if !(nodes[request.documentId] ?? []).contains(where: { $0.nodeId == request.node.nodeId }) {
+      nodes[request.documentId, default: []].append(request.node)
     }
 
-    if document.currentNodeId == request.nodeId {
+    if document.currentNodeId == request.node.nodeId {
       // Already the head — an earlier attempt got through and its answer was
       // lost. Record THIS attempt's key so a further replay is still answered
       // as a success, even if a pointer move has advanced the revision since.
@@ -344,7 +380,7 @@ public actor InMemoryTransport: RectoTransport {
       documents[request.documentId] = document
       return CommitEditResponse(
         committed: true, headNodeId: document.currentNodeId, updatedAt: document.updatedAt,
-        pointerRevision: document.pointerRevision)
+        pointerRevision: document.pointerRevision, isReplay: true)
     }
 
     guard document.currentNodeId == request.expectedHeadNodeId else {
@@ -356,16 +392,16 @@ public actor InMemoryTransport: RectoTransport {
 
     let updatedAt = tick()
     let pointerRevision = document.pointerRevision + 1
-    document.currentNodeId = request.nodeId
+    document.currentNodeId = request.node.nodeId
     document.markdown = request.markdown
-    document.wordCount = Double(request.wordCount)
+    document.wordCount = request.wordCount
     if document.titleMode == .derived, let title = request.title { document.title = title }
     document.updatedAt = updatedAt
     document.pointerRevision = pointerRevision
     // `commitEdit` writes the body and the head together, so the body's
     // provenance is exactly the node it just committed.
-    document.markdownHeadNodeId = request.nodeId
-    document.lastCommit = (request.clientMutationId, request.nodeId, updatedAt, pointerRevision)
+    document.markdownHeadNodeId = request.node.nodeId
+    document.lastCommit = (request.clientMutationId, request.node.nodeId, updatedAt, pointerRevision)
     documents[request.documentId] = document
 
     if faults.first == .dropAcknowledgement {
@@ -376,38 +412,38 @@ public actor InMemoryTransport: RectoTransport {
     notifyDocumentSubscribers()
     notifyNodeSubscribers(documentId: request.documentId)
     return CommitEditResponse(
-      committed: true, headNodeId: request.nodeId, updatedAt: updatedAt,
+      committed: true, headNodeId: request.node.nodeId, updatedAt: updatedAt,
       pointerRevision: pointerRevision)
   }
 
   /// `docNodes.append`: idempotent on (documentId, nodeId), and it never writes
   /// `currentNodeId`.
   public func appendNode(documentId: String, node: CommitEditRequest) async throws {
+    let node: RemoteNode = try received(node.appendArgs)
     try applyPreFault()
     guard documents[documentId] != nil else { throw TransportFault.documentNotFound }
     guard !(nodes[documentId] ?? []).contains(where: { $0.nodeId == node.nodeId }) else { return }
     guard node.patch.utf8.count + (node.snapshot?.utf8.count ?? 0) < 1_048_576 else {
       throw TransportFault.rowOverOneMebibyte
     }
-    nodes[documentId, default: []].append(
-      RemoteNode(
-        nodeId: node.nodeId, parentNodeId: node.parentNodeId, patch: node.patch,
-        snapshot: node.snapshot,
-        selection: node.selection.map {
-          RemoteNode.Selection(anchor: Double($0.anchor), head: Double($0.head))
-        },
-        origin: node.origin, createdAt: node.createdAt, writing: node.writing))
+    nodes[documentId, default: []].append(node)
     notifyNodeSubscribers(documentId: documentId)
   }
 
   public func updateCurrentNodeId(
     documentId: String, currentNodeId: String, markdown: String, wordCount: Int,
     updatedAt: Double, expectedPointerRevision: Double?, title: String? = nil,
-    clientMutationId: String? = nil
+    clientMutationId: String? = nil, textSeenAt: Double? = nil
   ) async throws -> UpdateCurrentNodeResponse {
+    let move: SentPointerMove = try received(
+      ConvexTransport.pointerMoveArgs(
+        documentId: documentId, currentNodeId: currentNodeId, markdown: markdown,
+        wordCount: wordCount, updatedAt: updatedAt,
+        expectedPointerRevision: expectedPointerRevision, title: title,
+        clientMutationId: clientMutationId, textSeenAt: textSeenAt))
     try applyPreFault()
-    guard var document = documents[documentId] else { throw TransportFault.documentNotFound }
-    if let clientMutationId, let last = document.lastPointerMove,
+    guard var document = documents[move.documentId] else { throw TransportFault.documentNotFound }
+    if let clientMutationId = move.clientMutationId, let last = document.lastPointerMove,
       last.clientMutationId == clientMutationId
     {
       return last.response
@@ -415,14 +451,14 @@ public actor InMemoryTransport: RectoTransport {
     // The server validates the pointer target (`Unknown currentNodeId`). A fake
     // that accepts anything lets a test pass against a state the deployment
     // cannot produce.
-    guard (nodes[documentId] ?? []).contains(where: { $0.nodeId == currentNodeId }) else {
+    guard (nodes[move.documentId] ?? []).contains(where: { $0.nodeId == move.currentNodeId }) else {
       throw TransportFault.unknownPointerTarget
     }
     // `convex/documents.ts`: a supplied revision is a compare-and-set and the
     // wall-clock comparison is the fallback for callers that omit one.
     let rejected =
-      expectedPointerRevision.map { $0 != document.pointerRevision }
-      ?? (updatedAt < document.updatedAt)
+      move.expectedPointerRevision.map { $0 != document.pointerRevision }
+      ?? (move.updatedAt < document.updatedAt)
     if rejected {
       // Lost the last-write-wins check: hand back the head that won so the
       // caller reconciles instead of guessing.
@@ -430,22 +466,23 @@ public actor InMemoryTransport: RectoTransport {
         applied: false, currentNodeId: document.currentNodeId, updatedAt: nil,
         pointerRevision: document.pointerRevision)
     }
+    keepUnseenDraft(of: document, replacedBy: move.markdown, textSeenAt: move.textSeenAt)
     let now = tick()
     let pointerRevision = document.pointerRevision + 1
-    document.currentNodeId = currentNodeId
-    document.markdown = markdown
-    document.wordCount = Double(wordCount)
+    document.currentNodeId = move.currentNodeId
+    document.markdown = move.markdown
+    document.wordCount = move.wordCount
     document.updatedAt = now
     document.pointerRevision = pointerRevision
-    document.markdownHeadNodeId = currentNodeId
-    if document.titleMode == .derived, let title { document.title = title }
+    document.markdownHeadNodeId = move.currentNodeId
+    if document.titleMode == .derived, let title = move.title { document.title = title }
     let response = UpdateCurrentNodeResponse(
-      applied: true, currentNodeId: currentNodeId, updatedAt: now,
+      applied: true, currentNodeId: move.currentNodeId, updatedAt: now,
       pointerRevision: pointerRevision)
-    if let clientMutationId {
+    if let clientMutationId = move.clientMutationId {
       document.lastPointerMove = (clientMutationId, response)
     }
-    documents[documentId] = document
+    documents[move.documentId] = document
     if faults.first == .dropAcknowledgement {
       _ = takeFault()
       throw TransportFault.offline
@@ -456,32 +493,61 @@ public actor InMemoryTransport: RectoTransport {
 
   public func updateMarkdown(
     documentId: String, markdown: String, wordCount: Int, expectedUpdatedAt: Double,
-    expectedHeadNodeId: String?, title: String?
+    expectedHeadNodeId: String?, title: String?, textSeenAt: Double? = nil
   ) async throws -> UpdateMarkdownResponse {
+    let save: SentDraftSave = try received(
+      ConvexTransport.draftSaveArgs(
+        documentId: documentId, markdown: markdown, wordCount: wordCount,
+        expectedUpdatedAt: expectedUpdatedAt, expectedHeadNodeId: expectedHeadNodeId,
+        title: title, textSeenAt: textSeenAt))
     try applyPreFault()
-    guard var document = documents[documentId] else { throw TransportFault.documentNotFound }
+    guard var document = documents[save.documentId] else { throw TransportFault.documentNotFound }
     // A diverged head is NOT retryable: accepting the draft would leave
     // `markdown` describing a branch that `currentNodeId` no longer points at.
-    if let expectedHeadNodeId, document.currentNodeId != expectedHeadNodeId {
+    if let expectedHeadNodeId = save.expectedHeadNodeId, document.currentNodeId != expectedHeadNodeId {
       return UpdateMarkdownResponse(
         updatedAt: document.updatedAt, stale: true, headMoved: true)
     }
-    guard document.updatedAt == expectedUpdatedAt else {
+    guard document.updatedAt == save.expectedUpdatedAt else {
       return UpdateMarkdownResponse(
         updatedAt: document.updatedAt, stale: true, headMoved: false)
     }
+    keepUnseenDraft(of: document, replacedBy: save.markdown, textSeenAt: save.textSeenAt)
     let now = tick()
-    document.markdown = markdown
-    document.wordCount = Double(wordCount)
+    document.markdown = save.markdown
+    document.wordCount = save.wordCount
     document.updatedAt = now
     // A caller that passed the CAS proved which head this text belongs to; a
     // legacy caller has not, so its write CLEARS the stamp rather than leaving a
     // stale one another device could promote into the wrong branch.
-    document.markdownHeadNodeId = expectedHeadNodeId
-    if document.titleMode == .derived, let title { document.title = title }
-    documents[documentId] = document
+    document.markdownHeadNodeId = save.expectedHeadNodeId
+    if document.titleMode == .derived, let title = save.title { document.title = title }
+    documents[save.documentId] = document
+    if faults.first == .dropAcknowledgement {
+      _ = takeFault()
+      throw TransportFault.offline
+    }
     notifyDocumentSubscribers()
     return UpdateMarkdownResponse(updatedAt: now, stale: false, headMoved: false)
+  }
+
+  private func keepUnseenDraft(
+    of document: Document, replacedBy markdown: String, textSeenAt: Double?
+  ) {
+    guard let textSeenAt, document.updatedAt > textSeenAt,
+      document.markdownHeadNodeId == document.currentNodeId,
+      !(document.markdown as NSString).isEqual(to: markdown)
+    else { return }
+    let head = try? materializeRemote(documentId: document.id, nodeId: document.currentNodeId)
+    if let head, (document.markdown as NSString).isEqual(to: head) { return }
+    let noChange = TextPatch(from: 0, to: 0, insert: "")
+    nodes[document.id, default: []].append(
+      RemoteNode(
+        nodeId: UUID().uuidString, parentNodeId: document.currentNodeId,
+        patch: (head.map { computePatch($0, document.markdown) } ?? noChange).encoded,
+        snapshot: head == nil ? document.markdown : nil, selection: nil, origin: "server",
+        createdAt: document.updatedAt))
+    notifyNodeSubscribers(documentId: document.id)
   }
 
   /// Titles in the order `rename` received them, for drain-ordering tests.

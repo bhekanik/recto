@@ -113,6 +113,73 @@ struct WritingStateSessionTests {
     #expect(await again.currentState?.writing == added)
   }
 
+  @Test("a wording is stored whether or not the server has the text it was made from", arguments: [true, false])
+  func keepAroundAcknowledgement(acknowledged: Bool) async throws {
+    let (directory, harness, localId, session) = try await openLocal(draft)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let added = try await addPressure(session, to: draft)
+    let typed = draft + " More."
+    try await harness.type(typed, in: session, localId: localId, acknowledged: acknowledged)
+
+    let group = added.alternatives[0]
+    let choice = try #require(added.choosing(group.candidates[1].id, in: group.id, markdown: typed))
+    #expect(try await session.applyWriting(
+      expectedMarkdown: typed, replacing: choice.range, with: choice.text, writing: choice.state))
+    let kept = "Much of the pressure in design. More."
+    #expect(await session.currentState?.markdown == kept)
+    let stored = try #require(try await harness.store.document(localId: localId))
+    #expect(stored.displayMarkdown == kept)
+    #expect(stored.markdown == kept)
+    #expect(try await session.undo())
+    #expect(await session.currentState?.markdown == typed)
+  }
+
+  @Test("a rewrite is stored, with its title, whether or not the server has the text it was made from",
+    arguments: [true, false])
+  func rewriteAroundAcknowledgement(acknowledged: Bool) async throws {
+    let (directory, harness, localId, session) = try await openLocal(draft)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let typed = "# Old\n\nBody."
+    try await harness.type(typed, in: session, localId: localId, acknowledged: acknowledged)
+    let nodes = try await harness.store.nodes(documentLocalId: localId).count
+
+    #expect(try await session.applyRewrite(expectedMarkdown: typed, with: "# New\n\nBody.", origin: "ai:x") != nil)
+    let stored = try #require(try await harness.store.document(localId: localId))
+    #expect(stored.displayMarkdown == "# New\n\nBody.")
+    #expect(stored.title == "New")
+    #expect(try await harness.store.nodes(documentLocalId: localId).count == nodes + 1)
+    #expect(try await session.undo())
+    #expect(try await harness.store.document(localId: localId)?.displayMarkdown == typed)
+  }
+
+  @Test("a rewrite of text the web has since changed goes nowhere", arguments: [true, false])
+  func rewriteOfOldText(open: Bool) async throws {
+    let (directory, harness, localId, session) = try await openLocal(draft)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let document = try #require(try await harness.store.document(localId: localId))
+    let web = draft + " Web."
+    let node = DocNodeRecord(
+      documentLocalId: localId, nodeId: ulid(), parentNodeId: document.localHeadNodeId,
+      patch: computePatch(draft, web).encoded, origin: "web", createdAt: document.updatedAt + 1)
+    try await harness.store.mergeRemoteNodes(documentLocalId: localId, nodes: [node])
+    _ = try await harness.store.moveHead(
+      documentLocalId: localId, to: node.nodeId, markdown: web, wordCount: 7,
+      expectedHeadNodeId: document.localHeadNodeId, job: nil)
+    if !open { await session.freeze() }
+    let nodes = try await harness.store.nodes(documentLocalId: localId).count
+
+    if open {
+      #expect(try await session.applyRewrite(expectedMarkdown: draft, with: "Mine.", origin: "ai:x") == nil)
+      #expect(await session.currentState?.markdown == web)
+    } else {
+      await #expect(throws: SessionError.self) {
+        try await session.applyRewrite(expectedMarkdown: web, with: "Mine.", origin: "ai:x")
+      }
+    }
+    #expect(try await harness.store.document(localId: localId)?.markdown == web)
+    #expect(try await harness.store.nodes(documentLocalId: localId).count == nodes)
+  }
+
   @Test("alternatives sync to another Mac, and an older client's edit shifts them instead of erasing them")
   func syncAndOlderClients() async throws {
     let server = InMemoryTransport()

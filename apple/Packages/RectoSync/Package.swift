@@ -29,7 +29,10 @@ let package = Package(
     ),
     .target(
       name: "RectoSyncTesting",
-      dependencies: ["RectoSync", "RectoStore", "RectoHistory"],
+      dependencies: [
+        .product(name: "ConvexMobile", package: "convex-swift"),
+        "RectoSync", "RectoStore", "RectoHistory",
+      ],
       swiftSettings: [.swiftLanguageMode(.v6)]
     ),
     .testTarget(
