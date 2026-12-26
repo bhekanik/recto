@@ -35,13 +35,50 @@ describe("sentencesAt", () => {
 	});
 });
 
+it("does not split a flag whose note has a full stop", () => {
+	const flag = "<!--flag: Check this. Fix it.-->";
+	const markdown = `It has various${flag} forms. Next.`;
+	expect(at(markdown, "various")).toBe(`It has various${flag} forms.`);
+	expect(at(`Mind various things.${flag} Next.`, "various")).toBe(
+		`Mind various things.${flag}`,
+	);
+});
+
 describe("placeOf", () => {
-	const rewrites = { passage: "Two.", from: 5, texts: [] };
-	it("follows the sentence, and gives up when it is not clear", () => {
-		expect(placeOf("One. Two.", rewrites)).toEqual({ from: 5, to: 9 });
-		expect(placeOf("Zero. One. Two.", rewrites)).toEqual({ from: 11, to: 15 });
-		expect(placeOf("Two. One. Two.", rewrites)).toBeNull();
-		expect(placeOf("One. Too.", rewrites)).toBeNull();
+	const draft = "One. Two is here.";
+	const place = (after: string, from = 5, before = draft, passage?: string) =>
+		placeOf(after, {
+			draft: before,
+			from,
+			passage: passage ?? before.slice(from),
+		});
+
+	it("follows the sentence through edits around it", () => {
+		expect(place(draft)).toEqual({ from: 5, to: 17 });
+		expect(place("New.\n\nOne. Two is here.")).toEqual({ from: 11, to: 23 });
+		expect(place("One. Two is here. More.")).toEqual({ from: 5, to: 17 });
+		expect(place("One. Too is here.")).toBeNull();
+	});
+
+	const same = "Same sentence.";
+	it.each([
+		["the clicked copy was edited", `${same} ${same}`, `${same} It is new.`],
+		["an earlier copy went", `${same} ${same} ${same}`, `${same} ${same}`],
+		["a copy came before it", `One. ${same}`, `${same} One. ${same}`],
+		[
+			"an earlier paragraph went",
+			`${same}\n\n${same}\n\n${same}`,
+			`${same}\n\n${same}`,
+		],
+	])("gives up when %s", (_name, before, after) => {
+		expect(place(after, before.indexOf(same, 1) || 0, before, same)).toBeNull();
+	});
+
+	it.each([
+		["a heading got longer", "# A big thing", "# A big thing happened", 2],
+		["a clause came first", "It has forms.", "In practice, It has forms.", 0],
+	])("gives up when %s", (_name, before, after, from) => {
+		expect(place(after, from, before)).toBeNull();
 	});
 });
 
@@ -55,16 +92,38 @@ describe("keepsMarkup", () => {
 		["A plain one.", "- A list", false],
 		["A plain one.", "# A heading", false],
 		["Mind this.<!--flag: x-->", "Mind it.", false],
+		["Has forms[^1].\n\n[^1]: Note.", "Has forms\\[^1].", false],
+		[
+			"See [docs](https://a.b) for forms[^1].\n\n[^1]: Note.",
+			'See [docs](https://a.b "[^1]") for forms.',
+			false,
+		],
+		[
+			"A [link][x] has [other](https://b.c) forms.\n\n[x]:\n  https://a.b",
+			"A link has [other](https://b.c) forms.",
+			false,
+		],
+		["It has various forms.", "It has `forms.", false],
+		["It has various forms.", "It has [forms](https://a.b", false],
+		["It takes ~10 various steps.", "*It takes ten steps.", false],
+		["It takes ~10 various steps.", "It takes ~10 steps.", true],
+		["5 \\* 3 various things.", "*3 things.", false],
+		["Read the [guide](https://a.b) now.", "Read the [](https://a.b).", false],
+		["![A cat](https://a.b/c.png) here.", "![](https://a.b/c.png)", false],
 	])("compares %j with %j", (markdown, text, kept) => {
-		const to = markdown.split("\n")[0]?.length ?? 0;
-		expect(keepsMarkup(markdown, { from: 0, to }, text)).toBe(kept);
+		const [first = ""] = markdown.split("\n");
+		expect(
+			keepsMarkup(
+				markdown,
+				markdown.replace(first, () => text),
+			),
+		).toBe(kept);
 	});
 
 	it("refuses a wording that breaks a table", () => {
 		const table = "| A | B |\n| - | - |\n| One thing | Two |";
-		const from = table.indexOf("One");
-		const range = { from, to: from + "One thing".length };
-		expect(keepsMarkup(table, range, "One")).toBe(true);
-		expect(keepsMarkup(table, range, "One | x\n\nTwo")).toBe(false);
+		const now = (text: string) => table.replace("One thing", text);
+		expect(keepsMarkup(table, now("One"))).toBe(true);
+		expect(keepsMarkup(table, now("One | x\n\nTwo"))).toBe(false);
 	});
 });

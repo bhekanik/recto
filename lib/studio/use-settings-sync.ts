@@ -173,6 +173,7 @@ export function useSettingsSync(
 		const others = unsent.filter(
 			(key) => !dirtyRef.current.has(key) && waiting.includes(key),
 		);
+		if (server) elsewhereRef.current = { json, unsent: others };
 		const own = new Set(SYNCED_KEYS.filter((key) => !others.includes(key)));
 		const stored = {
 			json: serializeSynced(mergeSyncedJson(settingsRef.current, json, own)),
@@ -201,12 +202,13 @@ export function useSettingsSync(
 	useEffect(() => {
 		const onStorage = ({ key }: StorageEvent) => {
 			const account = accountRef.current;
-			if (!account || key !== accountSettingsKey(account)) return;
+			if (!account) return;
+			if (key !== null && key !== accountSettingsKey(account)) return;
 			const stored = readAccountSettings(account);
-			if (!stored) return;
+			storedRef.current = "";
 			elsewhereRef.current = {
-				json: stored.json,
-				unsent: syncedKeysIn(stored.unsent).filter(
+				json: stored?.json ?? "{}",
+				unsent: syncedKeysIn(stored?.unsent ?? []).filter(
 					(unsent) => !dirtyRef.current.has(unsent),
 				),
 			};

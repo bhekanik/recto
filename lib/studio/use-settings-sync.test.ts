@@ -569,6 +569,48 @@ describe("a second account on the same browser", () => {
 		expect(kept()).toMatchObject({ theme: "aurora", unsent: ["theme"] });
 	});
 
+	it("does not bring back another tab's word that was deleted since", () => {
+		const words = { ...DEFAULTS, dictionary: ["Valkyrie"] };
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		hearOtherTab(words, ["dictionary"]);
+		state.remote = { json: serializeSynced(words), updatedAt: 6 };
+		render(DEFAULTS);
+		expect(kept()).toMatchObject({ dictionary: ["Valkyrie"], unsent: [] });
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 7 };
+		render(DEFAULTS);
+		expect(kept()).toMatchObject({ dictionary: [], unsent: [] });
+	});
+
+	it("writes its own unsent change again after another tab wrote over it", () => {
+		state.remote = undefined;
+		render(DEFAULTS);
+		act(() => setSettingsExternally?.({ ...latest, theme: "aurora" }));
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		act(() => setSettingsExternally?.({ ...latest, theme: "aurora" }));
+		expect(kept()).toMatchObject({ theme: "aurora", unsent: ["theme"] });
+		hearOtherTab({ ...DEFAULTS, theme: "twilight" }, []);
+		act(() => setSettingsExternally?.({ ...latest, appearance: "dark" }));
+		expect(kept()).toMatchObject({ theme: "aurora", unsent: ["theme"] });
+	});
+
+	it("forgets another tab's change when the storage was cleared", () => {
+		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
+		render(DEFAULTS);
+		hearOtherTab({ ...DEFAULTS, dictionary: ["Valkyrie"] }, ["dictionary"]);
+		storageBacking.clear();
+		act(() => {
+			window.dispatchEvent(new StorageEvent("storage", { key: null }));
+		});
+		act(() => setSettingsExternally?.({ ...latest, theme: "aurora" }));
+		expect(kept()).toMatchObject({
+			theme: "aurora",
+			dictionary: [],
+			unsent: ["theme"],
+		});
+	});
+
 	it("keeps this tab's own value when both tabs changed the same setting", () => {
 		state.remote = { json: serializeSynced(DEFAULTS), updatedAt: 5 };
 		render(DEFAULTS);

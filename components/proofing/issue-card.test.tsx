@@ -133,7 +133,7 @@ beforeEach(async () => {
 		clear: () => {},
 		replace: vi.fn(() => true),
 		reveal: vi.fn(() => true),
-		placeCaret: () => null,
+		offsetOf: () => null,
 		rect: () => new DOMRect(10, 10, 20, 10),
 		element: () => editor,
 		next: (among) => [FIRST.id, SECOND.id].find((id) => among.has(id)) ?? null,
@@ -239,6 +239,7 @@ describe("suggested rewrites", () => {
 		fixes: [],
 	});
 	const rewrites = {
+		draft: "These things exist.",
 		passage: "These things exist.",
 		from: 0,
 		texts: ["Desire exists.", "Both exist."],
@@ -288,6 +289,7 @@ describe("suggested rewrites", () => {
 
 	it("shows the words without their marks, and uses them with the marks", async () => {
 		const bold = {
+			draft: "**These things exist. They** do.",
 			passage: "**These things exist.",
 			from: 0,
 			texts: ["**Both exist.**"],

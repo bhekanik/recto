@@ -106,6 +106,88 @@ describe("rewrites", () => {
 		});
 	});
 
+	it.each([
+		[
+			"in straight quotes when the draft has curly ones",
+			"It doesn’t work well. It has various forms. It won’t help you.",
+			"It doesn't work well. It has forms. It won't help you.",
+			["It has forms."],
+		],
+		[
+			"after a closing mark",
+			"**We looked at it.** It has various forms.",
+			"**We looked at it.** It has forms.",
+			["It has forms."],
+		],
+		[
+			"after a closing quote",
+			"“We looked at it.” It has various forms.",
+			'"We looked at it." It has forms.',
+			["It has forms."],
+		],
+		[
+			"in brackets",
+			"(We looked at it.) It has various forms.",
+			"(We looked at it.) It has forms.",
+			["It has forms."],
+		],
+		[
+			"before a footnote",
+			"We looked at it.[^1] It has various forms.",
+			"We looked at it.[^1] It has forms.",
+			["It has forms."],
+		],
+		[
+			"at the start of a list item",
+			"- We looked at it. It has various forms.",
+			"We looked at it. It has forms.",
+			["It has forms."],
+		],
+		[
+			"on both sides with nothing between",
+			"First sentence here. It has various forms. Last sentence here.",
+			"First sentence here. Last sentence here.",
+			[],
+		],
+		[
+			"on both sides with only a mark between",
+			"First sentence here. It has various forms. Last sentence here.",
+			"First sentence here. ** Last sentence here.",
+			[],
+		],
+	])("cuts a repeated sentence %s", (_where, source, text, rewrites) => {
+		const passage = "It has various forms.";
+		const reply = JSON.stringify({ alternatives: [text] });
+		expect(
+			parseRewrites(reply, passage, source, source.indexOf(passage)),
+		).toEqual({ rewrites });
+	});
+
+	it.each([
+		[
+			"There are various things I want to say.",
+			" I want to help.",
+			"Specifically, I want to help.",
+		],
+		[
+			"This has various problems.",
+			" Talk to Dr. Jones right now.",
+			"It fails. Talk to Dr. Smith instead.",
+		],
+	])("never cuts a sentence short: %j", (passage, after, text) => {
+		const reply = JSON.stringify({ alternatives: [text] });
+		expect(parseRewrites(reply, passage, passage + after, 0)).toEqual({
+			rewrites: [text],
+		});
+	});
+
+	it("offers nothing without words", () => {
+		const reply = JSON.stringify({ alternatives: ["**", "[](https://a.b)"] });
+		expect(parseRewrites(reply, "It has forms.", "It has forms.", 0)).toEqual({
+			rewrites: [],
+		});
+	});
+
 	it("keeps a rewrite that only shares short words with the next sentence", () => {
 		const source = "It has various papers. It did.";
 		const reply = JSON.stringify({ alternatives: ["It has papers. It did."] });

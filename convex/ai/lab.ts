@@ -565,33 +565,66 @@ Give up to three rewrites of the whole passage, best first. Each one must remove
 Each rewrite takes the place of the passage exactly, so it must follow from the sentence before and lead to the sentence after. Keep the meaning, the writer's voice and their spelling conventions. Prefer plain, short words. A hard sentence may become two or three sentences. Do not add facts, names, numbers or a metaphor that the passage does not have. Do not add a dash, or a contrast such as "not this, but that", that the passage does not have. Keep its Markdown: links, emphasis, code, comments and footnote marks.
 Reply with JSON only: {"alternatives":["rewrite one","rewrite two"]}`;
 
-const MARKS = "[*_~`]*";
+const SENTENCE_BREAK = /[.!?…](?:\[\^[^\]\s]+\]|["'“”‘’)\]*_~`])*\s+/g;
+const LIST_OR_QUOTE = /^(?:(?:>|[-+]|\d+[.)]|#{1,6}|\[[ xX]\])(?: |$))+$/;
+const LETTER = /[\p{L}\p{N}]/u;
 
-function sentencePattern(text = ""): string | null {
-	const words = text
+function plainOf(text: string): string {
+	return text
 		.replace(/[*_~`]/g, "")
-		.trim()
-		.split(/\s+/);
-	if (words.length < 3) return null;
-	return words
-		.map((word) => word.replace(/[\\^$.|?+()[\]{}]/g, "\\$&"))
-		.join(`${MARKS}\\s+${MARKS}`);
+		.replace(/[‘’]/g, "'")
+		.replace(/[“”]/g, '"')
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+function startsIn(text: string): number[] {
+	const ends = text.matchAll(SENTENCE_BREAK);
+	return [0, ...[...ends].map(({ 0: end, index }) => index + end.length)];
+}
+
+function isLongEnough(plain: string): boolean {
+	return plain.split(" ").length > 2;
 }
 
 function withoutNeighbours(source: string, from: number, to: number) {
-	const sentences = (text = "") => text.match(/[^.!?]+[.!?]*/g) ?? [];
-	const before = source.slice(0, from).split("\n").at(-1)?.trimEnd();
-	const after = source.slice(to).split("\n", 1)[0];
-	const previous = sentencePattern(sentences(before).at(-1));
-	const next = sentencePattern(sentences(after)[0]);
-	return (text: string) => {
-		const start = previous
-			? text.replace(new RegExp(`^${MARKS}${previous}${MARKS}\\s+`), "")
-			: text;
-		return next
-			? start.replace(new RegExp(`\\s+${MARKS}${next}.*$`), "")
-			: start;
+	const before = plainOf(
+		source
+			.slice(0, from)
+			.split(/\n[ \t]*\n/)
+			.at(-1) ?? "",
+	);
+	const after = plainOf(source.slice(to).split(/\n[ \t]*\n/, 1)[0] ?? "");
+	const isPrevious = (text: string) => {
+		const plain = plainOf(text);
+		if (!isLongEnough(plain) || !before.endsWith(plain)) return false;
+		const rest = before.slice(0, before.length - plain.length);
+		return (
+			!rest || LIST_OR_QUOTE.test(rest) || startsIn(rest).at(-1) === rest.length
+		);
 	};
+	const isNext = (text: string) => {
+		const plain = plainOf(text);
+		return (
+			isLongEnough(plain) &&
+			after.startsWith(plain) &&
+			!(
+				LETTER.test(plain.at(-1) ?? "") &&
+				LETTER.test(after[plain.length] ?? "")
+			)
+		);
+	};
+	return (text: string) => {
+		const ends = [...startsIn(text).slice(1), text.length];
+		const end = ends.findLast((at) => isPrevious(text.slice(0, at))) ?? 0;
+		const rest = text.slice(end);
+		const next = startsIn(rest).find((at) => isNext(rest.slice(at)));
+		return rest.slice(0, next).trimEnd();
+	};
+}
+
+function hasWords(text: string): boolean {
+	return LETTER.test(text.replace(/\]\([^)]*\)/g, ""));
 }
 
 export function parseRewrites(
@@ -610,7 +643,7 @@ export function parseRewrites(
 	const rewrites = alternatives
 		.map((text) => cut(text.replace(/\s*\n\s*/g, " ")))
 		.map((text) => (curly ? text.replace(/(?<=\p{L})'(?=\p{L})/gu, "’") : text))
-		.filter((text) => text !== passage);
+		.filter((text) => hasWords(text) && text !== passage);
 	return { rewrites: [...new Set(rewrites)].slice(0, MAX_REWRITES) };
 }
 

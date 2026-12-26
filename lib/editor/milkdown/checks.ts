@@ -284,7 +284,10 @@ export function checksPlugin(): Plugin<DecorationSet> {
 	});
 }
 
-export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
+export function milkdownChecks(
+	getView: () => EditorView | null,
+	offsetAt: (at: number) => number | null = () => null,
+): CheckSurface {
 	const find = (view: EditorView, id: string) =>
 		marksIn(view).find((mark) => mark.issue.id === id);
 
@@ -371,17 +374,10 @@ export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
 			view.dispatch(tr.scrollIntoView());
 			return true;
 		},
-		placeCaret(id) {
+		offsetOf(id) {
 			const view = getView();
 			const mark = view && find(view, id);
-			if (!view || !mark) return null;
-			const { tr, selection } = view.state;
-			const before = selection.getBookmark();
-			view.dispatch(tr.setSelection(TextSelection.create(tr.doc, mark.from)));
-			return () => {
-				const { tr } = view.state;
-				view.dispatch(tr.setSelection(before.resolve(tr.doc)));
-			};
+			return mark ? offsetAt(mark.from) : null;
 		},
 		rect(id) {
 			const view = getView();

@@ -55,6 +55,19 @@ export function fittingCuts(cuts: readonly LabCut[], length: number): LabCut[] {
 	return fitting;
 }
 
+export function followCuts(
+	cuts: readonly LabCut[],
+	base: string,
+	shown: string,
+): LabCut[] {
+	if (base === shown) return [...cuts];
+	const { words } = followThroughBlocks(base, shown);
+	return cuts.flatMap((cut) => {
+		const place = words(cut);
+		return place ? [{ ...cut, ...place }] : [];
+	});
+}
+
 export function proposalFor(
 	target: TrimTarget,
 	base: string,

@@ -88,7 +88,7 @@ export function unitsOf(
 	return units;
 }
 
-export function parsePassage(passage: string, markdown: string) {
+function parsePassage(passage: string, markdown: string) {
 	const definitions = passage.includes("[")
 		? (markdown.match(LINK_DEFINITION) ?? [])
 		: [];

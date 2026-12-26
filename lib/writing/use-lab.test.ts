@@ -162,7 +162,8 @@ const open = async (mode: Mode, text: string) =>
 	mode === "rich" ? openRich(text) : openCode(mode, text);
 
 const SAVED = {
-	getHeadNodeId: () => "node",
+	getHeadNodeId: (): string | null => "node",
+	getHeldText: (): string | null => null,
 	flush() {},
 	hasPendingDraft: () => false,
 	hasPendingWrites: false,
@@ -779,11 +780,8 @@ const SEEN =
 it.each(MODES)("rewrites the marked sentence in %s", async (mode) => {
 	const surface = await open(mode, SEEN);
 	const markdown = surface.handle.getCanonicalMarkdown();
-	const putCaretBack = vi.fn();
-	const placeCaret = vi.fn(() => putCaretBack);
 	Object.assign(surface.handle, {
-		checks: { placeCaret },
-		getMarkdownCaret: () => markdown.indexOf("various"),
+		checks: { offsetOf: () => markdown.indexOf("various") },
 	});
 	const commitWriting = vi.fn();
 	const lab = mountLab(surface, {
@@ -802,7 +800,6 @@ it.each(MODES)("rewrites the marked sentence in %s", async (mode) => {
 	const answer: { current: Rewrites | null } = { current: null };
 	await act(async () => {
 		answer.current = await lab().rewriteIssue(issue, { isQuiet: true });
-		expect(putCaretBack).toHaveBeenCalledOnce();
 	});
 	const passage =
 		"The _film_ explores [love](https://a.b) in its various forms.";
@@ -826,41 +823,106 @@ it.each(MODES)("rewrites the marked sentence in %s", async (mode) => {
 	expect(commitWriting).toHaveBeenCalledOnce();
 });
 
-it("saves the tidy form first when the saved draft is written another way", async () => {
-	const surface = await open("raw", "A *first* pillar.");
-	let recorded = surface.read();
-	let head = "opened";
-	const recordChange = vi.fn((change: { text: { typed: string } }) => {
-		recorded = change.text.typed;
-		head = "tidy";
-	});
-	const lab = mountLab(surface, {
-		...SAVED,
-		getHeadNodeId: () => head,
-		getRecordedText: () => recorded,
-		recordChange,
-	} as typeof SAVED);
-	for (let run = 0; run < 2; run++) {
-		runReview.mockResolvedValueOnce({ assessment: "", findings: [] });
+describe("a saved draft that is written another way", () => {
+	const recorded = "A *first* very old pillar.\n\nThe *end* now.";
+	const openRecorded = async () => {
+		const surface = await open("raw", recorded);
+		const commit = vi.fn();
+		const lab = mountLab(surface, {
+			...SAVED,
+			getRecordedText: () => recorded,
+			flush: vi.fn(),
+			recordChange: commit,
+			commitWriting: commit,
+		} as typeof SAVED);
+		return { surface, lab, commit };
+	};
+
+	it("is read as it is saved, and the findings go on the draft on screen", async () => {
+		const { surface, lab, commit } = await openRecorded();
+		const from = recorded.indexOf("pillar");
+		runReview.mockResolvedValueOnce({
+			assessment: "",
+			findings: [{ from, to: from + 6, reason: "x" }],
+		});
 		await act(() => lab().startReview("clarity"));
 		expect(runReview).toHaveBeenLastCalledWith(
-			expect.objectContaining({
-				sourceNodeId: "tidy",
-				sourceHash: await sha256Text("A _first_ pillar."),
-			}),
+			expect.objectContaining({ sourceHash: await sha256Text(recorded) }),
 		);
-	}
-	expect(recordChange).toHaveBeenCalledOnce();
+		const review = lab().review;
+		expect(review?.text).toBe(surface.handle.getCanonicalMarkdown());
+		expect(shownWords(review ?? null)).toEqual(["pillar"]);
+		expect(commit).not.toHaveBeenCalled();
+	});
+
+	it("gets its cuts on the draft on screen", async () => {
+		const { surface, lab, commit } = await openRecorded();
+		const from = recorded.indexOf("very ");
+		runReview.mockResolvedValueOnce({
+			cuts: [{ from, to: from + 5, reason: "x" }],
+			dropped: 0,
+		});
+		await act(() => lab().trim(10));
+		const { proposal } = lab();
+		const cut = proposal?.cuts[0];
+		expect(proposal?.base).toBe(surface.handle.getCanonicalMarkdown());
+		expect(cut && proposal?.base.slice(cut.from, cut.to)).toBe("very ");
+		expect(commit).not.toHaveBeenCalled();
+	});
+});
+
+it.each([
+	["its history is not loaded", { getRecordedText: () => null }],
+	["a newer version is on its way", { getHeadNodeId: () => null }],
+	["another window's words are held", { getHeldText: () => "Held." }],
+])("saves and sends nothing while %s", async (_when, waiting) => {
+	const surface = await open("raw", "");
+	const flush = vi.fn();
+	const recordChange = vi.fn();
+	const state = { isWaiting: true };
+	const during = Object.entries(waiting);
+	const controller = {
+		...SAVED,
+		getRecordedText: (): string | null => surface.read(),
+		flush,
+		recordChange,
+	};
+	const gated = Object.fromEntries(
+		Object.entries(controller).map(([key, value]) => {
+			const held = during.find(([name]) => name === key)?.[1];
+			return held && typeof value === "function"
+				? [key, () => (state.isWaiting ? held() : (value as () => unknown)())]
+				: [key, value];
+		}),
+	);
+	const lab = mountLab(surface, gated as typeof SAVED);
+	runReview.mockClear();
+	runReview.mockResolvedValueOnce({ assessment: "", findings: [] });
+	let pass = Promise.resolve();
+	act(() => {
+		pass = lab().startReview("clarity");
+	});
+	await act(() => new Promise((resolve) => setTimeout(resolve, 250)));
+	expect(flush).not.toHaveBeenCalled();
+	expect(runReview).not.toHaveBeenCalled();
+	state.isWaiting = false;
+	await act(() => pass);
+	expect(runReview).toHaveBeenCalledOnce();
+	expect(recordChange).not.toHaveBeenCalled();
 });
 
 describe("a click on a marked word", () => {
 	const issue = { id: "x", text: "various", message: "Vague." } as Issue;
-	const click = async (shown: string, saved: string, isQuiet = true) => {
+	const click = async (
+		shown: string,
+		saved: string,
+		isQuiet = true,
+		at?: number,
+	) => {
 		const surface = await open("raw", shown);
 		const markdown = surface.handle.getCanonicalMarkdown();
 		Object.assign(surface.handle, {
-			checks: { placeCaret: () => () => {} },
-			getMarkdownCaret: () => markdown.indexOf("various"),
+			checks: { offsetOf: () => at ?? markdown.indexOf("various") },
 		});
 		const flush = vi.fn();
 		const recordChange = vi.fn();
@@ -882,7 +944,7 @@ describe("a click on a marked word", () => {
 	it("saves nothing while another window types in the same draft", async () => {
 		const saved = "It has various forms.";
 		const { answer, flush, recordChange } = await click(
-			`Typed in the other window. ${saved}`,
+			`Typed in the other window.\n\n${saved}`,
 			saved,
 		);
 		expect(flush).not.toHaveBeenCalled();
@@ -895,7 +957,39 @@ describe("a click on a marked word", () => {
 				passageFrom: 0,
 			}),
 		);
-		expect(answer).toMatchObject({ from: 27, texts: ["It has forms."] });
+		expect(answer).toMatchObject({ from: 28, texts: ["It has forms."] });
+	});
+
+	it("asks about the copy that was clicked, not the first one", async () => {
+		const copy = "It has various forms.";
+		const markdown = `${copy}\n\nNew section.\n\n${copy}`;
+		const at = markdown.lastIndexOf("various");
+		await click(markdown, markdown, false, at);
+		expect(runReview).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ passageFrom: markdown.lastIndexOf(copy) }),
+		);
+	});
+
+	it("asks nothing when only another copy is saved", async () => {
+		const copy = "It has various forms.";
+		const markdown = `${copy}\n\nNew section.\n\n${copy}`;
+		const at = markdown.lastIndexOf("various");
+		const { answer } = await click(markdown, copy, true, at);
+		expect(answer).toBeNull();
+		expect(runReview).not.toHaveBeenCalled();
+	});
+
+	it("changes no other copy when the clicked one was edited", async () => {
+		const copy = "It has various forms.";
+		const { lab, answer, commitWriting, surface } = await rewriteIn(
+			`${copy} ${copy}`,
+			["It has forms."],
+			copy.length + 1,
+		);
+		expect(answer.from).toBe(copy.length + 1);
+		surface.type(`${copy} ${copy}`, `${copy} It has many shapes.`);
+		expect(lab().applyRewrite(answer, "It has forms.")).toBe(false);
+		expect(commitWriting).not.toHaveBeenCalled();
 	});
 
 	it("saves no tidy form, also when a button asked for the rewrite", async () => {
@@ -912,11 +1006,10 @@ describe("a click on a marked word", () => {
 		}
 	});
 
-	async function rewriteIn(shown: string, rewrites: string[]) {
+	async function rewriteIn(shown: string, rewrites: string[], from = 0) {
 		const surface = await open("raw", shown);
 		Object.assign(surface.handle, {
-			checks: { placeCaret: () => () => {} },
-			getMarkdownCaret: () => shown.indexOf("various"),
+			checks: { offsetOf: () => shown.indexOf("various", from) },
 		});
 		const commitWriting = vi.fn();
 		const lab = mountLab(surface, {
@@ -931,7 +1024,7 @@ describe("a click on a marked word", () => {
 			answer.current = await lab().rewriteIssue(issue, { isQuiet: true });
 		});
 		if (!answer.current) throw new Error("no answer");
-		return { lab, answer: answer.current, commitWriting };
+		return { lab, answer: answer.current, commitWriting, surface };
 	}
 
 	it.each([

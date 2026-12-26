@@ -220,6 +220,10 @@ function offsetInCanonical(
 	return caretOffsetIn(normalizeMarkdown(marked), sentinel, canonical);
 }
 
+function markdownOffset({ state }: EditorView, at: number): number {
+	return offsetInCanonical(state.doc.toString(), at) ?? at;
+}
+
 function rangeInSource(
 	view: EditorView,
 	markdown: string,
@@ -767,9 +771,7 @@ export const CodeMirrorEditor = forwardRef<
 		getMarkdownCaret() {
 			const view = viewRef.current;
 			if (!view) return null;
-			const text = view.state.doc.toString();
-			const head = view.state.selection.main.head;
-			return offsetInCanonical(text, head) ?? head;
+			return markdownOffset(view, view.state.selection.main.head);
 		},
 		getMarkdownSelection() {
 			const view = viewRef.current;
@@ -850,7 +852,7 @@ export const CodeMirrorEditor = forwardRef<
 			return viewRef.current;
 		},
 		flags: codeMirrorFlagEditing(() => viewRef.current),
-		checks: codeMirrorChecks(() => viewRef.current),
+		checks: codeMirrorChecks(() => viewRef.current, markdownOffset),
 		metaphor: {
 			reveal() {
 				const view = viewRef.current;
