@@ -258,7 +258,8 @@ export function useDocumentSync({
 	 * Record where the server got to. Revisions only ever move forwards, and
 	 * only the acknowledgement that owns the newest accepted revision may say
 	 * what the server now holds — an older completion arriving late would
-	 * otherwise declare its stale text to be the current baseline.
+	 * otherwise declare its stale text to be the current baseline. A null
+	 * `markdown` is a refusal: it says how new the server is, not what is shown.
 	 */
 	const observeServerRevision = useCallback(
 		(serverUpdatedAt: number, markdown: string | null) => {
@@ -275,11 +276,11 @@ export function useDocumentSync({
 				lastHandledServerUpdatedAtRef.current,
 				serverUpdatedAt,
 			);
+			if (markdown === null) return;
 			projectedBaselineUpdatedAtRef.current = Math.max(
 				projectedBaselineUpdatedAtRef.current,
 				serverUpdatedAt,
 			);
-			if (markdown === null) return;
 			if (serverUpdatedAt < lastAcceptedRevisionRef.current) return;
 			lastAcceptedRevisionRef.current = serverUpdatedAt;
 			lastFlushedMarkdownRef.current = markdown;
