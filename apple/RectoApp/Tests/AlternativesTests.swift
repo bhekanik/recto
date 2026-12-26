@@ -195,6 +195,182 @@ struct AlternativesTests {
         await model.close()
     }
 
+    private func openPreview(
+        of wording: String, for word: String, in source: String, store: RectoStore, registry: DocumentSessionRegistry
+    ) async throws -> CloudDocumentModel {
+        let model = try await open(registry: registry, store: store)
+        model.storage.markdown = source
+        model.accept(RectoEditorEdit(markdown: source, structural: true))
+        await model.save()
+        await model.addAlternative(wording, at: (source as NSString).range(of: word), scope: .word)
+        let group = try #require(model.writing.alternatives.first)
+        model.showAlternative(group.candidates[1].id, in: group.id)
+        return model
+    }
+
+    private struct KeepCase: Sendable, CustomTestStringConvertible {
+        let wording: String
+        var web: String?
+        let typed: [String]
+        let expected: String
+        var testDescription: String { "\(wording), \(typed)" }
+    }
+
+    private nonisolated static let keepCases = [
+        KeepCase(wording: "tiny", web: "A small plan there.", typed: ["A tiny big plan here."], expected: "A small big plan there."),
+        KeepCase(wording: "tiny", web: "A small plan here.\nWeb.", typed: ["A huge plan here."], expected: "A huge plan here.\nWeb."),
+        KeepCase(wording: "tiny", web: "A small plan here.\nWeb.", typed: ["A  plan here."], expected: "A  plan here.\nWeb."),
+        KeepCase(wording: "tiny", web: "A small plan here.\nWeb.", typed: ["A tiny here."], expected: "A small here.\nWeb."),
+        KeepCase(wording: "tiny", web: "A small plan there.", typed: ["A tiny plan h.", "A tiny plan home."], expected: "A small plan there home."),
+        KeepCase(wording: "immense", typed: ["The immense plan here."], expected: "The immense plan here."),
+        KeepCase(wording: "immense", typed: ["A immense plan."], expected: "An immense plan."),
+        KeepCase(wording: "tiny", typed: ["A plan here."], expected: "A plan here."),
+    ]
+
+    @Test("text typed while a wording is being kept stays whole and in its place, whether or not the keep goes in",
+          arguments: keepCases)
+    private func typeAroundTheWording(example: KeepCase) async throws {
+        let store = try RectoStore.inMemory()
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
+        let model = try await openPreview(
+            of: example.wording, for: "small", in: "A small plan here.", store: store, registry: registry)
+        if let web = example.web { try await Self.webCommits(web, to: model, store: store) }
+        model.startKeeping()
+        for typed in example.typed {
+            model.storage.markdown = typed
+            #expect(model.accept(RectoEditorEdit(markdown: typed, structural: false), from: model.storage))
+        }
+        await model.keepAlternative()
+        await model.save()
+        #expect(model.storage.markdown == example.expected)
+        #expect(try await store.document(localId: model.localId)?.displayMarkdown == example.expected)
+        await model.close()
+    }
+
+    private static func webCommits(_ markdown: String, to model: CloudDocumentModel, store: RectoStore) async throws {
+        let document = try #require(try await store.document(localId: model.localId))
+        let node = DocNodeRecord(
+            documentLocalId: model.localId, nodeId: ulid(), parentNodeId: document.localHeadNodeId,
+            patch: computePatch(document.markdown, markdown).encoded, origin: "web", createdAt: document.updatedAt + 1)
+        try await store.mergeRemoteNodes(documentLocalId: model.localId, nodes: [node])
+        _ = try await store.moveHead(
+            documentLocalId: model.localId, to: node.nodeId, markdown: markdown, wordCount: 1,
+            expectedHeadNodeId: document.localHeadNodeId, job: nil)
+    }
+
+    private struct SeededNumbers: RandomNumberGenerator {
+        var state: UInt64
+
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var mixed = state
+            mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
+            return mixed ^ (mixed >> 31)
+        }
+    }
+
+    @Test("random typing during a keep leaves each typed word whole between its neighbours and brings no deleted word back",
+          arguments: 1...120)
+    func randomTypingWhileKeeping(seed: Int) async throws {
+        struct Slot {
+            var text: String
+            var shown: String
+            var isRemoved = false
+            var typed: [String] = []
+        }
+        var numbers = SeededNumbers(state: UInt64(seed) &* 7919)
+        var slots = (0..<8).map { Slot(text: "word\($0)", shown: "word\($0)") }
+        let chosen = Int.random(in: 0..<slots.count, using: &numbers)
+        let wording = Bool.random(using: &numbers) ? "wording" : "a longer wording"
+        let source = slots.map(\.text).joined(separator: " ") + "."
+        let store = try RectoStore.inMemory()
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
+        let model = try await openPreview(
+            of: wording, for: slots[chosen].text, in: source, store: store, registry: registry)
+        slots[chosen].shown = wording
+
+        let fails = Bool.random(using: &numbers)
+        if fails { try await Self.webCommits(source + "\n\nWeb line.", to: model, store: store) } else { slots[chosen].text = wording }
+        model.startKeeping()
+        for step in 0..<Int.random(in: 1...5, using: &numbers) {
+            let index = Int.random(in: 0..<slots.count, using: &numbers)
+            if Bool.random(using: &numbers) {
+                slots[index].typed.append("typed\(step)")
+            } else if slots.filter({ !$0.isRemoved }).count > 1 {
+                slots[index].isRemoved = true
+            }
+            let typed = slots.flatMap { ($0.isRemoved ? [] : [$0.shown]) + $0.typed }.joined(separator: " ") + "."
+            model.storage.markdown = typed
+            #expect(model.accept(RectoEditorEdit(markdown: typed, structural: false), from: model.storage))
+            if Bool.random(using: &numbers) { await Task.yield() }
+            if model.preview == nil { break }
+        }
+        await model.keepAlternative()
+        await model.save()
+
+        let kept = slots.flatMap { ($0.isRemoved ? [] : [$0.text]) + $0.typed }.joined(separator: " ") + "."
+        let expected = fails ? kept + "\n\nWeb line." : kept
+        #expect(model.storage.markdown == expected, "seed \(seed)")
+        #expect(try await store.document(localId: model.localId)?.displayMarkdown == expected, "seed \(seed)")
+        await model.close()
+    }
+
+    @Test("a frozen draft takes no text and shows what is saved, with a wording on show or being kept", arguments: [true, false])
+    func frozenDuringPreview(isKeeping: Bool) async throws {
+        let store = try RectoStore.inMemory()
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "alternatives-test")
+        let model = try await openPreview(
+            of: "tiny", for: "small", in: "A small plan here.", store: store, registry: registry)
+        let mirror = model.makeMirror()
+        if isKeeping {
+            model.startKeeping()
+            model.storage.markdown = "A tiny plan here. Typed."
+            #expect(model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false), from: model.storage))
+        }
+        let freezing = Task { await registry.freezeAndFlushAll() }
+        #expect(await Self.until { !model.isEditable })
+        model.startKeeping()
+        model.storage.markdown += " Late."
+        #expect(!model.accept(RectoEditorEdit(markdown: model.storage.markdown, structural: false), from: model.storage))
+        _ = await freezing.value
+        await model.keepAlternative()
+
+        let saved = isKeeping ? "A tiny plan here. Typed." : "A small plan here."
+        #expect(try await store.document(localId: model.localId)?.markdown == saved)
+        #expect(model.storage.markdown == saved)
+        #expect(mirror.markdown == saved)
+        #expect(model.preview == nil)
+        await model.close()
+    }
+
+    @Test("saving does not hide why an action failed")
+    func saveKeepsTheActionsError() async throws {
+        let model = try await open()
+        await model.stashInOverflow(NSRange(location: 0, length: 0))
+        let message = model.errorMessage
+        #expect(message != nil)
+        await model.save()
+        #expect(model.errorMessage == message)
+        await model.addAlternative("pressure", at: (draft as NSString).range(of: "tension"), scope: .word)
+        #expect(model.errorMessage == nil)
+        await model.close()
+    }
+
+    @Test("a selection follows its own words or is lost", arguments: [
+        ("The cat sat.", "cat", "The dog sat.", nil),
+        ("abc", "abc", "completely different", nil),
+        ("Much of the tension in design.", "tension", "Much of the true tension in design.", 17),
+        ("Much of the tension in design.", "tension", "So much of the tension in design.", 15),
+        ("Much of the tension in design.", "tension", "Much of the tension in all design.", 12),
+        ("Much of the tension in design.", "tension", "Much of the tensions in design.", nil),
+        ("Much of the tension in design.", "tension", "Much of the tension in design.", 12),
+    ] as [(String, String, String, Int?)])
+    func carried(old: String, selected: String, new: String, location: Int?) {
+        let moved = (old as NSString).range(of: selected).carried(from: old, to: new)
+        #expect(moved == location.map { NSRange(location: $0, length: (selected as NSString).length) })
+    }
+
     @Test("restoring or undoing with a wording on show keeps the wording first, and every pane shows the result", arguments: [true, false])
     func moveDuringPreview(restores: Bool) async throws {
         let model = try await open()
@@ -230,6 +406,7 @@ struct AlternativesTests {
         var closed = false
         let host = NSHostingView(rootView: AlternativesPanel(model: model, theme: .twilight, targets: AlternativesTargets(ranges: [.word: tension], initial: .word)) { closed = true })
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
