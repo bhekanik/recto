@@ -115,9 +115,9 @@ export type HistoryController = {
 	/**
 	 * Give up on the stuck write AND everything queued behind it — those chain
 	 * off a node the server never received — keeping what is on screen: the
-	 * document is moved onto the head the server actually has, with the writer's
-	 * text held as an open draft that their next edit commits as an ordinary
-	 * child node. Destructive; the caller must confirm first.
+	 * document is moved onto the head the server actually has, and the writer's
+	 * text is committed as an ordinary child node. Destructive; the caller must
+	 * confirm first.
 	 */
 	resolveBlockedWrite: () => void;
 	/** Local input the tree has not captured yet — see GroupingController. */
@@ -214,6 +214,7 @@ type OutboxEntry = {
 				title?: string;
 				expectedHeadNodeId: string;
 				clientMutationId: string;
+				textSeenAt?: number;
 			};
 	  }
 	| {
@@ -851,6 +852,8 @@ export function useDocumentHistory(args: {
 	const originOverrideRef = useRef<string | null>(null);
 	/** Writing state the next commit records on its node, then forgets. */
 	const writingOverrideRef = useRef<string | null>(null);
+	/** Set while a commit goes out that may replace server text not shown here. */
+	const isTextUnseenRef = useRef(false);
 
 	/**
 	 * Send the head of the queue, and only the head.
@@ -1154,6 +1157,7 @@ export function useDocumentHistory(args: {
 					// The node's own id: stable, unique per commit, so the server
 					// recognises Convex's own re-delivery as the same attempt.
 					clientMutationId: commit.nodeId,
+					textSeenAt: isTextUnseenRef.current ? 0 : undefined,
 				},
 			});
 			debouncedAutoVersion();
@@ -1709,10 +1713,14 @@ export function useDocumentHistory(args: {
 	const isCommitted = useCallback((markdown: string) => {
 		const controller = controllerRef.current;
 		if (!controller || controller.hasPendingDraft) return false;
-		if (unansweredNodeIdsRef.current.has(controller.currentNodeId)) {
+		if (outboxRef.current.some((entry) => entry.kind !== "version")) {
 			return false;
 		}
-		const committed = controller.currentMarkdown;
+		// Another head won, and this text still waits to be joined with it.
+		if (unsavedTextNodeIdsRef.current.has(controller.currentNodeId)) {
+			return false;
+		}
+		const committed = controller.heldMarkdown ?? controller.currentMarkdown;
 		if (committed === null) return false;
 		return (
 			committed === markdown ||
@@ -1729,8 +1737,8 @@ export function useDocumentHistory(args: {
 	 * The writer's way out of a refused write. Everything queued goes — the
 	 * blocked entry, and everything behind it, which chains off a node the server
 	 * never received — but the TEXT stays: the document is moved onto the head
-	 * the server actually has, with what is on screen held as an open draft, so
-	 * the next edit commits it as an ordinary child of that head.
+	 * the server actually has, and what is on screen is committed as an ordinary
+	 * child of that head.
 	 */
 	const retryBlockedWrite = useCallback(() => {
 		if (blockedRef.current === null) return;
@@ -1789,18 +1797,34 @@ export function useDocumentHistory(args: {
 
 		// Move onto the server's head. The editor is deliberately NOT re-seeded:
 		// the whole point is that the writer keeps what they were looking at.
-		const serverHead = serverCurrentNodeId ?? currentNodeIdRef.current;
-		const map = nodesByIdRef.current;
+		const serverHead = serverCurrentNodeId ?? confirmedHeadNodeIdRef.current;
 		if (!serverHead) return;
-		// A head this window already stands on has no row. Any other is on its way.
-		const isGone = serverHead === confirmedHeadNodeIdRef.current;
-		if (!map.has(serverHead) && !isGone) return;
-		const headText = readText(serverHead, map);
-		const serverText = headText ?? serverMarkdown ?? "";
+		const headText = readText(serverHead, nodesByIdRef.current);
+		// Undefined while the document is not loaded: then no text is the server's.
+		const serverText = headText ?? serverMarkdown;
 		const controller = controllerRef.current;
+		// Preview has no editor to ask, and the mode switch committed its text.
+		const onScreen =
+			getHandleRef.current()?.getCanonicalMarkdown() ??
+			controller?.heldMarkdown ??
+			controller?.currentMarkdown ??
+			serverText ??
+			"";
+		const isServerText = onScreen === serverText;
 		confirmHead(serverPointerRevision ?? 0, serverHead);
-		if (headText === null) holdDraft(serverHead, null, serverText);
-		else controller?.setCurrent(serverHead, headText);
+		// The server's text can be what was refused, so it is not sent again when
+		// the screen shows other text. The server keeps it, but only while it names
+		// the head; if not, it goes to History from here.
+		const isKeptByServer = serverMarkdownHeadNodeId === serverHead;
+		if (
+			headText === null &&
+			serverText !== undefined &&
+			(isServerText || !isKeptByServer)
+		) {
+			holdDraft(serverHead, null, serverText);
+		} else {
+			controller?.setCurrent(serverHead, headText);
+		}
 		setPointer(serverHead);
 		headNodeIdRef.current = serverHead;
 		pendingRemotePointerRef.current = null;
@@ -1811,24 +1835,24 @@ export function useDocumentHistory(args: {
 		// projection pending: the button cleared the blocked state, the document
 		// stayed unsynced, and the next reload replayed the very move the writer
 		// had just discarded.
-		const onScreen =
-			getHandleRef.current()?.getCanonicalMarkdown() ?? serverText;
 		ownWordsRef.current = { text: onScreen, own: [] };
-		if (onScreen === serverText) {
+		if (isServerText) {
 			// Nothing is unsaved: the server's head IS what is on screen. Publish it
 			// as the server's state, naming the pending work it settles, so the
-			// record is cleared instead of surviving the reload.
-			publishProjection(serverText, "server", serverUpdatedAt ?? 0, undefined, {
+			// record is cleared instead of surviving the reload. Newer text that is
+			// not on screen stays new, so the next reconcile shows it.
+			const shownAt = serverMarkdown === onScreen ? (serverUpdatedAt ?? 0) : 0;
+			publishProjection(onScreen, "server", shownAt, undefined, {
 				resolvedProjectionId: getPendingProjectionId?.() ?? undefined,
 			});
 		} else {
-			// The writer's text differs from the head, so it IS unsaved — but as an
-			// ordinary draft under a fresh identity, not as the commit or move that
-			// was just given up.
+			// The writer's text differs from the head, so it IS unsaved. It goes out
+			// at once, as a commit that asks the server to keep the text it replaces:
+			// an autosave ahead of it would replace that text first.
+			isTextUnseenRef.current = true;
 			controller?.record(onScreen, null);
-			publishProjection(onScreen, "local", 0, newProjectionId(), {
-				kind: "draft",
-			});
+			controller?.flush();
+			isTextUnseenRef.current = false;
 		}
 		setReconcileTick((tick) => tick + 1);
 	}, [
@@ -1838,6 +1862,7 @@ export function useDocumentHistory(args: {
 		publishProjection,
 		serverCurrentNodeId,
 		serverMarkdown,
+		serverMarkdownHeadNodeId,
 		serverPointerRevision,
 		serverUpdatedAt,
 		setBlockedWrite,

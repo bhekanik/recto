@@ -258,7 +258,8 @@ export function useDocumentSync({
 	 * Record where the server got to. Revisions only ever move forwards, and
 	 * only the acknowledgement that owns the newest accepted revision may say
 	 * what the server now holds — an older completion arriving late would
-	 * otherwise declare its stale text to be the current baseline.
+	 * otherwise declare its stale text to be the current baseline. A null
+	 * `markdown` is a refusal: it says how new the server is, not what is shown.
 	 */
 	const observeServerRevision = useCallback(
 		(serverUpdatedAt: number, markdown: string | null) => {
@@ -275,11 +276,11 @@ export function useDocumentSync({
 				lastHandledServerUpdatedAtRef.current,
 				serverUpdatedAt,
 			);
+			if (markdown === null) return;
 			projectedBaselineUpdatedAtRef.current = Math.max(
 				projectedBaselineUpdatedAtRef.current,
 				serverUpdatedAt,
 			);
-			if (markdown === null) return;
 			if (serverUpdatedAt < lastAcceptedRevisionRef.current) return;
 			lastAcceptedRevisionRef.current = serverUpdatedAt;
 			lastFlushedMarkdownRef.current = markdown;
@@ -362,8 +363,11 @@ export function useDocumentSync({
 		// R1: without a head there is no compare-and-set, and a headless write
 		// would land under whichever branch currently owns the document. The
 		// draft stays dirty; workspace-context re-flushes once history hydrates.
+		// An edit that was taken back has nothing to write, so it needs no head.
 		if (getCurrentHeadNodeId && getCurrentHeadNodeId() === null) {
 			setSyncStatus("unsynced");
+			const pending = pendingProjectionRef.current;
+			if (pending) retireDraft(pending.id, markdown);
 			return "skipped";
 		}
 
@@ -416,8 +420,9 @@ export function useDocumentSync({
 				//
 				// The draft deliberately stays DIRTY. Only a completed projection
 				// clears it (acceptRemoteProjection): dropping it here would
-				// discard the writer's text before anything had replaced it.
-				setSyncStatus("unsynced");
+				// discard the writer's text before anything had replaced it. When
+				// that projection came first, nothing is left to save.
+				if (pendingProjectionRef.current) setSyncStatus("unsynced");
 				return "done";
 			}
 
@@ -675,11 +680,13 @@ export function useDocumentSync({
 			serverUpdatedAt: number;
 			ok: boolean;
 		}) => {
-			if (!settled.ok) return; // stays dirty, stays recoverable
-			observeServerRevision(settled.serverUpdatedAt, settled.markdown);
-			// Whatever the write carried: this IS that write's own acknowledgement,
-			// which is the only thing entitled to speak for any of the three.
-			retirePending(settled.projectionId, ["draft", "commit", "pointer"]);
+			// A refused write stays dirty, stays recoverable.
+			if (settled.ok) {
+				observeServerRevision(settled.serverUpdatedAt, settled.markdown);
+				// Whatever the write carried: this IS that write's own acknowledgement,
+				// which is the only thing entitled to speak for any of the three.
+				retirePending(settled.projectionId, ["draft", "commit", "pointer"]);
+			}
 			if (
 				pendingProjectionRef.current?.kind === "draft" &&
 				!debouncedSaveRef.current.isPending()
