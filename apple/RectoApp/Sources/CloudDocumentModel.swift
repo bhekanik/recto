@@ -13,7 +13,9 @@ final class CloudDocumentModel {
     let localId: String
     let storage: RectoTextStorage
     private(set) var state: DocumentState
-    private(set) var errorMessage: String?
+    var errorMessage: String? { actionError ?? saveError }
+    private var actionError: String?
+    private var saveError: String?
     private(set) var isEditable = true
 
     /// Extra editors on this document: a second pane in the same window. The
@@ -184,7 +186,7 @@ final class CloudDocumentModel {
     func stashInOverflow(_ range: NSRange) async {
         let markdown = storage.markdown
         guard range.length > 0, NSMaxRange(range) <= (markdown as NSString).length else {
-            errorMessage = "Select the text to stash in Overflow."
+            actionError = "Select the text to stash in Overflow."
             return
         }
         await perform {
@@ -201,7 +203,7 @@ final class CloudDocumentModel {
         let notesText = record.markdown as NSString
         guard notes.unsavedMarkdown == nil, notesRange.length > 0, NSMaxRange(notesRange) <= notesText.length,
               NSMaxRange(range) <= (markdown as NSString).length else {
-            errorMessage = "Select saved Overflow text to move into the draft."
+            actionError = "Select saved Overflow text to move into the draft."
             return
         }
         await perform {
@@ -267,6 +269,7 @@ final class CloudDocumentModel {
 
     private(set) var preview: AlternativePreview?
     private var keeping: Task<Void, Never>?
+    private var heldOver: String?
     private var heldEdits: [(edit: RectoEditorEdit, origin: String?)] = []
     private var idCounter = 0
 
@@ -297,11 +300,11 @@ final class CloudDocumentModel {
         await edits.waitUntilDrained()
         let markdown = storage.markdown
         guard let range = range.carried(from: shown, to: markdown) else {
-            errorMessage = "The draft changed. Select the text again."
+            actionError = "The draft changed. Select the text again."
             return
         }
         guard let next = writing.adding(text, author: .human, scope: scope, at: range, in: markdown, newId: newId) else {
-            errorMessage = "Alternatives cannot overlap another passage with alternatives."
+            actionError = "Alternatives cannot overlap another passage with alternatives."
             return
         }
         guard next != writing else { return }
@@ -317,7 +320,7 @@ final class CloudDocumentModel {
         await keepAlternative()
         await edits.waitUntilDrained()
         guard (storage.markdown as NSString).isEqual(to: base) else {
-            errorMessage = "The draft changed while Assist was suggesting. Try again."
+            actionError = "The draft changed while Assist was suggesting. Try again."
             return
         }
         var next = writing
@@ -368,7 +371,7 @@ final class CloudDocumentModel {
 
     /// Keep the wording on show as one history step.
     func keepAlternative() async {
-        while preview != nil {
+        while preview != nil || keeping != nil {
             startKeeping()
             await keeping?.value
         }
@@ -376,11 +379,14 @@ final class CloudDocumentModel {
 
     func startKeeping() {
         guard let preview, keeping == nil else { return }
+        guard edits.isAccepting else { return restoreAlternative() }
+        heldOver = shownText(preview)
         keeping = Task { await keep(preview) }
     }
 
     private func keep(_ shown: AlternativePreview) async {
-        defer { finishKeeping(shown) }
+        var kept: AlternativePreview?
+        defer { replayHeldEdits(changing: patches(from: shown, to: kept)) }
         var preview = shown
         if preview.shownId != preview.startId, preview.article == nil,
            let group = preview.baseWriting.alternatives.first(where: { $0.id == preview.groupId }),
@@ -392,22 +398,67 @@ final class CloudDocumentModel {
             guard try await session.applyWriting(
                 expectedMarkdown: preview.base, replacing: choice.range, with: choice.text, writing: choice.state)
             else { throw AlternativeFailure.draftChanged }
+            kept = preview
         }
     }
 
-    private func finishKeeping(_ shown: AlternativePreview) {
+    private func patches(from shown: AlternativePreview, to kept: AlternativePreview?) -> [(range: NSRange, text: String)] {
+        guard let group = shown.baseWriting.alternatives.first(where: { $0.id == shown.groupId }),
+              let candidate = group.candidates.first(where: { $0.id == shown.shownId }) else { return [] }
+        let base = shown.base as NSString
+        var patches: [(range: NSRange, text: String)] = []
+        var shift = 0
+        if let article = shown.article ?? kept?.article {
+            let text = shown.article?.text ?? base.substring(with: article.range)
+            patches.append((
+                NSRange(location: article.range.location, length: (text as NSString).length),
+                kept?.article?.text ?? base.substring(with: article.range)))
+            shift = (text as NSString).length - article.range.length
+        }
+        if kept == nil {
+            patches.append((
+                NSRange(location: group.range.location + shift, length: (candidate.text as NSString).length),
+                base.substring(with: group.range)))
+        }
+        return patches
+    }
+
+    private func replayHeldEdits(changing known: [(range: NSRange, text: String)]) {
         let held = heldEdits
+        let shown = heldOver
         heldEdits = []
+        heldOver = nil
         keeping = nil
         preview = nil
-        var text = edits.lastAcceptedMarkdown
-        var previous = shownText(shown) ?? text
+        let current = edits.lastAcceptedMarkdown
         for (edit, origin) in held {
-            text = RectoTextStorage.replaying(edit.markdown, typedOver: previous, onto: text)
-            guard edits.accept(markdown: text, structural: edit.structural, origin: origin) else { break }
-            previous = edit.markdown
+            let text = RectoTextStorage.replaying(
+                edit.markdown, typedOver: shown ?? current, changing: known, onto: current)
+            guard !(text as NSString).isEqual(to: edits.lastAcceptedMarkdown) else { continue }
+            edits.accept(markdown: text, structural: edit.structural, origin: origin, takenBeforeFreeze: true)
         }
         showAcceptedText()
+    }
+
+    func applyRewrite(_ next: String, of markdown: String, origin: String) async throws -> String? {
+        await edits.waitUntilDrained()
+        guard edits.isAccepting else { throw SessionError.frozen }
+        guard keeping == nil, preview == nil, (storage.markdown as NSString).isEqual(to: markdown) else { return nil }
+        heldOver = markdown
+        let commit = Task { () -> Result<String?, any Error> in
+            defer { replayHeldEdits(changing: []) }
+            let result: Result<String?, any Error>
+            do {
+                result = .success(try await session.applyRewrite(
+                    expectedMarkdown: markdown, with: next, origin: origin))
+            } catch {
+                result = .failure(error)
+            }
+            if let updated = await session.currentState { adopt(updated) }
+            return result
+        }
+        keeping = Task { _ = await commit.value }
+        return try await commit.value.get()
     }
 
     /// Put back the wording that showed before the preview.
@@ -437,7 +488,7 @@ final class CloudDocumentModel {
         await edits.waitUntilDrained()
         let markdown = storage.markdown
         guard let range = range.carried(from: shown, to: markdown) else {
-            errorMessage = "The draft changed. Select the text again."
+            actionError = "The draft changed. Select the text again."
             return
         }
         let current = writing
@@ -448,7 +499,7 @@ final class CloudDocumentModel {
         } else if let ghosted = current.ghosting(range, newId: newId) {
             next = ghosted
         } else {
-            errorMessage = "Select the text to ghost, or put the caret in a ghost to revive it."
+            actionError = "Select the text to ghost, or put the caret in a ghost to revive it."
             return
         }
         await perform {
@@ -518,9 +569,10 @@ final class CloudDocumentModel {
     func accept(_ edit: RectoEditorEdit, from source: RectoTextStorage, origin: String? = nil) -> Bool {
         // A preview is not in the history; typing over it would record the
         // shown wording as an edit of the original. Keep or restore it first.
-        if let preview, let shown = shownText(preview) {
-            guard keeping != nil else {
-                source.markdown = shown
+        if let shown = heldOver ?? preview.flatMap(shownText) {
+            guard edits.isAccepting, keeping != nil else {
+                source.markdown = heldEdits.last?.edit.markdown ?? shown
+                if !edits.isAccepting { restoreAlternative() }
                 return false
             }
             guard !(edit.markdown as NSString).isEqual(to: heldEdits.last?.edit.markdown ?? shown) else { return true }
@@ -563,9 +615,9 @@ final class CloudDocumentModel {
         await edits.drain()
         do {
             try await session.flush()
-            errorMessage = nil
+            saveError = nil
         } catch {
-            errorMessage = writerMessage(
+            saveError = writerMessage(
                 error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
         }
     }
@@ -617,15 +669,16 @@ final class CloudDocumentModel {
     func restore(_ nodeId: String) async {
         do {
             let text = try await session.markdown(at: nodeId)
+            actionError = nil
             await keepAlternative()
             for storage in allStorages { storage.markdown = text }
             guard accept(RectoEditorEdit(markdown: text, structural: true), from: storage) else {
-                errorMessage = "Recto couldn’t restore this version. Your current text hasn’t changed."
+                actionError = "Recto couldn’t restore this version. Your current text hasn’t changed."
                 return
             }
             await save()
         } catch {
-            errorMessage = writerMessage(
+            actionError = writerMessage(
                 error, otherwise: "Recto couldn’t restore this version. Your current text hasn’t changed.")
         }
     }
@@ -651,7 +704,7 @@ final class CloudDocumentModel {
         do {
             try await session.flush()
         } catch {
-            errorMessage = writerMessage(
+            actionError = writerMessage(
                 error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
         }
         if let ingressId {
@@ -670,10 +723,11 @@ final class CloudDocumentModel {
         do {
             let moved = try await action()
             if let updated = await session.currentState { adopt(updated) }
-            errorMessage = moved ? nil : notMoved
+            saveError = nil
+            actionError = moved ? nil : notMoved
             return moved
         } catch {
-            errorMessage = writerMessage(
+            actionError = writerMessage(
                 error, otherwise: "Recto couldn’t move in the history. Your text hasn’t changed.")
             return nil
         }
@@ -683,9 +737,10 @@ final class CloudDocumentModel {
         await edits.waitUntilDrained()
         do {
             try await action()
-            errorMessage = nil
+            saveError = nil
+            actionError = nil
         } catch {
-            errorMessage = writerMessage(
+            actionError = writerMessage(
                 error, otherwise: "That didn’t work. Your text hasn’t changed. Try again.")
         }
         if let updated = await session.currentState { adopt(updated) }
@@ -700,7 +755,7 @@ final class CloudDocumentModel {
     private func showState() {
         guard edits.pendingCount == 0 else { return }
         edits.adoptAuthoritativeMarkdown(state.markdown, revision: state.textRevision)
-        guard preview == nil else { return }
+        guard preview == nil, heldOver == nil else { return }
         showAcceptedText()
     }
 
@@ -714,7 +769,32 @@ final class CloudDocumentModel {
 
 extension NSRange {
     func carried(from old: String, to new: String) -> NSRange? {
-        (old as NSString).isEqual(to: new) ? self : shifted(through: computePatch(old, new))
+        let old = old as NSString
+        let new = new as NSString
+        guard upperBound <= old.length else { return nil }
+        var start = 0
+        while start < min(old.length, new.length), old.character(at: start) == new.character(at: start) { start += 1 }
+        var end = 0
+        while end < min(old.length, new.length),
+              old.character(at: old.length - end - 1) == new.character(at: new.length - end - 1) { end += 1 }
+        let moved: NSRange
+        if start >= upperBound {
+            moved = self
+        } else if end >= old.length - location {
+            moved = NSRange(location: location + new.length - old.length, length: length)
+        } else {
+            return nil
+        }
+        return Self.splitsWord(old, at: location) == Self.splitsWord(new, at: moved.location)
+            && Self.splitsWord(old, at: upperBound) == Self.splitsWord(new, at: moved.upperBound) ? moved : nil
+    }
+
+    private static func splitsWord(_ text: NSString, at location: Int) -> Bool {
+        guard location > 0, location < text.length else { return false }
+        return [location - 1, location].allSatisfy { index in
+            text.substring(with: text.rangeOfComposedCharacterSequence(at: index))
+                .allSatisfy { $0.isLetter || $0.isNumber }
+        }
     }
 
     func shifted(through patch: TextPatch) -> NSRange? {
