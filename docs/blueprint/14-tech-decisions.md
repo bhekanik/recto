@@ -1225,6 +1225,37 @@ Accepting also did not check what the owner had read. A suggestion that arrived 
 
 ---
 
+## ADR-31 — The web asks for the OpenRouter key where Assist needs it
+
+**Status:** Accepted (2026-12-26).
+
+### Context
+
+The server stores one OpenRouter key for each writer, and the Mac app has a screen for it. The web had none. A web writer could turn Assist on, but every request failed, and the message named server terms.
+
+### Decision
+
+1. **One dialog adds, replaces and removes the key** (`components/ai/assist-key-dialog.tsx`). The Assist panel always has a row that opens it. The row shows the last four characters of a saved key.
+2. **The dialog opens when the key is needed:** when the writer turns Assist on without a key, and when a request fails because the key is missing or cannot be read. `lib/ai/explain-error.ts` sends the event and the studio listens.
+3. **The server's own message never shows.** `explainAiCode` turns an error code into words the writer can act on. A code that it does not know gets a general message.
+4. **A rewrite that can run again has a Try again button.** If the text changed, the message asks the writer to select it again, because the old request can no longer apply.
+
+### Alternatives rejected
+
+- **A settings page.** Rejected: the web has no settings page, and the writer would have to leave the failed request to find it.
+- **OpenRouter sign-in instead of a pasted key.** Deferred: the server supports it for the Mac app. A pasted key needs no redirect away from an open draft.
+
+### Consequences
+
+- A new server error code needs a line in `explainAiCode`.
+- Production needs `AI_CREDENTIAL_KEY`, or no key can be saved.
+
+### References
+
+- `convex/ai/credentials.ts` · `components/ai/assist-panel.tsx` · **ADR-50**
+
+---
+
 ## ADR-41 — A stored draft is judged by its place in the undo tree
 
 **Status:** Accepted (2026-12-25). Supports **D8**, **D10** and **D11**. Completes rule 8 of [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit): only a completed projection retires a draft.

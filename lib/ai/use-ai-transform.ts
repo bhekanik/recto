@@ -27,6 +27,7 @@ export type AiTransformState = {
 	partial: string;
 	error: string | null;
 	awaitingDecision: boolean;
+	canRetry?: boolean;
 };
 
 const INITIAL: AiTransformState = {
@@ -638,6 +639,7 @@ export function useAiTransform(args: {
 						error instanceof Error
 							? error.message
 							: "The rewrite failed. Try again.",
+					canRetry: true,
 				});
 				return;
 			}
@@ -651,6 +653,7 @@ export function useAiTransform(args: {
 					...INITIAL,
 					status: "error",
 					error: "Assist sent no text back. Try again.",
+					canRetry: true,
 				});
 				return;
 			}
@@ -664,7 +667,8 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error: "The document changed while Assist was writing. Try again.",
+					error:
+						"The document changed while Assist was writing. Select the text again.",
 				});
 				return;
 			}
@@ -718,7 +722,8 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error: "The document changed while Assist was writing. Try again.",
+					error:
+						"The document changed while Assist was writing. Select the text again.",
 				});
 				return;
 			}

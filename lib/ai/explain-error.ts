@@ -3,7 +3,7 @@ import { ConvexError } from "convex/values";
 export const ASSIST_STILL_RUNNING =
 	"Assist is still working on this document. If it never finishes, you can start again about half an hour after it began.";
 
-/** A request failed for want of a key: the Studio opens the key dialog. */
+/** A request failed for want of a usable key: the Studio opens the key dialog. */
 export const ASSIST_KEY_NEEDED_EVENT = "recto:assist-key-needed";
 
 /**
@@ -18,6 +18,9 @@ export function explainAiCode(code: unknown): string {
 		case "ai_credential_required":
 			window.dispatchEvent(new Event(ASSIST_KEY_NEEDED_EVENT));
 			return "Assist needs your OpenRouter key. Add it, then try again.";
+		case "ai_credential_unreadable":
+			window.dispatchEvent(new Event(ASSIST_KEY_NEEDED_EVENT));
+			return "Your saved OpenRouter key can no longer be read. Add it again, then try again.";
 		case "ai_rate_limited":
 			return "Too many requests. Wait a minute and try again.";
 		case "document_changed":

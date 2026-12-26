@@ -65,9 +65,13 @@ project env. These must be set there via `bunx convex env set <NAME> <value> --p
 - `OPENROUTER_API_KEY` — the daily re-embed sweep (`convex/crons.ts` →
   `embeddings.reindexSweep`) embeds directly from Convex; without it the sweep
   skips silently and "related passages" go stale
+- `AI_CREDENTIAL_KEY` — encrypts the OpenRouter keys that writers save
+  (`convex/ai/crypto.ts`). It is 32 random bytes in base64. Without it, nobody can
+  save a key. If it changes, writers must add their keys again
 - `CLERK_JWT_ISSUER_DOMAIN` — Convex-side JWT verification (`convex/auth.config.ts`)
 
-Check presence with `bunx convex env list --prod` (verified 2026-07-05: both set).
+Check presence with `bunx convex env list --prod` (on 2026-07-05,
+`OPENROUTER_API_KEY` and `CLERK_JWT_ISSUER_DOMAIN` were set).
 The `embeddings.embeddingHealth` query reports the stale-doc count if the sweep
 ever degrades.
 

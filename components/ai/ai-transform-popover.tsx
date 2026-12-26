@@ -65,6 +65,7 @@ export function AiTransformPopover({
 }: Props) {
 	const [query, setQuery] = useState("");
 	const [presetId, setPresetId] = useState<TransformPresetId>();
+	const lastRequestRef = useRef<AiTransformRequest | null>(null);
 	const popupRef = useRef<HTMLDivElement | null>(null);
 	const closeRef = useRef<HTMLButtonElement | null>(null);
 	const restoreFocusRef = useRef<HTMLElement | null>(null);
@@ -100,11 +101,13 @@ export function AiTransformPopover({
 	) => {
 		if (!instruction.trim()) return;
 		setPresetId(preset);
-		onRun({
+		const request = {
 			instruction,
 			instructionLabel: label,
 			snapshot: selection,
-		});
+		};
+		lastRequestRef.current = request;
+		onRun(request);
 	};
 
 	const streaming = state.status === "streaming";
@@ -291,6 +294,18 @@ export function AiTransformPopover({
 									className="recto-item rounded-[var(--radius-sm)] px-[var(--space-3)] py-1.5 text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
 								>
 									Close
+								</button>
+							)}
+							{state.status === "error" && state.canRetry && (
+								<button
+									data-ai-initial-focus
+									type="button"
+									onClick={() => {
+										if (lastRequestRef.current) onRun(lastRequestRef.current);
+									}}
+									className="recto-item rounded-[var(--radius-sm)] bg-[var(--color-bg-hover)] px-[var(--space-3)] py-1.5 text-[length:var(--text-ui-sm)] font-medium text-[var(--color-ink-primary)]"
+								>
+									Try again
 								</button>
 							)}
 							{state.status === "outcome-unknown" && (

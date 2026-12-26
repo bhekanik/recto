@@ -52,6 +52,19 @@ export function AssistKeyDialog({
 	);
 }
 
+function explainSaveFailure(code: unknown): string {
+	switch (code) {
+		case "invalid_ai_credential":
+			return "OpenRouter did not accept this key. Check it, then try again.";
+		case "ai_provider_unavailable":
+			return "OpenRouter did not answer, so the key was not saved. Try again in a minute.";
+		case "ai_credentials_unavailable":
+			return "Recto cannot save keys right now. Try again later.";
+		default:
+			return "The key was not saved. Check your connection, then try again.";
+	}
+}
+
 type AssistKeyFormProps = {
 	inputRef: RefObject<HTMLInputElement | null>;
 	hasSavedKey: boolean;
@@ -80,11 +93,7 @@ function AssistKeyForm({ inputRef, hasSavedKey, onDone }: AssistKeyFormProps) {
 			toast("Key saved. Assist is ready.", "success");
 			onDone();
 		} catch (cause) {
-			setError(
-				aiErrorCode(cause) === "invalid_ai_credential"
-					? "OpenRouter did not accept this key. Check it, then try again."
-					: "The key was not saved. Check your connection, then try again.",
-			);
+			setError(explainSaveFailure(aiErrorCode(cause)));
 		} finally {
 			setBusy(null);
 		}
