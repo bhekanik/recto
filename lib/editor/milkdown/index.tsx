@@ -2,18 +2,19 @@
 
 import {
 	defaultValueCtx,
+	documentSerializerCtx,
 	Editor,
 	editorViewCtx,
 	editorViewOptionsCtx,
+	markdownSourceKey,
 	parserCtx,
+	preserveSourceCtx,
+	remarkStringifyOptionsCtx,
 	rootCtx,
-	serializerCtx,
 } from "@milkdown/core";
-import { listener, listenerCtx } from "@milkdown/plugin-listener";
 import { slashFactory } from "@milkdown/plugin-slash";
 import { tooltipFactory } from "@milkdown/plugin-tooltip";
 import {
-	commonmark,
 	createCodeBlockCommand,
 	toggleEmphasisCommand,
 	toggleInlineCodeCommand,
@@ -25,17 +26,20 @@ import {
 	wrapInHeadingCommand,
 	wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
-import { gfm, toggleStrikethroughCommand } from "@milkdown/preset-gfm";
+import { toggleStrikethroughCommand } from "@milkdown/preset-gfm";
 import {
 	Plugin,
 	PluginKey,
 	type EditorState as PMEditorState,
+	Selection,
 	TextSelection,
+	type Transaction,
 } from "@milkdown/prose/state";
+import { dropPoint } from "@milkdown/prose/transform";
 import { Decoration, DecorationSet } from "@milkdown/prose/view";
 import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react";
 import type { Parser } from "@milkdown/transformer";
-import { $prose, callCommand, getMarkdown, replaceAll } from "@milkdown/utils";
+import { $prose, callCommand, getMarkdown, setMarkdown } from "@milkdown/utils";
 import type { EditorView as PMEditorView } from "prosemirror-view";
 import {
 	forwardRef,
@@ -52,19 +56,21 @@ import { BRIDGE_META } from "@/lib/bridge/protocol";
 import { blocksInRamp, focusBlurStyle } from "@/lib/editor/focus-blur";
 import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
-import type { EditorHandle } from "@/lib/editor/handle";
+import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
 import { isImageFile } from "@/lib/editor/image-upload";
 import { CARET_SENTINEL, caretOffsetIn } from "@/lib/editor/markdown-caret";
+import { scrollerOf } from "@/lib/editor/scroller";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
 import type { LintIssue } from "@/lib/lint";
 import {
+	CANONICAL_STRINGIFY,
 	composeFrontmatter,
 	type DocumentMeta,
 	EMPTY_META,
-	markdownFromHtml,
 	normalizeMarkdown,
 	splitFrontmatter,
 } from "@/lib/markdown";
+import { markdownFromHtml } from "@/lib/markdown/from-html";
 import { exportCaretFromCm, importCaretToCm } from "@/lib/modes/caret";
 import type { CaretPosition } from "@/lib/modes/types";
 import {
@@ -75,8 +81,17 @@ import {
 import { askLink } from "@/lib/ui/ask";
 import type { WritingMark } from "@/lib/writing/marks";
 import { caretSectionRange } from "./caret-section";
+import { canonicalCommonmark } from "./commonmark";
 import { flagPlugin, milkdownFlagEditing } from "./flags";
+import { canonicalGfm } from "./gfm";
+import { keepSourceOfEditedDocuments } from "./kept-source";
 import { lintPlugin, setLintMeta } from "./lint-plugin";
+import {
+	plainTextOf,
+	sliceToInsert,
+	trimSpacesAround,
+	withoutUnsafeContent,
+} from "./outside-content";
 import { replaceMarkdownSelection } from "./replace-selection";
 import { SelectionToolbarView } from "./selection-toolbar-view";
 import { SlashMenuView } from "./slash-menu-view";
@@ -92,6 +107,8 @@ export type MilkdownEditorHandle = EditorHandle & {
 	getParser: () => Parser | null;
 	/** Update the title/subtitle frontmatter from the document header inputs. */
 	setMeta: (meta: DocumentMeta) => void;
+	showHeader: (meta: DocumentMeta, frontmatter: string) => void;
+	reportLastEdit: () => void;
 	/** Push display-only prose-lint decorations (body-relative offsets, text re-search). */
 	setLintIssues: (issues: LintIssue[]) => void;
 	/** Push display-only comment highlights (located by quote text; plan 010 Phase B). */
@@ -100,10 +117,29 @@ export type MilkdownEditorHandle = EditorHandle & {
 	setLabMarks: (marks: WritingMark[]) => void;
 };
 
+type SeededDocument = {
+	frontmatter: string;
+	body: string;
+	canonical: boolean;
+};
+
+function toDocument(
+	seeded: SeededDocument,
+	meta: DocumentMeta,
+	body: string,
+): string {
+	const markdown = composeFrontmatter(meta, body, seeded.frontmatter);
+	return seeded.canonical ? normalizeMarkdown(markdown) : markdown;
+}
+
 const rectoSlash = slashFactory("RECTO_SLASH");
 const rectoSelectionTooltip = tooltipFactory("RECTO_SELECTION");
 
 const REPORT_DELAY_MS = 200;
+
+function isOutsideContent(tr: Transaction): boolean {
+	return ["paste", "drop"].includes(tr.getMeta("uiEvent"));
+}
 
 const focusPluginKey = new PluginKey("recto-focus");
 
@@ -140,23 +176,6 @@ function activeRichRange(
 	};
 }
 
-/** Find the nearest vertically-scrollable ancestor of `el` (the editor host). */
-function nearestScroller(el: HTMLElement | null): HTMLElement | null {
-	let node = el?.parentElement ?? null;
-	while (node) {
-		const style = window.getComputedStyle(node);
-		const oy = style.overflowY;
-		if (
-			(oy === "auto" || oy === "scroll" || oy === "overlay") &&
-			node.scrollHeight > node.clientHeight
-		) {
-			return node;
-		}
-		node = node.parentElement;
-	}
-	return null;
-}
-
 /**
  * Center the caret line in its scroll container (typewriter scrolling). Suppressed
  * by the caller when the selection is non-empty (the iA caveat — centering while
@@ -164,7 +183,7 @@ function nearestScroller(el: HTMLElement | null): HTMLElement | null {
  */
 function centerCaret(view: PMEditorView): void {
 	const head = view.state.selection.head;
-	const scroller = nearestScroller(view.dom as HTMLElement);
+	const scroller = scrollerOf(view.dom);
 	if (!scroller) return;
 	let coords: { top: number; bottom: number };
 	try {
@@ -222,14 +241,14 @@ function focusBlurDecorations(state: PMEditorState): DecorationSet {
  * reads the view back from the ref on resolve (the view may have unmounted or the
  * doc shifted) and clamps the position. `uploadImage` already toasts + rethrows on
  * failure, so a failed upload silently leaves the doc untouched. The image insert
- * is a normal user edit (no programmaticRef / BRIDGE_META), so the
- * markdownUpdated listener forwards it to sync automatically.
+ * is a normal user edit (no programmaticRef / BRIDGE_META), reported like a paste.
  */
 function insertUploadedImage(
 	getView: () => PMEditorView | null,
 	uploader: (file: File | Blob) => Promise<{ url: string; alt: string }>,
 	file: File | Blob,
 	pos: number,
+	reportLastEdit: () => void,
 ): void {
 	void uploader(file)
 		.then(({ url, alt }) => {
@@ -239,8 +258,8 @@ function insertUploadedImage(
 			if (!imageType) return;
 			const node = imageType.create({ src: url, alt });
 			const at = Math.min(Math.max(0, pos), view.state.doc.content.size);
-			const tr = view.state.tr.insert(at, node);
-			view.dispatch(tr);
+			reportLastEdit();
+			view.dispatch(view.state.tr.insert(at, node).setMeta("uiEvent", "paste"));
 			view.focus();
 		})
 		.catch(() => {
@@ -249,14 +268,14 @@ function insertUploadedImage(
 }
 
 type InnerProps = {
-	onChange?: () => void;
+	onChange?: (change: EditorChange) => void;
 	bridgeSession?: BridgeSession | null;
 	onMeta?: (meta: DocumentMeta) => void;
 	typewriter?: boolean;
 	focusDim?: boolean;
 	focusDimScope?: FocusScope;
 	focusBlur?: boolean;
-	/** Smart paste — convert pasted rich HTML into canonical Markdown (plan 007). */
+	/** Smart paste — convert pasted or dropped rich HTML into canonical Markdown (plan 007). */
 	smartPaste?: boolean;
 	/** Upload a pasted/dropped image and resolve to a servable URL + alt (plan 008). */
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
@@ -282,20 +301,57 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		const onChangeRef = useRef(onChange);
 		const bridgeSessionRef = useRef(bridgeSession);
 		const programmaticRef = useRef(false);
-		const unreportedEditRef = useRef(false);
+		const unreportedEditRef = useRef<EditorChange | null>(null);
 		const reportTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 		const parserRef = useRef<Parser | null>(null);
-		const reportLastEdit = useCallback(() => {
-			clearTimeout(reportTimerRef.current);
-			if (!unreportedEditRef.current) return;
-			unreportedEditRef.current = false;
-			onChangeRef.current?.();
-		}, []);
-		// Milkdown renders BODY only; the YAML frontmatter (title/subtitle + any
-		// unknown keys) is held here and re-attached on getCanonicalMarkdown so the
-		// handle contract still speaks full canonical Markdown.
+		// Milkdown renders BODY only. The document it was seeded with is held here,
+		// with the header fields, so the handle still speaks the whole document and
+		// can answer for it before the editor exists.
 		const metaRef = useRef<DocumentMeta>({ ...EMPTY_META });
-		const extraRef = useRef<Record<string, unknown>>({});
+		const seededRef = useRef<SeededDocument>({
+			frontmatter: "",
+			body: "",
+			canonical: true,
+		});
+		const lastReadRef = useRef({
+			seeded: seededRef.current,
+			meta: metaRef.current,
+			body: "",
+			markdown: "",
+		});
+		const documentAroundRef = useRef((body: string): string => {
+			const seeded = seededRef.current;
+			const meta = metaRef.current;
+			const last = lastReadRef.current;
+			if (last.seeded === seeded && last.meta === meta && last.body === body)
+				return last.markdown;
+			const markdown = toDocument(seeded, meta, body);
+			lastReadRef.current = { seeded, meta, body, markdown };
+			return markdown;
+		});
+		const readDocumentRef = useRef((): string => {
+			const editor = editorRef.current;
+			return documentAroundRef.current(
+				editor ? editor.action(getMarkdown()) : seededRef.current.body,
+			);
+		});
+		const showSeedRef = useRef((programmatic: boolean): void => {
+			const editor = editorRef.current;
+			if (!editor) return;
+			programmaticRef.current = programmatic;
+			try {
+				const shown = editor.action(
+					setMarkdown(seededRef.current.body, {
+						addToHistory: !programmatic,
+						deferWhileComposing: false,
+						ignoreAttrs: { heading: ["id"] },
+					}),
+				);
+				if (!shown) throw new Error("Rich mode could not read this document.");
+			} finally {
+				programmaticRef.current = false;
+			}
+		});
 		const onMetaRef = useRef(onMeta);
 		// The focus plugin is long-lived; it reads current settings through refs so
 		// toggling typewriter/dim never rebuilds the ProseMirror editor.
@@ -331,23 +387,47 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		smartPasteRef.current = smartPaste;
 		onUploadImageRef.current = onUploadImage;
 
+		const reportLastEdit = useCallback(() => {
+			clearTimeout(reportTimerRef.current);
+			const edit = unreportedEditRef.current;
+			if (!edit) return;
+			unreportedEditRef.current = null;
+			// The bus carries the whole document (body + this pane's frontmatter).
+			try {
+				bridgeSessionRef.current?.handleRichUpdate(readDocumentRef.current());
+			} finally {
+				onChangeRef.current?.(edit);
+			}
+		}, []);
+
 		useEditor((root) => {
 			rootRef.current = root;
+			const reportEdit = () => {
+				reportLastEdit();
+				return false;
+			};
 			const editor = Editor.make()
 				.config((ctx) => {
 					ctx.set(rootCtx, root);
 					ctx.set(defaultValueCtx, "");
-					parserRef.current = ctx.get(parserCtx);
-					// Smart paste: re-enter pasted rich HTML through the canonical
-					// HTML→Markdown converter, then the Milkdown parser — NOT
+					ctx.set(preserveSourceCtx, true);
+					ctx.update(remarkStringifyOptionsCtx, (options) => ({
+						...options,
+						...CANONICAL_STRINGIFY,
+					}));
+					// Smart paste: re-enter pasted or dropped rich HTML through the
+					// canonical HTML→Markdown converter, then the Milkdown parser — NOT
 					// ProseMirror's own clipboard DOM parser. That keeps the lossless
 					// canonical invariant. Off (or no text/html) returns false and
-					// Milkdown's default commonmark/gfm clipboard parse runs instead.
+					// Milkdown's default commonmark/gfm clipboard parse runs instead,
+					// after transformPasted has made its result safe.
 					// editorViewOptionsCtx takes Partial<Omit<DirectEditorProps,
 					// "state">>, so handlePaste sits at the top level (it is an
 					// EditorProps hook), not under an `editorProps` key.
 					ctx.set(editorViewOptionsCtx, {
-						handlePaste: (view, event) => {
+						transformPasted: (slice, view) =>
+							view.dragging ? slice : withoutUnsafeContent(slice),
+						handlePaste: (view, event, pasted) => {
 							// Image branch (plan 008) — runs BEFORE the smart-paste text/html
 							// path so a pasted image is never treated as text. An image item
 							// in the clipboard uploads to Convex storage, then inserts a
@@ -366,43 +446,101 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 									uploader,
 									imageFile,
 									view.state.selection.head,
+									reportLastEdit,
 								);
 								return true;
 							}
-							if (!smartPasteRef.current) return false;
 							const html = event.clipboardData?.getData("text/html");
+							if (view.state.selection.$from.parent.type.spec.code) {
+								if (!html || event.clipboardData?.getData("text/plain"))
+									return false;
+								const tr = view.state.tr.insertText(plainTextOf(pasted));
+								view.dispatch(tr.scrollIntoView().setMeta("uiEvent", "paste"));
+								return true;
+							}
+							if (!smartPasteRef.current) return false;
 							if (!html) return false; // no rich content — default paste
 							const md = markdownFromHtml(html);
-							if (!md.trim()) return false;
+							if (!md.trim()) {
+								const text = event.clipboardData?.getData("text/plain");
+								if (text) view.pasteText(text);
+								return true;
+							}
 							const parser = parserRef.current;
 							if (!parser) return false;
 							const doc = parser(md);
 							if (!doc) return false;
 							// Insert the parsed slice at the current selection. This is a
-							// normal user edit (no programmaticRef / BRIDGE_META), so the
-							// markdownUpdated listener forwards it to sync automatically.
+							// normal user edit (no programmaticRef / BRIDGE_META), so it
+							// reaches sync like typing does, as its own undo step.
+							const slice = sliceToInsert(doc);
 							const { from, to } = view.state.selection;
-							const tr = view.state.tr.replaceWith(from, to, doc.content);
-							view.dispatch(tr);
+							const tr = trimSpacesAround(view.state.tr, from, to, slice);
+							tr.replaceSelection(slice);
+							view.dispatch(tr.scrollIntoView().setMeta("uiEvent", "paste"));
 							return true;
 						},
-						handleDrop: (view, event) => {
+						handleDrop: (view, event, droppedSlice) => {
 							// Drag-dropped image (plan 008) → Convex storage, inserted at the
-							// drop coordinates (falls back to the caret). Non-image drops fall
-							// through to ProseMirror's default handling.
+							// drop coordinates (falls back to the caret). HTML from outside
+							// takes the smart-paste route, or lands as text in a code block. The
+							// editor's own drags fall through to ProseMirror's default handling.
 							const uploader = onUploadImageRef.current;
 							const files = event.dataTransfer?.files;
 							const file = files
 								? [...files].find((f) => isImageFile(f))
 								: undefined;
-							if (!file || !uploader) return false;
-							event.preventDefault();
 							const dropPos = view.posAtCoords({
 								left: event.clientX,
 								top: event.clientY,
 							});
 							const pos = dropPos?.pos ?? view.state.selection.head;
-							insertUploadedImage(getViewRef.current, uploader, file, pos);
+							if (file && uploader) {
+								event.preventDefault();
+								insertUploadedImage(
+									getViewRef.current,
+									uploader,
+									file,
+									pos,
+									reportLastEdit,
+								);
+								return true;
+							}
+							const { doc } = view.state;
+							if (view.dragging) return false;
+							const html = event.dataTransfer?.getData("text/html");
+							const text = event.dataTransfer?.getData("text/plain");
+							if (!html) return false;
+							if (doc.resolve(pos).parent.type.spec.code) {
+								if (text) return false;
+								const tr = view.state.tr.insertText(
+									plainTextOf(droppedSlice),
+									pos,
+								);
+								view.dispatch(tr.setMeta("uiEvent", "drop"));
+								return true;
+							}
+							if (!smartPasteRef.current) return false;
+							const md = markdownFromHtml(html);
+							if (!md.trim()) {
+								if (!text) return true;
+								const caret = Selection.near(doc.resolve(pos));
+								view.dispatch(view.state.tr.setSelection(caret));
+								view.pasteText(text);
+								return true;
+							}
+							const dropped = parserRef.current?.(md);
+							if (!dropped) return false;
+							const slice = sliceToInsert(dropped);
+							const at = dropPoint(doc, pos, slice) ?? pos;
+							const tr = trimSpacesAround(view.state.tr, at, at, slice);
+							const target = tr.mapping.map(at);
+							const before = tr.mapping.maps.length;
+							tr.replaceRange(target, target, slice);
+							const end = tr.mapping.slice(before).map(target);
+							tr.setSelection(Selection.near(tr.doc.resolve(end), -1));
+							view.focus();
+							view.dispatch(tr.setMeta("uiEvent", "drop"));
 							return true;
 						},
 					});
@@ -411,10 +549,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 							new SlashMenuView(view, (entry) => {
 								const created = editorRef.current;
 								if (!created) return;
-								programmaticRef.current = true;
 								entry.run(created.ctx);
-								programmaticRef.current = false;
-								unreportedEditRef.current = true;
 								reportLastEdit();
 							}),
 					});
@@ -422,11 +557,10 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 						view: (view) => new SelectionToolbarView(view),
 					});
 				})
-				.use(commonmark)
-				.use(gfm)
+				.use(canonicalCommonmark)
+				.use(canonicalGfm)
 				.use(rectoSlash)
 				.use(rectoSelectionTooltip)
-				.use(listener)
 				.use(
 					// Focus mode: dim-decoration + typewriter centering. One long-lived
 					// plugin reads live settings via refs (Decision: no editor rebuild).
@@ -495,39 +629,52 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					$prose(
 						() =>
 							new Plugin({
+								props: {
+									handleDOMEvents: {
+										paste: reportEdit,
+										drop: reportEdit,
+										blur: reportEdit,
+									},
+								},
 								state: {
 									init: () => null,
 									apply: (tr) => {
+										const cause = tr.getMeta("appendedTransaction") ?? tr;
 										if (
-											tr.docChanged &&
-											!programmaticRef.current &&
-											tr.getMeta("addToHistory") !== false
+											!tr.docChanged ||
+											programmaticRef.current ||
+											cause.getMeta("addToHistory") === false
 										) {
-											unreportedEditRef.current = true;
-											clearTimeout(reportTimerRef.current);
-											reportTimerRef.current = setTimeout(
-												reportLastEdit,
-												REPORT_DELAY_MS,
-											);
+											return null;
 										}
+										bridgeSessionRef.current?.supersedeRawUpdates();
+										unreportedEditRef.current = {
+											structural:
+												isOutsideContent(cause) ||
+												unreportedEditRef.current?.structural,
+										};
+										clearTimeout(reportTimerRef.current);
+										reportTimerRef.current = setTimeout(
+											reportLastEdit,
+											REPORT_DELAY_MS,
+										);
 										return null;
 									},
 								},
+								view: () => ({
+									update: () => {
+										if (unreportedEditRef.current?.structural) reportLastEdit();
+									},
+								}),
 							}),
 					),
-				)
-				.config((ctx) => {
-					ctx.get(listenerCtx).markdownUpdated((_ctx, md, prevMd) => {
-						if (programmaticRef.current || md === prevMd) return;
-						// The bus carries full canonical (body + this pane's frontmatter).
-						bridgeSessionRef.current?.handleRichUpdate(
-							composeFrontmatter(metaRef.current, md, extraRef.current),
-						);
-					});
-				});
+				);
 
 			editor.create().then((created) => {
 				editorRef.current = created;
+				parserRef.current = created.ctx.get(parserCtx);
+				keepSourceOfEditedDocuments(created.ctx);
+				showSeedRef.current(true);
 			});
 
 			return editor;
@@ -563,40 +710,38 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				reportLastEdit();
 				// Peel off frontmatter: ProseMirror only renders the body; the header
 				// inputs reflect title/subtitle via onMeta.
-				const { meta, extra, body } = splitFrontmatter(markdown);
+				const { meta, frontmatter, body } = splitFrontmatter(markdown);
 				metaRef.current = meta;
-				extraRef.current = extra;
+				seededRef.current = {
+					frontmatter,
+					body,
+					canonical: normalizeMarkdown(markdown) === markdown,
+				};
+				lastReadRef.current = {
+					seeded: seededRef.current,
+					meta,
+					body,
+					markdown,
+				};
+				bridgeSessionRef.current?.setMarkdown(markdown);
 				onMetaRef.current?.(meta);
-
-				const editor = editorRef.current;
-				if (!editor) return;
-				const normalized = normalizeMarkdown(body);
-				// Skip redundant replaceAll — it would reset the selection/cursor.
-				const current = normalizeMarkdown(editor.action(getMarkdown()));
-				if (current === normalized) return;
-				if (opts?.programmatic) programmaticRef.current = true;
-				editor.action(replaceAll(normalized, false));
-				if (opts?.programmatic) programmaticRef.current = false;
+				showSeedRef.current(opts?.programmatic ?? false);
 			},
 			getCanonicalMarkdown() {
-				const editor = editorRef.current;
-				const body = editor ? editor.action(getMarkdown()) : "";
-				return composeFrontmatter(metaRef.current, body, extraRef.current);
+				return readDocumentRef.current();
 			},
 			setMeta(meta: DocumentMeta) {
 				metaRef.current = meta;
-				// Body is unchanged; nudge sync + the live bus to pick up new canonical.
-				onChangeRef.current?.();
-				const editor = editorRef.current;
-				if (editor) {
-					bridgeSessionRef.current?.handleRichUpdate(
-						composeFrontmatter(
-							meta,
-							editor.action(getMarkdown()),
-							extraRef.current,
-						),
-					);
-				}
+				unreportedEditRef.current ??= {};
+				reportLastEdit();
+			},
+			showHeader(meta: DocumentMeta, frontmatter: string) {
+				const seeded = seededRef.current;
+				const isSame = JSON.stringify(meta) === JSON.stringify(metaRef.current);
+				if (isSame && seeded.frontmatter === frontmatter) return;
+				metaRef.current = meta;
+				seededRef.current = { ...seeded, frontmatter };
+				if (!isSame) onMetaRef.current?.(meta);
 			},
 			exportCaret(): CaretPosition {
 				const editor = editorRef.current;
@@ -753,16 +898,16 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				if (!editor) return null;
 				try {
 					const { state } = editor.ctx.get(editorViewCtx);
-					const serialize = editor.ctx.get(serializerCtx);
+					const serialize = editor.ctx.get(documentSerializerCtx);
 					const marked = state.tr.insertText(
 						CARET_SENTINEL,
 						state.selection.head,
 					).doc;
 					return caretOffsetIn(
-						composeFrontmatter(
+						toDocument(
+							seededRef.current,
 							metaRef.current,
-							serialize(marked),
-							extraRef.current,
+							serialize(marked, markdownSourceKey.getState(state)),
 						),
 					);
 				} catch {
@@ -802,10 +947,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					if (to <= from) return null;
 					const markdown = editor.action(getMarkdown({ from, to })).trim();
 					if (!markdown) return null;
-					const serializer = editor.ctx.get(serializerCtx);
-					const parse = editor.ctx.get(parserCtx);
+					const serialize = editor.ctx.get(documentSerializerCtx);
+					const sources = markdownSourceKey.getState(view.state);
 					const meta = metaRef.current;
-					const extra = extraRef.current;
+					const seeded = seededRef.current;
+					const parse = editor.ctx.get(parserCtx);
 					return {
 						markdown,
 						replace: (replacement: string) => {
@@ -816,7 +962,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 								parse,
 							});
 							if (!nextDoc) return null;
-							return composeFrontmatter(meta, serializer(nextDoc), extra);
+							return toDocument(seeded, meta, serialize(nextDoc, sources));
 						},
 					};
 				} catch {
@@ -870,7 +1016,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 );
 
 type MilkdownEditorProps = {
-	onChange?: () => void;
+	onChange?: (change: EditorChange) => void;
 	className?: string;
 	bridgeSession?: BridgeSession | null;
 	onMeta?: (meta: DocumentMeta) => void;
@@ -879,7 +1025,7 @@ type MilkdownEditorProps = {
 	focusDimScope?: FocusScope;
 	/** Focus blur — every block but the caret's blurred by distance. */
 	focusBlur?: boolean;
-	/** Smart paste — convert pasted rich HTML into canonical Markdown (plan 007). */
+	/** Smart paste — convert pasted or dropped rich HTML into canonical Markdown (plan 007). */
 	smartPaste?: boolean;
 	/** Upload a pasted/dropped image and resolve to a servable URL + alt (plan 008). */
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;

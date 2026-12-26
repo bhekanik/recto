@@ -10,6 +10,7 @@ import type { EditorHandle } from "@/lib/editor/handle";
 import { snapshotText, TextSnapshot } from "@/lib/editor/text-snapshot";
 import type { DraftConflict } from "@/lib/history/draft-lineage";
 import {
+	claimDrafts,
 	clearDraft,
 	type DraftLineage,
 	keepDraftAside,
@@ -21,7 +22,7 @@ import {
 	saveDraft,
 	takeRecoverableDrafts,
 } from "@/lib/sync/draft-buffer";
-import { canDetectLiveTabs, findLiveTabs } from "@/lib/sync/tab-identity";
+import { canDetectLiveTabs, releaseItem } from "@/lib/sync/tab-identity";
 import { readTextFacts } from "@/lib/sync/text-facts";
 import { toast } from "@/lib/ui/toast";
 
@@ -111,6 +112,7 @@ type UseDocumentSyncResult = {
 	/** The unsaved work on screen, or null when everything is acknowledged. */
 	getPendingProjectionId: () => string | null;
 	getIsBackedUp: () => boolean;
+	hasUnstoredWork: () => boolean;
 	/** Report a recovered draft the history hook has put on screen (unsaved). */
 	adoptRecoveredDraft: (markdown: string, projectionId: string) => void;
 	/** A local transition is on screen but the server has not taken it yet. */
@@ -547,12 +549,15 @@ export function useDocumentSync({
 		let cancelled = false;
 		let interval: number | null = null;
 
-		const recover = (liveTabs: ReadonlySet<string> | null) => {
-			if (cancelled) return;
+		const recover = (claimedItems: ReadonlyMap<string, string> | null) => {
+			if (cancelled) {
+				for (const key of claimedItems?.keys() ?? []) releaseItem(key);
+				return;
+			}
 			const typedAlready = pendingProjectionRef.current;
 			const { current, kept } = takeRecoverableDrafts(
 				documentId,
-				liveTabs,
+				claimedItems,
 				typedAlready !== null,
 			);
 			recoveredRef.current = current;
@@ -586,7 +591,7 @@ export function useDocumentSync({
 			}, 50);
 		};
 
-		if (canDetectLiveTabs()) void findLiveTabs().then(recover);
+		if (canDetectLiveTabs()) void claimDrafts(documentId).then(recover);
 		else recover(null);
 
 		return () => {
@@ -693,6 +698,13 @@ export function useDocumentSync({
 		const pending = pendingProjectionRef.current;
 		return pending === null || pending.id === lastStoredIdRef.current;
 	}, []);
+	const hasUnstoredWork = useCallback(
+		() =>
+			!getIsBackedUp() ||
+			(pendingProjectionRef.current === null &&
+				pendingTextRef.current !== null),
+		[getIsBackedUp],
+	);
 
 	/**
 	 * The history hook has projected a recovered local draft. It is UNSAVED — the
@@ -855,5 +867,6 @@ export function useDocumentSync({
 		settleLocalProjection,
 		getPendingProjectionId,
 		getIsBackedUp,
+		hasUnstoredWork,
 	};
 }

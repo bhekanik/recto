@@ -69,6 +69,15 @@ export class DocumentModelRegistry {
 		entry.registrations.delete(paneId);
 	}
 
+	isShared(documentId: Id<"documents">): boolean {
+		return (this.entries.get(documentId)?.registrations.size ?? 0) > 1;
+	}
+
+	isEditing(documentId: Id<"documents">, paneId: string | null): boolean {
+		const pane = this.entries.get(documentId)?.registrations.get(paneId ?? "");
+		return pane !== undefined && pane.mode !== "preview";
+	}
+
 	getBridge(documentId: Id<"documents">): BridgeSession | null {
 		return this.entries.get(documentId)?.bridge ?? null;
 	}
@@ -136,7 +145,7 @@ export class DocumentModelRegistry {
 		const cmView = rawPane?.cmRef.current?.getCmView() ?? null;
 
 		if (richPane && pmView && parser) {
-			entry.bridge.connectRich(pmView, parser);
+			entry.bridge.connectRich(pmView, parser, richPane.richRef.current);
 		} else {
 			entry.bridge.disconnectRich();
 		}

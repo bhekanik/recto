@@ -147,6 +147,37 @@ describe("cursor stability across reprojection (blueprint 05 §7)", () => {
 	});
 });
 
+describe("raw→rich replacements", () => {
+	it("land on exactly the new text, whatever changed", () => {
+		const words = ["a", "bb", "ccc ", "dd e", "", "f. "];
+		let seed = 7;
+		const next = (max: number) => {
+			seed = (seed * 48271) % 2147483647;
+			return seed % max;
+		};
+		const text = () =>
+			Array.from({ length: 1 + next(6) }, () => words[next(words.length)]).join(
+				"",
+			);
+		const doc = () =>
+			schema.node(
+				"doc",
+				null,
+				Array.from({ length: 1 + next(4) }, () => pmDoc(text()).child(0)),
+			);
+		const pm = mountPm("InitialA.");
+		pmViews.push(pm);
+		propagateRawToRich(pm, pmDoc("Raw edit wins."), new Bridge());
+		expect(pm.state.doc.textContent).toBe("Raw edit wins.");
+		for (let i = 0; i < 300; i++) {
+			const target = doc();
+			propagateRawToRich(pm, target, new Bridge());
+			expect(pm.state.doc.eq(target)).toBe(true);
+			pm.dispatch(pm.state.tr.insertText("live", 1));
+		}
+	});
+});
+
 describe("no progressive drift (blueprint 05 §10, anti-#7147)", () => {
 	it("stays byte-identical to canonical serialize(parse) over 30 cycles", () => {
 		const bridge = new Bridge();

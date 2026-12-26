@@ -73,6 +73,25 @@ export default defineSchema({
 		.index("by_user_updated", ["userId", "updatedAt"])
 		.index("by_user_uuid", ["userId", "documentUuid"]),
 
+	documentSummaries: defineTable({
+		documentId: v.id("documents"),
+		userId: v.string(),
+		title: v.string(),
+		titleMode: v.union(v.literal("derived"), v.literal("manual")),
+		wordCount: v.number(),
+		updatedAt: v.number(),
+		documentUuid: v.optional(v.string()),
+	})
+		.index("by_document", ["documentId"])
+		.index("by_user_updated", ["userId", "updatedAt"]),
+
+	documentOwners: defineTable({
+		documentId: v.id("documents"),
+		userId: v.string(),
+	})
+		.index("by_document", ["documentId"])
+		.index("by_user", ["userId"]),
+
 	/**
 	 * Pane layout, per user AND per device (plan 023 §4.1(3)). A Mac's four-way
 	 * split is not a layout an iPhone can show, so a single shared row made every
@@ -353,6 +372,7 @@ export default defineSchema({
 	})
 		.index("by_document", ["documentId"])
 		.index("by_document_node", ["documentId", "nodeId"])
+		.index("by_document_parent", ["documentId", "parentNodeId"])
 		.index("by_author_document", ["authorUserId", "documentId"]),
 
 	// Tagged versions — named references into docNodes (blueprint 03 §2, 08).

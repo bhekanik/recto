@@ -1,11 +1,14 @@
 "use client";
 
 import { useAction, useConvex, useMutation } from "convex/react";
+import { ConvexError } from "convex/values";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { z } from "zod";
+import * as z from "zod/v4-mini";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { errorMessage } from "@/convex/ai/errors";
+import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
 import { AiRequestOwner, sha256Text } from "./request-owner";
 
 export type AiReviewState =
@@ -32,7 +35,7 @@ const reviewSummarySchema = z.object({
 	editsPlaced: z.number(),
 	editsTotal: z.number(),
 	editsDropped: z.number(),
-	branchId: z.string().nullable(),
+	branchId: z.nullable(z.string()),
 });
 
 type ReviewRun = {
@@ -93,6 +96,7 @@ export async function reconcileReviewRun(args: {
 	recovery?: {
 		latest: () => Promise<RecoverableReviewRun | null>;
 		adopt: (requestId: string, activeRequestId: string) => boolean;
+		retrySafeAt: number;
 	};
 	cancel: (requestId: string) => Promise<ReviewCancellation>;
 	acknowledge: (requestId: string) => Promise<boolean>;
@@ -113,9 +117,12 @@ export async function reconcileReviewRun(args: {
 				if (!args.isCurrent(requestId)) return { status: "stale" };
 			}
 			remoteRun = activeRun;
+			if (!remoteRun && Date.now() >= args.recovery.retrySafeAt) {
+				return { status: "retry-safe" };
+			}
 		}
 		let resolution = resolveReviewRun(remoteRun);
-		if (remoteRun?.status === "reserved") {
+		if (remoteRun && resolution.status === "unresolved") {
 			const cancelled = await args.cancel(requestId);
 			if (!args.isCurrent(requestId)) return { status: "stale" };
 			if (cancelled.cancelled) resolution = { status: "retry-safe" };
@@ -142,7 +149,7 @@ export async function reconcileReviewRun(args: {
 }
 
 const UNKNOWN_REVIEW =
-	"The review may have reached the provider. Check its status before starting another.";
+	"The review may have reached the provider. Check its status before starting another. If it never finishes, you can start again about half an hour after it began.";
 
 export function canStartAiReview(
 	recoveryReady: boolean,
@@ -155,6 +162,7 @@ export type UnresolvedReview = {
 	requestId: string;
 	documentId: string;
 	generation: number;
+	retrySafeAt: number;
 };
 
 export function reviewRequestMatchesDocument(
@@ -193,6 +201,7 @@ export function useAiReview(args: {
 	const ownerRef = useRef(new AiRequestOwner());
 	const unresolvedRequestRef = useRef<UnresolvedReview | null>(null);
 	const reviewGenerationRef = useRef(0);
+	const sentAtRef = useRef(0);
 	const reconciliationDocumentRef = useRef<Id<"documents"> | null>(documentId);
 	const documentRef = useRef(documentId);
 	const previousDocumentRef = useRef(documentId);
@@ -238,6 +247,7 @@ export function useAiReview(args: {
 						requestId: run.requestId,
 						documentId,
 						generation: reviewGenerationRef.current,
+						retrySafeAt: Date.now() + AI_RUN_LIFETIME_MS,
 					};
 					setState("outcome-unknown");
 					setError(UNKNOWN_REVIEW);
@@ -279,6 +289,7 @@ export function useAiReview(args: {
 				requestId,
 				documentId,
 				generation: reviewGenerationRef.current,
+				retrySafeAt: sentAtRef.current + AI_RUN_LIFETIME_MS,
 			};
 		}
 		setState(phase === "sent" ? "outcome-unknown" : "idle");
@@ -327,6 +338,7 @@ export function useAiReview(args: {
 			const sourceHash = await sha256Text(text);
 			if (!isCurrent()) return;
 			if (!ownerRef.current.markSent(ticket)) return;
+			sentAtRef.current = Date.now();
 			const result = await runReview({
 				requestId: ticket.requestId,
 				documentId,
@@ -350,6 +362,10 @@ export function useAiReview(args: {
 			setState("done");
 		} catch (caught) {
 			if (!isCurrent()) return;
+			const retrySafeAt =
+				caught instanceof ConvexError
+					? Date.now()
+					: sentAtRef.current + AI_RUN_LIFETIME_MS;
 			let unresolved: UnresolvedReview | null = null;
 			let reconciliationRequestId = ticket.requestId;
 			let reconciliationIsCurrent = (_requestId: string) => isCurrent();
@@ -362,6 +378,7 @@ export function useAiReview(args: {
 							requestId,
 						}),
 					recovery: {
+						retrySafeAt,
 						latest: async () =>
 							await convex.query(api.ai.runs.latestRecoverable, {
 								documentId,
@@ -374,6 +391,7 @@ export function useAiReview(args: {
 								requestId: activeRequestId,
 								documentId,
 								generation: reviewGenerationRef.current,
+								retrySafeAt: Date.now() + AI_RUN_LIFETIME_MS,
 							};
 							unresolvedRequestRef.current = unresolved;
 							reconciliationRequestId = activeRequestId;
@@ -420,6 +438,7 @@ export function useAiReview(args: {
 						requestId: ticket.requestId,
 						documentId,
 						generation: reviewGenerationRef.current,
+						retrySafeAt,
 					};
 				}
 			} else {
@@ -430,7 +449,7 @@ export function useAiReview(args: {
 				outcomeUnknown
 					? UNKNOWN_REVIEW
 					: caught instanceof Error
-						? caught.message
+						? errorMessage(caught)
 						: "The review failed. Try again.",
 			);
 		}
@@ -471,6 +490,7 @@ export function useAiReview(args: {
 			query: async (requestId) =>
 				await convex.query(api.ai.runs.get, { requestId }),
 			recovery: {
+				retrySafeAt: currentUnresolved.retrySafeAt,
 				latest: async () => {
 					const currentDocumentId = documentRef.current;
 					if (
@@ -491,6 +511,7 @@ export function useAiReview(args: {
 						...currentUnresolved,
 						requestId: activeRequestId,
 						generation: reviewGenerationRef.current,
+						retrySafeAt: Date.now() + AI_RUN_LIFETIME_MS,
 					};
 					unresolvedRequestRef.current = currentUnresolved;
 					return true;

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
+import { snapshotText } from "@/lib/editor/text-snapshot";
 import { type GroupCommit, GroupingController } from "@/lib/history/grouping";
 import {
 	childrenByParent,
@@ -180,10 +181,9 @@ export function useReviewerHistory(args: {
 			try {
 				const handle = opts?.handle ?? getHandleRef.current();
 				if (!handle) return;
-				const markdown = handle.getCanonicalMarkdown();
 				const caret = handle.exportCaret();
 				controller.record(
-					markdown,
+					snapshotText(handle),
 					{ anchor: caret.anchor, head: caret.head },
 					{ structural: opts?.structural },
 				);
@@ -284,6 +284,10 @@ export function useReviewerHistory(args: {
 	// reconcile against. Reporting "nothing pending, nothing to project" keeps
 	// the sync hook on its own seeding path for this surface.
 	const getHeadNodeId = useCallback(() => currentNodeIdRef.current, []);
+	const getRecordedText = useCallback(
+		() => controllerRef.current?.currentMarkdown ?? null,
+		[],
+	);
 	const noPendingDraft = useCallback(() => false, []);
 	const noRemoteToReconcile = useCallback(() => true, []);
 	const noopResolveBlocked = useCallback(() => {}, []);
@@ -305,6 +309,7 @@ export function useReviewerHistory(args: {
 		tagVersion: noopTag,
 		materializeAt,
 		getHeadNodeId,
+		getRecordedText,
 		// The reviewer surface writes through review.reviewerAppend, which has no
 		// outbox — there is nothing here to be queued or refused.
 		hasPendingWrites: false,

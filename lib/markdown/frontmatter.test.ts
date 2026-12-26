@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
 	composeFrontmatter,
 	type DocumentMeta,
+	EMPTY_META,
 	splitFrontmatter,
 } from "@/lib/markdown/frontmatter";
 
@@ -19,15 +20,15 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 	});
 
 	it("returns empty meta and untouched body when there is no frontmatter", () => {
-		const { meta, body, extra } = splitFrontmatter(BODY);
+		const { meta, body, frontmatter } = splitFrontmatter(BODY);
 		expect(meta).toEqual({
 			title: "",
 			subtitle: "",
 			subject: "",
 			preview: "",
 		});
-		expect(extra).toEqual({});
-		expect(body).toContain("## Section");
+		expect(frontmatter).toBe("");
+		expect(body).toBe(BODY);
 	});
 
 	it("emits no frontmatter block when meta fields and extra are empty", () => {
@@ -72,39 +73,175 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 		expect(round.meta.preview).toBe(meta.preview);
 	});
 
-	it("keeps subject/preview typed on meta while unknown keys stay in extra", () => {
-		const md = `---\ntitle: T\nsubject: A subject\npreview: A preheader\ntags:\n  - a\n  - b\n---\n\n${BODY}`;
-		const split = splitFrontmatter(md);
-		expect(split.meta.subject).toBe("A subject");
-		expect(split.meta.preview).toBe("A preheader");
-		// The unknown key lives in extra, not migrated onto meta.
-		expect(split.extra.tags).toEqual(["a", "b"]);
-		expect("subject" in split.extra).toBe(false);
-		expect("preview" in split.extra).toBe(false);
-
-		const recomposed = composeFrontmatter(split.meta, split.body, split.extra);
-		const reSplit = splitFrontmatter(recomposed);
-		expect(reSplit.meta.subject).toBe("A subject");
-		expect(reSplit.meta.preview).toBe("A preheader");
-		expect(reSplit.extra.tags).toEqual(["a", "b"]);
+	it("gives back every byte when no field changed", () => {
+		const documents = [
+			"---\ntitle: 'T'   # the working title\ndate: 2026-06-16\ntags: [a, b]\n---\n\n* one\n* two",
+			"---\ntitle: T\n---\nNo blank line above.\n",
+			"---\ntitle: T\n---",
+			"---\r\ntitle: T\r\n---\r\n\r\nWindows line ends.\r\n",
+			"\uFEFF---\ntitle: T\n---\n\nA byte order mark.\n",
+			"---\n---\n\nAn empty block.\n",
+			"---\n\nAn opening scene.\n\n---\n\nChapter two.\n",
+			"---\ntitle: Draft: the second one\nnotes: call Sam\n---\n\nChapter two.\n",
+			"---\n- a\n- b\n---\n\nA list, not a header.\n",
+			"\n\n    code first\n",
+			"---\ntitle: T\n---   ",
+			"---\ntitle: T\n---\n\n    ",
+			"    ",
+			"",
+		];
+		for (const markdown of documents) {
+			const { meta, body, frontmatter } = splitFrontmatter(markdown);
+			expect(composeFrontmatter(meta, body, frontmatter)).toBe(markdown);
+		}
 	});
 
-	it("preserves unknown frontmatter keys across a round-trip", () => {
-		const md = `---\ntitle: T\nsubtitle: S\ndate: 2026-06-16\ntags:\n  - a\n  - b\n---\n\n${BODY}`;
-		const split = splitFrontmatter(md);
-		expect(split.extra.date).toBeDefined();
-		expect(split.extra.tags).toEqual(["a", "b"]);
+	it.each([
+		["---\ntitle: T\n---   ", "---\ntitle: T\n---   \n\nHello\n"],
+		["---\ntitle: T\n---", "---\ntitle: T\n---\n\nHello\n"],
+		["---\r\ntitle: T\r\n---", "---\r\ntitle: T\r\n---\r\n\r\nHello\n"],
+		["---\ntitle: T\n---\n\n    ", "---\ntitle: T\n---\n\nHello\n"],
+		["\n    ", "\nHello\n"],
+	])("takes the first typed words of %j as a paragraph", (markdown, typed) => {
+		const { meta, frontmatter } = splitFrontmatter(markdown);
+		expect(composeFrontmatter(meta, "Hello\n", frontmatter)).toBe(typed);
+		if (!meta.title) return;
+		expect(
+			composeFrontmatter({ ...meta, title: "New" }, "Hello\n", frontmatter),
+		).toBe(typed.replace("title: T", "title: New"));
+	});
 
-		const recomposed = composeFrontmatter(split.meta, split.body, split.extra);
-		const reSplit = splitFrontmatter(recomposed);
-		expect(reSplit.meta).toEqual({
-			title: "T",
-			subtitle: "S",
-			subject: "",
-			preview: "",
+	it("starts a body of spaces on its own line", () => {
+		expect(composeFrontmatter(EMPTY_META, "   ", "---\n---")).toBe(
+			"---\n---\n\n   ",
+		);
+	});
+
+	it.each([
+		["a value that holds itself", "a: &a\n  self: *a\ntitle: Old\n"],
+		["a list that holds itself", "title: Old\nsubject: &s\n  - *s\n"],
+		[
+			"a title with the keys of an object",
+			"title: Old\npreview:\n  toString: 1\n",
+		],
+	])("edits a header with %s", (_, yaml) => {
+		const { meta, body, frontmatter } = splitFrontmatter(
+			`---\n${yaml}---\n\nBody.\n`,
+		);
+		expect(
+			composeFrontmatter({ ...meta, title: "New" }, body, frontmatter),
+		).toBe(`---\n${yaml.replace("Old", "New")}---\n\nBody.\n`);
+	});
+
+	it("keeps the old Mac line ends of a header", () => {
+		const saved = "---\r# mine\rtitle: Old\r---\r\rBody.\r";
+		const { meta, body, frontmatter } = splitFrontmatter(saved);
+		expect(body).toBe("Body.\r");
+		expect(composeFrontmatter(meta, body, frontmatter)).toBe(saved);
+		expect(
+			composeFrontmatter({ ...meta, title: "New" }, body, frontmatter),
+		).toBe(saved.replace("Old", "New"));
+	});
+
+	it("shows a block that is not a YAML mapping as body text", () => {
+		const scene = "---\n\nAn opening scene.\n\n---\n\nChapter two.\n";
+		expect(splitFrontmatter(scene)).toEqual({
+			meta: EMPTY_META,
+			frontmatter: "",
+			body: scene,
 		});
-		expect(reSplit.extra.tags).toEqual(["a", "b"]);
-		expect(String(reSplit.extra.date)).toContain("2026");
+		const titled = composeFrontmatter({ ...EMPTY_META, title: "Book" }, scene);
+		expect(titled).toBe(`---\ntitle: Book\n---\n\n${scene}`);
+	});
+
+	it("rewrites only the lines of the field that changed", () => {
+		const head =
+			"---\n# mine\ntags: [a, b]\ntitle: >\n  Old\n\n  title\nsubtitle: S # why\ndate: 2026-06-16\n---\n\n";
+		const { meta, body, frontmatter } = splitFrontmatter(`${head}Body.\n`);
+		expect(
+			composeFrontmatter({ ...meta, title: "New: title" }, body, frontmatter),
+		).toBe(
+			"---\n# mine\ntags: [a, b]\ntitle: 'New: title'\nsubtitle: S # why\ndate: 2026-06-16\n---\n\nBody.\n",
+		);
+		expect(
+			composeFrontmatter({ ...meta, subtitle: "" }, body, frontmatter),
+		).toBe(`${head.replace("subtitle: S # why\n", "")}Body.\n`);
+		expect(
+			composeFrontmatter({ ...meta, subject: "Hi" }, body, frontmatter),
+		).toBe(
+			`${head.replace("2026-06-16\n", "2026-06-16\nsubject: Hi\n")}Body.\n`,
+		);
+	});
+
+	it("keeps Windows line ends, comments and key order around a changed field", () => {
+		const head =
+			"---\r\n# mine\r\ntitle: Old\r\n  # why\r\ntags: [a, b]\r\n---\r\n\r\n";
+		const { meta, body, frontmatter } = splitFrontmatter(`${head}Body.\r\n`);
+		expect(
+			composeFrontmatter(
+				{ ...meta, title: "New", subject: "Hi" },
+				body,
+				frontmatter,
+			),
+		).toBe(
+			`${head.replace("Old", "New").replace("b]\r\n", "b]\r\nsubject: Hi\r\n")}Body.\r\n`,
+		);
+		expect(composeFrontmatter({ ...EMPTY_META, title: "T" }, "Body.\r\n")).toBe(
+			"---\r\ntitle: T\r\n---\r\n\r\nBody.\r\n",
+		);
+	});
+
+	it.each([
+		"|",
+		"| # why",
+	])("replaces a block value whole, with the lines that start with #: %s", (start) => {
+		const { meta, body, frontmatter } = splitFrontmatter(
+			`---\n# mine\ntitle: ${start}\n  Old\n  # part of it\n---\n\nBody.\n`,
+		);
+		expect(
+			composeFrontmatter({ ...meta, title: "New" }, body, frontmatter),
+		).toBe("---\n# mine\ntitle: New\n---\n\nBody.\n");
+	});
+
+	it.each([
+		["title: &t |\n  line 1\n  # part of it\n", ""],
+		["title: !!str >-\n  line 1\n\n  # part of it\n", ""],
+		['title: "line 1\n  # inside quotes"\n', ""],
+		["title: 'it''s\n  # inside quotes'\n", ""],
+		["title: one\n  two\n", "  # a note\n"],
+		["title: |\n  line 1\n", " # a note\n"],
+		["title: |2\n   line 1\n", " # a note\n"],
+		["title:\n- a\n- b\n", "# a note\n"],
+		["title: # a note\n  one\n", ""],
+	])("replaces all of a field and nothing after it: %j then %j", (field, after) => {
+		const { meta, body, frontmatter } = splitFrontmatter(
+			`---\n${field}${after}other: 1\n---\n\nBody.\n`,
+		);
+		expect(
+			composeFrontmatter({ ...meta, title: "New" }, body, frontmatter),
+		).toBe(`---\ntitle: New\n${after}other: 1\n---\n\nBody.\n`);
+	});
+
+	it("keeps every key when a block's layout can't be edited by line", () => {
+		const { meta, body, frontmatter } = splitFrontmatter(
+			"---\n{ title: Old, tags: [a, b] }\n---\n\nBody.\n",
+		);
+		const next = composeFrontmatter(
+			{ ...meta, title: "New" },
+			body,
+			frontmatter,
+		);
+		expect(splitFrontmatter(next).meta.title).toBe("New");
+		expect(next).toMatch(/tags:\n\s+- a\n\s+- b\n/);
+	});
+
+	it("removes the block with its last field", () => {
+		const { meta, body, frontmatter } = splitFrontmatter(
+			"---\ntitle: T\n---\n\nBody.\n",
+		);
+		expect(composeFrontmatter({ ...meta, title: "" }, body, frontmatter)).toBe(
+			"Body.\n",
+		);
 	});
 
 	it("compose is idempotent (compose∘split∘compose == compose)", () => {
@@ -116,7 +253,7 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 		};
 		const once = composeFrontmatter(meta, BODY);
 		const split = splitFrontmatter(once);
-		const twice = composeFrontmatter(split.meta, split.body, split.extra);
+		const twice = composeFrontmatter(split.meta, split.body, split.frontmatter);
 		expect(twice).toBe(once);
 	});
 
