@@ -548,7 +548,7 @@ function ReviewerSyncHost({
 		syncStatus: "saved",
 		draftConflict: null,
 		dismissDraftConflict: noopDismiss,
-		markdown: opened ? markdown : null,
+		markdown: hasFailed ? null : markdown,
 		projectionGeneration: `${hostId}:${history.replacements}`,
 		hasPendingWrites: history.hasPendingWrites,
 		blockedWrite: history.blockedWrite,

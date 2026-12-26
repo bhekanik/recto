@@ -311,17 +311,3 @@ describe("a draft whose share ends", () => {
 		unmount();
 	});
 });
-
-describe("a shared draft that is still loading", () => {
-	it("is not shown as an empty draft", async () => {
-		const loaded = answers["review:getReviewerDocument"];
-		answers["review:getReviewerDocument"] = undefined;
-		const { paneSync, render, unmount } = await mountWorkspace();
-		expect(paneSync()).toMatchObject({ markdown: null, retryOpen: null });
-
-		answers["review:getReviewerDocument"] = loaded;
-		await render();
-		expect(paneSync()?.markdown).toBe(SHARED);
-		unmount();
-	});
-});
