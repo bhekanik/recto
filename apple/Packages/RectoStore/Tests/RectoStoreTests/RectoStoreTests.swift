@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import RectoHistory
 import Testing
 
@@ -1394,6 +1395,52 @@ struct Round6StoreTests {
     #expect(try await store.documents().isEmpty)
     #expect(try await store.pendingJobCount() == 0)
     #expect(try await store.mirrorOwner() == "user_B")
+  }
+
+  @Test("a purge leaves no text in the files, also after a clean-up that could not finish",
+    arguments: ["finishes", "reader", "relaunch"])
+  func purgedTextLeavesTheFiles(cleanUp: String) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "recto-purge-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appending(path: "recto.sqlite")
+    let secret = "a private sentence"
+    func filesHoldSecret() throws -> Bool {
+      try ["", "-wal", "-shm"].map { URL(filePath: url.path + $0) }
+        .filter { FileManager.default.fileExists(atPath: $0.path) }
+        .contains { try Data(contentsOf: $0).range(of: Data(secret.utf8)) != nil }
+    }
+    var store: RectoStore? = try RectoStore(url: url)
+    _ = try await seedDocument(
+      try #require(store), markdown: String(repeating: secret + " ", count: 4_000))
+    try await store?.writer.writeWithoutTransaction { db in _ = try db.checkpoint(.truncate) }
+
+    var reader: DatabaseSnapshot?
+    if cleanUp == "reader" {
+      reader = try DatabasePool(path: url.path).makeSnapshot()
+    } else if cleanUp == "relaunch" {
+      struct MaintenanceFailure: Error {}
+      await store?.setMaintenanceFailureForTesting(MaintenanceFailure())
+    }
+
+    try await store?.purgeAndSetMirrorOwner(nil)
+    #expect(try await store?.documents().isEmpty == true)
+    if cleanUp == "finishes" {
+      #expect(try !filesHoldSecret())
+      return
+    }
+    #expect(try filesHoldSecret())
+    if cleanUp == "relaunch" {
+      store = nil
+      store = try RectoStore(url: url)
+    } else {
+      try reader?.close()
+      reader = nil
+    }
+    let deadline = ContinuousClock.now + .seconds(30)
+    while try filesHoldSecret(), ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(try !filesHoldSecret())
   }
 
   @Test("a purge keeps the device id but not the account's settings")

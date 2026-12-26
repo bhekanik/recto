@@ -156,12 +156,12 @@ public struct DocumentRecord: Codable, Sendable, FetchableRecord, PersistableRec
     draftMarkdown != nil && draftFromServer && editorIngressRevision == nil
   }
 
-  public var hasLocalDraft: Bool { draftMarkdown != nil && !holdsServerDraft }
-
-  public var holdsUnsentText: Bool {
-    guard hasLocalDraft, !editorIngressAcknowledged, let draftMarkdown else { return false }
+  public var hasLocalDraft: Bool {
+    guard let draftMarkdown, !holdsServerDraft else { return false }
     return !(draftMarkdown as NSString).isEqual(to: markdown)
   }
+
+  public var holdsUnsentText: Bool { hasLocalDraft && !editorIngressAcknowledged }
 
   public var draftSelection: NodeSelection? {
     guard let anchor = draftSelectionAnchor, let head = draftSelectionHead else { return nil }

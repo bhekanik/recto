@@ -23,6 +23,7 @@ public struct DocumentState: Sendable, Equatable {
   public var canRedo: Bool
   /// Alternatives for `markdown`, in its UTF-16 offsets.
   public var writing: WritingState = WritingState()
+  public var textRevision: Int?
 }
 
 /// A queued change the server will never take as it is, so nothing in this
@@ -227,7 +228,7 @@ public actor DocumentSession {
     // engine writes head moves and divergences from its own actor and this
     // session only learns about them through an event, so a second window that
     // opened between the write and the event would render a stale snapshot.
-    try await reload()
+    try await followStore()
     guard controller == nil else {
       didCount = true
       publish()
@@ -321,12 +322,17 @@ public actor DocumentSession {
 
   public var currentState: DocumentState? {
     guard let document else { return nil }
+    let shown = shownMarkdown ?? document.displayMarkdown
+    let showsStoredText =
+      document.holdsServerDraft || controller == nil
+      || (controller?.currentNodeId == document.localHeadNodeId
+        && Self.sameText(shown, document.displayMarkdown))
     return DocumentState(
       localId: document.localId,
       convexId: document.convexId,
       title: document.title,
       titleMode: document.titleMode,
-      markdown: shownMarkdown ?? document.displayMarkdown,
+      markdown: shown,
       head: document.localHeadNodeId,
       wordCount: document.wordCount,
       syncState: document.syncState,
@@ -341,7 +347,8 @@ public actor DocumentSession {
       canUndo: undoTarget(from: document.localHeadNodeId) != nil || controller?.hasPendingDraft == true
         || document.holdsServerDraft,
       canRedo: redoTarget(from: document.localHeadNodeId) != nil,
-      writing: liveWriting)
+      writing: liveWriting,
+      textRevision: showsStoredText ? document.draftRevision : nil)
   }
 
   private var shownMarkdown: String? {
@@ -972,7 +979,7 @@ public actor DocumentSession {
     try await withTransition {
       try requireWritable()
       try await followStore()
-      if let document, document.hasLocalDraft, let draft = document.draftMarkdown,
+      if let document, !document.holdsServerDraft, let draft = document.draftMarkdown,
         controller.map({ !Self.sameText($0.draft, draft) }) == true
       {
         try await rebuildControllerFromStore()

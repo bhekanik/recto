@@ -671,6 +671,49 @@ struct OrderedDocumentEditsTests {
     }
 
     @MainActor
+    @Test("a key typed before the editor shows the web's text keeps both", arguments: [false, true])
+    func keyOverUnseenWebText(isDraft: Bool) async throws {
+        let store = try RectoStore.inMemory()
+        let library = DocumentLibrary(store: store, sync: nil, origin: "test")
+        let document = try await library.createDocument(title: "Unseen")
+        for job in try await store.pendingJobs() { try await store.completeJob(id: try #require(job.id)) }
+        let registry = DocumentSessionRegistry(store: store, sync: nil, origin: "test")
+        let model = try await CloudDocumentModel.open(localId: document.localId, registry: registry)
+        let root = document.localHeadNodeId
+        if isDraft {
+            _ = try await store.recordServerCopy(
+                documentLocalId: document.localId, headNodeId: root,
+                body: .init(markdown: "web", wordCount: 1, headNodeId: root, updatedAt: .greatestFiniteMagnitude),
+                pointerRevision: 1)
+        } else {
+            try await store.mergeRemoteNodes(
+                documentLocalId: document.localId,
+                nodes: [DocNodeRecord(
+                    documentLocalId: document.localId, nodeId: "web", parentNodeId: root,
+                    patch: computePatch("", "web").encoded, origin: "web", createdAt: 1)])
+            #expect(try await store.adoptRemoteHead(
+                documentLocalId: document.localId, observedLocalHeadNodeId: root, remoteHeadNodeId: "web",
+                markdown: "web", wordCount: 1, remoteUpdatedAt: 1, remotePointerRevision: 1))
+        }
+        #expect(try await store.document(localId: document.localId)?.displayMarkdown == "web")
+        #expect(model.storage.markdown == "")
+
+        model.accept("k")
+        await model.save()
+
+        let stored = try #require(try await store.document(localId: document.localId))
+        #expect(stored.displayMarkdown == "k")
+        #expect(model.storage.markdown == "k")
+        #expect(try await store.node(documentLocalId: document.localId, nodeId: stored.localHeadNodeId)?.parentNodeId == root)
+        var texts: [String] = []
+        for node in try await store.nodes(documentLocalId: document.localId) {
+            texts.append(try await store.materializedMarkdown(documentLocalId: document.localId, nodeId: node.nodeId))
+        }
+        #expect(texts.contains("web"))
+        await model.close()
+    }
+
+    @MainActor
     @Test("canceling an ordered queue releases only its own pending acknowledgements")
     func cancelledReceipts() async throws {
         let store = try RectoStore.inMemory()
