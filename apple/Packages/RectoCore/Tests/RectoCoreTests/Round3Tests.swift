@@ -44,9 +44,10 @@ struct Round3Tests {
     let harness = try Harness(directory: directory, transport: InMemoryTransport())
     let localId = try await harness.createLocalDocument()
 
+    let opened = Date().timeIntervalSince1970 * 1000
     let session = DocumentSession(
       documentLocalId: localId, store: harness.store, sync: nil, origin: "mac",
-      schedulesTimers: false)
+      now: { opened }, schedulesTimers: false)
     try await session.open()
     try await session.applyLocalChange(markdown: "first", selection: nil)
     let stale = try #require(try await harness.store.document(localId: localId)).draftRevision
@@ -190,7 +191,8 @@ struct Round3Tests {
       try await mac.store.resolveKeepingRemote(
         documentLocalId: localId,
         expecting: .init(
-          localHeadNodeId: document.localHeadNodeId, divergedRemoteHeadNodeId: theirs,
+          localHeadNodeId: document.localHeadNodeId, draftRevision: document.draftRevision,
+          divergedRemoteHeadNodeId: theirs,
           remotePointerRevision: (document.remotePointerRevision ?? 0) + 99),
         markdown: "R1", wordCount: 1)
     }
@@ -224,16 +226,16 @@ struct Round3Tests {
     try await session.resolveDivergenceKeepingLocal()
 
     let queued = try await mac.store.pendingJobs(documentLocalId: localId)
-    // Old commits demoted to node-only uploads, drafts dropped, and the rebased
+    // Old commits demoted to node-only uploads, the draft committed, and the rebased
     // commit last — anything else replays against the discarded base.
     #expect(queued.first?.kind == .appendNode)
     #expect(queued.last?.kind == .commitEdit)
     #expect(!queued.contains { $0.kind == .draftSave })
     #expect(!queued.contains { $0.kind == .pointerMove })
 
-    await mac.sync.releaseDocument(localId: localId)
     await mac.sync.drainNow()
-    #expect(try await server.getDocument(documentId: seeded.documentId)?.markdown == "ours two")
+    #expect(
+      try await server.getDocument(documentId: seeded.documentId)?.markdown == "ours two draft")
   }
 
   // MARK: - 11. Malformed work is parked, not sent

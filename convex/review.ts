@@ -1,4 +1,8 @@
-import type { GenericMutationCtx, GenericQueryCtx } from "convex/server";
+import type {
+	GenericMutationCtx,
+	GenericQueryCtx,
+	UserIdentity,
+} from "convex/server";
 import { ConvexError, getDocumentSize, type Infer, v } from "convex/values";
 import { z } from "zod";
 import { computePatch, encodePatch } from "../lib/history/patch";
@@ -24,6 +28,7 @@ import {
 	MARKDOWN_TOO_LARGE_MESSAGE,
 	MAX_MARKDOWN_LENGTH,
 	nextDocumentUpdatedAt,
+	refuse,
 	requireDocumentTextFits,
 	requireOwnedDocument,
 	requirePatch,
@@ -31,13 +36,8 @@ import {
 	requireWritingFits,
 	utf8Length,
 } from "./documents";
-import {
-	applyAcceptedHunks,
-	applyPatch,
-	groupHunks,
-	materialize,
-	type ServerNode,
-} from "./history";
+import { applyAcceptedHunks, applyPatch, groupHunks } from "./history";
+import { HistoryPath, HistoryTooLongError } from "./historyPath";
 import { indexNode } from "./nodeReferences";
 
 type QueryCtx = GenericQueryCtx<import("./_generated/dataModel").DataModel>;
@@ -61,13 +61,18 @@ const AI_REVIEWER_AUTHOR_ID = "ai-reviewer";
 const AI_REVIEW_MODEL = "z-ai/glm-5.2";
 /** Origin prefix on AI branch nodes — mirrors `aiReviewOrigin()` in lib/ai/review.ts. */
 const AI_REVIEW_ORIGIN_PREFIX = "ai:review:";
+const ACCEPTED_ORIGIN = "review-accept";
 const MAX_CONVEX_DOCUMENT_BYTES = 1_048_576;
+const MAX_REOPEN_EDIT_LENGTH = 250;
+/** What one open branch can hold: ADR-49 has the arithmetic. */
+const MAX_BRANCH_NODES = 6_000;
+const MAX_BRANCH_BYTES = 8 * 1024 * 1024;
 
 type NewDocNode = Omit<Doc<"docNodes">, "_id" | "_creationTime">;
 
 function assertDocNodeFits(row: NewDocNode): void {
 	if (getDocumentSize(row) > MAX_CONVEX_DOCUMENT_BYTES) {
-		throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
+		refuse("too_large", MARKDOWN_TOO_LARGE_MESSAGE);
 	}
 }
 
@@ -109,15 +114,6 @@ async function usersAreBlocked(
 	return leftBlocks !== null || rightBlocks !== null;
 }
 
-function toServerNode(row: Doc<"docNodes">): ServerNode {
-	return {
-		nodeId: row.nodeId,
-		parentNodeId: row.parentNodeId,
-		patch: row.patch,
-		snapshot: row.snapshot,
-	};
-}
-
 /** Rough word count for the accept write; the client recomputes precisely. */
 function roughWordCount(markdown: string): number {
 	const trimmed = markdown.trim();
@@ -141,29 +137,70 @@ function aiModelLabel(model: string): string {
 		.join(" ");
 }
 
+type DocumentAccess = {
+	doc: Doc<"documents">;
+	role: AccessRole;
+	userId: string;
+	accessSince: number;
+	sharedHeadNodeId?: string;
+};
+
+/**
+ * The email an invite can match, or "" for none. An address the account says it
+ * has not proved never matches; a token without the claim still does (ADR-49).
+ */
+function invitedEmail(identity: UserIdentity): string {
+	if (identity.emailVerified === false) return "";
+	return (identity.email ?? "").toLowerCase();
+}
+
+/** Whether an email match may use this share: once bound, only its own user. */
+function isOpenTo(share: Doc<"documentShares">, userId: string): boolean {
+	return share.granteeUserId === undefined || share.granteeUserId === userId;
+}
+
+/** The caller's share of a document: bound to their id, or an unclaimed invite. */
+async function findShare(
+	ctx: QueryCtx | MutationCtx,
+	documentId: Id<"documents">,
+	identity: UserIdentity,
+): Promise<Doc<"documentShares"> | null> {
+	const userId = identity.subject;
+	const bound = await ctx.db
+		.query("documentShares")
+		.withIndex("by_grantee_user", (q) => q.eq("granteeUserId", userId))
+		.filter((q) => q.eq(q.field("documentId"), documentId))
+		.first();
+	const email = invitedEmail(identity);
+	if (bound || !email) return bound;
+	const invite = await ctx.db
+		.query("documentShares")
+		.withIndex("by_grantee_email", (q) => q.eq("granteeEmail", email))
+		.filter((q) => q.eq(q.field("documentId"), documentId))
+		.first();
+	return invite && isOpenTo(invite, userId) ? invite : null;
+}
+
 /**
  * Resolve the caller's access to a document: owner outranks all grantees,
  * otherwise an invite-based share (by resolved user id, falling back to email).
- *
- * Throws `"Document not found"` (the SAME message as requireOwnedDocument) when
- * the caller lacks `minRole`, so existence is never leaked to non-grantees.
+ * Null when the caller lacks `minRole`, whatever the reason.
  *
  * In a mutation ctx an email-matched share with no `granteeUserId` is patched to
  * cache the caller's id (resolve-on-first-access). A query ctx cannot write, so
  * it skips the patch and resolves lazily on the next mutation.
  */
-export async function requireDocumentAccess(
+async function findDocumentAccess(
 	ctx: QueryCtx | MutationCtx,
 	documentId: Id<"documents">,
 	minRole: AccessRole,
-): Promise<{ doc: Doc<"documents">; role: AccessRole; userId: string }> {
+): Promise<DocumentAccess | null> {
 	const identity = await ctx.auth.getUserIdentity();
-	if (!identity) throw new Error("Unauthenticated");
+	if (!identity) return null;
 	const userId = identity.subject;
-	const email = (identity.email ?? "").toLowerCase();
 
 	const doc = await ctx.db.get(documentId);
-	if (!doc) throw new Error("Document not found");
+	if (!doc) return null;
 
 	// This helper reads the identity itself rather than going through
 	// `documents.requireUserId`, so it needs its own deletion guard. Both sides
@@ -174,40 +211,40 @@ export async function requireDocumentAccess(
 	if (doc.userId !== userId) await assertNotDeleting(ctx, doc.userId);
 
 	if (doc.userId === userId) {
-		return { doc, role: "owner", userId };
+		return { doc, role: "owner", userId, accessSince: doc._creationTime };
 	}
 
-	// Prefer a share already bound to this user id.
-	let share = await ctx.db
-		.query("documentShares")
-		.withIndex("by_grantee_user", (q) => q.eq("granteeUserId", userId))
-		.filter((q) => q.eq(q.field("documentId"), documentId))
-		.unique();
-
-	// Fall back to an email-matched, not-yet-resolved invite.
-	if (!share && email) {
-		share = await ctx.db
-			.query("documentShares")
-			.withIndex("by_grantee_email", (q) => q.eq("granteeEmail", email))
-			.filter((q) => q.eq(q.field("documentId"), documentId))
-			.unique();
-
-		// Cache the resolution on first access — mutation ctx only (queries can't write).
-		if (share && share.granteeUserId === undefined && "insert" in ctx.db) {
-			await (ctx as MutationCtx).db.patch(share._id, { granteeUserId: userId });
-		}
+	const share = await findShare(ctx, documentId, identity);
+	if (!share) return null;
+	if (share.granteeUserId === undefined && "insert" in ctx.db) {
+		await (ctx as MutationCtx).db.patch(share._id, { granteeUserId: userId });
 	}
-
-	if (!share) throw new Error("Document not found");
-	if (await usersAreBlocked(ctx, userId, doc.userId)) {
-		throw new Error("Document not found");
-	}
+	if (await usersAreBlocked(ctx, userId, doc.userId)) return null;
 
 	const role: GranteeRole = share.role;
-	if (ROLE_RANK[role] < ROLE_RANK[minRole]) {
-		throw new Error("Document not found");
-	}
-	return { doc, role, userId };
+	if (ROLE_RANK[role] < ROLE_RANK[minRole]) return null;
+	return {
+		doc,
+		role,
+		userId,
+		accessSince: share._creationTime,
+		sharedHeadNodeId: share.headNodeId,
+	};
+}
+
+/**
+ * {@link findDocumentAccess}, or throws `"Document not found"` (the SAME message
+ * as requireOwnedDocument), so existence is never leaked to non-grantees.
+ */
+export async function requireDocumentAccess(
+	ctx: QueryCtx | MutationCtx,
+	documentId: Id<"documents">,
+	minRole: AccessRole,
+): Promise<DocumentAccess> {
+	if (!(await ctx.auth.getUserIdentity())) throw new Error("Unauthenticated");
+	const access = await findDocumentAccess(ctx, documentId, minRole);
+	if (!access) refuse("not_found", "Document not found");
+	return access;
 }
 
 // ---------------------------------------------------------------------------
@@ -232,7 +269,7 @@ export const addShare = mutation({
 		role: granteeRoleValidator,
 	},
 	handler: async (ctx, args) => {
-		await requireOwnedDocument(ctx, args.documentId);
+		const doc = await requireOwnedDocument(ctx, args.documentId);
 		const identity = await ctx.auth.getUserIdentity();
 		const ownerUserId = identity?.subject ?? (await requireUserId(ctx));
 		const ownerEmail = (identity?.email ?? "").toLowerCase().trim();
@@ -263,6 +300,7 @@ export const addShare = mutation({
 			granteeEmail: email,
 			role: args.role,
 			createdAt: Date.now(),
+			headNodeId: doc.currentNodeId,
 		});
 		return { shareId, updated: false };
 	},
@@ -318,7 +356,7 @@ export const listSharedWithMe = query({
 		const identity = await ctx.auth.getUserIdentity();
 		if (!identity) throw new Error("Unauthenticated");
 		const userId = identity.subject;
-		const email = (identity.email ?? "").toLowerCase();
+		const email = invitedEmail(identity);
 
 		const byUser = await ctx.db
 			.query("documentShares")
@@ -338,6 +376,7 @@ export const listSharedWithMe = query({
 			if (seen.has(s._id)) continue;
 			// Don't surface the caller's own documents as "shared with me".
 			if (s.ownerUserId === userId) continue;
+			if (!isOpenTo(s, userId)) continue;
 			if (await usersAreBlocked(ctx, userId, s.ownerUserId)) continue;
 			seen.add(s._id);
 			shares.push(s);
@@ -374,26 +413,27 @@ export const listSharedWithMe = query({
  * Whether a document the CALLER is involved with is currently shared — the gate
  * the client reads to disable AI on a shared-for-review document (plan 010
  * cross-cutting rule). Returns null when the doc isn't visible to the caller (so
- * a query for a doc you can't see never throws / leaks existence).
+ * a query for a doc you can't see never throws / leaks existence). The id comes
+ * from a link, so it is any string: one that is not a document's is not visible.
  *
  * - Owner side: `shared` is true when the doc has ≥1 active documentShares row.
  * - Reviewer side: a grantee always sees `shared: true` (they opened a shared doc).
  */
 export const documentShareState = query({
-	args: { documentId: v.id("documents") },
+	args: { documentId: v.string() },
 	handler: async (ctx, args) => {
 		const identity = await ctx.auth.getUserIdentity();
 		if (!identity) return null;
 		const userId = identity.subject;
-		const email = (identity.email ?? "").toLowerCase();
 
-		const doc = await ctx.db.get(args.documentId);
+		const documentId = ctx.db.normalizeId("documents", args.documentId);
+		const doc = documentId && (await ctx.db.get(documentId));
 		if (!doc) return null;
 
 		if (doc.userId === userId) {
 			const shares = await ctx.db
 				.query("documentShares")
-				.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
+				.withIndex("by_document", (q) => q.eq("documentId", doc._id))
 				.collect();
 			const visibleShares: typeof shares = [];
 			for (const share of shares) {
@@ -412,19 +452,7 @@ export const documentShareState = query({
 			};
 		}
 
-		// Grantee? Resolve via user id, then email (read-only — no lazy patch here).
-		let share = await ctx.db
-			.query("documentShares")
-			.withIndex("by_grantee_user", (q) => q.eq("granteeUserId", userId))
-			.filter((q) => q.eq(q.field("documentId"), args.documentId))
-			.first();
-		if (!share && email) {
-			share = await ctx.db
-				.query("documentShares")
-				.withIndex("by_grantee_email", (q) => q.eq("granteeEmail", email))
-				.filter((q) => q.eq(q.field("documentId"), args.documentId))
-				.first();
-		}
+		const share = await findShare(ctx, doc._id, identity);
 		if (!share || (await usersAreBlocked(ctx, userId, share.ownerUserId))) {
 			return null;
 		}
@@ -432,12 +460,80 @@ export const documentShareState = query({
 	},
 });
 
+function findOpenBranch(
+	ctx: QueryCtx | MutationCtx,
+	documentId: Id<"documents">,
+	reviewerUserId: string,
+): Promise<Doc<"reviewBranches"> | null> {
+	return ctx.db
+		.query("reviewBranches")
+		.withIndex("by_document_reviewer", (q) =>
+			q.eq("documentId", documentId).eq("reviewerUserId", reviewerUserId),
+		)
+		.filter((q) => q.eq(q.field("status"), "open"))
+		.first();
+}
+
+/** Also the answer to a taken node id, so no message says that one exists. */
+function refuseUnknownParent(): never {
+	refuse("unknown_node", "Parent node not found");
+}
+
+const REVIEW_FULL_MESSAGE =
+	"You have reached the limit of suggestions that can wait on one draft. Ask its owner to accept or reject them, then try again.";
+
+/** How much an open branch holds. Counted once for a row without totals. */
+async function heldBy(
+	branch: Doc<"reviewBranches">,
+	path: HistoryPath,
+): Promise<{ nodes: number; bytes: number }> {
+	if (branch.nodeCount !== undefined && branch.byteCount !== undefined) {
+		return { nodes: branch.nodeCount, bytes: branch.byteCount };
+	}
+	const held = { nodes: 0, bytes: 0 };
+	try {
+		for await (const node of path.up(branch.headNodeId)) {
+			if (!isReviewNode(node)) break;
+			if (node.branchId && node.branchId !== branch._id) break;
+			held.nodes += 1;
+			held.bytes += getDocumentSize(node);
+		}
+	} catch (error) {
+		if (!(error instanceof HistoryTooLongError)) throw error;
+		refuse("review_full", REVIEW_FULL_MESSAGE);
+	}
+	return held;
+}
+
+/** The fork of a suggestion written on `parent`: see {@link forkNodeId}. */
+async function forkUnder(
+	ctx: MutationCtx,
+	parent: Doc<"docNodes">,
+	path: HistoryPath,
+): Promise<string | null> {
+	if (!isReviewNode(parent)) return parent.nodeId;
+	const branch = parent.branchId && (await ctx.db.get(parent.branchId));
+	if (branch?.headNodeId === parent.nodeId && branch.forkNodeId) {
+		return branch.forkNodeId;
+	}
+	try {
+		return await walkToFork(parent.nodeId, path);
+	} catch (error) {
+		if (!(error instanceof HistoryTooLongError)) throw error;
+		throw new HistoryTooLongError(
+			"Recto can't add more suggestions from this page. Copy your text, then reload the page to go on.",
+		);
+	}
+}
+
 /**
  * Reviewer suggestion append. APPEND-ONLY, access-gated at "suggester".
  * Inserts an immutable docNode (origin `review:<reviewerUserId>`) and
  * opens-or-advances the caller's own open reviewBranches row; any other
  * `branchId` is ignored. Re-sending a node the caller already appended returns
- * the first answer and changes nothing. NEVER patches the documents row — this
+ * the first answer and changes nothing. Refuses once the open branch holds
+ * {@link MAX_BRANCH_NODES} or {@link MAX_BRANCH_BYTES}; only the owner can close
+ * it, by accepting or rejecting. NEVER patches the documents row — this
  * is the isolation boundary that keeps the owner's markdown / currentNodeId
  * untouched (plan 010).
  */
@@ -460,14 +556,7 @@ export const reviewerAppend = mutation({
 		);
 
 		const ownOrigin = `review:${userId}`;
-		const ownOpenBranch = () =>
-			ctx.db
-				.query("reviewBranches")
-				.withIndex("by_document_reviewer", (q) =>
-					q.eq("documentId", args.documentId).eq("reviewerUserId", userId),
-				)
-				.filter((q) => q.eq(q.field("status"), "open"))
-				.first();
+		const ownOpenBranch = () => findOpenBranch(ctx, args.documentId, userId);
 
 		const existing = await ctx.db
 			.query("docNodes")
@@ -476,9 +565,7 @@ export const reviewerAppend = mutation({
 			)
 			.unique();
 		if (existing) {
-			if (existing.origin !== ownOrigin) {
-				throw new Error("Node id is already in use");
-			}
+			if (existing.origin !== ownOrigin) refuseUnknownParent();
 			const branchId = existing.branchId ?? (await ownOpenBranch())?._id;
 			if (!branchId) throw new Error("Branch not found");
 			return { nodeId: args.nodeId, branchId };
@@ -488,33 +575,35 @@ export const reviewerAppend = mutation({
 		// table — validate it before it can corrupt the owner's tree or DoS the
 		// owner's review surface on materialize (security hardening).
 
-		// (a) parentNodeId must reference an existing node IN THIS document.
+		// (a) parentNodeId must reference an existing node IN THIS document that is
+		// the owner's or the caller's own.
 		const parent = await ctx.db
 			.query("docNodes")
 			.withIndex("by_document_node", (q) =>
 				q.eq("documentId", args.documentId).eq("nodeId", args.parentNodeId),
 			)
 			.unique();
-		if (!parent) throw new Error("Parent node not found");
+		if (!parent || (isReviewNode(parent) && parent.origin !== ownOrigin)) {
+			refuseUnknownParent();
+		}
 
 		// (b) Bound patch + snapshot length (same cap as documents.updateMarkdown).
 		if (utf8Length(args.patch) > MAX_MARKDOWN_LENGTH) {
-			throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
+			refuse("too_large", MARKDOWN_TOO_LARGE_MESSAGE);
 		}
 		if (
 			args.snapshot !== undefined &&
 			utf8Length(args.snapshot) > MAX_MARKDOWN_LENGTH
 		) {
-			throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
+			refuse("too_large", MARKDOWN_TOO_LARGE_MESSAGE);
 		}
 
 		// (c) Patch must be parse-safe, within the parent's materialized markdown
 		// bounds, and leave well-formed text: the Mac refuses a node that does not.
-		const rows = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const parentMarkdown = materialize(parent.nodeId, rows.map(toServerNode));
+		const path = await HistoryPath.open(ctx, args.documentId);
+		path.add(parent);
+		const parentMarkdown = await path.text(parent.nodeId);
+		if (parentMarkdown === null) throw new Error("Missing ancestor");
 		requirePatch(args.patch);
 		const nodeText = applyPatch(parentMarkdown, args.patch);
 		if (!nodeText.isWellFormed() || args.snapshot?.isWellFormed() === false) {
@@ -529,23 +618,8 @@ export const reviewerAppend = mutation({
 			named.status === "open"
 				? named
 				: await ownOpenBranch();
-		const branchId = branch
-			? branch._id
-			: await ctx.db.insert("reviewBranches", {
-					documentId: args.documentId,
-					reviewerUserId: userId,
-					baseNodeId: doc.currentNodeId,
-					headNodeId: args.nodeId,
-					status: "open",
-					createdAt: now,
-					updatedAt: now,
-				});
-		if (branch) {
-			await ctx.db.patch(branch._id, {
-				headNodeId: args.nodeId,
-				updatedAt: now,
-			});
-		}
+		const held = branch ? await heldBy(branch, path) : { nodes: 0, bytes: 0 };
+		const forkNodeId = (await forkUnder(ctx, parent, path)) ?? undefined;
 
 		const node: NewDocNode = {
 			documentId: args.documentId,
@@ -560,11 +634,36 @@ export const reviewerAppend = mutation({
 			// reviewer's suggestion nodes across every document they ever
 			// suggested on, and a prefix match is not an index (ADR-21).
 			authorUserId: userId,
-			branchId,
 			createdAt: now,
 		};
 		assertDocNodeFits(node);
-		const nodeRowId = await ctx.db.insert("docNodes", node);
+		const nodeCount = held.nodes + 1;
+		const byteCount = held.bytes + getDocumentSize(node);
+		if (nodeCount > MAX_BRANCH_NODES || byteCount > MAX_BRANCH_BYTES) {
+			refuse("review_full", REVIEW_FULL_MESSAGE);
+		}
+
+		const advanced = {
+			headNodeId: args.nodeId,
+			forkNodeId,
+			nodeCount,
+			byteCount,
+			updatedAt: now,
+			...(parent.nodeId === doc.currentNodeId &&
+				!isReviewNode(parent) && { shownNodeId: parent.nodeId }),
+		};
+		const branchId = branch
+			? branch._id
+			: await ctx.db.insert("reviewBranches", {
+					...advanced,
+					documentId: args.documentId,
+					reviewerUserId: userId,
+					baseNodeId: doc.currentNodeId,
+					status: "open",
+					createdAt: now,
+				});
+		if (branch) await ctx.db.patch(branch._id, advanced);
+		const nodeRowId = await ctx.db.insert("docNodes", { ...node, branchId });
 		await indexNode(ctx, doc.userId, nodeRowId, args, nodeText);
 
 		return { nodeId: args.nodeId, branchId };
@@ -609,12 +708,9 @@ export const aiSuggestBranch = mutation({
 			throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
 		}
 
-		const rows = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const nodes = rows.map(toServerNode);
-		const currentMarkdown = materialize(doc.currentNodeId, nodes);
+		const path = await HistoryPath.open(ctx, args.documentId);
+		const currentMarkdown = await path.text(doc.currentNodeId);
+		if (currentMarkdown === null) throw new Error("Missing ancestor");
 
 		const now = Date.now();
 		const newNodeId = crypto.randomUUID();
@@ -663,6 +759,7 @@ export const aiSuggestBranch = mutation({
 			reviewerUserId: AI_REVIEWER_AUTHOR_ID,
 			baseNodeId: doc.currentNodeId,
 			headNodeId: newNodeId,
+			nodeCount: 1,
 			status: "open",
 			createdAt: now,
 			updatedAt: now,
@@ -896,6 +993,7 @@ export const applyAiReview = internalMutation({
 				reviewerUserId: AI_REVIEWER_AUTHOR_ID,
 				baseNodeId: args.sourceNodeId,
 				headNodeId: node.nodeId,
+				nodeCount: 1,
 				status: "open",
 				createdAt: now,
 				updatedAt: now,
@@ -910,6 +1008,7 @@ type ReviewRefusalCode =
 	| "review_closed"
 	| "review_conflict"
 	| "review_history_missing"
+	| "review_history_too_long"
 	| "review_too_many_changes";
 
 function refuseReview(code: ReviewRefusalCode, message: string): never {
@@ -935,24 +1034,34 @@ function requireOpenBranch(branch: Doc<"reviewBranches">): void {
 	);
 }
 
-function forkNodeId(
-	branch: Doc<"reviewBranches">,
-	rows: Doc<"docNodes">[],
-): string | null {
-	const byId = new Map(rows.map((row) => [row.nodeId, row]));
-	let node = byId.get(branch.headNodeId);
-	while (node && node.parentNodeId !== null) {
-		const parent = byId.get(node.parentNodeId);
-		if (
-			parent &&
-			!parent.origin.startsWith("review:") &&
-			!parent.origin.startsWith(AI_REVIEW_ORIGIN_PREFIX)
-		) {
-			return parent.nodeId;
-		}
-		node = parent;
+function isReviewNode(node: Doc<"docNodes">): boolean {
+	return (
+		node.origin.startsWith("review:") ||
+		node.origin.startsWith(AI_REVIEW_ORIGIN_PREFIX)
+	);
+}
+
+/** The nearest version above `nodeId` that the owner wrote. */
+async function walkToFork(
+	nodeId: string,
+	path: HistoryPath,
+): Promise<string | null> {
+	for await (const node of path.up(nodeId)) {
+		if (node.nodeId !== nodeId && !isReviewNode(node)) return node.nodeId;
+		if (node.parentNodeId === null) return node.nodeId;
 	}
-	return node?.nodeId ?? null;
+	return null;
+}
+
+/** The owner's version that a branch was written on, or null when it is gone. */
+async function forkNodeId(
+	branch: Doc<"reviewBranches">,
+	path: HistoryPath,
+): Promise<string | null> {
+	if (branch.forkNodeId === undefined) {
+		return await walkToFork(branch.headNodeId, path);
+	}
+	return (await path.node(branch.forkNodeId))?.nodeId ?? null;
 }
 
 type OwnerText = {
@@ -960,41 +1069,28 @@ type OwnerText = {
 	markdown: string;
 };
 
-function ownerText(doc: Doc<"documents">, nodes: ServerNode[]): OwnerText {
-	const atHead = materialize(doc.currentNodeId, nodes);
-	const draftAhead = doc.markdownHeadNodeId === doc.currentNodeId;
-	return { atHead, markdown: draftAhead ? doc.markdown : atHead };
-}
-
 type LoadedMerge = {
-	rows: Doc<"docNodes">[];
+	path: HistoryPath;
 	owner: OwnerText;
 	merge: BranchMerge;
 };
 
+/** Null when history is missing. Throws {@link HistoryTooLongError}. */
 async function loadMerge(
 	ctx: QueryCtx | MutationCtx,
 	doc: Doc<"documents">,
 	branch: Doc<"reviewBranches">,
 ): Promise<LoadedMerge | null> {
-	const rows = await ctx.db
-		.query("docNodes")
-		.withIndex("by_document", (q) => q.eq("documentId", doc._id))
-		.collect();
-	const nodes = rows.map(toServerNode);
-	const fork = forkNodeId(branch, rows);
+	const path = await HistoryPath.open(ctx, doc._id);
+	const fork = await forkNodeId(branch, path);
 	if (fork === null) return null;
-	let owner: OwnerText;
-	let base: string;
-	let suggested: string;
-	try {
-		owner = ownerText(doc, nodes);
-		base = materialize(fork, nodes);
-		suggested = materialize(branch.headNodeId, nodes);
-	} catch {
-		return null;
-	}
-	return { rows, owner, merge: mergeBranch(base, owner.markdown, suggested) };
+	const atHead = await path.text(doc.currentNodeId);
+	const base = await path.text(fork);
+	const suggested = await path.text(branch.headNodeId);
+	if (atHead === null || base === null || suggested === null) return null;
+	const draftAhead = doc.markdownHeadNodeId === doc.currentNodeId;
+	const owner = { atHead, markdown: draftAhead ? doc.markdown : atHead };
+	return { path, owner, merge: mergeBranch(base, owner.markdown, suggested) };
 }
 
 async function requireMerge(
@@ -1002,7 +1098,13 @@ async function requireMerge(
 	doc: Doc<"documents">,
 	branch: Doc<"reviewBranches">,
 ): Promise<LoadedMerge> {
-	const loaded = await loadMerge(ctx, doc, branch);
+	const loaded = await loadMerge(ctx, doc, branch).catch((error) => {
+		if (!(error instanceof HistoryTooLongError)) throw error;
+		refuseReview(
+			"review_history_too_long",
+			"The draft has changed too many times since these suggestions were written, so they can't be merged. Nothing was changed. Reject them and ask for a new review.",
+		);
+	});
 	if (loaded) return loaded;
 	refuseReview(
 		"review_history_missing",
@@ -1053,7 +1155,7 @@ async function appendOwnerNode(
 	doc: Doc<"documents">,
 	fields: Pick<
 		NewDocNode,
-		"nodeId" | "parentNodeId" | "origin" | "createdAt"
+		"nodeId" | "parentNodeId" | "origin" | "createdAt" | "offHead"
 	> & {
 		before: string;
 		after: string;
@@ -1077,19 +1179,21 @@ async function appendOwnerNode(
 	return row;
 }
 
-function carriedWriting(
+async function carriedWriting(
 	parentNodeId: string,
-	rows: Doc<"docNodes">[],
+	path: HistoryPath,
 	before: string,
 	after: string,
-): string | undefined {
-	const byId = new Map(rows.map((row) => [row.nodeId, row]));
-	let explicit = byId.get(parentNodeId);
-	while (explicit && !explicit.writing) {
-		explicit = byId.get(explicit.parentNodeId ?? "");
-	}
-	if (!explicit?.writing || !decodeWritingState(explicit.writing)) return;
-	let state = materializeWriting(parentNodeId, byId);
+): Promise<string | undefined> {
+	const nodes = await writingNodes(parentNodeId, path).catch((error) => {
+		if (!(error instanceof HistoryTooLongError)) throw error;
+		refuseReview(
+			"review_history_too_long",
+			"Recto can't carry this draft's left-out text and other wordings into the merged text, because they were last changed too long ago. Nothing was changed. Leave any passage out, or put one back, then accept again.",
+		);
+	});
+	if (!nodes) return;
+	let state = materializeWriting(parentNodeId, nodes);
 	if (state.alternatives.length === 0 && state.ghosts.length === 0) return;
 	let markdown = before;
 	for (const edit of textEdits(before, after).reverse()) {
@@ -1102,11 +1206,33 @@ function carriedWriting(
 	return writing;
 }
 
+/** The nodes that decide the writing state at `nodeId`, or null for none. */
+async function writingNodes(
+	nodeId: string,
+	path: HistoryPath,
+): Promise<Map<string, Doc<"docNodes">> | null> {
+	if (!(await path.hasWriting())) return null;
+	const nodes = new Map<string, Doc<"docNodes">>();
+	let explicit: Doc<"docNodes"> | undefined;
+	for await (const node of path.up(nodeId)) {
+		nodes.set(node.nodeId, node);
+		if (!node.writing) continue;
+		explicit = node;
+		break;
+	}
+	if (!explicit?.writing || !decodeWritingState(explicit.writing)) return null;
+	for await (const node of path.up(explicit.nodeId)) {
+		nodes.set(node.nodeId, node);
+		if (node.snapshot !== undefined) break;
+	}
+	return nodes;
+}
+
 async function applyAccepted(
 	ctx: MutationCtx,
 	doc: Doc<"documents">,
 	branch: Doc<"reviewBranches">,
-	{ rows, owner }: LoadedMerge,
+	{ path, owner }: LoadedMerge,
 	markdown: string,
 ): Promise<{ newNodeId: string | null; markdown: string }> {
 	requireDocumentTextFits(markdown, doc.overflowMarkdown);
@@ -1115,29 +1241,34 @@ async function applyAccepted(
 	if (markdown === owner.markdown) return { newNodeId: null, markdown };
 
 	let parentNodeId = doc.currentNodeId;
-	let history = rows;
 	if (owner.markdown !== owner.atHead) {
 		const draft = await appendOwnerNode(ctx, doc, {
 			nodeId: crypto.randomUUID(),
 			parentNodeId,
 			origin: "autosave",
 			createdAt: now,
+			offHead: true,
 			before: owner.atHead,
 			after: owner.markdown,
-			writing: carriedWriting(parentNodeId, rows, owner.atHead, owner.markdown),
+			writing: await carriedWriting(
+				parentNodeId,
+				path,
+				owner.atHead,
+				owner.markdown,
+			),
 		});
 		parentNodeId = draft.nodeId;
-		history = [...rows, draft];
+		path.add(draft);
 	}
 	const newNodeId = crypto.randomUUID();
 	await appendOwnerNode(ctx, doc, {
 		nodeId: newNodeId,
 		parentNodeId,
-		origin: "review-accept",
+		origin: ACCEPTED_ORIGIN,
 		createdAt: now,
 		before: owner.markdown,
 		after: markdown,
-		writing: carriedWriting(parentNodeId, history, owner.markdown, markdown),
+		writing: await carriedWriting(parentNodeId, path, owner.markdown, markdown),
 	});
 
 	await ctx.db.patch(doc._id, {
@@ -1169,7 +1300,8 @@ async function applyAccepted(
  * when there are too many changes to review word by word: {@link acceptHunks}
  * refuses that view and the client shows lines. `hasConflicts` says whether
  * {@link acceptBranch} refuses. `mergeable` is false when the history the merge
- * needs is gone; both texts are then the owner's and accepting refuses.
+ * needs is gone, or `isTooLong` to read; both texts are then the owner's and
+ * accepting refuses.
  * `reviewed` goes back with either accept.
  */
 export const getBranchDiff = query({
@@ -1181,7 +1313,12 @@ export const getBranchDiff = query({
 		const doc = await requireOwnedDocument(ctx, args.documentId);
 		const branch = await requireBranch(ctx, args);
 		const reviewed = reviewedNow(doc, branch);
-		const loaded = await loadMerge(ctx, doc, branch);
+		let isTooLong = false;
+		const loaded = await loadMerge(ctx, doc, branch).catch((error) => {
+			if (!(error instanceof HistoryTooLongError)) throw error;
+			isTooLong = true;
+			return null;
+		});
 		if (!loaded) {
 			return {
 				branchMarkdown: doc.markdown,
@@ -1189,6 +1326,7 @@ export const getBranchDiff = query({
 				conflictHunks: { word: [], line: [] },
 				hasConflicts: false,
 				mergeable: false,
+				isTooLong,
 				reviewed,
 			};
 		}
@@ -1201,6 +1339,7 @@ export const getBranchDiff = query({
 			conflictHunks: { word: conflictsIn("word"), line: conflictsIn("line") },
 			hasConflicts: merge.conflicts.length > 0,
 			mergeable: true,
+			isTooLong,
 			reviewed,
 		};
 	},
@@ -1342,11 +1481,82 @@ export const rejectBranch = mutation({
 // Phase C — reviewer editing session + owner review surface
 // ---------------------------------------------------------------------------
 
+type OpenSuggestions = {
+	markdown: string;
+	baseNodeId: string;
+	baseMarkdown: string;
+};
+
+async function wasOwnerTextSince(
+	since: number,
+	nodeId: string,
+	currentNodeId: string,
+	path: HistoryPath,
+): Promise<boolean> {
+	if (nodeId === currentNodeId) return true;
+	const node = await path.node(nodeId);
+	const wasCurrent = (row: Doc<"docNodes">) =>
+		!row.offHead && !isReviewNode(row);
+	if (node && node._creationTime >= since && wasCurrent(node)) return true;
+	return await path.hasChild(
+		nodeId,
+		since,
+		(child) =>
+			wasCurrent(child) && !(node?.offHead && child.origin === ACCEPTED_ORIGIN),
+	);
+}
+
+async function openSuggestions(args: {
+	doc: Doc<"documents">;
+	branch: Doc<"reviewBranches">;
+	path: HistoryPath;
+	ownerMarkdown: string;
+	accessSince: number;
+	sharedHeadNodeId: string | undefined;
+}): Promise<OpenSuggestions | null> {
+	const { doc, branch, path, ownerMarkdown, accessSince } = args;
+	const fork = await forkNodeId(branch, path);
+	if (fork === null) return null;
+	const wasShown =
+		fork === args.sharedHeadNodeId ||
+		fork === branch.shownNodeId ||
+		(await wasOwnerTextSince(accessSince, fork, doc.currentNodeId, path));
+	if (!wasShown) return null;
+	const suggested = await path.text(branch.headNodeId);
+	if (suggested === null) return null;
+	const unchanged = {
+		markdown: suggested,
+		baseNodeId: branch.headNodeId,
+		baseMarkdown: suggested,
+	};
+	if (fork === doc.currentNodeId) return unchanged;
+	const base = await path.text(fork);
+	if (base === null) return null;
+	const merge = mergeBranch(
+		base,
+		ownerMarkdown,
+		suggested,
+		MAX_REOPEN_EDIT_LENGTH,
+	);
+	if (merge.conflicts.length > 0) return unchanged;
+	return {
+		markdown: merge.markdown,
+		baseNodeId: doc.currentNodeId,
+		baseMarkdown: ownerMarkdown,
+	};
+}
+
 /**
  * Read a shared document FOR A GRANTEE (access ≥ commenter). `documents.get` is
  * owner-only and returns null for a reviewer, so this is the reviewer-side seed
  * source: it materializes the owner's CURRENT node and returns the title +
- * markdown + the base nodeId the reviewer branch will fork from.
+ * markdown + the base nodeId the reviewer branch will fork from. A `suggester`
+ * with an open branch also gets `suggestions`, their own work to continue, but
+ * only if it starts from text the owner has shown them (ADR-30): any other
+ * starting point would hand back text the caller was never given.
+ *
+ * Null when the caller has no access, so a page that is open when a share ends
+ * can keep its text.
  *
  * READ-ONLY: this only resolves the share (lazy granteeUserId binding happens on
  * the first reviewerAppend mutation) and never writes the documents row. The
@@ -1356,35 +1566,38 @@ export const rejectBranch = mutation({
 export const getReviewerDocument = query({
 	args: { documentId: v.id("documents") },
 	handler: async (ctx, args) => {
-		const { doc } = await requireDocumentAccess(
-			ctx,
-			args.documentId,
-			"commenter",
-		);
-		const rows = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const nodes = rows.map(toServerNode);
-		let markdown = doc.markdown;
+		const access = await findDocumentAccess(ctx, args.documentId, "commenter");
+		if (!access) return null;
+		const { doc, role, userId, accessSince, sharedHeadNodeId } = access;
+		const path = await HistoryPath.open(ctx, args.documentId);
+		const branch =
+			role === "suggester"
+				? await findOpenBranch(ctx, args.documentId, userId)
+				: null;
 		// Prefer the materialized current node (canonical) but fall back to the
 		// stored markdown if the node graph can't be walked (legacy/edge).
-		try {
-			markdown = materialize(doc.currentNodeId, nodes);
-		} catch {
-			markdown = doc.markdown;
-		}
+		const markdown = (await path.text(doc.currentNodeId)) ?? doc.markdown;
 		return {
 			title: doc.title,
 			markdown,
 			baseNodeId: doc.currentNodeId,
+			suggestions:
+				branch &&
+				(await openSuggestions({
+					doc,
+					branch,
+					path,
+					ownerMarkdown: markdown,
+					accessSince,
+					sharedHeadNodeId,
+				})),
 		};
 	},
 });
 
 /**
  * Owner-only: open review branches for a document, enriched for the review
- * surface — each row carries the latest reviewer node count and the reviewer's
+ * surface — each row carries the number of edits it holds and the reviewer's
  * display name (resolved from the matching share, falling back to the user id).
  * Only `status:"open"` branches are returned (accepted/rejected are hidden).
  */
@@ -1399,26 +1612,6 @@ export const listOpenBranches = query({
 			.filter((q) => q.eq(q.field("status"), "open"))
 			.collect();
 		if (branches.length === 0) return [];
-
-		// Count this document's nodes per reviewer so the surface can show "N edits"
-		// without materializing each branch up front. Human nodes carry origin
-		// `review:<userId>`; AI nodes carry `ai:review:<model>` and are counted under
-		// the synthetic AI reviewer id (plan 011).
-		const nodes = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const countByReviewer = new Map<string, number>();
-		let aiNodeCount = 0;
-		for (const node of nodes) {
-			if (node.origin.startsWith(AI_REVIEW_ORIGIN_PREFIX)) {
-				aiNodeCount++;
-			} else if (node.origin.startsWith("review:")) {
-				const reviewer = node.origin.slice("review:".length);
-				countByReviewer.set(reviewer, (countByReviewer.get(reviewer) ?? 0) + 1);
-			}
-		}
-		countByReviewer.set(AI_REVIEWER_AUTHOR_ID, aiNodeCount);
 
 		// Resolve a friendly reviewer name from the share's invited email. The
 		// synthetic AI reviewer has no Clerk user / share, so map its id to the AI
@@ -1446,7 +1639,7 @@ export const listOpenBranches = query({
 				nameByUser.get(branch.reviewerUserId) ?? branch.reviewerUserId,
 			baseNodeId: branch.baseNodeId,
 			headNodeId: branch.headNodeId,
-			nodeCount: countByReviewer.get(branch.reviewerUserId) ?? 0,
+			nodeCount: branch.nodeCount ?? 1,
 			createdAt: branch.createdAt,
 			updatedAt: branch.updatedAt,
 		}));
@@ -1491,7 +1684,8 @@ const anchorValidator = v.object({
  * rule b): the *attributed* author is separate from the *caller*.
  *
  * - Human path: omit `author` → the comment is attributed to the caller, with a
- *   display name from the Clerk identity (name → email → "Reviewer").
+ *   display name from the Clerk identity, or "Owner" / "Reviewer" without one:
+ *   everyone who can comment sees the name, so it is never an email address.
  * - AI / owner-attributed path: pass `author: { authorName, authorId }` to attribute
  *   the comment to a non-caller (e.g. a synthetic AI reviewer `"AI · <model>"`).
  *   This override is **owner-only** — a reviewer cannot spoof another author, but the
@@ -1522,7 +1716,7 @@ export const addComment = mutation({
 
 		const identity = await ctx.auth.getUserIdentity();
 		const callerName =
-			(identity?.name as string | undefined) ?? identity?.email ?? "Reviewer";
+			publicName(identity?.name) ?? (role === "owner" ? "Owner" : "Reviewer");
 
 		// Attribute to the caller by default; honor an explicit override ONLY for the
 		// owner so a reviewer can never spoof another author.
@@ -1564,15 +1758,27 @@ export const addComment = mutation({
 	},
 });
 
-/** List a document's comments (oldest first). Access ≥ commenter. */
+/** A name that can be shown to anyone on the document; null for an email. */
+function publicName(name: string | undefined): string | null {
+	const trimmed = name?.trim();
+	return trimmed && !/^\S+@\S+$/.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * List a document's comments (oldest first), or null without access ≥ commenter.
+ * Older rows can hold an email as the name; only the owner and the author see it.
+ */
 export const listComments = query({
 	args: { documentId: v.id("documents") },
 	handler: async (ctx, args) => {
-		const { userId } = await requireDocumentAccess(
-			ctx,
-			args.documentId,
-			"commenter",
-		);
+		const access = await findDocumentAccess(ctx, args.documentId, "commenter");
+		if (!access) return null;
+		const { doc, role, userId } = access;
+		const nameOf = (comment: Doc<"comments">): string =>
+			role === "owner" || comment.authorUserId === userId
+				? comment.authorName
+				: (publicName(comment.authorName) ??
+					(comment.authorUserId === doc.userId ? "Owner" : "Reviewer"));
 		const rows = await ctx.db
 			.query("comments")
 			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
@@ -1587,7 +1793,7 @@ export const listComments = query({
 		return visible.map((c) => ({
 			_id: c._id,
 			authorUserId: c.authorUserId,
-			authorName: c.authorName,
+			authorName: nameOf(c),
 			anchor: c.anchor,
 			body: c.body,
 			threadParentId: c.threadParentId,

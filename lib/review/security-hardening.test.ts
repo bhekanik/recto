@@ -308,7 +308,9 @@ describe("review.reviewerAppend — whose branch and node it writes", () => {
 		const closed = await s.branches();
 		expect(await s.append(REVIEWER, "r1", first.branchId)).toEqual(first);
 		for (const nodeId of [s.ownerNodeId, "r1"]) {
-			await expect(s.append(OTHER, nodeId)).rejects.toThrow("already in use");
+			await expect(s.append(OTHER, nodeId)).rejects.toThrow(
+				"Parent node not found",
+			);
 		}
 		expect(await s.branches()).toEqual(closed);
 	});

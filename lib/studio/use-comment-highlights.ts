@@ -1,6 +1,5 @@
 "use client";
 
-import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDebouncedCallback } from "use-debounce";
 
@@ -18,10 +17,11 @@ import type { CommentHighlight } from "@/lib/review/comment-decorations-cm";
 import type { CommentMark } from "@/lib/review/comment-decorations-pm";
 import {
 	ADD_COMMENT_SUMMON_EVENT,
+	commentingFlag,
 	dispatchSetComments,
-	setCommentingEnabledMirror,
 	subscribeOpenComment,
 } from "@/lib/review/summon";
+import { useAccessQuery } from "@/lib/review/use-access-query";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import type { WorkspaceState } from "@/lib/workspace/types";
@@ -75,13 +75,14 @@ export function useCommentHighlights({
 	// document value). Keep the out-of-tree selection toolbar's "comment" button in
 	// sync with whether commenting is available on the active doc.
 	useEffect(() => {
-		setCommentingEnabledMirror(canComment);
+		commentingFlag.set(canComment);
 	}, [canComment]);
 
-	const activeComments = useQuery(
+	const activeComments = useAccessQuery(
 		api.review.listComments,
 		activeDocId && canComment ? { documentId: activeDocId } : "skip",
 	);
+	if (activeComments instanceof Error) throw activeComments;
 	const activeCommentsRef = useRef(activeComments);
 	activeCommentsRef.current = activeComments;
 

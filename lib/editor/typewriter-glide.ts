@@ -1,3 +1,5 @@
+import { prefersReducedMotion } from "@/lib/ui/motion";
+
 /**
  * Typewriter scrolling that glides (after the Mac app's typewriter): the page
  * eases to the new caret line over a short beat instead of jumping, so Return
@@ -11,14 +13,6 @@
 const GLIDE_MS = 160;
 
 const running = new WeakMap<HTMLElement, () => void>();
-
-function prefersReducedMotion(): boolean {
-	return (
-		typeof window !== "undefined" &&
-		typeof window.matchMedia === "function" &&
-		window.matchMedia("(prefers-reduced-motion: reduce)").matches
-	);
-}
 
 /**
  * Move `scroller` so its `scrollTop` reaches `target`. A new glide on the same

@@ -53,7 +53,7 @@ export function BlockedWriteDialog({
 					</AlertDialogDescription>
 				</AlertDialogHeader>
 
-				{tooLarge && (
+				{(tooLarge || blocked.isExplained) && (
 					<p
 						data-testid="blocked-write-message"
 						className="rounded-[var(--radius-sm)] bg-[var(--color-bg-hover)] p-[var(--space-3)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"

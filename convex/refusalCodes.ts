@@ -10,12 +10,15 @@ export type RefusalCode =
 	| "not_found"
 	| "unknown_node"
 	| "too_large"
-	| "parent_mismatch";
+	| "parent_mismatch"
+	| "review_full"
+	| "review_history_too_long";
 
 /**
  * Codes a client may treat as terminal (retrying the identical call can never
  * succeed). `unauthenticated` is deliberately absent: a 60-second Clerk token
  * can expire between queued jobs, so an outbox re-authenticates and retries.
+ * `review_full` ends when the document's owner accepts or rejects.
  */
 export const TERMINAL_REFUSAL_CODES: ReadonlySet<RefusalCode> = new Set([
 	"invalid_argument",
@@ -23,4 +26,5 @@ export const TERMINAL_REFUSAL_CODES: ReadonlySet<RefusalCode> = new Set([
 	"unknown_node",
 	"too_large",
 	"parent_mismatch",
+	"review_history_too_long",
 ]);

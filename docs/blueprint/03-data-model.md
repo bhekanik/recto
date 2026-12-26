@@ -57,7 +57,7 @@ owning plan is the contract:
 | `writingStats` | Per-user, per-day writing activity for goals/streaks. | [`plans/002-writing-goals-and-streaks.md`](../../plans/002-writing-goals-and-streaks.md) |
 | `docChunks` | Paragraph-window embeddings for RAG over own drafts (vector index). | [`plans/009-ai-reversible-assist.md`](../../plans/009-ai-reversible-assist.md) (Phase C) |
 | `documentShares` | Per-document share grants (commenter/suggester roles). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
-| `reviewBranches` | Index over reviewer suggestion branches in the undo DAG (status drives accept/reject). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
+| `reviewBranches` | Index over reviewer suggestion branches in the undo DAG (status drives accept/reject). Holds its fork and running totals, with a limit: [ADR-49](./14-tech-decisions.md#adr-49--a-review-reads-only-the-versions-it-needs-and-one-open-review-has-a-limit). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
 | `comments` | Anchored review comments (human and AI reviewers). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
 | `settings` | The writer's synced preferences, one opaque JSON object per user. | [`plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §4.1, ADR-21 |
 | `blobs` | Ownership for stored files: `storageId → {ownerUserId, kind}`. `_storage` carries no owner. | ADR-21 |
@@ -73,6 +73,7 @@ owning plan is the contract:
 - **`workspaces` is now keyed by `(userId, deviceId)`**, not one row per user (§3.4). A device row carries `deviceId`, `deviceClass` (`mac` | `ipad` | `iphone` | `web`) and an opaque `json` layout; the pre-migration row has none of those and is still served by `workspaces.get/save`. A user has at most one legacy row and one row per device, capped at 32 devices (least-recently-used evicted).
 - **`documents.documentUuid`** (optional) is a client-minted idempotency key for creation, indexed `by_user_uuid`. **`documents.rootNodeId`** (optional) stores the root so a replayed `create` can hand back the same one without walking the history.
 - **`docNodes.authorUserId`** (optional, indexed `by_author_document`) attributes a suggestion node to the reviewer who wrote it. The node lives in the document OWNER's rows, so nothing keyed to the reviewer reaches it, and the pre-existing `review:<userId>` origin string is not an index. **`docNodes.branchId`** records which review branch it belongs to; deletion does not use branch status because partial acceptance cannot prove which hunks became owner content.
+- **`docNodes.offHead`** (optional) marks a node that was stored without becoming the document's current text: a recovered draft, a diverged save, or unsaved text that accepting suggestions replaced. **`documentShares.headNodeId`** (optional) is the owner's version when the share was made. **`reviewBranches.shownNodeId`** (optional) is the owner's version a branch last started from while it was current. Together they decide which owner versions a reviewer was shown ([ADR-30](./14-tech-decisions.md#adr-30--a-reviewer-continues-from-their-own-open-suggestions)).
 - **Indexes added for account deletion**: `reviewBranches.by_reviewer`, `comments.by_author`, `docChunks.by_user`, `blobs.by_owner`, `blobs.by_storage`, `blobRefs.by_token`, `blobRefs.by_token_owner`, `blobRefSources.by_source`, `blobRefSources.by_owner`, `accountDeletions.by_user`, `accountDeletions.by_expires`. A user's traces on *other people's* documents are only reachable by author/reviewer, and a vector index cannot be queried as a range.
 
 ---
@@ -124,7 +125,8 @@ export default defineSchema({
     .index("by_document", ["documentId"])
     // Direct lookup of a specific node within a document (materialization, restore).
     .index("by_document_node", ["documentId", "nodeId"])
-    .index("by_document_parent", ["documentId", "parentNodeId"]),
+    .index("by_document_parent", ["documentId", "parentNodeId"])
+    .index("by_document_writing", ["documentId", "writing"]),
 
   versions: defineTable({
     documentId: v.id("documents"),
@@ -170,7 +172,8 @@ export default defineSchema({
 | `documentSummaries` | `by_user_updated` | `["userId", "updatedAt"]` | document list ordered by recency |
 | `docNodes` | `by_document` | `["documentId"]` | load/replay a document's DAG; `listRange`; `listSince`; pruning |
 | `docNodes` | `by_document_node` | `["documentId", "nodeId"]` | resolve a single node for materialization/restore |
-| `docNodes` | `by_document_parent` | `["documentId", "parentNodeId"]` | stop retention deleting a node that has gained a child |
+| `docNodes` | `by_document_parent` | `["documentId", "parentNodeId"]` | stop retention deleting a node that has gained a child; find the owner's next version after a fork |
+| `docNodes` | `by_document_writing` | `["documentId", "writing"]` | tell whether a draft has ghosts or alternatives at all |
 | `versions` | `by_document` | `["documentId"]` | list tags for a document |
 | `workspaces` | `by_user` | `["userId"]` | the single workspace row per user |
 

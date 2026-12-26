@@ -19,7 +19,12 @@ struct OverflowTests {
     do {
       let old = try RectoStore.openAtSchemaVersion(url: url, target: Migrations.v8)
       try await old.write { db in
-        try DocumentRecord(localId: "doc", title: "Draft", markdown: "prose", wordCount: 1, localHeadNodeId: "root", syncState: .pending, updatedAt: 0, createdAt: 0).insert(db)
+        try db.execute(
+          sql: """
+            INSERT INTO documents
+              (localId, title, markdown, wordCount, localHeadNodeId, syncState, updatedAt, createdAt)
+            VALUES ('doc', 'Draft', 'prose', 1, 'root', 'pending', 0, 0)
+            """)
         var job = OutboxJob(documentLocalId: "doc", kind: .commitEdit, clientMutationId: "preserved", payload: "{}", createdAt: 0)
         try job.insert(db)
       }

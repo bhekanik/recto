@@ -459,9 +459,11 @@ struct RectoStoreTests {
 
     let remoteStore = try makeStore()
     _ = try await seedDocument(remoteStore, markdown: original)
-    #expect(try await remoteStore.adoptServerDraft(
-      documentLocalId: "doc-1", markdown: edited, wordCount: 2,
-      stampedHeadNodeId: "root", remoteUpdatedAt: 1))
+    _ = try #require(
+      try await remoteStore.recordServerCopy(
+        documentLocalId: "doc-1", headNodeId: "root",
+        body: .init(markdown: edited, wordCount: 2, headNodeId: "root", updatedAt: 1),
+        pointerRevision: 0))
     #expect(
       Array(try #require(try await remoteStore.document(localId: "doc-1")?.draftMarkdown).utf16)
         == Array(edited.utf16))
@@ -561,6 +563,32 @@ struct StoreTransactionTests {
     let store = try RectoStore.inMemory()
     _ = try await seedDocument(store)
     return store
+  }
+
+  @Test("a late reply neither closes a conflict nor takes the server's position back")
+  func lateReply() async throws {
+    let store = try await seeded()
+    try await store.setSyncState(
+      documentLocalId: "doc-1", .pending, remoteHeadNodeId: "newer", remoteUpdatedAt: 20,
+      remotePointerRevision: 5)
+    try await store.setSyncState(
+      documentLocalId: "doc-1", .syncing, remoteHeadNodeId: "older", remoteUpdatedAt: 10,
+      remotePointerRevision: 4)
+    let newer = try #require(try await store.document(localId: "doc-1"))
+    #expect(newer.remoteHeadNodeId == "newer")
+    #expect(newer.remoteUpdatedAt == 20)
+    #expect(newer.remotePointerRevision == 5)
+
+    try await store.setSyncState(
+      documentLocalId: "doc-1", .diverged, remotePointerRevision: 6,
+      divergedRemoteHeadNodeId: "theirs")
+    try await store.setSyncState(
+      documentLocalId: "doc-1", .syncing, remotePointerRevision: 7,
+      divergedRemoteHeadNodeId: .some(nil))
+    let conflict = try #require(try await store.document(localId: "doc-1"))
+    #expect(conflict.syncState == .diverged)
+    #expect(conflict.divergedRemoteHeadNodeId == "theirs")
+    #expect(conflict.remotePointerRevision == 6)
   }
 
   @Test("moveHead refuses when the head moved under it")
@@ -665,7 +693,8 @@ struct StoreTransactionTests {
     try await store.resolveKeepingRemote(
       documentLocalId: "doc-1",
       expecting: .init(
-        localHeadNodeId: "root", divergedRemoteHeadNodeId: "remote", remotePointerRevision: nil),
+        localHeadNodeId: "root", draftRevision: 0, divergedRemoteHeadNodeId: "remote",
+        remotePointerRevision: nil),
       markdown: "theirs", wordCount: 1)
 
     let queued = try await store.pendingJobs(documentLocalId: "doc-1")
@@ -887,6 +916,79 @@ struct MigrationTests {
     try await store.setSyncState(
       documentLocalId: "doc-1", .pending, remotePointerRevision: 3)
     #expect(try await store.document(localId: "doc-1")?.remotePointerRevision == 3)
+  }
+
+  @Test(
+    "every schema since v1 upgrades, and only a proven server draft stops being local work",
+    arguments: [
+      Migrations.v1, Migrations.v2, Migrations.v3, Migrations.v4, Migrations.v5, Migrations.v6,
+      Migrations.v7, Migrations.v8, Migrations.v9, Migrations.v10, Migrations.v11,
+    ])
+  func classifiesExistingDrafts(from version: String) async throws {
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+      .appending(path: "recto-server-draft-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appending(path: "recto.sqlite")
+
+    let drafts = ["web", "typed", "caret", "queued", "conflict", "held"]
+    var hasStamp = false
+    var hasIngress = false
+    do {
+      let pool = try RectoStore.openAtSchemaVersion(url: url, target: version)
+      (hasStamp, hasIngress) = try await pool.write { db in
+        let columns = Set(try db.columns(in: "documents").map(\.name))
+        for id in drafts {
+          try db.execute(
+            sql: """
+              INSERT INTO documents
+                (localId, convexId, title, markdown, draftMarkdown, draftSelectionAnchor,
+                 draftSelectionHead, wordCount, localHeadNodeId, remoteUpdatedAt, syncState,
+                 updatedAt, createdAt)
+              VALUES (?, ?, 't', 'head', 'head and more', ?, ?, 3, 'root', 7, ?, 5, 1)
+              """,
+            arguments: [
+              id, "remote-\(id)", id == "caret" ? 4 : nil, id == "caret" ? 4 : nil,
+              id == "conflict" ? "diverged" : "pending",
+            ])
+        }
+        try db.execute(
+          sql: """
+            INSERT INTO outbox
+              (documentLocalId, kind, clientMutationId, payload, nextAttemptAt, createdAt)
+            VALUES ('queued', 'draftSave', 'QUEUED', '{}', 0, 0)
+            """)
+        if columns.contains("queueBlockedReason") {
+          try db.execute(
+            sql: "UPDATE documents SET queueBlockedReason = 'resolving' WHERE localId = 'held'")
+        }
+        if columns.contains("remoteMarkdownHeadNodeId") {
+          try db.execute(sql: "UPDATE documents SET remoteMarkdownHeadNodeId = 'root'")
+        }
+        if columns.contains("editorIngressRevision") {
+          try db.execute(
+            sql: "UPDATE documents SET editorIngressRevision = 1 WHERE localId = 'typed'")
+        }
+        return (
+          columns.contains("remoteMarkdownHeadNodeId"), columns.contains("editorIngressRevision")
+        )
+      }
+      try pool.close()
+    }
+
+    let store = try RectoStore(url: url)
+    for id in drafts {
+      let document = try #require(try await store.document(localId: id))
+      #expect(document.displayMarkdown == "head and more")
+      if id == "web", hasStamp, hasIngress {
+        #expect(document.holdsServerDraft)
+        #expect(document.syncState == .synced)
+      } else {
+        #expect(document.hasLocalDraft, "\(id) must stay local work")
+      }
+      #expect(document.remoteUpdatedAt == 7)
+      #expect(document.serverBodySeenAt == nil, "the next library read fetches the body again")
+    }
   }
 
   @Test("a recorded partial v6 schema is repaired without losing local work")
@@ -1166,6 +1268,109 @@ struct Round6StoreTests {
     try await store.parkJob(id: try #require(job.id), reason: "unsendable")
 
     #expect(try await store.earliestNextAttempt() == nil)
+  }
+
+  @Test("a document with typed text or a held queue is not settled")
+  func unsentTextAndHoldsAreNotSynced() async throws {
+    let store = try makeStore()
+    var document = try await seedDocument(store)
+    document.syncState = .pending
+    document.draftMarkdown = "typed"
+    document.editorIngressRevision = 1
+    try await store.save(document)
+    #expect(try await !store.markSyncedIfSettled(documentLocalId: "doc-1"))
+    document.editorIngressAcknowledged = true
+    try await store.save(document)
+    #expect(try await store.markSyncedIfSettled(documentLocalId: "doc-1"))
+
+    document.draftMarkdown = nil
+    document.editorIngressRevision = nil
+    document.editorIngressAcknowledged = false
+    document.queueBlockedReason = QueueBlockReason.resolving.rawValue
+    try await store.save(document)
+    #expect(try await !store.markSyncedIfSettled(documentLocalId: "doc-1"))
+    let held = try await store.recordReconciledHead(
+      observed: document, .inSync, remoteHeadNodeId: "root",
+      body: .init(markdown: "", wordCount: 0, headNodeId: nil, updatedAt: 1),
+      remotePointerRevision: 0)
+    #expect(held?.syncState == .pending)
+
+    try await store.setQueueBlocked(documentLocalId: "doc-1", reason: nil)
+    #expect(try await store.markSyncedIfSettled(documentLocalId: "doc-1"))
+  }
+
+  @Test("a check during queued work does not mark the server text as seen")
+  func serverTextStaysUnseenBehindQueuedWork() async throws {
+    let store = try makeStore()
+    let document = try await seedDocument(store)
+    let body = RectoStore.ServerBody(
+      markdown: "from the web", wordCount: 3, headNodeId: "root", updatedAt: 200)
+    let job = try await store.enqueue(
+      OutboxJob(
+        documentLocalId: "doc-1", kind: .appendNode, clientMutationId: ulid(), payload: "{}",
+        createdAt: 1))
+    let busy = try #require(
+      try await store.recordReconciledHead(
+        observed: document, .inSync, remoteHeadNodeId: "root", body: body,
+        remotePointerRevision: 1))
+    #expect(!busy.holdsServerDraft)
+    #expect((busy.serverBodySeenAt ?? -1) < 200)
+
+    try await store.completeJob(id: try #require(job.id))
+    let idle = try #require(
+      try await store.recordReconciledHead(
+        observed: busy, .inSync, remoteHeadNodeId: "root", body: body, remotePointerRevision: 1))
+    #expect(idle.displayMarkdown == "from the web")
+    #expect(idle.serverBodySeenAt == 200)
+    #expect(idle.syncState == .synced)
+  }
+
+  @Test("unchanged server text does not make a document newer")
+  func unchangedServerTextKeepsTheDate() async throws {
+    let store = try makeStore()
+    let document = try await seedDocument(store)
+    let recorded = try #require(
+      try await store.recordServerCopy(
+        documentLocalId: "doc-1", headNodeId: "root",
+        body: .init(
+          markdown: document.markdown, wordCount: document.wordCount, headNodeId: "root",
+          updatedAt: 200),
+        pointerRevision: 1))
+    #expect(recorded.serverBodySeenAt == 200)
+    #expect(recorded.updatedAt == document.updatedAt)
+    #expect(recorded.draftRevision == document.draftRevision)
+  }
+
+  @Test("a late conflict answer does not reopen a settled conflict", arguments: [true, false])
+  func lateConflictAnswer(demoted: Bool) async throws {
+    let store = try makeStore()
+    let document = try await seedDocument(store)
+    let job = try await store.enqueue(
+      OutboxJob(
+        documentLocalId: "doc-1", kind: demoted ? .appendNode : .commitEdit,
+        clientMutationId: ulid(), payload: "{}", createdAt: 1))
+    #expect(
+      try await !store.recordCommitDivergence(
+        documentLocalId: "doc-1", jobId: try #require(job.id), syncedNodeId: "mine",
+        remoteHeadNodeId: demoted ? "elsewhere" : "root", remotePointerRevision: 2))
+    let after = try #require(try await store.document(localId: "doc-1"))
+    #expect(after.syncState == document.syncState)
+    #expect(after.queueBlockedReason == nil)
+    #expect(after.divergedRemoteHeadNodeId == nil)
+  }
+
+  @Test("server text without a matching node is seen and never shown", arguments: [nil, "other"])
+  func unknownServerTextIsNotShown(_ headNodeId: String?) async throws {
+    let store = try makeStore()
+    let document = try await seedDocument(store)
+    let recorded = try #require(
+      try await store.recordServerCopy(
+        documentLocalId: "doc-1", headNodeId: "root",
+        body: .init(
+          markdown: "not ours", wordCount: 2, headNodeId: headNodeId, updatedAt: 200),
+        pointerRevision: 1))
+    #expect(recorded.displayMarkdown == document.displayMarkdown)
+    #expect(recorded.serverBodySeenAt == 200)
   }
 
   @Test("a failed VACUUM does not fail the purge that already committed")
