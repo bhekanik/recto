@@ -334,6 +334,37 @@ describe("a reviewer who comes back", () => {
 		}
 	});
 
+	it("keeps a first suggestion saved after the owner wrote on from a recovered draft", async () => {
+		const s = await setup();
+		const recovered = await s.recoversDraft(
+			s.ownerHead(),
+			TEXT,
+			"A recovered draft.",
+		);
+		await s.ownerUndoesTo(recovered, "A recovered draft.");
+		const visit = await s.open(REVIEWER);
+		await s.ownerWrites("A recovered draft.\n\nThe owner writes on.");
+		await visit.replace("recovered", "found");
+		expect((await s.open(REVIEWER)).markdown).toContain("A found draft.");
+	});
+
+	it("keeps their suggestions after the owner looked at their version and went back", async () => {
+		const s = await setup();
+		const shared = s.ownerHead();
+		await s.ownerUndoesTo(s.nodeBeforeShare, BEFORE_SHARE);
+		const visit = await s.open(REVIEWER);
+		await visit.replace("closed", "shut");
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		await s.ownerUndoesTo(
+			branch.headNodeId,
+			BEFORE_SHARE.replace("closed", "shut"),
+		);
+		await visit.replace("shut", "shut tight");
+		await s.ownerUndoesTo(shared, TEXT);
+		expect((await s.open(REVIEWER)).markdown).toContain("shut tight");
+	});
+
 	it("returns no unsaved owner text that an accepted suggestion replaced", async () => {
 		const s = await setup();
 		await s.share(OTHER.email, "suggester");

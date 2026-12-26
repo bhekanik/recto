@@ -85,14 +85,14 @@ const wholeHistory = {
 			fork === doc.currentNodeId ||
 			fork === share.headNodeId ||
 			fork === branch.shownNodeId ||
-			(!isOffHead &&
-				rows.some(
-					(row) =>
-						(row.nodeId === fork || row.parentNodeId === fork) &&
-						row._creationTime >= share._creationTime &&
-						!row.offHead &&
-						!isReview(row),
-				));
+			rows.some(
+				(row) =>
+					(row.nodeId === fork || row.parentNodeId === fork) &&
+					row._creationTime >= share._creationTime &&
+					!row.offHead &&
+					!isReview(row) &&
+					!(isOffHead && row.origin === "review-accept"),
+			);
 		if (!shown) return null;
 		try {
 			const suggested = materialize(head, rows);

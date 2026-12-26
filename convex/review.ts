@@ -61,6 +61,7 @@ const AI_REVIEWER_AUTHOR_ID = "ai-reviewer";
 const AI_REVIEW_MODEL = "z-ai/glm-5.2";
 /** Origin prefix on AI branch nodes — mirrors `aiReviewOrigin()` in lib/ai/review.ts. */
 const AI_REVIEW_ORIGIN_PREFIX = "ai:review:";
+const ACCEPTED_ORIGIN = "review-accept";
 const MAX_CONVEX_DOCUMENT_BYTES = 1_048_576;
 const MAX_REOPEN_EDIT_LENGTH = 250;
 /** What one open branch can hold: ADR-49 has the arithmetic. */
@@ -648,9 +649,8 @@ export const reviewerAppend = mutation({
 			nodeCount,
 			byteCount,
 			updatedAt: now,
-			...(parent.nodeId === doc.currentNodeId && {
-				shownNodeId: parent.nodeId,
-			}),
+			...(parent.nodeId === doc.currentNodeId &&
+				!isReviewNode(parent) && { shownNodeId: parent.nodeId }),
 		};
 		const branchId = branch
 			? branch._id
@@ -1264,7 +1264,7 @@ async function applyAccepted(
 	await appendOwnerNode(ctx, doc, {
 		nodeId: newNodeId,
 		parentNodeId,
-		origin: "review-accept",
+		origin: ACCEPTED_ORIGIN,
 		createdAt: now,
 		before: owner.markdown,
 		after: markdown,
@@ -1495,11 +1495,15 @@ async function wasOwnerTextSince(
 ): Promise<boolean> {
 	if (nodeId === currentNodeId) return true;
 	const node = await path.node(nodeId);
-	if (node?.offHead) return false;
 	const wasCurrent = (row: Doc<"docNodes">) =>
 		!row.offHead && !isReviewNode(row);
 	if (node && node._creationTime >= since && wasCurrent(node)) return true;
-	return await path.hasChild(nodeId, since, wasCurrent);
+	return await path.hasChild(
+		nodeId,
+		since,
+		(child) =>
+			wasCurrent(child) && !(node?.offHead && child.origin === ACCEPTED_ORIGIN),
+	);
 }
 
 async function openSuggestions(args: {

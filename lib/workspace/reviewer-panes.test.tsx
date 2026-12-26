@@ -169,6 +169,80 @@ describe("a reviewer with one document in two panes", () => {
 	});
 });
 
+describe("a commenter who becomes a suggester", () => {
+	it("gets their open suggestions back and can add to them", async () => {
+		answers["review:documentShareState"] = { role: "commenter", shared: true };
+		const { context, render, unmount } = await mountWorkspace();
+		const editor = paneEditor();
+		context().registry.acquire(DOC_ID);
+		context().registry.registerPane(DOC_ID, {
+			paneId: "second",
+			mode: "raw",
+			richRef: { current: null },
+			cmRef: { current: editor as never },
+		});
+		await vi.waitFor(() => expect(editor.text).toBe(SHARED));
+
+		const earlier = "Shared text. EARLIER\n";
+		answers["review:documentShareState"] = { role: "suggester", shared: true };
+		answers["review:getReviewerDocument"] = {
+			title: "Shared",
+			markdown: SHARED,
+			baseNodeId: "base",
+			suggestions: {
+				markdown: earlier,
+				baseNodeId: "earlier",
+				baseMarkdown: earlier,
+			},
+		};
+		await render();
+		await vi.waitFor(() => expect(editor.text).toBe(earlier));
+
+		editor.text = "Shared text. EARLIER LATER\n";
+		act(() => {
+			context().getDocumentSync(DOC_ID)?.handleEditorChange({ handle: editor });
+			context().getDocumentSync(DOC_ID)?.flushHistory();
+		});
+		expect(appended).toEqual([
+			expect.objectContaining({
+				parentNodeId: "earlier",
+				patch: expect.stringContaining("LATER"),
+			}),
+		]);
+		unmount();
+	});
+
+	it("keeps the text on screen when they were a suggester before", async () => {
+		const { context, render, unmount } = await mountWorkspace();
+		const editor = paneEditor();
+		context().registry.acquire(DOC_ID);
+		context().registry.registerPane(DOC_ID, {
+			paneId: "second",
+			mode: "raw",
+			richRef: { current: null },
+			cmRef: { current: editor as never },
+		});
+		await vi.waitFor(() => expect(editor.text).toBe(SHARED));
+		editor.text = "Shared text. UNSENT\n";
+		for (const [role, sent] of [
+			["commenter", 0],
+			["suggester", 1],
+		] as const) {
+			answers["review:documentShareState"] = { role, shared: true };
+			await render();
+			await wait(120);
+			expect(editor.text).toContain("UNSENT");
+			act(() => {
+				const sync = context().getDocumentSync(DOC_ID);
+				sync?.handleEditorChange({ handle: editor });
+				sync?.flushHistory();
+			});
+			expect(appended).toHaveLength(sent);
+		}
+		unmount();
+	});
+});
+
 describe("a draft whose share ends", () => {
 	const endShare = () =>
 		Object.assign(answers, {

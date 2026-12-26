@@ -145,12 +145,17 @@ function DocumentSyncHost(props: SyncHostProps) {
 	});
 
 	const [grantedRole, setGrantedRole] = useState<GranteeRole | null>(null);
+	const [openedAs, setOpenedAs] = useState<GranteeRole | null>(null);
 	const role = shareState?.role;
-	if (role && role !== "owner" && role !== grantedRole) setGrantedRole(role);
+	if (role && role !== "owner") {
+		if (role !== grantedRole) setGrantedRole(role);
+		if (role !== openedAs && openedAs !== "suggester") setOpenedAs(role);
+	}
 
 	if (grantedRole) {
 		return (
 			<ReviewerSyncHost
+				key={openedAs}
 				{...props}
 				canSuggest={grantedRole === "suggester"}
 				hasEnded={shareState === null}
@@ -573,6 +578,7 @@ function ReviewerSyncHost({
 		history.hasPendingWrites,
 		history.blockedWrite,
 		title,
+		canSuggest,
 		hasEnded,
 		hasFailed,
 		onSyncUpdate,
