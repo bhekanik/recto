@@ -12,7 +12,7 @@ export type CheckSurface = {
 	reveal: (id: string, select?: boolean) => boolean;
 	rect: (id: string) => DOMRect | null;
 	element: () => HTMLElement | null;
-	next: (after: boolean) => string | null;
+	next: (among: ReadonlySet<string>) => string | null;
 };
 
 export const CHECK_PICK_EVENT = "recto:check-pick";
@@ -36,12 +36,11 @@ export type CheckMark = { issue: Issue; from: number; to: number };
 export function nextMark(
 	marks: readonly CheckMark[],
 	caret: number,
-	after: boolean,
+	among: ReadonlySet<string>,
 ): string | null {
-	const ahead = marks.find((mark) =>
-		after ? mark.from > caret : mark.from >= caret,
-	);
-	return (ahead ?? marks[0])?.issue.id ?? null;
+	const wanted = marks.filter((mark) => among.has(mark.issue.id));
+	const ahead = wanted.find((mark) => mark.from >= caret);
+	return (ahead ?? wanted[0])?.issue.id ?? null;
 }
 
 export function pickableAt(
@@ -51,6 +50,17 @@ export function pickableAt(
 	const hits = marks.filter((mark) => pos >= mark.from && pos <= mark.to);
 	const words = hits.find((mark) => mark.issue.category !== "readability");
 	return (words ?? hits[0])?.issue ?? null;
+}
+
+const METAPHOR_MARKS =
+	".recto-writing-lab-metaphor, .recto-writing-lab-metaphor-current, .recto-writing-lab-metaphor-quiet";
+
+function hasMetaphorMarks(target: EventTarget | null): boolean {
+	const editor =
+		target instanceof Element
+			? target.closest(".ProseMirror, .cm-content")
+			: null;
+	return editor?.querySelector(METAPHOR_MARKS) != null;
 }
 
 const HOVER_MS = 300;
@@ -66,6 +76,7 @@ export function checkPicker<View>(
 		cancel,
 		click(view: View, event: MouseEvent) {
 			if (event.button !== 0 || hasSelection(view)) return;
+			if (hasMetaphorMarks(event.target)) return;
 			const issue = issueAt(view, { x: event.clientX, y: event.clientY });
 			if (issue && issue.category !== "readability")
 				pickCheck(issue.id, "click");
@@ -74,7 +85,7 @@ export function checkPicker<View>(
 			cancel();
 			const { target, clientX: x, clientY: y } = event;
 			if (event.buttons !== 0 || !(target instanceof Element)) return;
-			if (!target.closest(".recto-check")) return;
+			if (!target.closest(".recto-check") || hasMetaphorMarks(target)) return;
 			const pickAfter = (waited: number, delay: number) => {
 				timer = setTimeout(() => {
 					if (!target.isConnected || hasSelection(view)) return;

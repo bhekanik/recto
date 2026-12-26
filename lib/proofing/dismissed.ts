@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react";
 
 const PREFIX = "recto:dismissed-checks:";
-const MAX_PER_DOCUMENT = 500;
+const MAX_PER_DOCUMENT = 2_000;
 const NONE: readonly string[] = [];
 
 const cache = new Map<string, readonly string[]>();
@@ -38,10 +38,21 @@ function save(documentId: string, keys: readonly string[]): void {
 	for (const listener of listeners) listener();
 }
 
-export function dismissIssue(documentId: string, key: string): void {
-	const keys = load(documentId);
-	if (keys.includes(key)) return;
-	save(documentId, [...keys, key].slice(-MAX_PER_DOCUMENT));
+export function dismissIssues(
+	documentId: string,
+	keys: readonly string[],
+): void {
+	const before = load(documentId);
+	const added = keys.filter((key) => !before.includes(key));
+	if (added.length === 0) return;
+	save(documentId, [...before, ...added].slice(-MAX_PER_DOCUMENT));
+}
+
+export function undoDismiss(documentId: string, keys: readonly string[]): void {
+	save(
+		documentId,
+		load(documentId).filter((key) => !keys.includes(key)),
+	);
 }
 
 export function restoreDismissed(documentId: string): void {

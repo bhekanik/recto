@@ -138,10 +138,10 @@ export function codeMirrorChecks(
 			return start && cardAnchor(start, end ?? start);
 		},
 		element: () => getView()?.dom ?? null,
-		next(after) {
+		next(among) {
 			const view = getView();
 			if (!view) return null;
-			return nextMark(marksIn(view), view.state.selection.main.head, after);
+			return nextMark(marksIn(view), view.state.selection.main.head, among);
 		},
 	};
 }

@@ -1,5 +1,5 @@
 import type { GenericActionCtx } from "convex/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type OpenAI from "openai";
 import { internal } from "../_generated/api";
 import type { DataModel, Id } from "../_generated/dataModel";
@@ -204,7 +204,7 @@ function replay<T extends object>(run: {
 	return null;
 }
 
-type Settled<T> = { reads: [T, ...T[]]; unsettled?: Error };
+type Settled<T> = { reads: [T, ...T[]]; stopped?: Error };
 
 export async function readAll<T>(
 	count: number,
@@ -219,12 +219,12 @@ export async function readAll<T>(
 	const [first, ...rest] = outcomes.flatMap((outcome) =>
 		outcome.status === "fulfilled" ? [outcome.value] : [],
 	);
+	const stopped =
+		errors.find((error) => error instanceof ConvexError) ??
+		errors.find((error) => error instanceof ProviderUsageSettlementError);
 	if (first === undefined)
-		throw errors.find(providerOutcomeIsUnknown) ?? errors[0];
-	const unsettled = errors.find(
-		(error) => error instanceof ProviderUsageSettlementError,
-	);
-	return { reads: [first, ...rest], ...(unsettled ? { unsettled } : {}) };
+		throw stopped ?? errors.find(providerOutcomeIsUnknown) ?? errors[0];
+	return { reads: [first, ...rest], ...(stopped ? { stopped } : {}) };
 }
 
 /**
@@ -303,10 +303,17 @@ async function runPass<T extends object>(
 		});
 		throw error;
 	}
-	const startedAt = Date.now();
 	try {
 		const { client, langsmithRunId } = provider;
 		const read = async (callIndex: number) => {
+			const next = await ctx.runMutation(internal.ai.runs.authorizeNextCall, {
+				runId,
+				userId,
+				expectedSourceMarkdown: sourceMarkdown,
+			});
+			if (!next.authorized)
+				throw new ConvexError({ code: next.code, message: next.message });
+			const startedAt = Date.now();
 			const completion = await client.chat.completions.create(
 				{
 					model: AI_CHAT_MODEL,
@@ -331,10 +338,14 @@ async function runPass<T extends object>(
 				})
 				.catch(() => ({ recorded: false }));
 			if (!settled.recorded) throw new ProviderUsageSettlementError();
-			return { reply: completion.choices[0]?.message.content ?? "", metrics };
+			const choice = completion.choices[0];
+			const finishReason: string | null | undefined = choice?.finish_reason;
+			if (finishReason === "error")
+				throw new Error("The provider stopped before the reply was complete.");
+			return { reply: choice?.message.content ?? "", metrics };
 		};
-		const { reads, unsettled } = await readAll(pass.readings ?? 1, read);
-		if (unsettled) throw unsettled;
+		const { reads, stopped } = await readAll(pass.readings ?? 1, read);
+		if (stopped) throw stopped;
 		const metrics = reads[0].metrics;
 		const result = pass.parse(
 			reads.map(({ reply }) => reply),

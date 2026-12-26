@@ -61,6 +61,8 @@ export function explainLabError(error: unknown): string {
 			return "Assist is off on shared documents.";
 		case "document_changed":
 			return "The document changed while the request started. Try again.";
+		case "ai_credential_required":
+			return "Assist needs your own OpenRouter key. Save it in Recto for Mac, then try again.";
 		case "ai_rate_limited":
 			return "Too many requests. Wait a minute and try again.";
 		case "request_in_progress":

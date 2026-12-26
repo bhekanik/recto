@@ -1,13 +1,8 @@
 "use client";
 
-import { X } from "lucide-react";
+import { ChevronDown, X } from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
-import {
-	applyFixOrExplain,
-	dictionaryWord,
-	editIssue,
-} from "@/components/proofing/issue-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,22 +13,29 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { ALL_CATEGORIES } from "@/lib/lint/types";
 import {
+	dictionaryWord,
+	dismissWithUndo,
+	editIssue,
+	fixAll,
+	fixIssue,
+} from "@/lib/proofing/actions";
+import {
+	type ActiveCheck,
 	hasFailed,
-	openIssue,
-	openNextIssue,
+	openFirstIssue,
+	openOneOf,
 	useActiveCheck,
 } from "@/lib/proofing/active-check";
-import {
-	dismissIssue,
-	restoreDismissed,
-	useDismissed,
-} from "@/lib/proofing/dismissed";
+import { restoreDismissed } from "@/lib/proofing/dismissed";
+import { groupIssues, type IssueGroup } from "@/lib/proofing/groups";
 import {
 	AUDIENCE_LABELS,
+	CATEGORY_HELP,
 	CATEGORY_LABELS,
 	fixLabel,
 	gradeSummary,
 	ruleLabel,
+	summaryOf,
 	VARIETY_LABELS,
 } from "@/lib/proofing/labels";
 import {
@@ -53,11 +55,15 @@ const CATEGORIES: IssueCategory[] = [
 	...CORRECTNESS_CATEGORIES,
 	...ALL_CATEGORIES,
 ];
-const PAGE = 60;
+const FIRST_ROWS = 5;
+const MORE_ROWS = 25;
 
 const quiet = "text-[var(--color-ink-tertiary)]";
 const section =
 	"flex flex-col gap-[var(--space-2)] border-t border-[var(--color-line)] pt-[var(--space-3)]";
+
+type OnGoTo = (go: () => void) => void;
+type OnRewrite = (issue: Issue) => void;
 
 function engineNote(engine: EngineState, spellcheck: boolean): string | null {
 	if (engine === "loading") return "Loading the checks. This happens once.";
@@ -71,14 +77,7 @@ function engineNote(engine: EngineState, spellcheck: boolean): string | null {
 }
 
 function Stats({ stats }: { stats: DraftStats }) {
-	const numbers: [string, number][] = [
-		["Words", stats.words],
-		["Sentences", stats.sentences],
-		["Paragraphs", stats.paragraphs],
-		["Characters", stats.characters],
-		["Hard sentences", stats.hard],
-		["Very hard", stats.veryHard],
-	];
+	const hard = stats.hard + stats.veryHard;
 	return (
 		<section className={section} aria-label="Readability">
 			<p className="flex items-baseline gap-2">
@@ -87,40 +86,61 @@ function Stats({ stats }: { stats: DraftStats }) {
 				</span>
 				<span className={quiet}>{gradeSummary(stats)}</span>
 			</p>
-			<dl className="grid grid-cols-2 gap-x-[var(--space-4)] gap-y-1">
-				{numbers.map(([label, value]) => (
-					<div key={label} className="flex justify-between gap-2">
-						<dt className={quiet}>{label}</dt>
-						<dd className="tabular-nums text-[var(--color-ink-secondary)]">
-							{value.toLocaleString()}
-						</dd>
-					</div>
-				))}
-			</dl>
+			{stats.sentences > 0 && (
+				<p className="tabular-nums text-[var(--color-ink-secondary)]">
+					{hard === 0
+						? "No sentence is hard to read."
+						: `${hard.toLocaleString()} of ${stats.sentences.toLocaleString()} ${stats.sentences === 1 ? "sentence" : "sentences"} ${hard === 1 ? "is" : "are"} hard to read.`}
+				</p>
+			)}
+			<p className={`tabular-nums ${quiet}`}>
+				{stats.paragraphs.toLocaleString()}{" "}
+				{stats.paragraphs === 1 ? "paragraph" : "paragraphs"} ·{" "}
+				{stats.characters.toLocaleString()} characters
+			</p>
 		</section>
 	);
 }
 
-function IssueRow({
-	issue,
-	documentId,
+function GroupRow({
+	group,
+	check,
+	openId,
+	followsOpen,
 	onGoTo,
 	onRewrite,
 }: {
-	issue: Issue;
-	documentId: string;
-	onGoTo: (go: () => void) => void;
-	onRewrite?: (issue: Issue) => void;
+	group: IssueGroup;
+	check: ActiveCheck;
+	openId: string | null;
+	followsOpen: boolean;
+	onGoTo: OnGoTo;
+	onRewrite?: OnRewrite;
 }) {
-	const { check, open } = useActiveCheck();
-	const isOpen = open?.id === issue.id;
+	const { issues, first, sharedFix } = group;
+	const { addToDictionary } = useStudioSettingsContext();
 	const rowRef = useRef<HTMLLIElement>(null);
-	const shouldScroll = isOpen && open.by !== "hover";
+	const at = issues.findIndex((issue) => issue.id === openId);
+	const isOpen = at !== -1;
+	const shouldScroll = isOpen && followsOpen;
 	useEffect(() => {
 		if (shouldScroll) rowRef.current?.scrollIntoView({ block: "nearest" });
 	}, [shouldScroll]);
-	const { addToDictionary } = useStudioSettingsContext();
-	const word = dictionaryWord(issue);
+
+	const many = issues.length > 1;
+	const word = dictionaryWord(first);
+	const isHelped = CATEGORY_HELP[first.category] !== undefined;
+	const leaveRow = () => {
+		const row = rowRef.current;
+		const neighbour = row?.nextElementSibling ?? row?.previousElementSibling;
+		const target =
+			neighbour?.querySelector("button") ??
+			row
+				?.closest("[data-check-panel]")
+				?.querySelector<HTMLElement>("[role=status]");
+		target?.focus({ preventScroll: true });
+	};
+
 	return (
 		<li
 			ref={rowRef}
@@ -129,73 +149,170 @@ function IssueRow({
 		>
 			<button
 				type="button"
-				onClick={() =>
-					onGoTo(() => {
-						if (check?.surface?.reveal(issue.id))
-							openIssue(issue.id, "keyboard");
-					})
-				}
-				className="flex flex-col gap-0.5 rounded-[var(--radius-sm)] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+				title="Show in the draft"
+				onClick={() => onGoTo(() => openOneOf(issues))}
+				className="flex min-h-6 flex-col justify-center gap-0.5 rounded-[var(--radius-sm)] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
 			>
-				<span className="flex items-baseline gap-1.5">
-					<span
-						aria-hidden
-						className={`recto-check-dot recto-check--${issue.category} translate-y-[-1px]`}
-					/>
-					<span className="line-clamp-2 min-w-0 break-words font-medium text-[var(--color-ink-primary)]">
-						{issue.text.trim() || CATEGORY_LABELS[issue.category]}
+				<span className="flex items-baseline justify-between gap-2">
+					<span className="line-clamp-2 min-w-0 break-words text-[var(--color-ink-primary)]">
+						{first.text.trim() || CATEGORY_LABELS[first.category]}
 					</span>
+					{(many || first.severe) && (
+						<span className={`shrink-0 tabular-nums ${quiet}`}>
+							{!many
+								? "Very hard"
+								: isOpen
+									? `${at + 1} of ${issues.length}`
+									: `${issues.length} times`}
+						</span>
+					)}
 				</span>
-				<span className="text-[var(--color-ink-secondary)]">
-					{issue.message}
-				</span>
+				{!isHelped && (
+					<span className="text-[var(--color-ink-secondary)]">
+						{first.message}
+					</span>
+				)}
 			</button>
 			<div className="flex flex-wrap gap-[var(--space-1)]">
-				{issue.fixes.slice(0, 2).map((fix) => (
+				{!many &&
+					first.fixes.slice(0, 2).map((fix) => (
+						<Button
+							key={`${fix.from}:${fix.to}:${fix.text}`}
+							size="xs"
+							variant="outline"
+							className="h-auto min-h-6 max-w-full whitespace-normal text-left"
+							onClick={() => {
+								leaveRow();
+								fixIssue(first, fix);
+							}}
+						>
+							{fixLabel(fix)}
+						</Button>
+					))}
+				{!many && first.fixes.length === 0 && (
 					<Button
-						key={`${fix.from}:${fix.to}:${fix.text}`}
+						size="xs"
+						variant="outline"
+						onClick={() => onGoTo(() => editIssue(first, check.surface))}
+					>
+						Edit it
+					</Button>
+				)}
+				{many && sharedFix && (
+					<Button
 						size="xs"
 						variant="outline"
 						className="h-auto min-h-6 max-w-full whitespace-normal text-left"
-						onClick={() => applyFixOrExplain(issue, fix)}
+						onClick={() => {
+							leaveRow();
+							fixAll(issues);
+						}}
 					>
-						{fixLabel(fix)}
+						{sharedFix.text.trim()
+							? `Change all ${issues.length} to “${sharedFix.text.trim()}”`
+							: `Fix all ${issues.length}`}
 					</Button>
-				))}
-				{issue.fixes.length === 0 && (
+				)}
+				{many && !sharedFix && (
 					<Button
 						size="xs"
 						variant="outline"
-						onClick={() =>
-							onGoTo(() => editIssue(issue, check?.surface ?? null))
-						}
+						onClick={() => onGoTo(() => openOneOf(issues))}
 					>
-						Edit it
+						{isOpen ? "Show the next one" : "Show them"}
 					</Button>
 				)}
 				{word && (
 					<Button
 						size="xs"
 						variant="ghost"
-						onClick={() => addToDictionary(word)}
+						onClick={() => {
+							leaveRow();
+							addToDictionary(word);
+						}}
 					>
 						Add to dictionary
 					</Button>
 				)}
-				{onRewrite && issue.category === "readability" && (
-					<Button size="xs" variant="ghost" onClick={() => onRewrite(issue)}>
+				{onRewrite && first.category === "readability" && (
+					<Button size="xs" variant="ghost" onClick={() => onRewrite(first)}>
 						Suggest rewrites
 					</Button>
 				)}
 				<Button
 					size="xs"
 					variant="ghost"
-					onClick={() => dismissIssue(documentId, issue.key)}
+					onClick={() => {
+						leaveRow();
+						dismissWithUndo(check.documentId, issues);
+					}}
 				>
-					Dismiss
+					{many ? `Dismiss all ${issues.length}` : "Dismiss"}
 				</Button>
 			</div>
 		</li>
+	);
+}
+
+function CategorySection({
+	category,
+	issues,
+	check,
+	onGoTo,
+	onRewrite,
+}: {
+	category: IssueCategory;
+	issues: readonly Issue[];
+	check: ActiveCheck;
+	onGoTo: OnGoTo;
+	onRewrite?: OnRewrite;
+}) {
+	const { open } = useActiveCheck();
+	const id = useId();
+	const [limit, setLimit] = useState(FIRST_ROWS);
+	const groups = groupIssues(issues);
+	const hidden = groups.length - limit;
+	const help = CATEGORY_HELP[category];
+	return (
+		<section className={section} aria-labelledby={id}>
+			<h2
+				id={id}
+				className="flex items-baseline gap-1.5 font-medium text-[var(--color-ink-primary)]"
+			>
+				<span
+					aria-hidden
+					className={`recto-check-dot recto-check--${category}`}
+				/>
+				{CATEGORY_LABELS[category]}
+				<span className={`font-normal tabular-nums ${quiet}`}>
+					{issues.length.toLocaleString()}
+				</span>
+			</h2>
+			{help && <p className={quiet}>{help}</p>}
+			<ul className="flex flex-col gap-[var(--space-1)]">
+				{groups.slice(0, limit).map((group) => (
+					<GroupRow
+						key={group.key}
+						group={group}
+						check={check}
+						openId={open?.id ?? null}
+						followsOpen={open?.by !== "hover"}
+						onGoTo={onGoTo}
+						onRewrite={onRewrite}
+					/>
+				))}
+			</ul>
+			{hidden > 0 && (
+				<Button
+					size="sm"
+					variant="ghost"
+					className="self-start"
+					onClick={() => setLimit(limit + MORE_ROWS)}
+				>
+					Show {Math.min(hidden, MORE_ROWS)} more
+				</Button>
+			)}
+		</section>
 	);
 }
 
@@ -235,10 +352,10 @@ function RemovableList({
 	);
 }
 
-function Options({ documentId }: { documentId: string | null }) {
+function CheckSettings() {
 	const settings = useStudioSettingsContext();
-	const dismissed = useDismissed(documentId);
 	const id = useId();
+	const [isOpen, setIsOpen] = useState(false);
 	const [word, setWord] = useState("");
 	const addWord = (event: FormEvent) => {
 		event.preventDefault();
@@ -248,149 +365,151 @@ function Options({ documentId }: { documentId: string | null }) {
 	};
 
 	return (
-		<section className={section} aria-label="Options">
-			<Label htmlFor={`${id}-variety`} className={quiet}>
-				English
-			</Label>
-			<NativeSelect
-				id={`${id}-variety`}
+		<div className={section}>
+			<Button
+				variant="ghost"
 				size="sm"
-				value={settings.englishVariety}
-				onChange={(event) =>
-					settings.setEnglishVariety(
-						event.target.value as EnglishVarietySetting,
-					)
-				}
+				aria-expanded={isOpen}
+				aria-controls={`${id}-settings`}
+				className="group/settings -mx-2 justify-between px-2 font-normal"
+				onClick={() => setIsOpen(!isOpen)}
 			>
-				<NativeSelectOption value="auto">
-					Match browser ({VARIETY_LABELS[resolveVariety("auto")]})
-				</NativeSelectOption>
-				{ENGLISH_VARIETIES.map((variety) => (
-					<NativeSelectOption key={variety} value={variety}>
-						{VARIETY_LABELS[variety]}
-					</NativeSelectOption>
-				))}
-			</NativeSelect>
-
-			<Label htmlFor={`${id}-audience`} className={quiet}>
-				Written for
-			</Label>
-			<NativeSelect
-				id={`${id}-audience`}
-				size="sm"
-				value={settings.readingAudience}
-				onChange={(event) => {
-					const audience = READING_AUDIENCES.find(
-						(candidate) => candidate === event.target.value,
-					);
-					if (audience) settings.setReadingAudience(audience);
-				}}
+				Check settings
+				<ChevronDown
+					aria-hidden
+					className="transition-transform group-aria-expanded/settings:rotate-180 motion-reduce:transition-none"
+				/>
+			</Button>
+			<div
+				id={`${id}-settings`}
+				hidden={!isOpen}
+				className="flex flex-col gap-[var(--space-2)] [&[hidden]]:hidden"
 			>
-				{READING_AUDIENCES.map((audience) => (
-					<NativeSelectOption key={audience} value={audience}>
-						{AUDIENCE_LABELS[audience]}
-					</NativeSelectOption>
-				))}
-			</NativeSelect>
-
-			<p className={quiet}>Style checks</p>
-			{ALL_CATEGORIES.map((category) => (
-				<div key={category} className="flex items-center justify-between">
-					<Label htmlFor={`${id}-${category}`}>
-						{CATEGORY_LABELS[category]}
-					</Label>
-					<Switch
-						id={`${id}-${category}`}
-						size="sm"
-						checked={settings.lintCategories[category]}
-						onCheckedChange={() => settings.toggleLintCategory(category)}
-					/>
-				</div>
-			))}
-
-			<form onSubmit={addWord} className="flex flex-col gap-[var(--space-2)]">
-				<Label htmlFor={`${id}-word`} className={quiet}>
-					Your dictionary
+				<Label htmlFor={`${id}-variety`} className={quiet}>
+					English
 				</Label>
-				<div className="flex gap-1">
-					<Input
-						id={`${id}-word`}
-						value={word}
-						maxLength={64}
-						placeholder="Add a word"
-						spellCheck={false}
-						autoComplete="off"
-						className="h-7"
-						onChange={(event) => setWord(event.target.value)}
-					/>
-					<Button type="submit" size="sm" variant="outline">
-						Add
-					</Button>
-				</div>
-			</form>
-			<RemovableList
-				title="Words in your dictionary"
-				entries={settings.dictionary}
-				label={(entry) => entry}
-				removeLabel={(entry) => `Remove ${entry} from your dictionary`}
-				onRemove={settings.removeFromDictionary}
-			/>
-
-			{settings.checksOff.length > 0 && (
-				<p className={quiet}>Checks you turned off</p>
-			)}
-			<RemovableList
-				title="Checks you turned off"
-				entries={settings.checksOff}
-				label={ruleLabel}
-				removeLabel={(entry) => `Turn ${entry} back on`}
-				onRemove={(rule) => settings.setCheckOff(rule, false)}
-			/>
-
-			{documentId && dismissed.length > 0 && (
-				<Button
+				<NativeSelect
+					id={`${id}-variety`}
 					size="sm"
-					variant="outline"
-					className="self-start"
-					onClick={() => restoreDismissed(documentId)}
+					value={settings.englishVariety}
+					onChange={(event) =>
+						settings.setEnglishVariety(
+							event.target.value as EnglishVarietySetting,
+						)
+					}
 				>
-					Restore {dismissed.length} dismissed
-				</Button>
-			)}
-		</section>
+					<NativeSelectOption value="auto">
+						Match browser ({VARIETY_LABELS[resolveVariety("auto")]})
+					</NativeSelectOption>
+					{ENGLISH_VARIETIES.map((variety) => (
+						<NativeSelectOption key={variety} value={variety}>
+							{VARIETY_LABELS[variety]}
+						</NativeSelectOption>
+					))}
+				</NativeSelect>
+
+				<Label htmlFor={`${id}-audience`} className={quiet}>
+					Written for
+				</Label>
+				<NativeSelect
+					id={`${id}-audience`}
+					size="sm"
+					value={settings.readingAudience}
+					onChange={(event) => {
+						const audience = READING_AUDIENCES.find(
+							(candidate) => candidate === event.target.value,
+						);
+						if (audience) settings.setReadingAudience(audience);
+					}}
+				>
+					{READING_AUDIENCES.map((audience) => (
+						<NativeSelectOption key={audience} value={audience}>
+							{AUDIENCE_LABELS[audience]}
+						</NativeSelectOption>
+					))}
+				</NativeSelect>
+
+				<p className={quiet}>Style checks</p>
+				{ALL_CATEGORIES.map((category) => (
+					<div
+						key={category}
+						className="flex min-h-7 items-center justify-between"
+					>
+						<Label htmlFor={`${id}-${category}`}>
+							{CATEGORY_LABELS[category]}
+						</Label>
+						<Switch
+							id={`${id}-${category}`}
+							size="sm"
+							checked={settings.lintCategories[category]}
+							onCheckedChange={() => settings.toggleLintCategory(category)}
+						/>
+					</div>
+				))}
+
+				<form onSubmit={addWord} className="flex flex-col gap-[var(--space-2)]">
+					<Label htmlFor={`${id}-word`} className={quiet}>
+						Your dictionary
+					</Label>
+					<div className="flex gap-1">
+						<Input
+							id={`${id}-word`}
+							value={word}
+							maxLength={64}
+							placeholder="Add a word"
+							spellCheck={false}
+							autoComplete="off"
+							className="h-7"
+							onChange={(event) => setWord(event.target.value)}
+						/>
+						<Button type="submit" size="sm" variant="outline">
+							Add
+						</Button>
+					</div>
+				</form>
+				<RemovableList
+					title="Words in your dictionary"
+					entries={settings.dictionary}
+					label={(entry) => entry}
+					removeLabel={(entry) => `Remove ${entry} from your dictionary`}
+					onRemove={settings.removeFromDictionary}
+				/>
+
+				{settings.checksOff.length > 0 && (
+					<p className={quiet}>Checks you turned off</p>
+				)}
+				<RemovableList
+					title="Checks you turned off"
+					entries={settings.checksOff}
+					label={ruleLabel}
+					removeLabel={(entry) => `Turn ${entry} back on`}
+					onRemove={(rule) => settings.setCheckOff(rule, false)}
+				/>
+			</div>
+		</div>
 	);
 }
 
 export function CheckPanel({
-	documentId,
 	isPreview,
 	onRewrite,
 	onProofread,
 	onGoTo,
 }: {
-	documentId: string | null;
 	isPreview: boolean;
-	onRewrite?: (issue: Issue) => void;
+	onRewrite?: OnRewrite;
 	onProofread?: () => void;
-	onGoTo: (go: () => void) => void;
+	onGoTo: OnGoTo;
 }) {
 	const settings = useStudioSettingsContext();
 	const { check } = useActiveCheck();
 	const id = useId();
-	const [filter, setFilter] = useState<IssueCategory | null>(null);
-	const [limit, setLimit] = useState(PAGE);
+	const statusRef = useRef<HTMLParagraphElement>(null);
 	const issues = check?.issues ?? [];
-	const counts = new Map<IssueCategory, number>();
-	for (const issue of issues)
-		counts.set(issue.category, (counts.get(issue.category) ?? 0) + 1);
-	const activeFilter = filter && counts.has(filter) ? filter : null;
-	const shown = activeFilter
-		? issues.filter((issue) => issue.category === activeFilter)
-		: issues;
 	const on = settings.spellcheck || settings.lint;
 	const note = check ? engineNote(check.engine, settings.spellcheck) : null;
 	const summary = !on
-		? "Turn on a check to begin."
+		? "Find spelling mistakes, grammar slips and hard sentences, and fix them one by one. Your text stays on this device."
 		: isPreview
 			? "Preview is for reading. Switch to rich text, Markdown or Vim to check the draft."
 			: hasFailed(check)
@@ -401,10 +520,18 @@ export function CheckPanel({
 						? check.engine === "ready"
 							? "Nothing to fix."
 							: ""
-						: `${issues.length.toLocaleString()} ${issues.length === 1 ? "suggestion" : "suggestions"}`;
+						: summaryOf(issues);
+	const checkDraft = () => {
+		settings.toggleSpellcheck();
+		settings.toggleLint();
+		statusRef.current?.focus();
+	};
 
 	return (
-		<div className="flex flex-col gap-[var(--space-3)] p-[var(--space-4)] text-[length:var(--text-ui-sm)]">
+		<div
+			data-check-panel
+			className="flex flex-col gap-[var(--space-3)] p-[var(--space-4)] text-[length:var(--text-ui-sm)]"
+		>
 			<div className="flex items-center justify-between">
 				<Label htmlFor={`${id}-correctness`}>Spelling and grammar</Label>
 				<Switch
@@ -422,73 +549,72 @@ export function CheckPanel({
 				/>
 			</div>
 			{note && <p className={quiet}>{note}</p>}
-			<section className={section} aria-label="Suggestions">
-				<p role="status" className="text-[var(--color-ink-secondary)]">
+			<div className={section}>
+				<p
+					ref={statusRef}
+					role="status"
+					tabIndex={-1}
+					className={`outline-none ${issues.length > 0 ? "font-medium text-[var(--color-ink-primary)]" : "text-[var(--color-ink-secondary)]"}`}
+				>
 					{summary}
 				</p>
+				{!on && !isPreview && (
+					<Button size="sm" className="self-start" onClick={checkDraft}>
+						Check this draft
+					</Button>
+				)}
 				{issues.length > 0 && (
 					<>
-						<p className={quiet}>
-							Point at a marked word in the draft to see what to change, or work
-							through the list.
-						</p>
 						<Button
 							size="sm"
 							className="self-start"
-							onClick={() => onGoTo(() => openNextIssue())}
+							onClick={() => onGoTo(openFirstIssue)}
 						>
 							Fix them one by one
 						</Button>
+						<p className={quiet}>
+							Or point at a mark in the draft to see what to change.
+						</p>
 					</>
 				)}
-				{counts.size > 1 && (
-					<div className="flex flex-wrap gap-1">
-						{CATEGORIES.filter((category) => counts.has(category)).map(
-							(category) => (
-								<Button
-									key={category}
-									size="xs"
-									variant={activeFilter === category ? "secondary" : "ghost"}
-									aria-pressed={activeFilter === category}
-									onClick={() => {
-										setLimit(PAGE);
-										setFilter(activeFilter === category ? null : category);
-									}}
-								>
-									<span
-										aria-hidden
-										className={`recto-check-dot recto-check--${category}`}
-									/>
-									{CATEGORY_LABELS[category]}
-									<span className="tabular-nums">{counts.get(category)}</span>
-								</Button>
-							),
-						)}
-					</div>
-				)}
-				{check && shown.length > 0 && (
-					<ul className="flex flex-col gap-[var(--space-1)]">
-						{shown.slice(0, limit).map((issue) => (
-							<IssueRow
-								key={issue.id}
-								issue={issue}
-								documentId={check.documentId}
+			</div>
+			{check &&
+				CATEGORIES.map((category) => {
+					const found = issues.filter((issue) => issue.category === category);
+					return (
+						found.length > 0 && (
+							<CategorySection
+								key={category}
+								category={category}
+								issues={found}
+								check={check}
 								onGoTo={onGoTo}
 								onRewrite={onRewrite}
 							/>
-						))}
-					</ul>
-				)}
-				{shown.length > limit && (
+						)
+					);
+				})}
+			{check && check.dismissed > 0 && (
+				<p className={`flex items-center justify-between ${quiet}`}>
+					{check.dismissed.toLocaleString()} dismissed
 					<Button
-						size="sm"
-						variant="outline"
-						onClick={() => setLimit(limit + PAGE)}
+						size="xs"
+						variant="ghost"
+						onClick={() => {
+							restoreDismissed(check.documentId);
+							statusRef.current?.focus();
+						}}
 					>
-						Show more
+						Show again
 					</Button>
-				)}
-				{onProofread && !isPreview && (
+				</p>
+			)}
+			{on && check?.stats && <Stats stats={check.stats} />}
+			{on && onProofread && !isPreview && (
+				<div className={section}>
+					<p className={quiet}>
+						Some errors depend on the meaning. Assist can read for those.
+					</p>
 					<Button
 						size="sm"
 						variant="outline"
@@ -497,10 +623,9 @@ export function CheckPanel({
 					>
 						Proofread with Assist
 					</Button>
-				)}
-			</section>
-			{on && check?.stats && <Stats stats={check.stats} />}
-			<Options documentId={documentId} />
+				</div>
+			)}
+			{on && <CheckSettings />}
 		</div>
 	);
 }

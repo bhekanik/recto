@@ -23,23 +23,11 @@ import {
 type ViewMenuProps = {
 	settings: StudioSettingsApi;
 	darkPalettes: boolean;
-	styleCheck: { count: number | null } | null;
 	statusVisible: boolean;
 	zen: boolean;
 	canSplit: boolean;
 	onRun: (id: ActionId) => void;
 };
-
-const CHECKS = [
-	{ id: "passive", action: "toggle-lint-passive", label: "Passive voice" },
-	{
-		id: "readability",
-		action: "toggle-lint-readability",
-		label: "Hard-to-read sentences",
-	},
-	{ id: "adverb", action: "toggle-lint-adverb", label: "Adverbs" },
-	{ id: "weasel", action: "toggle-lint-weasel", label: "Wordy or vague" },
-] as const;
 
 function hint(id: ActionId): string {
 	const def = ACTIONS.find((action) => action.id === id);
@@ -50,30 +38,19 @@ function Row({
 	label,
 	action,
 	checked,
-	note,
-	inset = false,
 	onChange,
 }: {
 	label: string;
 	action?: ActionId;
 	checked: boolean;
-	note?: string;
-	inset?: boolean;
 	onChange: () => void;
 }) {
 	const id = useId();
 	const chord = action ? hint(action) : "";
 	return (
-		<div
-			className={`flex min-h-7 items-center gap-[var(--space-2)] ${inset ? "pl-[var(--space-4)]" : ""}`}
-		>
+		<div className="flex min-h-7 items-center gap-[var(--space-2)]">
 			<span id={id} className="flex-1 text-[var(--color-ink-primary)]">
 				{label}
-				{note && (
-					<span className="ml-[var(--space-2)] text-[var(--color-ink-tertiary)]">
-						{note}
-					</span>
-				)}
 			</span>
 			{chord && <kbd className="recto-kbd">{chord}</kbd>}
 			<Switch
@@ -105,7 +82,6 @@ function Group({
 export function ViewMenu({
 	settings,
 	darkPalettes,
-	styleCheck,
 	statusVisible,
 	zen,
 	canSplit,
@@ -264,25 +240,8 @@ export function ViewMenu({
 					<Row
 						label="Style"
 						checked={settings.lint}
-						note={
-							styleCheck
-								? styleCheck.count === null
-									? "Failed"
-									: `${styleCheck.count} marked`
-								: undefined
-						}
 						onChange={() => onRun("toggle-lint")}
 					/>
-					{settings.lint &&
-						CHECKS.map((check) => (
-							<Row
-								key={check.id}
-								inset
-								label={check.label}
-								checked={settings.lintCategories[check.id]}
-								onChange={() => settings.toggleLintCategory(check.id)}
-							/>
-						))}
 					{link("writing-check", "Writing check")}
 				</Group>
 

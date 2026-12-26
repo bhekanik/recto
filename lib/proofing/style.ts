@@ -50,6 +50,7 @@ function removal(source: string, issue: LintIssue): IssueFix[] {
 
 function styleRule(issue: LintIssue): { rule: string; message: string } | null {
 	const text = issue.text.replaceAll("\n", " ");
+	if (issue.category === "weasel" && /^(?:it|there)\s/i.test(text)) return null;
 	if (issue.category === "passive")
 		return {
 			rule: "passive-voice",
@@ -82,6 +83,17 @@ function styleRule(issue: LintIssue): { rule: string; message: string } | null {
 	};
 }
 
+const AUXILIARY_BEFORE = /\b(?:am|are|be|been|being|is|was|were)\s+$/i;
+
+function wholePassive(source: string, issue: LintIssue): LintIssue {
+	const before = source.slice(Math.max(0, issue.from - 40), issue.from);
+	const auxiliary = AUXILIARY_BEFORE.exec(before)?.[0];
+	if (issue.category !== "passive" || !auxiliary || /\n\s*\n/.test(auxiliary))
+		return issue;
+	const from = issue.from - auxiliary.length;
+	return { ...issue, from, text: source.slice(from, issue.to) };
+}
+
 export async function checkStyle(
 	markdown: string,
 	options: LintOptions,
@@ -93,7 +105,8 @@ export async function checkStyle(
 			(part) => analyze(part, { ...options, readability: false }),
 			isWanted,
 		)) ?? [];
-	const issues = lint.flatMap((issue): FoundIssue[] => {
+	const issues = lint.flatMap((found): FoundIssue[] => {
+		const issue = wholePassive(markdown, found);
 		const described = styleRule(issue);
 		const isNeeded = MEANING_BEARING_ADVERBS.has(issue.text.toLowerCase());
 		if (!described || isNeeded) return [];

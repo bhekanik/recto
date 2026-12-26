@@ -59,6 +59,22 @@ describe("style checks", () => {
 		expect(issues.map((issue) => issue.text)).toContain("very");
 	});
 
+	it("does not object to “it was” or “there are”", async () => {
+		const { issues } = await style(
+			"It was late. There are two doors here. The dog slept.",
+		);
+		expect(issues).toEqual([]);
+	});
+
+	it("marks the whole passive verb", async () => {
+		const { issues } = await style("The lamp was taken by him.");
+		expect(
+			issues
+				.filter((issue) => issue.category === "passive")
+				.map((issue) => [issue.text, issue.message.split(" is in ")[0]]),
+		).toEqual([["was taken", "“was taken”"]]);
+	});
+
 	it("ignores code and link targets", async () => {
 		const { issues } = await style(
 			"Run `utilise really` or read [this](https://a.b/in-order-to-utilise).\n\n```\nutilise\n```",

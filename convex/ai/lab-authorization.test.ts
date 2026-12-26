@@ -1,0 +1,238 @@
+// @vitest-environment node
+import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
+import { convexTest, type TestConvex } from "convex-test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api, internal } from "../_generated/api";
+import type { Id } from "../_generated/dataModel";
+import type { MutationCtx } from "../_generated/server";
+import { internalMutation } from "../_generated/server";
+import schema from "../schema";
+import { AI_CONSENT_VERSION } from "./consent";
+import { sha256 } from "./request";
+import * as runs from "./runs";
+
+const USER = "owner-user";
+const SOURCE = "The plan is a bridge to nowhere.";
+const FOUND = JSON.stringify({
+	groups: [
+		{ metaphors: [{ text: "a bridge to nowhere" }], picture: "A bridge." },
+	],
+});
+
+type Harness = TestConvex<typeof schema>;
+type Reply = { content?: string; finishReason?: string; status?: number };
+
+function harness(
+	beforeAuthorizing: (
+		call: number,
+		ctx: MutationCtx,
+	) => Promise<void> = async () => {},
+): Harness {
+	let call = 0;
+	const authorizeNextCall = internalMutation(async (ctx, args) => {
+		call += 1;
+		await beforeAuthorizing(call, ctx);
+		const original = runs.authorizeNextCall as unknown as {
+			_handler: (ctx: MutationCtx, args: unknown) => Promise<unknown>;
+		};
+		return await original._handler(ctx, args);
+	});
+	const t = convexTest(schema, {
+		"./ai/lab.ts": () => import("./lab"),
+		"./ai/runs.ts": async () => ({ ...runs, authorizeNextCall }),
+		"./ai/credentials.ts": () => import("./credentials"),
+		"./ai/consent.ts": () => import("./consent"),
+		"./_generated/api.js": () => import("../_generated/api"),
+		"./_generated/server.js": () => import("../_generated/server"),
+	});
+	registerRateLimiter(t);
+	return t;
+}
+
+function stubProvider(reply: (call: number) => Reply) {
+	const provider = vi.fn(async () => {
+		const call = provider.mock.calls.length;
+		const { content = FOUND, finishReason = "stop", status } = reply(call);
+		if (status)
+			return Response.json({ error: { message: "refused" } }, { status });
+		return Response.json({
+			id: "completion",
+			object: "chat.completion",
+			created: 1,
+			model: "model",
+			usage: {
+				prompt_tokens: 10,
+				completion_tokens: 2,
+				cost: call / 1_000_000,
+			},
+			choices: [
+				{
+					index: 0,
+					logprobs: null,
+					finish_reason: finishReason,
+					message: { role: "assistant", content, refusal: null },
+				},
+			],
+		});
+	});
+	vi.stubGlobal("fetch", provider);
+	return provider;
+}
+
+async function seedDocument(t: Harness): Promise<Id<"documents">> {
+	return await t.run(async (ctx) => {
+		const documentId = await ctx.db.insert("documents", {
+			userId: USER,
+			title: "Draft",
+			markdown: SOURCE,
+			wordCount: 7,
+			currentNodeId: "source",
+			createdAt: 1,
+			updatedAt: 1,
+		});
+		await ctx.db.insert("docNodes", {
+			documentId,
+			nodeId: "source",
+			parentNodeId: null,
+			patch: "",
+			snapshot: SOURCE,
+			selection: null,
+			origin: "edit",
+			createdAt: 1,
+		});
+		await ctx.db.insert("aiConsents", {
+			userId: USER,
+			version: AI_CONSENT_VERSION,
+			acceptedAt: 1,
+		});
+		return documentId;
+	});
+}
+
+async function findMetaphors(t: Harness) {
+	const documentId = await seedDocument(t);
+	return await t.withIdentity({ subject: USER }).action(api.ai.lab.review, {
+		requestId: "metaphors-request",
+		documentId,
+		sourceNodeId: "source",
+		sourceHash: await sha256(SOURCE),
+		platform: "test",
+		traceContent: false,
+		pass: "metaphors",
+	});
+}
+
+const stored = async (t: Harness) =>
+	await t.run(async (ctx) => ({
+		run: await ctx.db.query("aiRuns").unique(),
+		active: await ctx.db.query("aiActiveRuns").collect(),
+		costs: (await ctx.db.query("aiUsage").collect())
+			.map((row) => row.costMicros)
+			.sort(),
+	}));
+
+beforeEach(() => {
+	vi.stubEnv("AI_UNMETERED_USER_IDS", USER);
+	vi.stubEnv("OPENROUTER_API_KEY", "test-key");
+	vi.stubEnv("LANGSMITH_TRACING", "false");
+});
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+});
+
+describe("metaphor readings that run side by side", () => {
+	it("records the cost of each reading", async () => {
+		const t = harness();
+		const provider = stubProvider(() => ({}));
+		const result = await findMetaphors(t);
+		expect(result.findings).toHaveLength(1);
+		expect(provider).toHaveBeenCalledTimes(3);
+		expect((await stored(t)).costs).toEqual([1, 2, 3]);
+	});
+
+	it("starts no further reading once consent is withdrawn, and keeps the cost of the one it sent", async () => {
+		const t = harness(async (call, ctx) => {
+			if (call !== 2) return;
+			const consent = await ctx.db.query("aiConsents").unique();
+			if (consent) await ctx.db.delete(consent._id);
+		});
+		const provider = stubProvider(() => ({}));
+		await expect(findMetaphors(t)).rejects.toMatchObject({
+			data: { code: "ai_consent_required" },
+		});
+		expect(provider).toHaveBeenCalledOnce();
+		const { run, active, costs } = await stored(t);
+		expect(run).toMatchObject({
+			status: "failed",
+			errorCode: "ai_consent_required",
+		});
+		expect(run?.output).toBeUndefined();
+		expect(active).toEqual([]);
+		expect(costs).toEqual([1]);
+	});
+
+	it("uses the readings that arrived when the provider refuses one", async () => {
+		const t = harness();
+		stubProvider((call) => (call === 2 ? { status: 503 } : {}));
+		expect((await findMetaphors(t)).findings).toHaveLength(1);
+		const { run, costs } = await stored(t);
+		expect(run?.status).toBe("succeeded");
+		expect(costs).toEqual([1, 3]);
+	});
+
+	it("does not use a reading the provider breaks off, but records what it cost", async () => {
+		const t = harness();
+		stubProvider((call) =>
+			call === 1 ? {} : { finishReason: "error", content: '{"groups":[]}' },
+		);
+		expect((await findMetaphors(t)).findings).toHaveLength(1);
+		expect((await stored(t)).costs).toEqual([1, 2, 3]);
+	});
+
+	it("fails when the provider breaks off every reading", async () => {
+		const t = harness();
+		stubProvider(() => ({ finishReason: "error" }));
+		await expect(findMetaphors(t)).rejects.toThrow("stopped before");
+		const { run, costs } = await stored(t);
+		expect(run?.status).toBe("outcome_unknown");
+		expect(costs).toEqual([1, 2, 3]);
+	});
+});
+
+it("records no cost for a run that never reached the provider", async () => {
+	const t = harness();
+	const documentId = await seedDocument(t);
+	const begun = await t.mutation(internal.ai.runs.begin, {
+		userId: USER,
+		requestId: "never-sent",
+		kind: "lab",
+		documentId,
+		sourceNodeId: "source",
+		sourceHash: await sha256(SOURCE),
+		expectedSourceMarkdown: SOURCE,
+		requestHash: "hash",
+		model: "model",
+	});
+	const runId = begun.run._id;
+	await t.mutation(internal.ai.runs.finishError, {
+		runId,
+		userId: USER,
+		errorCode: "ai_credential_required",
+		outcomeUnknown: false,
+	});
+	const settled = await t.mutation(internal.ai.runs.recordUsage, {
+		runId,
+		userId: USER,
+		callIndex: 0,
+		usage: {
+			promptTokens: 1,
+			completionTokens: 1,
+			reasoningTokens: 0,
+			costMicros: 1,
+			latencyMs: 1,
+		},
+	});
+	expect(settled).toEqual({ recorded: false });
+});

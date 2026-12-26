@@ -140,10 +140,35 @@ describe("the Lab bar", () => {
 			"Could it happen? No: aiming tools does not buy anything.",
 		);
 		expect(host.textContent).toContain("Nobody buys by aiming tools.");
-		await act(async () => button("Keep")?.click());
-		await act(async () => button("Rework")?.click());
+		await act(async () => button("Keep it")?.click());
+		await act(async () => button("Flag to rework")?.click());
 		expect(props.decideMetaphor).toHaveBeenNthCalledWith(1, "keep");
 		expect(props.decideMetaphor).toHaveBeenNthCalledWith(2, "rework");
+	});
+
+	it("sums up the walk once every metaphor has an answer", async () => {
+		const found = { reason: "", worn: false };
+		const review: LabReview = {
+			pass: "metaphors",
+			assessment: "",
+			findings: [
+				{ ...found, from: 0, to: 3, group: 0 },
+				{ ...found, from: 7, to: 15, group: 1 },
+			],
+			opening: null,
+			openings: [],
+			dropped: 0,
+			text: "Sea of troubles",
+			walk: { at: null, decided: { 0: "keep", 1: "rework" } },
+		};
+		const { host } = await render(lab({ review }));
+		expect(host.textContent).toContain(
+			"Metaphors · all 2 looked at · 1 kept · 1 flagged",
+		);
+		expect(host.textContent).toContain("Your flags are in Notes.");
+		expect(host.querySelector("section")?.getAttribute("aria-label")).toBe(
+			"Metaphors",
+		);
 	});
 
 	it("offers the Lab's view even when it has no doubt, so the button gives nothing away", async () => {

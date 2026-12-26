@@ -302,7 +302,7 @@ export function useLab({
 				...(pass === "metaphors" ? { walk: NEW_WALK } : {}),
 			};
 			if (made.walk && made.findings.length === 0) {
-				toast("The Lab found no metaphors.", "info");
+				toast("Assist found no metaphors.", "info");
 				setReview(null);
 				return;
 			}

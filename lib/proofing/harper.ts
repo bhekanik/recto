@@ -112,6 +112,18 @@ function fixesOf(lint: Lint, from: number, to: number): IssueFix[] {
 	return fixes;
 }
 
+function messageOf(
+	rule: string,
+	text: string,
+	message: string,
+	fixes: readonly IssueFix[],
+): string {
+	if (rule === "SpellCheck") return `“${text}” is not in the dictionary.`;
+	const article = rule === "AnA" ? fixes[0]?.text : undefined;
+	if (article) return `Use “${article}” before the next word.`;
+	return message.replace(/`([^`]*)`/g, "“$1”");
+}
+
 export async function createProofreader(
 	binary: BinaryModule,
 ): Promise<Proofreader> {
@@ -165,18 +177,17 @@ export async function createProofreader(
 								known.has(text.toLowerCase()) ||
 								isTechnicalToken(markdown, from, to)));
 					if (rule === "SpellCheck" && !skip) unknownWords += 1;
-					if (!skip)
+					if (!skip) {
+						const fixes = fixesOf(lint, from, to);
 						issues.push({
 							from,
 							to,
 							rule,
 							category,
-							message:
-								rule === "SpellCheck"
-									? `“${text}” is not in the dictionary.`
-									: lint.message().replace(/`([^`]*)`/g, "“$1”"),
-							fixes: fixesOf(lint, from, to),
+							message: messageOf(rule, text, lint.message(), fixes),
+							fixes,
 						});
+					}
 					lint.free();
 				}
 			}

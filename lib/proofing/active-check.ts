@@ -8,6 +8,7 @@ import type { DraftStats, EngineState, Issue, IssueFix } from "./types";
 export type ActiveCheck = {
 	documentId: string;
 	issues: readonly Issue[];
+	dismissed: number;
 	stats: DraftStats | null;
 	engine: EngineState;
 	surface: CheckSurface | null;
@@ -20,13 +21,8 @@ export function hasFailed(check: ActiveCheck | null): boolean {
 	return check !== null && check.stats === null && check.engine !== "loading";
 }
 
-export function suggestionCount(
-	check: ActiveCheck | null,
-	isCounted: (issue: Issue) => boolean,
-): number | null {
-	return hasFailed(check)
-		? null
-		: (check?.issues.filter(isCounted).length ?? 0);
+export function suggestionCount(check: ActiveCheck | null): number | null {
+	return hasFailed(check) ? null : (check?.issues.length ?? 0);
 }
 
 type Snapshot = { check: ActiveCheck | null; open: OpenIssue | null };
@@ -56,27 +52,69 @@ export function closeIssue(): void {
 	if (snapshot.open) update({ ...snapshot, open: null });
 }
 
-export function openNextIssue(): boolean {
-	const { check, open } = snapshot;
-	const id = check?.surface?.next(open !== null);
-	if (!id || !check?.surface?.reveal(id)) return false;
-	openIssue(id, "keyboard");
+function goTo(issue: Issue): boolean {
+	if (!snapshot.check?.surface?.reveal(issue.id)) return false;
+	openIssue(issue.id, "keyboard");
 	return true;
 }
 
-export function applyFix(issue: Issue, fix: IssueFix): boolean {
+export function openNextIssue(): boolean {
+	const { check, open } = snapshot;
+	if (open) {
+		stepIssue(1);
+		return true;
+	}
+	const issues = check?.issues ?? [];
+	const id = check?.surface?.next(new Set(issues.map((issue) => issue.id)));
+	const next = issues.find((issue) => issue.id === id);
+	return next !== undefined && goTo(next);
+}
+
+export function openFirstIssue(): boolean {
+	return snapshot.check?.issues.some(goTo) ?? false;
+}
+
+export function stepIssue(step: 1 | -1): boolean {
+	const { check, open } = snapshot;
+	const issues = check?.issues ?? [];
+	const at = issues.findIndex((issue) => issue.id === open?.id);
+	if (at === -1) return false;
+	const ahead = [...issues.slice(at + 1), ...issues.slice(0, at)];
+	return (step === 1 ? ahead : ahead.toReversed()).some(goTo);
+}
+
+export function openOneOf(issues: readonly Issue[]): boolean {
+	const at = issues.findIndex((issue) => issue.id === snapshot.open?.id);
+	return [...issues.slice(at + 1), ...issues.slice(0, at + 1)].some(goTo);
+}
+
+export function setAside(isHandled: (issue: Issue) => boolean): void {
 	const { check } = snapshot;
-	if (!check?.surface) return false;
+	if (!check) return;
+	const issues = check.issues.filter((issue) => !isHandled(issue));
+	update({ check: { ...check, issues }, open: null });
+}
+
+type Change = { issue: Issue; fix: IssueFix };
+
+export function applyFixes(changes: readonly Change[]): number {
+	const { check } = snapshot;
+	const { surface } = check ?? {};
+	if (!check || !surface) return 0;
 	check.beforeFix();
-	if (!check.surface.replace(issue, fix)) return false;
+	const fixed = changes
+		.toSorted((a, b) => b.issue.from - a.issue.from)
+		.filter(({ issue, fix }) => surface.replace(issue, fix))
+		.map(({ issue }) => issue.id);
+	if (fixed.length === 0) return 0;
 	update({
 		check: {
 			...check,
-			issues: check.issues.filter((other) => other.id !== issue.id),
+			issues: check.issues.filter((issue) => !fixed.includes(issue.id)),
 		},
 		open: null,
 	});
-	return true;
+	return fixed.length;
 }
 
 function subscribe(listener: () => void): () => void {

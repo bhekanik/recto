@@ -125,8 +125,9 @@ describe("a Lab request", () => {
 			"Too many requests. Wait a minute and try again.",
 		);
 		expect(explainLabError(refused("ai_credential_required"))).toBe(
-			"server words",
+			"Assist needs your own OpenRouter key. Save it in Recto for Mac, then try again.",
 		);
+		expect(explainLabError(refused("something_new"))).toBe("server words");
 		expect(explainLabError(new Error("socket"))).toBe(
 			"Assist could not finish. Try again.",
 		);

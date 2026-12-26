@@ -9,6 +9,7 @@ import type { DraftStats, Issue } from "@/lib/proofing/types";
 import { StudioSettingsProvider } from "@/lib/studio/settings-context";
 import { DEFAULTS } from "@/lib/studio/settings-schema";
 import type { StudioSettingsApi } from "@/lib/studio/use-studio-settings";
+import type { ToastDetail } from "@/lib/ui/toast";
 import { CheckPanel } from "./check-panel";
 import { IssueCard } from "./issue-card";
 
@@ -32,10 +33,38 @@ const SECOND = issue("could of", {
 	message: "Use have.",
 });
 
+const ADVERB = issue("really", {
+	rule: "adverb",
+	category: "adverb",
+	from: 20,
+	to: 26,
+	fixes: [{ from: 19, to: 26, text: "" }],
+});
+
 let root: Root;
 let surface: CheckSurface;
 const addToDictionary = vi.fn();
 const setCheckOff = vi.fn();
+const toggleSpellcheck = vi.fn();
+const toggleLint = vi.fn();
+const panel = (part: Partial<StudioSettingsApi> = {}) => (
+	<StudioSettingsProvider
+		value={
+			{
+				...DEFAULTS,
+				spellcheck: true,
+				addToDictionary,
+				setCheckOff,
+				toggleSpellcheck,
+				toggleLint,
+				...part,
+			} as unknown as StudioSettingsApi
+		}
+	>
+		<IssueCard />
+		<CheckPanel isPreview={false} onGoTo={(go) => go()} />
+	</StudioSettingsProvider>
+);
 
 const button = (name: string) =>
 	[...document.querySelectorAll("button")].find(
@@ -62,6 +91,7 @@ const publish = (issues: Issue[], stats: DraftStats | null = STATS) =>
 		documentId: "doc",
 		issues,
 		stats,
+		dismissed: 0,
 		engine: "ready",
 		surface,
 		beforeFix: () => {},
@@ -88,25 +118,14 @@ beforeEach(async () => {
 		reveal: vi.fn(() => true),
 		rect: () => new DOMRect(10, 10, 20, 10),
 		element: () => null,
-		next: (after) => (after ? SECOND.id : FIRST.id),
+		next: (among) => [FIRST.id, SECOND.id].find((id) => among.has(id)) ?? null,
 	};
-	const settings = {
-		...DEFAULTS,
-		spellcheck: true,
-		addToDictionary,
-		setCheckOff,
-	} as unknown as StudioSettingsApi;
 	const container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
 	await act(async () => {
 		publish([FIRST, SECOND]);
-		root.render(
-			<StudioSettingsProvider value={settings}>
-				<IssueCard />
-				<CheckPanel documentId="doc" isPreview={false} onGoTo={(go) => go()} />
-			</StudioSettingsProvider>,
-		);
+		root.render(panel());
 	});
 });
 
@@ -125,7 +144,7 @@ describe("the correction card", () => {
 		await act(async () => pickCheck(FIRST.id, "click"));
 		expect(card()?.textContent).toContain("“teh” is not in the dictionary.");
 		await act(async () => {
-			card()?.querySelector("button")?.click();
+			card()?.querySelector<HTMLButtonElement>(".bg-primary")?.click();
 		});
 		expect(surface.replace).toHaveBeenCalledWith(FIRST, FIRST.fixes[0]);
 		expect(card()).toBeNull();
@@ -135,9 +154,8 @@ describe("the correction card", () => {
 		await act(async () => {
 			openNextIssue();
 		});
-		surface.next = () => SECOND.id;
 		await act(async () => {
-			card()?.querySelector("button")?.click();
+			card()?.querySelector<HTMLButtonElement>(".bg-primary")?.click();
 		});
 		expect(card()?.textContent).toContain("Use have.");
 	});
@@ -150,7 +168,7 @@ describe("the correction card", () => {
 		window.addEventListener("recto:toast", listen);
 		await act(async () => pickCheck(FIRST.id, "click"));
 		await act(async () => {
-			card()?.querySelector("button")?.click();
+			card()?.querySelector<HTMLButtonElement>(".bg-primary")?.click();
 		});
 		window.removeEventListener("recto:toast", listen);
 		expect(said).toEqual(["Those words changed, so nothing was replaced."]);
@@ -171,6 +189,43 @@ describe("the correction card", () => {
 	});
 });
 
+describe("working through the suggestions", () => {
+	const fixInCard = () =>
+		act(async () => {
+			card()?.querySelector<HTMLButtonElement>(".bg-primary")?.click();
+		});
+	const step = (name: string) =>
+		act(async () => {
+			card()
+				?.querySelector<HTMLButtonElement>(`[aria-label="${name} suggestion"]`)
+				?.click();
+		});
+
+	it("starts at the first one, and steps both ways", async () => {
+		await press("Fix them one by one");
+		expect(card()?.textContent).toContain("1 of 2");
+		await step("Next");
+		expect(card()?.textContent).toContain("2 of 2");
+		expect(card()?.textContent).toContain("Use have.");
+		await step("Previous");
+		expect(card()?.textContent).toContain("1 of 2");
+	});
+
+	it("says when nothing is left", async () => {
+		const said: string[] = [];
+		const listen = (event: Event) =>
+			said.push((event as CustomEvent<ToastDetail>).detail.message);
+		window.addEventListener("recto:toast", listen);
+		await press("Fix them one by one");
+		await fixInCard();
+		expect(card()?.textContent).toContain("Use have.");
+		await fixInCard();
+		window.removeEventListener("recto:toast", listen);
+		expect(card()).toBeNull();
+		expect(said).toEqual(["Nothing left to fix."]);
+	});
+});
+
 describe("the writing check panel", () => {
 	it("says so when the check failed, not that nothing is wrong", async () => {
 		await act(async () => publish([], null));
@@ -178,25 +233,70 @@ describe("the writing check panel", () => {
 		expect(document.body.textContent).not.toContain("Nothing to fix.");
 	});
 
-	it("remembers a dismissed suggestion and can bring it back", async () => {
-		await press("Dismiss");
-		expect(window.localStorage.getItem("recto:dismissed-checks:doc")).toContain(
-			FIRST.key,
-		);
-		await press("Restore 1 dismissed");
+	it("puts mistakes before style, under a heading each", async () => {
+		await act(async () => publish([ADVERB, FIRST, SECOND]));
 		expect(
-			window.localStorage.getItem("recto:dismissed-checks:doc"),
-		).toBeNull();
+			[...document.querySelectorAll("h2")].map((title) => title.textContent),
+		).toEqual(["Spelling1", "Grammar1", "Adverbs1"]);
+		expect(document.querySelector("[role=status]")?.textContent).toBe(
+			"2 mistakes, 1 style note",
+		);
 	});
 
-	it("shows one kind of suggestion at a time when filtered", async () => {
-		const filter = [...document.querySelectorAll("button")].find((candidate) =>
-			candidate.textContent?.startsWith("Grammar"),
+	it("shows a repeated mistake once and corrects every copy", async () => {
+		const again = issue("Teh", {
+			id: "again",
+			from: 9,
+			to: 12,
+			fixes: [{ from: 9, to: 12, text: "The" }],
+		});
+		await act(async () => publish([FIRST, again, SECOND]));
+		expect(document.body.textContent).toContain("2 times");
+		await press("Change all 2 to “the”");
+		expect(vi.mocked(surface.replace).mock.calls).toEqual([
+			[again, again.fixes[0]],
+			[FIRST, FIRST.fixes[0]],
+		]);
+		expect(document.body.textContent).not.toContain("Spelling1");
+	});
+
+	it("never offers to change every copy of a style note at once", async () => {
+		const again = { ...ADVERB, id: "again", from: 30, to: 36 };
+		await act(async () => publish([ADVERB, again]));
+		expect(button("Show them")).toBeDefined();
+		expect(button("Fix all 2")).toBeUndefined();
+		await press("Show them");
+		expect(document.querySelector("[aria-current]")?.textContent).toContain(
+			"1 of 2",
 		);
-		await act(async () => filter?.click());
-		const list =
-			document.querySelector("[aria-label=Suggestions] ul")?.textContent ?? "";
-		expect(list).toContain("could of");
-		expect(list).not.toContain("teh");
+	});
+
+	it("takes back a dismissal", async () => {
+		const offers: (() => void)[] = [];
+		const listen = (event: Event) => {
+			const { action } = (event as CustomEvent<ToastDetail>).detail;
+			if (action) offers.push(action.run);
+		};
+		window.addEventListener("recto:toast", listen);
+		await press("Dismiss");
+		window.removeEventListener("recto:toast", listen);
+		const saved = () =>
+			window.localStorage.getItem("recto:dismissed-checks:doc");
+		expect(saved()).toContain(FIRST.key);
+		offers[0]?.();
+		expect(saved()).toBeNull();
+	});
+
+	it("moves the focus to the next suggestion when one goes", async () => {
+		await press("Dismiss");
+		expect(document.activeElement?.textContent).not.toBe("");
+		expect(document.activeElement?.tagName).not.toBe("BODY");
+	});
+
+	it("turns both checks on from the empty state", async () => {
+		await act(async () => root.render(panel({ spellcheck: false })));
+		await press("Check this draft");
+		expect(toggleSpellcheck).toHaveBeenCalledOnce();
+		expect(toggleLint).toHaveBeenCalledOnce();
 	});
 });

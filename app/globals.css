@@ -720,7 +720,21 @@
 	border-radius: 2px;
 }
 .recto-check.recto-check--severe {
-	background: color-mix(in oklab, var(--color-danger) 16%, transparent);
+	background: color-mix(
+		in oklab,
+		var(--color-lint-readability) 28%,
+		transparent
+	);
+}
+:is(.ProseMirror, .cm-content):has(
+		.recto-writing-lab-metaphor,
+		.recto-writing-lab-metaphor-current,
+		.recto-writing-lab-metaphor-quiet
+	)
+	.recto-check {
+	background: none;
+	text-decoration: none;
+	cursor: text;
 }
 .recto-check-dot {
 	display: inline-block;
@@ -1086,4 +1100,8 @@
 	.recto-writing-lab-passage
 	:is(a, strong, em) {
 	color: var(--color-ink-primary);
+}
+:is(.ProseMirror, .cm-content):has(.recto-writing-lab-passage)
+	.recto-writing-lab-metaphor {
+	color: var(--color-ink-secondary);
 }

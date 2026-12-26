@@ -33,11 +33,13 @@ Each point quotes the exact passage, which is underlined in the draft. `Show` ta
 Metaphors are easy to read past, and two that are fine alone can clash when they are together. `Find the metaphors` makes you stop at them. You decide which ones work.
 
 1. Choose `Find the metaphors` in the Assist tab or the command palette. The side panel closes, so that you see only the draft. Recto highlights each metaphor in the draft. It also highlights words whose feeling does not fit the sentence, such as an attack that is "nestled" in a year of war.
-2. Choose `Walk through`. The rest of the draft fades. The bar quotes the metaphors that you read together and says what would happen if they were literally true.
-3. Choose `Keep`, or choose `Rework` to leave a writing flag after the words. You can also edit the sentence there. `Back` returns to the last stop.
+2. Choose `Walk through`. The rest of the draft fades. The bar quotes the metaphors that you read together and says what would happen if they were literally true. Then it asks if the picture does the job there.
+3. Choose `Keep it`, or choose `Flag to rework` to leave a writing flag after the words. The flags are in the Notes tab. You can also edit the sentence there. `Back` returns to the last stop.
 
 `Show Assist’s view` gives the feeling of the sentence and any word that does not share it, says if the literal picture could happen, and then gives an opinion. An impossible picture can still be a good metaphor: "time flies" is one. The view stays hidden until you ask, so that you judge first.
 
-A worn-out metaphor, such as "grasp an idea", gets a faint dotted line and no stop. When two or more are close together, they do get a stop. `Done` removes the highlights and leaves your flags. Assist can miss some metaphors, and its opinion can change if you run it again. If the literal picture could not happen but Assist found no fault, the view tells you to look closely.
+The marks of the writing check are hidden until you choose `Done`.
+
+An everyday metaphor, such as "grasp an idea", gets a faint dotted line and no stop. When two or more are close together, they do get a stop. `Done` removes the highlights and leaves your flags. Assist can miss some metaphors, and its opinion can change if you run it again. If the literal picture could not happen but Assist found no fault, the view tells you to look closely.
 
 [Return to the macOS app guide](../../apple/RectoApp/README.md).

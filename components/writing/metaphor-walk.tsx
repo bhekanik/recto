@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import type { LabReview } from "@/lib/writing/lab";
 import {
 	currentStop,
@@ -18,9 +19,19 @@ export type MetaphorLab = Pick<
 	"walkMetaphors" | "decideMetaphor" | "previousMetaphor" | "dismissReview"
 >;
 
+export const BAR_TEXT =
+	"flex min-w-0 flex-1 basis-full flex-col gap-[2px] sm:basis-0";
+
 type MetaphorWalkProps = { lab: MetaphorLab; review: LabReview };
 
-export function MetaphorWalk({ lab, review }: MetaphorWalkProps) {
+export function MetaphorWalk({ lab: controller, review }: MetaphorWalkProps) {
+	const lab = {
+		...controller,
+		dismissReview: () => {
+			controller.dismissReview();
+			dispatchFocusEditor();
+		},
+	};
 	const stop = currentStop(review);
 	return stop ? (
 		<Stop key={stop.group} lab={lab} review={review} stop={stop} />
@@ -38,13 +49,19 @@ function Summary({ lab, review }: MetaphorWalkProps) {
 	const left = stops.length - kept - rework;
 	return (
 		<>
-			<div className="flex min-w-0 flex-1 flex-col gap-[2px]">
+			<div className={BAR_TEXT}>
 				<p className="text-[var(--color-ink-primary)]" role="status">
-					Metaphors · {left} to look at
-					{kept + rework > 0 && ` · ${kept} kept · ${rework} to rework`}
+					{left > 0
+						? `Metaphors · ${left} to look at`
+						: stops.length > 0
+							? `Metaphors · all ${stops.length} looked at`
+							: "Metaphors · none to stop at"}
+					{kept + rework > 0 && ` · ${kept} kept · ${rework} flagged`}
 				</p>
 				<p className="text-[var(--color-ink-tertiary)]">
-					{worn > 0 && `${worn} worn-out, underlined faintly. `}
+					{rework > 0 && "Your flags are in Notes. "}
+					{worn > 0 &&
+						`${worn} everyday ${worn === 1 ? "phrase has" : "phrases have"} a faint dotted line and no stop. `}
 					{review.dropped > 0 &&
 						`${review.dropped} could not be placed exactly and ${review.dropped === 1 ? "is" : "are"} not marked. `}
 					Assist can miss some.
@@ -89,11 +106,7 @@ function Stop({
 	const choice = review.walk?.decided[stop.group];
 	return (
 		<>
-			<div
-				ref={question}
-				tabIndex={-1}
-				className="flex min-w-0 flex-1 flex-col gap-[2px] outline-none"
-			>
+			<div ref={question} tabIndex={-1} className={`${BAR_TEXT} outline-none`}>
 				<p className="text-[var(--color-ink-primary)]">
 					{index + 1} of {stops.length} ·{" "}
 					{phrases(review, stop)
@@ -118,6 +131,9 @@ function Stop({
 						</p>
 					</div>
 				)}
+				<p className="text-[var(--color-ink-primary)]">
+					Does this picture do the job here?
+				</p>
 			</div>
 			<div className="flex flex-wrap gap-[var(--space-2)]">
 				<Button
@@ -125,14 +141,14 @@ function Stop({
 					variant="outline"
 					onClick={() => lab.decideMetaphor("keep")}
 				>
-					Keep
+					Keep it
 				</Button>
 				<Button
 					size="sm"
 					variant="outline"
 					onClick={() => lab.decideMetaphor("rework")}
 				>
-					Rework
+					Flag to rework
 				</Button>
 				{!viewOpen && (
 					<Button size="sm" variant="ghost" onClick={() => setViewOpen(true)}>

@@ -61,7 +61,7 @@ public extension Color {
 	/// oklch(0.7 0.16 20) (dark) · oklch(0.52 0.19 25) (light)
 	static let rectoDanger = Color("RectoDanger", bundle: .module)
 
-	/// oklch(0.74 0.1 290) (dark) · oklch(0.5 0.14 290) (light)
+	/// oklch(0.82 0.11 115) (dark) · oklch(0.49 0.1 115) (light)
 	static let rectoLintPassive = Color("RectoLintPassive", bundle: .module)
 
 	/// oklch(0.84 0.1 85) (dark) · oklch(0.51 0.11 70) (light)

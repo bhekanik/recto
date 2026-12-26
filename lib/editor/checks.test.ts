@@ -179,11 +179,13 @@ describe.each(HARNESSES)("writing checks in the %s editor", (name, open) => {
 		const first = issueFor(text, "teh", "the");
 		const second = issueFor(text, "thsi", "this");
 		source?.show([first, second]);
+		const both = new Set([first.id, second.id]);
 		editor.checks.reveal(first.id);
-		expect(editor.checks.next(false)).toBe(first.id);
-		expect(editor.checks.next(true)).toBe(second.id);
+		expect(editor.checks.next(both)).toBe(first.id);
+		expect(editor.checks.next(new Set([second.id]))).toBe(second.id);
 		editor.checks.reveal(second.id);
-		expect(editor.checks.next(true)).toBe(first.id);
+		expect(editor.checks.next(new Set([first.id]))).toBe(first.id);
+		expect(editor.checks.next(new Set())).toBeNull();
 	});
 
 	it("clears every mark", async () => {

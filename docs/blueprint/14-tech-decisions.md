@@ -1607,6 +1607,11 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 - **Lab rewrites must not bring in a new metaphor.** The prompts for reviews and alternatives say so.
 - **The writing check is a tab of the side panel** (ADR-50). The metaphors pass closes the side panel, and closing the panel does not end the walkthrough, because the writer reads the draft itself.
 - **Every mark leads to an action.** Pointing at a mark opens a card with the reason and a fix, or `Edit it` where no safe fix exists. A click in a hard sentence only places the caret, because a card there would interrupt editing. Turning on a check opens the panel.
+- **The panel lists mistakes before style, and a repeated issue once.** Only a repeated mistake can be corrected everywhere at once. A style change depends on its sentence, so the writer goes to each place.
+- **Dismissing an issue and turning off a check can be undone** from the toast. The panel can also show dismissed issues again.
+- **The marks of the writing check are hidden while metaphors are marked**, so that the two do not cover the same words.
+- **"It was" and "there are" are not marked.** The rule fired on most plain sentences and had no better wording to offer.
+- **Each metaphor reading asks for permission before it is sent, and records its own cost.** If the writer withdraws consent, the readings that have not started are not sent. A reading that is already sent still records its cost on the failed run.
 - **Adverbs that carry meaning are not marked**, such as "only" and "probably".
 - **A failed check says so** in the status bar and the panel. It never shows zero suggestions.
 

@@ -8,6 +8,7 @@ import type { ToastDetail } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 
 const TOAST_MS = 3000;
+const ACTION_TOAST_MS = 8000;
 const ERROR_TOAST_MS = 10_000;
 
 /** Transient toasts, announced via a polite live region (blueprint 12 §8). */
@@ -22,10 +23,14 @@ export function Toaster() {
 	useEffect(() => {
 		const onToast = (event: Event) => {
 			const detail = (event as CustomEvent<ToastDetail>).detail;
-			setToasts((prev) => [...prev, detail]);
+			setToasts((prev) => [
+				...prev.filter((t) => !detail.tag || t.tag !== detail.tag),
+				detail,
+			]);
+			const shownFor = detail.action ? ACTION_TOAST_MS : TOAST_MS;
 			window.setTimeout(
 				() => dismiss(detail.id),
-				detail.kind === "error" ? ERROR_TOAST_MS : TOAST_MS,
+				detail.kind === "error" ? ERROR_TOAST_MS : shownFor,
 			);
 		};
 		window.addEventListener("recto:toast", onToast);
@@ -51,6 +56,19 @@ export function Toaster() {
 				/>
 			)}
 			{t.message}
+			{t.action && (
+				<Button
+					variant="ghost"
+					size="xs"
+					className="-mr-2 text-[var(--color-ink-primary)] underline underline-offset-2"
+					onClick={() => {
+						t.action?.run();
+						dismiss(t.id);
+					}}
+				>
+					{t.action.label}
+				</Button>
+			)}
 			{t.kind === "error" && (
 				<Button
 					variant="ghost"

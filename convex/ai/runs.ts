@@ -588,7 +588,7 @@ export const recordUsage = internalMutation({
 		if (
 			!run ||
 			run.userId !== args.userId ||
-			run.status !== "provider_started" ||
+			(run.status !== "provider_started" && run.status !== "failed") ||
 			!run.keySource
 		)
 			return { recorded: false as const };

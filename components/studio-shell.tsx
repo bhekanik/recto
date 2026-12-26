@@ -84,7 +84,7 @@ import {
 	suggestionCount,
 	useActiveCheck,
 } from "@/lib/proofing/active-check";
-import { type Issue, isCorrectness } from "@/lib/proofing/types";
+import type { Issue } from "@/lib/proofing/types";
 import { createActionMap } from "@/lib/studio/action-map";
 import { latestDocumentId } from "@/lib/studio/latest-document";
 import { StudioSettingsProvider } from "@/lib/studio/settings-context";
@@ -1140,17 +1140,10 @@ function StudioWorkspace() {
 		setDraftToCompare(null);
 		setSideTool(tool);
 	};
-	const suggestions = checksOn
-		? { count: suggestionCount(activeCheck, () => true) }
-		: null;
-	const styleCheck = settings.lint
-		? {
-				count: suggestionCount(
-					activeCheck,
-					(issue) => !isCorrectness(issue.category),
-				),
-			}
-		: null;
+	const suggestions =
+		checksOn && activeMode !== "preview"
+			? { count: suggestionCount(activeCheck) }
+			: null;
 	const goFromPanel = (go: () => void) => {
 		if (isMobile) setSideTool(null);
 		go();
@@ -1299,7 +1292,6 @@ function StudioWorkspace() {
 									<ViewMenu
 										settings={settings}
 										darkPalettes={darkPalettes}
-										styleCheck={styleCheck}
 										statusVisible={statusVisible}
 										zen={zen}
 										canSplit={!isMobile}
@@ -1452,7 +1444,6 @@ function StudioWorkspace() {
 							check: activeDocId && (
 								<CheckPanel
 									key={activeDocId}
-									documentId={activeDocId}
 									isPreview={activeMode === "preview"}
 									onGoTo={goFromPanel}
 									onRewrite={canUseLab ? rewriteIssue : undefined}

@@ -129,13 +129,13 @@ export function useWritingCheck({
 		if (running) check();
 	}, [running, documentId, options, signal, check]);
 
-	const issues = useMemo(
-		() =>
-			checked?.result.issues.filter(
-				(issue) => !dismissed.includes(issue.key),
-			) ?? [],
-		[checked, dismissed],
-	);
+	const issues = useMemo(() => {
+		const hidden = new Set(dismissed);
+		return (
+			checked?.result.issues.filter((issue) => !hidden.has(issue.key)) ?? []
+		);
+	}, [checked, dismissed]);
+	const hiddenCount = (checked?.result.issues.length ?? 0) - issues.length;
 
 	useEffect(() => {
 		if (!checked) return;
@@ -148,12 +148,13 @@ export function useWritingCheck({
 		publishCheck({
 			documentId,
 			issues,
+			dismissed: hiddenCount,
 			stats: checked?.result.stats ?? null,
 			engine: checked?.result.engine ?? "loading",
 			surface: live.current.getSurface(),
 			beforeFix: commit,
 		});
-	}, [isActive, running, documentId, issues, checked, commit]);
+	}, [isActive, running, documentId, issues, hiddenCount, checked, commit]);
 
 	useEffect(() => {
 		if (!isActive || !running) return;

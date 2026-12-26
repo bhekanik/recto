@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { type RefObject, useEffect, useMemo, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -9,42 +10,29 @@ import {
 	PopoverDescription,
 	PopoverTitle,
 } from "@/components/ui/popover";
-import {
-	CHECK_PICK_EVENT,
-	type CheckPickDetail,
-	type CheckSurface,
-} from "@/lib/editor/checks";
+import { CHECK_PICK_EVENT, type CheckPickDetail } from "@/lib/editor/checks";
 import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import {
-	applyFix,
+	dictionaryWord,
+	dismissWithUndo,
+	editIssue,
+	fixIssue,
+	turnOffWithUndo,
+} from "@/lib/proofing/actions";
+import {
 	closeIssue,
 	openIssue,
 	openNextIssue,
+	setAside,
+	stepIssue,
 	useActiveCheck,
 } from "@/lib/proofing/active-check";
-import { dismissIssue } from "@/lib/proofing/dismissed";
 import { CATEGORY_LABELS, fixLabel } from "@/lib/proofing/labels";
-import type { Issue, IssueFix } from "@/lib/proofing/types";
+import type { Issue } from "@/lib/proofing/types";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { toast } from "@/lib/ui/toast";
 
 const LEAVE_MS = 300;
-
-export function applyFixOrExplain(issue: Issue, fix: IssueFix): boolean {
-	if (applyFix(issue, fix)) return true;
-	toast("Those words changed, so nothing was replaced.", "info");
-	return false;
-}
-
-export function editIssue(issue: Issue, surface: CheckSurface | null): void {
-	if (!surface?.reveal(issue.id, true)) return;
-	closeIssue();
-	dispatchFocusEditor();
-}
-
-export function dictionaryWord(issue: Issue): string | null {
-	return issue.rule === "SpellCheck" ? issue.text.replace(/['’]s?$/, "") : null;
-}
 
 export function IssueCard({
 	onRewrite,
@@ -54,6 +42,9 @@ export function IssueCard({
 	const { check, open } = useActiveCheck();
 	const { addToDictionary, setCheckOff } = useStudioSettingsContext();
 	const firstRef = useRef<HTMLButtonElement>(null);
+	const previousRef = useRef<HTMLButtonElement>(null);
+	const nextRef = useRef<HTMLButtonElement>(null);
+	const focusRef = useRef<RefObject<HTMLButtonElement | null>>(firstRef);
 	const issue = open
 		? check?.issues.find((candidate) => candidate.id === open.id)
 		: undefined;
@@ -70,7 +61,10 @@ export function IssueCard({
 
 	const isOpen = issue !== undefined;
 	useEffect(() => {
-		if (!isOpen) return;
+		if (!isOpen) {
+			focusRef.current = firstRef;
+			return;
+		}
 		const onInput = (event: Event) => {
 			if (event.target instanceof HTMLElement && event.target.isContentEditable)
 				closeIssue();
@@ -111,11 +105,17 @@ export function IssueCard({
 
 	const word = dictionaryWord(issue);
 	const isKeyboard = open.by === "keyboard";
+	const position = check.issues.indexOf(issue) + 1;
 	const goOn = () => {
-		if (!isKeyboard || !openNextIssue()) {
-			closeIssue();
-			dispatchFocusEditor();
-		}
+		focusRef.current = firstRef;
+		if (isKeyboard && openNextIssue()) return;
+		if (isKeyboard) toast("Nothing left to fix.", "info");
+		closeIssue();
+		dispatchFocusEditor();
+	};
+	const step = (by: 1 | -1) => {
+		focusRef.current = by === 1 ? nextRef : previousRef;
+		stepIssue(by);
 	};
 
 	return (
@@ -132,17 +132,44 @@ export function IssueCard({
 				anchor={anchor}
 				align="start"
 				sideOffset={6}
-				initialFocus={isKeyboard ? firstRef : false}
+				initialFocus={isKeyboard ? focusRef.current : false}
 				finalFocus={false}
 				className="w-80 max-w-[calc(100vw-1rem)] gap-2 border border-[var(--color-line)] bg-[var(--color-bg-raised)] p-3"
 			>
-				<PopoverTitle className="flex items-center gap-1.5 text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-					<span
-						aria-hidden
-						className={`recto-check-dot recto-check--${issue.category}`}
-					/>
-					{CATEGORY_LABELS[issue.category]}
-				</PopoverTitle>
+				<div className="flex min-h-6 items-center justify-between gap-2 text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+					<PopoverTitle className="flex items-center gap-1.5 text-[length:var(--text-ui-sm)]">
+						<span
+							aria-hidden
+							className={`recto-check-dot recto-check--${issue.category}`}
+						/>
+						{CATEGORY_LABELS[issue.category]}
+					</PopoverTitle>
+					{open.by !== "hover" && check.issues.length > 1 && (
+						<div className="flex items-center gap-0.5">
+							<Button
+								ref={previousRef}
+								size="icon-xs"
+								variant="ghost"
+								aria-label="Previous suggestion"
+								onClick={() => step(-1)}
+							>
+								<ChevronLeft aria-hidden />
+							</Button>
+							<span className="tabular-nums">
+								{position} of {check.issues.length}
+							</span>
+							<Button
+								ref={nextRef}
+								size="icon-xs"
+								variant="ghost"
+								aria-label="Next suggestion"
+								onClick={() => step(1)}
+							>
+								<ChevronRight aria-hidden />
+							</Button>
+						</div>
+					)}
+				</div>
 				<PopoverDescription className="text-[length:var(--text-ui)] text-[var(--color-ink-primary)]">
 					{issue.message}
 				</PopoverDescription>
@@ -156,7 +183,8 @@ export function IssueCard({
 								variant={index === 0 ? "default" : "outline"}
 								className="h-auto min-h-7 max-w-full whitespace-normal text-left"
 								onClick={() => {
-									applyFixOrExplain(issue, fix);
+									if (!fixIssue(issue, fix))
+										setAside((other) => other === issue);
 									goOn();
 								}}
 							>
@@ -180,11 +208,9 @@ export function IssueCard({
 						size="xs"
 						variant="ghost"
 						onClick={() => {
-							const next = isKeyboard && openNextIssue();
-							dismissIssue(check.documentId, issue.key);
-							if (next) return;
-							closeIssue();
-							dispatchFocusEditor();
+							setAside((other) => other === issue);
+							dismissWithUndo(check.documentId, [issue]);
+							goOn();
 						}}
 					>
 						Dismiss
@@ -194,6 +220,7 @@ export function IssueCard({
 							size="xs"
 							variant="ghost"
 							onClick={() => {
+								setAside((other) => dictionaryWord(other) === word);
 								addToDictionary(word);
 								goOn();
 							}}
@@ -218,7 +245,8 @@ export function IssueCard({
 							size="xs"
 							variant="ghost"
 							onClick={() => {
-								setCheckOff(issue.rule, true);
+								setAside((other) => other.rule === issue.rule);
+								turnOffWithUndo(issue.rule, setCheckOff);
 								goOn();
 							}}
 						>

@@ -62,6 +62,14 @@ describe("spelling and grammar", () => {
 		]);
 	});
 
+	it("names the article the writer needs", async () => {
+		const [issue] = await check("She ate a apple.");
+		expect(issue).toMatchObject({
+			text: "a",
+			message: "Use “an” before the next word.",
+		});
+	});
+
 	it("follows the English variety", async () => {
 		const text = "The colour of the sky.";
 		expect(await check(text)).toEqual([]);
