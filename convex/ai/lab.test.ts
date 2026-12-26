@@ -351,6 +351,37 @@ describe("Lab metaphors", () => {
 		).rejects.toBe(lost);
 	});
 
+	it("keeps the result small enough to store beside a large draft", () => {
+		const words = Array.from({ length: 900 }, (_, i) => `w${i}x`);
+		const groups = (size: number) =>
+			Array.from({ length: Math.ceil(words.length / size) }, (_, i) => ({
+				metaphors: words
+					.slice(i * size, (i + 1) * size)
+					.map((text) => ({ text, worn: false })),
+				picture: "\u0001".repeat(300),
+				feeling: "\u0001".repeat(400),
+				real: "\u0001".repeat(400),
+				doubt: "\u0001".repeat(400),
+				holds: false,
+			}));
+		const read = (size: number, source: string) =>
+			parseMetaphors([JSON.stringify({ groups: groups(size) })], source);
+		const bytes = (value: unknown) =>
+			new TextEncoder().encode(JSON.stringify(value)).length;
+
+		const draft = `${words.join(" ")}.`;
+		const one = read(900, draft);
+		expect(one.findings).toHaveLength(20);
+		expect(one.dropped).toBe(880);
+
+		const many = read(15, draft);
+		expect(many.findings.length + many.dropped).toBe(900);
+		expect(bytes(many)).toBeLessThan(260_000);
+
+		const large = `${draft}\n\n${"é".repeat(470_000)}`;
+		expect(bytes(large) + bytes(read(15, large))).toBeLessThan(1_040_000);
+	});
+
 	it("refuses a reply without groups", () => {
 		expect(() => parseMetaphors(["nothing"], draft)).toThrow();
 		expect(() => parseMetaphors(['{"findings":[]}'], draft)).toThrow();

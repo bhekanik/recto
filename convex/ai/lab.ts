@@ -204,6 +204,8 @@ function replay<T extends object>(run: {
 	return null;
 }
 
+class CallRefused extends ConvexError<{ code: string; message: string }> {}
+
 type Settled<T> = { reads: [T, ...T[]]; stopped?: Error };
 
 export async function readAll<T>(
@@ -260,6 +262,7 @@ async function runPass<T extends object>(
 		expectedSourceMarkdown: sourceMarkdown,
 		requestHash: hash,
 		model: AI_CHAT_MODEL,
+		calls: pass.readings ?? 1,
 	});
 	if (begun.replay) {
 		const result = replay<T>(begun.run);
@@ -303,16 +306,18 @@ async function runPass<T extends object>(
 		});
 		throw error;
 	}
+	let unsettled = false;
 	try {
 		const { client, langsmithRunId } = provider;
-		const read = async (callIndex: number) => {
+		const send = async (callIndex: number) => {
 			const next = await ctx.runMutation(internal.ai.runs.authorizeNextCall, {
 				runId,
 				userId,
 				expectedSourceMarkdown: sourceMarkdown,
+				othersInFlight: true,
 			});
 			if (!next.authorized)
-				throw new ConvexError({ code: next.code, message: next.message });
+				throw new CallRefused({ code: next.code, message: next.message });
 			const startedAt = Date.now();
 			const completion = await client.chat.completions.create(
 				{
@@ -344,6 +349,19 @@ async function runPass<T extends object>(
 				throw new Error("The provider stopped before the reply was complete.");
 			return { reply: choice?.message.content ?? "", metrics };
 		};
+		const read = async (callIndex: number) => {
+			try {
+				return await send(callIndex);
+			} catch (error) {
+				if (
+					error instanceof Error &&
+					!(error instanceof CallRefused) &&
+					providerOutcomeIsUnknown(error)
+				)
+					unsettled = true;
+				throw error;
+			}
+		};
 		const { reads, stopped } = await readAll(pass.readings ?? 1, read);
 		if (stopped) throw stopped;
 		const metrics = reads[0].metrics;
@@ -368,11 +386,13 @@ async function runPass<T extends object>(
 	} catch (error) {
 		const failure =
 			error instanceof Error ? error : new Error("AI provider failed");
+		const refused = failure instanceof CallRefused;
 		await ctx.runMutation(internal.ai.runs.finishError, {
 			runId,
 			userId,
 			errorCode: errorCode(failure),
-			outcomeUnknown: providerOutcomeIsUnknown(failure),
+			outcomeUnknown: refused ? unsettled : providerOutcomeIsUnknown(failure),
+			refused,
 		});
 		throw error;
 	} finally {
@@ -558,6 +578,9 @@ const MAX_REVIEW_TOKENS: Partial<Record<ReviewPass, number>> = {
 };
 
 const METAPHOR_READINGS = 3;
+const MAX_METAPHORS_PER_GROUP = 20;
+const MAX_RUN_BYTES = 1_030_000;
+const MAX_METAPHOR_BYTES = 256_000;
 const METAPHOR_REQUEST: LabPass<ReviewResult>["extra"] = {
 	reasoning: { enabled: false },
 	response_format: { type: "json_object" },
@@ -733,7 +756,11 @@ function parseReading(reply: string, source: string): ReviewResult {
 			beyond += metaphors.length;
 			return;
 		}
-		for (const metaphor of metaphors as unknown[]) {
+		beyond += Math.max(0, metaphors.length - MAX_METAPHORS_PER_GROUP);
+		for (const metaphor of metaphors.slice(
+			0,
+			MAX_METAPHORS_PER_GROUP,
+		) as unknown[]) {
 			if (typeof metaphor !== "object" || metaphor === null) continue;
 			const { text, before, worn } = metaphor as ProposedCut & {
 				worn?: unknown;
@@ -887,6 +914,15 @@ function joinSentences(
 	return [...stops, ...faint].sort((a, b) => startOf(a) - startOf(b));
 }
 
+function withinStorage(findings: readonly LabFinding[], source: string) {
+	let room = Math.min(MAX_METAPHOR_BYTES, MAX_RUN_BYTES - utf8Length(source));
+	const end = findings.findIndex((finding) => {
+		room -= utf8Length(JSON.stringify(finding)) + 1;
+		return room < 0;
+	});
+	return end === -1 ? [...findings] : findings.slice(0, end);
+}
+
 export function parseMetaphors(
 	replies: readonly string[],
 	source: string,
@@ -915,11 +951,18 @@ export function parseMetaphors(
 				group,
 			})),
 	);
+	const kept = withinStorage(
+		findings.sort((a, b) => a.from - b.from),
+		source,
+	);
 	return {
 		assessment: "",
-		findings: findings.sort((a, b) => a.from - b.from),
+		findings: kept,
 		openings: [],
-		dropped: Math.min(...readings.map((reading) => reading.dropped)),
+		dropped:
+			Math.min(...readings.map((reading) => reading.dropped)) +
+			findings.length -
+			kept.length,
 	};
 }
 

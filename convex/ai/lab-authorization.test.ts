@@ -110,9 +110,17 @@ async function seedDocument(t: Harness): Promise<Id<"documents">> {
 }
 
 async function findMetaphors(t: Harness) {
-	const documentId = await seedDocument(t);
+	await seedDocument(t);
+	return await retry(t);
+}
+
+async function retry(t: Harness, requestId = "metaphors-request") {
+	const documentId = await t.run(
+		async (ctx) => (await ctx.db.query("documents").first())?._id,
+	);
+	if (!documentId) throw new Error("no document");
 	return await t.withIdentity({ subject: USER }).action(api.ai.lab.review, {
-		requestId: "metaphors-request",
+		requestId,
 		documentId,
 		sourceNodeId: "source",
 		sourceHash: await sha256(SOURCE),
@@ -171,6 +179,97 @@ describe("metaphor readings that run side by side", () => {
 		expect(run?.output).toBeUndefined();
 		expect(active).toEqual([]);
 		expect(costs).toEqual([1]);
+	});
+
+	it("holds the text when a sent reading has no known outcome and consent is withdrawn", async () => {
+		const t = harness(async (call, ctx) => {
+			if (call !== 2) return;
+			const consent = await ctx.db.query("aiConsents").unique();
+			if (consent) await ctx.db.delete(consent._id);
+		});
+		const provider = stubProvider(() => ({ status: 504 }));
+		await expect(findMetaphors(t)).rejects.toMatchObject({
+			data: { code: "ai_consent_required" },
+		});
+		const { run, active } = await stored(t);
+		expect(run).toMatchObject({
+			status: "outcome_unknown",
+			errorCode: "ai_consent_required",
+		});
+		expect(active).toHaveLength(1);
+
+		await t.run(async (ctx) => {
+			await ctx.db.insert("aiConsents", {
+				userId: USER,
+				version: AI_CONSENT_VERSION,
+				acceptedAt: 2,
+			});
+		});
+		await expect(retry(t)).rejects.toMatchObject({
+			data: { code: "request_outcome_unknown" },
+		});
+		expect(provider).toHaveBeenCalledOnce();
+	});
+
+	it("keeps the text held, and the cost, while a sent reading is still open", async () => {
+		let release = () => {};
+		const open = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let sent = () => {};
+		const firstSent = new Promise<void>((resolve) => {
+			sent = resolve;
+		});
+		let refused = () => {};
+		const secondRefused = new Promise<void>((resolve) => {
+			refused = resolve;
+		});
+		const t = harness(async (call, ctx) => {
+			if (call === 3) refused();
+			if (call !== 2) return;
+			await firstSent;
+			const consent = await ctx.db.query("aiConsents").unique();
+			if (consent) await ctx.db.delete(consent._id);
+		});
+		stubProvider(() => ({}));
+		const answer = globalThis.fetch;
+		vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+			sent();
+			await open;
+			return await answer(...args);
+		});
+		const first = findMetaphors(t);
+		first.catch(() => {});
+		await secondRefused;
+		expect(await stored(t)).toMatchObject({
+			run: { status: "provider_started" },
+			active: [{}],
+		});
+		release();
+		await expect(first).rejects.toMatchObject({
+			data: { code: "ai_consent_required" },
+		});
+		expect((await stored(t)).costs).toEqual([1]);
+	});
+
+	it("counts each reading against the request limit", async () => {
+		const t = harness();
+		stubProvider(() => ({}));
+		await findMetaphors(t);
+		for (let i = 0; i < 5; i++) {
+			await t
+				.withIdentity({ subject: USER })
+				.mutation(api.ai.runs.acknowledge, {
+					requestId: i ? `again-${i}` : "metaphors-request",
+				});
+			await retry(t, `again-${i + 1}`);
+		}
+		await t
+			.withIdentity({ subject: USER })
+			.mutation(api.ai.runs.acknowledge, { requestId: "again-5" });
+		await expect(retry(t, "again-6")).rejects.toMatchObject({
+			data: { code: "ai_rate_limited" },
+		});
 	});
 
 	it("uses the readings that arrived when the provider refuses one", async () => {
