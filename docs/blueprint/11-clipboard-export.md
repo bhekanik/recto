@@ -83,7 +83,7 @@ These are not stylistic preferences; each one is a concrete failure that ships b
 
 3. **Secure context + user gesture are mandatory.** `navigator.clipboard.write()` only works in a secure context (HTTPS, or `localhost` in dev) and only when called from a user-initiated event handler (a button click, a palette action triggered by a keypress). Recto serves over HTTPS in production and `localhost` in dev (**D14**), so the secure-context requirement is satisfied; the gesture requirement is satisfied because copy is always user-triggered. Programmatic copies (e.g. on a timer) will be blocked — and we never attempt them.
 
-4. **Use absolute `https://` URLs in the exported HTML.** When the HTML lands in Gmail or Word, relative URLs (`/images/x.png`, `./diagram.svg`) and `blob:`/`data:`-less relative references resolve against *nothing* in the foreign app and break. The export pipeline must resolve every link/image URL to an absolute `https://` URL. Recto documents are Markdown authored with absolute image/link URLs by convention; the exporter additionally absolutizes any root-relative URL against the app origin during `remark-rehype`. (This is a presentation concern for *foreign paste*; it does not alter the canonical Markdown.)
+4. **Use absolute `https://` URLs in the exported HTML.** When the HTML lands in Gmail or Word, relative URLs (`/images/x.png`, `./diagram.svg`) and `blob:`/`data:`-less relative references resolve against *nothing* in the foreign app and break. The export pipeline must resolve every link/image URL to an absolute `https://` URL. Recto documents are Markdown authored with absolute image/link URLs by convention; the exporter additionally absolutizes any root-relative URL against the app origin during `remark-rehype`. An address that starts with `#` stays as it is, and every heading gets an `id` in the GitHub style, so footnotes and links to headings work inside the exported page. (This is a presentation concern for *foreign paste*; it does not alter the canonical Markdown.)
 
 5. **Feature-detect `ClipboardItem`.** `window.ClipboardItem` and `navigator.clipboard.write` are absent on older/locked-down browsers. Detect them and fall back to *Copy as Markdown* (`writeText`, §3) with a notice, rather than throwing. See §7.
 
@@ -249,24 +249,23 @@ Both *Copy as rich text* (§2) and *Export as `.html`* (§5) get their HTML from
 ```ts
 import { unified } from "unified";
 import remarkRehype from "remark-rehype";
-import remarkGfm from "remark-gfm"; // tables, task lists, strikethrough, autolinks (D7)
 import rehypeSanitize from "rehype-sanitize";
 import rehypeStringify from "rehype-stringify";
-import type { Root } from "mdast";
+import { parseBody } from "@/lib/markdown";
 
 /**
  * Canonical MDAST -> self-contained HTML for export & rich-text clipboard.
  * No new parser: remark-rehype consumes the SAME tree the document edits with (D2).
  */
-export async function generateExportHtml(mdast: Root): Promise<string> {
-  const file = await unified()
-    .use(remarkGfm) // GFM nodes -> hast (tables/task-lists/strikethrough/autolinks)
+export function generateExportHtml(markdown: string): string {
+  const processor = unified()
     .use(remarkRehype, { allowDangerousHtml: false })
+    .use(addHeadingIds)
     .use(absolutizeUrls, { origin: APP_ORIGIN }) // pitfall 2.1.4
     .use(rehypeSanitize, EXPORT_SANITIZE_SCHEMA)
-    .use(rehypeStringify)
-    .run(mdastForExport(mdast)); // strips frontmatter node from body; see 06
-  return wrapSelfContainedHtml(String(file)); // <!doctype>, <meta charset utf-8>, <style>
+    .use(rehypeStringify);
+  const body = processor.runSync(parseBody(markdown)); // no frontmatter; see 06 §4.3
+  return wrapSelfContainedHtml(processor.stringify(body)); // <!doctype>, <meta charset utf-8>, <style>
 }
 ```
 
@@ -341,11 +340,11 @@ This aligns with the project rule to **prefer battle-tested libraries and langua
 
 ## 10. `.docx` export — shipped (2026-07-05, plan 020)
 
-Native `.docx` export **shipped** via [`remark-docx`](https://www.npmjs.com/package/remark-docx) in `lib/export/docx.ts` (`export-docx` action). It compiles the **canonical MDAST directly to WordprocessingML** — real Word footnotes, alignment-aware GFM tables, checkbox task lists — with no HTML round-trip. Frontmatter is stripped from the body (metadata, not content — same rule as §6); `---` renders as a horizontal rule; root-relative link URLs are absolutized (same pitfall as §6); links with any other scheme than the §6 link list become plain text; the module is **dynamically imported** so `remark-docx`/`docx` stay out of the main bundle.
+Native `.docx` export **shipped** via [`remark-docx`](https://www.npmjs.com/package/remark-docx) in `lib/export/docx.ts` (`export-docx` action). It compiles the **canonical MDAST directly to WordprocessingML** — real Word footnotes, alignment-aware GFM tables, checkbox task lists — with no HTML round-trip. Frontmatter is stripped from the body (metadata, not content — same rule as §6); characters that XML 1.0 does not allow are removed, and a vertical tab becomes a line break; `---` renders as a horizontal rule; root-relative link URLs are absolutized (same pitfall as §6); links with any other scheme than the §6 link list become plain text; the module is **dynamically imported** so `remark-docx`/`docx` stay out of the main bundle.
 
 > **Superseded pin (2026-07-05):** this section previously pinned the future `.docx` path to `html-to-docx` over the §6 HTML. That pin is superseded: the original `html-to-docx` has been unmaintained since 2023-03, and no HTML-input converter (including the maintained `@turbodocx/html-to-docx` fork) can produce real Word footnotes — HTML carries no footnote semantics, so they degrade to superscript links. `remark-docx` compiles the canonical MDAST directly instead. The old warning against `html-docx-js` (its `altChunk` wrapping opens empty in Google Docs/LibreOffice/Word-for-Mac) remains historically correct and equally moot.
 
-**Known v1 limitation — images.** `remark-docx` only embeds images via a fetch-based plugin that silently drops any image that fails to load (e.g. CORS on storage URLs). Instead of embedding, v1 rewrites each image to a **hyperlink carrying the alt text and the absolute image URL**, so the pointer survives into Word. If embedding becomes a need, fetch blobs via the existing authed session and pass an image resolver to the processor. Code blocks render as plain-text paragraphs (remark-docx default without its syntax-highlight plugin).
+**Known v1 limitation — images.** `remark-docx` only embeds images via a fetch-based plugin that silently drops any image that fails to load (e.g. CORS on storage URLs). Instead of embedding, v1 rewrites each image, inline or by reference, to a **hyperlink carrying the alt text and the absolute image URL**, so the pointer survives into Word. If embedding becomes a need, fetch blobs via the existing authed session and pass an image resolver to the processor. Code blocks render as plain-text paragraphs (remark-docx default without its syntax-highlight plugin).
 
 ---
 

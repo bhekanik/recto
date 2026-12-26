@@ -1,10 +1,18 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Check, GitBranch, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type RefObject,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 
+import { QueryFailed } from "@/components/query-failed";
 import {
 	DiffHunksBody,
 	DiffRunsBody,
@@ -16,6 +24,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { timeFmt } from "@/lib/format";
 import { groupHunks, withoutUnchangedFrontmatter } from "@/lib/history/diff";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import { previewRuns } from "@/lib/review/merge";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { classifyRefusal } from "@/lib/sync/refusal";
@@ -29,22 +38,28 @@ type HunkSelection = {
 	acceptedConflicts: number[];
 };
 
-type ReviewBranchRow = {
-	_id: Id<"reviewBranches">;
-	reviewerUserId: string;
-	reviewerName: string;
-	baseNodeId: string;
-	headNodeId: string;
-	nodeCount: number;
-	createdAt: number;
-	updatedAt: number;
-};
-
 type ReviewSurfaceProps = {
 	documentId: Id<"documents">;
 	open: boolean;
 	onClose: () => void;
+	/** Takes the focus on close when the control that opened this is gone. */
+	returnFocusTo?: RefObject<HTMLElement | null>;
 };
+
+function keepFocusIn(panel: HTMLElement | null, event: KeyboardEvent): void {
+	const stops = panel?.querySelectorAll<HTMLElement>(
+		"button:not(:disabled), [tabindex='0']",
+	);
+	const first = stops?.[0];
+	const last = stops?.[stops.length - 1];
+	if (!panel || !first || !last) return;
+	const { activeElement } = document;
+	const isInside = panel.contains(activeElement) && activeElement !== panel;
+	const isAtEdge = activeElement === (event.shiftKey ? first : last);
+	if (isInside && !isAtEdge) return;
+	event.preventDefault();
+	(event.shiftKey ? last : first).focus();
+}
 
 /**
  * Owner review surface (plan 010 Phase C). Modeled on history-panel.tsx chrome
@@ -61,11 +76,13 @@ export function ReviewSurface({
 	documentId,
 	open,
 	onClose,
+	returnFocusTo,
 }: ReviewSurfaceProps) {
-	const branches = useQuery(
+	const branchList = useLiveQuery(
 		api.review.listOpenBranches,
 		open ? { documentId } : "skip",
-	) as ReviewBranchRow[] | undefined;
+	);
+	const { data: branches } = branchList;
 	const acceptBranch = useMutation(api.review.acceptBranch);
 	const acceptHunks = useMutation(api.review.acceptHunks);
 	const rejectBranch = useMutation(api.review.rejectBranch);
@@ -99,22 +116,28 @@ export function ReviewSurface({
 		}
 	}, [open, branches, expanded]);
 
+	const panelRef = useRef<HTMLDivElement>(null);
 	const restoreFocusRef = useRef<HTMLElement | null>(null);
 	useEffect(() => {
 		if (open) {
 			restoreFocusRef.current = document.activeElement as HTMLElement | null;
+			panelRef.current?.focus();
 		} else if (restoreFocusRef.current) {
-			restoreFocusRef.current.focus?.();
+			const opener = restoreFocusRef.current;
 			restoreFocusRef.current = null;
+			(opener.isConnected ? opener : returnFocusTo?.current)?.focus();
 		}
-	}, [open]);
+	}, [open, returnFocusTo]);
 
 	useEffect(() => {
 		if (!open) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && !document.querySelector("[role=alertdialog]")) {
+			if (document.querySelector("[role=alertdialog]")) return;
+			if (e.key === "Escape") {
 				e.preventDefault();
 				onClose();
+			} else if (e.key === "Tab") {
+				keepFocusIn(panelRef.current, e);
 			}
 		};
 		window.addEventListener("keydown", onKey, true);
@@ -154,7 +177,9 @@ export function ReviewSurface({
 				onClick={onClose}
 			/>
 			<div
-				className="recto-panel relative z-10 flex h-full w-[min(26rem,100vw)] flex-col rounded-none border-y-0 border-r-0 border-l"
+				ref={panelRef}
+				tabIndex={-1}
+				className="recto-panel relative z-10 flex h-full w-[min(26rem,100vw)] flex-col rounded-none border-y-0 border-r-0 border-l outline-none"
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby="recto-review-title"
@@ -182,7 +207,11 @@ export function ReviewSurface({
 							<AlertDescription>{error}</AlertDescription>
 						</Alert>
 					)}
-					{branches === undefined ? (
+					{!branches?.length && branchList.error ? (
+						<QueryFailed onRetry={branchList.retry}>
+							The suggestions did not load.
+						</QueryFailed>
+					) : branches === undefined ? (
 						<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 							Loading…
 						</p>
@@ -285,7 +314,11 @@ function BranchDiff({
 	onReject,
 	onAcceptHunks,
 }: BranchDiffProps) {
-	const diff = useQuery(api.review.getBranchDiff, { documentId, branchId });
+	const {
+		data: diff,
+		error,
+		retry,
+	} = useLiveQuery(api.review.getBranchDiff, { documentId, branchId });
 	const wordsUnavailable = diff?.conflictHunks.word === null;
 	const granularity = wordsUnavailable ? "line" : chosenGranularity;
 
@@ -422,7 +455,9 @@ function BranchDiff({
 				tabIndex={0}
 				className="max-h-[40vh] overflow-y-auto px-[var(--space-3)] py-[var(--space-2)] font-[family-name:var(--font-mono)] text-[0.75rem] leading-relaxed"
 			>
-				{runs === null ? (
+				{!diff && error ? (
+					<QueryFailed onRetry={retry}>The changes did not load.</QueryFailed>
+				) : runs === null ? (
 					<p className="text-[var(--color-ink-tertiary)]">Loading diff…</p>
 				) : runs.length === 0 ? (
 					<p className="text-[var(--color-ink-tertiary)]">No changes.</p>

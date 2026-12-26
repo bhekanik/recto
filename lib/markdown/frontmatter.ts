@@ -1,4 +1,8 @@
 import { dump, load } from "js-yaml";
+import type { Root } from "mdast";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 
 import { parseMarkdown } from "./parse";
 
@@ -53,9 +57,10 @@ const BLOCK = /^(\uFEFF?---[^\S\r\n]*(?:\r\n?|\n))([\s\S]*[\r\n])?(---\s*)$/;
 type YamlMap = Record<string, unknown>;
 
 function parseYaml(value: string): YamlMap | null {
+	if (value.trim() === "") return {};
 	try {
-		const parsed = load(value) ?? {};
-		return typeof parsed === "object" && !Array.isArray(parsed)
+		const parsed = load(value);
+		return Object.prototype.toString.call(parsed) === "[object Object]"
 			? (parsed as YamlMap)
 			: null;
 	} catch {
@@ -92,6 +97,27 @@ export function splitFrontmatter(markdown: string): SplitDocument {
 		frontmatter: markdown.slice(0, bodyStart),
 		body: markdown.slice(bodyStart),
 	};
+}
+
+const bodyParser = unified().use(remarkParse).use(remarkGfm);
+
+const bodies = new WeakMap<Root, Root>();
+
+/** `root` without its frontmatter. `root` must be the parsed `markdown`. */
+export function bodyOf(root: Root, markdown: string): Root {
+	const [first, ...children] = root.children;
+	if (first?.type !== "yaml") return root;
+	const known = bodies.get(root);
+	if (known) return known;
+	const body = parseYaml(first.value)
+		? { ...root, children }
+		: bodyParser.parse(markdown);
+	bodies.set(root, body);
+	return body;
+}
+
+export function parseBody(markdown: string): Root {
+	return bodyOf(parseMarkdown(markdown), markdown);
 }
 
 function setYamlKey(

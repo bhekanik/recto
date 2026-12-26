@@ -282,7 +282,7 @@ Recto must always tell the writer the truth about persistence (README §4 P2 "ne
 | **Empty (no documents)** | Whole surface | Centered empty state (§6.11): a calm prompt to create the first document; `--text-display` headline, `--color-ink-secondary`. |
 | **Focused writing** | Whole surface | The default state. Chrome at rest, ink at `--color-ink-primary` in the active measure column, optional focus/typewriter mode (§6.12). |
 | **Loading / hydrating** | Pane | While a document hydrates on open/idle (README D11; the editor is never a controlled component of a reactive query), the pane shows a quiet skeleton or low-contrast shimmer at `--color-bg-surface`/`--color-bg-raised`, never a spinner over the text. |
-| **Saving** | Status bar | A small saving indicator. At rest after a successful debounced save it shows a quiet "saved" affordance (a check glyph at `--color-success`, or simply nothing once settled). During an in-flight save it shows a subtle "saving" pulse at `--color-ink-tertiary`. |
+| **Saving** | Status bar | A small saving indicator. At rest after a successful debounced save it shows a quiet "saved" affordance (a check glyph at `--color-success`, or simply nothing once settled). During an in-flight save it shows a subtle "saving" pulse at `--color-ink-tertiary`. On the Mac, "Saving" shows only after a save has taken one second. It becomes "Unsynced" when the server has accepted no save for ten more seconds, so a document that cannot settle never says "Saving" for ever. |
 | **Offline / unsynced** | Status bar | When edits are local-but-not-yet-synced, or the client is offline, the indicator switches to `--color-warning` with an explicit "unsynced" / "offline" label. This is the one place the warning color is expected to appear in normal use; it must be honest and not alarmist. |
 
 The saving and offline indicators are driven by sync state from [`./09-documents-workspace-split.md`](./09-documents-workspace-split.md) and the persistence model (README D10/D11). They are never removed for minimalism (P6).
@@ -340,6 +340,7 @@ Each component lists its **intent** and its **states**. Components consume the t
 - **Intent:** The one place for tools beside a draft: Outline, Notes, Overflow, Comments, History, Assist ([ADR-50](./14-tech-decisions.md#adr-50--one-side-panel-and-three-menus)). Opening one replaces the other.
 - **States:** closed · open on one tab. `Esc` inside the panel closes it.
 - **Treatment:** one frame, one width and one close button for every tool. The draft stays editable and is not covered; on a phone the panel takes the draft's place until it is closed.
+- **Failure:** a tool that fails shows "History couldn’t open. Your draft is still here.", with its own name and **Try again**, inside the panel. The draft and the other tools keep working.
 
 ### 6.8.1 Undo-tree visualizer (History tab)
 
@@ -360,7 +361,7 @@ Each component lists its **intent** and its **states**. Components consume the t
 - **Treatment:** dialogs on `--color-bg-overlay` over a low-alpha scrim, centered, `--radius-lg`; toasts on `--color-bg-raised` anchored bottom-trailing above the status bar; semantic color only when the toast reports success/warning/error (§2.4).
 - **Recovery:** an action that removes someone's access or work asks first and states what really happens on the server. A failed action keeps its dialog open, says what is still true and lets the writer try again. A short question, such as deleting a version or a comment or rejecting suggestions, closes first; a toast then reports a failure, and the panel behind stays open. Error toasts stay for 10 seconds and can be dismissed; a toast with an action, such as `Undo`, stays for 8; other toasts leave after 3.
 - **Sharing:** Recto sends no email. After adding a person, the dialog says so and offers the document link to copy.
-- **Whole-page failures:** a page that doesn't exist and a page that crashes both use `components/recovery-page.tsx`. It says what happened in plain words and always offers "Open your documents".
+- **Whole-page failures:** a page that doesn't exist and a page that crashes both use `components/recovery-page.tsx`. It says what happened in plain words and always offers "Open your documents". The crash page can follow any fault, so it names no cause, and it mentions text kept in this browser only when this tab holds some. From a crash, "Open your documents" goes to `/?documents`: one empty pane with the document list open. The saved panes are left behind, because the document that crashed can be one of them.
 
 ### 6.11 Empty states
 

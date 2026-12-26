@@ -580,6 +580,16 @@ Vim.defineAction("replace", (cm, actionArgs, vim) => {
 	}
 });
 
+Vim.defineAction("insertAtTextStart", function (cm, actionArgs, vim) {
+	const { line } = cm.getCursor("head");
+	const head = new Pos(line, cm.getLine(line).search(/\S|$/));
+	this.enterInsertMode(cm, { ...actionArgs, head }, vim);
+});
+Vim.mapCommand("I", "action", "insertAtTextStart", undefined, {
+	isEdit: true,
+	context: "normal",
+});
+
 /**
  * One `replaceWith` per grapheme cluster, line endings left alone — `r` never
  * replaces a newline (`r<CR>` is the separate case above).
@@ -718,6 +728,26 @@ const RectoVim = {
 			}
 		}
 		return session ? session._result(true) : "{}";
+	},
+
+	clearState() {
+		const cm = session?.cm;
+		const vim = cm?.state.vim;
+		if (vim) {
+			vim.insertModeRepeat = undefined;
+			session._cancelPendingCommand();
+			cm.setCursor(cm.getCursor("anchor"));
+			for (const mark of Object.values(vim.marks)) mark?.clear?.();
+			Vim.leaveVimMode(cm);
+			Vim.enterVimMode(cm);
+			cm.state.vim.options = vim.options;
+		}
+		Vim.resetVimGlobalState_();
+		if (!vim) return "{}";
+		cm.$lastChangeEndOffset = 0;
+		cm.$notification = null;
+		cm.removeOverlay();
+		return session._result(true);
 	},
 
 	/** Escape hatch for debugging from the Swift side. */

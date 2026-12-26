@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
+import { asQueryResult } from "@/lib/live-query/fake-server";
 import { createMemoryStorage } from "@/lib/sync/memory-storage";
 
 type Query = Parameters<typeof getFunctionName>[0];
@@ -21,6 +22,7 @@ const server = vi.hoisted(() => ({
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ userId: "owner" }) }));
 vi.mock("convex/react", () => ({
+	useConvex: () => null,
 	useQueries: (
 		requests: Record<
 			string,
@@ -35,10 +37,16 @@ vi.mock("convex/react", () => ({
 					: { nodes: server.nodes[args.documentId], next: null },
 			]),
 		),
-	useQuery: (query: Query, args: "skip" | { documentId?: string }) => {
-		if (args === "skip") return undefined;
+	useQuery_experimental: ({
+		query,
+		args,
+	}: {
+		query: Query;
+		args: "skip" | { documentId?: string };
+	}) => {
+		if (args === "skip") return asQueryResult(undefined);
 		const id = args.documentId ?? "";
-		return {
+		const answers = {
 			"workspaces:getForDevice": server.workspace,
 			"documents:list": Object.values(server.docs),
 			"documents:get": server.docs[id],
@@ -46,7 +54,8 @@ vi.mock("convex/react", () => ({
 			"versions:list": [],
 			"review:documentShareState": null,
 			"review:listSharedWithMe": [],
-		}[getFunctionName(query)];
+		} as Record<string, unknown>;
+		return asQueryResult(answers[getFunctionName(query)]);
 	},
 	useMutation: (mutation: Query) => {
 		const name = getFunctionName(mutation);

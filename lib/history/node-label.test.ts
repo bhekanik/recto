@@ -52,5 +52,8 @@ describe("nodeLabel", () => {
 		expect(nodeLabel(patch(0, 0, "x"), "root", "ai:Tighten")).toBe(
 			"Assist: Tighten",
 		);
+		expect(nodeLabel(patch(0, 0, "x"), "root", "ai:review:vendor/model")).toBe(
+			"Added “x”",
+		);
 	});
 });

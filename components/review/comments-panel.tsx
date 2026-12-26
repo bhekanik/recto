@@ -5,12 +5,14 @@ import { useMutation } from "convex/react";
 import { Check, CornerDownRight, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { QueryFailed } from "@/components/query-failed";
 import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { timeFmt } from "@/lib/format";
 import type { CommentAnchor } from "@/lib/review/anchor";
 import { useAccessQuery } from "@/lib/review/use-access-query";
+import { classifyRefusal } from "@/lib/sync/refusal";
 import { askConfirm } from "@/lib/ui/ask";
 import { jumpBehavior } from "@/lib/ui/motion";
 import { toast } from "@/lib/ui/toast";
@@ -46,6 +48,11 @@ type CommentsPanelProps = {
 	onJumpToComment: (anchor: CommentAnchor) => void;
 };
 
+function notPosted(error: unknown, what: "comment" | "reply"): string {
+	const { code, message } = classifyRefusal(error);
+	return code ? message : `The ${what} was not posted. Try again.`;
+}
+
 /**
  * Threaded comments for the active document. All writes go through the Convex
  * mutations; the panel only reads and never rebinds the editor's value.
@@ -60,11 +67,11 @@ export function CommentsPanel({
 	onJumpToComment,
 }: CommentsPanelProps) {
 	const { userId } = useAuth();
-	const comments: CommentRow[] | null | undefined | Error = useAccessQuery(
-		api.review.listComments,
-		{ documentId },
-	);
-	if (comments instanceof Error) throw comments;
+	const {
+		data: comments,
+		error,
+		retry,
+	} = useAccessQuery(api.review.listComments, { documentId });
 
 	const addComment = useMutation(api.review.addComment);
 	const setResolved = useMutation(api.review.setCommentResolved);
@@ -180,8 +187,8 @@ export function CommentsPanel({
 			await addComment({ documentId, anchor: draft.anchor, body });
 			setDraftBody("");
 			onClearDraft();
-		} catch {
-			toast("The comment was not posted. Try again.", "error");
+		} catch (error) {
+			toast(notPosted(error, "comment"), "error");
 		} finally {
 			submittingRef.current = false;
 			setPending(false);
@@ -204,8 +211,8 @@ export function CommentsPanel({
 				});
 				setReplyBody("");
 				setReplyTo(null);
-			} catch {
-				toast("The reply was not posted. Try again.", "error");
+			} catch (error) {
+				toast(notPosted(error, "reply"), "error");
 			} finally {
 				submittingRef.current = false;
 				setPending(false);
@@ -271,7 +278,9 @@ export function CommentsPanel({
 				tabIndex={-1}
 				className="px-[var(--space-2)] py-[var(--space-2)] outline-none"
 			>
-				{comments === undefined ? (
+				{comments !== null && !comments?.length && error ? (
+					<QueryFailed onRetry={retry}>The comments did not load.</QueryFailed>
+				) : comments === undefined ? (
 					<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 						Loading…
 					</p>

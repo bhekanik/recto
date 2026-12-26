@@ -1,6 +1,6 @@
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
-import { api, internal } from "@/convex/_generated/api";
+import { internal } from "@/convex/_generated/api";
 import { scheduledEmbedRequestId } from "@/convex/embeddings";
 import schema from "@/convex/schema";
 
@@ -33,7 +33,7 @@ function docRow(currentNodeId: string, markdown = "Some words.") {
 	};
 }
 
-describe("plan 015 — embeddingHealth query", () => {
+describe("the count of stale documents", () => {
 	it("clears the persisted cursor before the next full sweep cycle", async () => {
 		const t = convexTest(schema, modules);
 		await t.mutation(internal.embeddings.recordEmbeddingSweepPage, {
@@ -101,21 +101,6 @@ describe("plan 015 — embeddingHealth query", () => {
 		expect(original.length).toBeLessThanOrEqual(128);
 	});
 
-	it("rejects unauthenticated callers", async () => {
-		const t = convexTest(schema, modules);
-		await expect(t.query(api.embeddings.embeddingHealth, {})).rejects.toThrow(
-			"Unauthenticated",
-		);
-	});
-
-	it("returns 0 stale on an empty deployment", async () => {
-		const t = convexTest(schema, modules);
-		const health = await t
-			.withIdentity(USER)
-			.query(api.embeddings.embeddingHealth, {});
-		expect(health).toEqual({ staleCount: 0 });
-	});
-
 	it("counts never-embedded and out-of-date docs, not freshly embedded ones", async () => {
 		const t = convexTest(schema, modules);
 
@@ -152,10 +137,8 @@ describe("plan 015 — embeddingHealth query", () => {
 			});
 		});
 
-		const health = await t
-			.withIdentity(USER)
-			.query(api.embeddings.embeddingHealth, {});
-		expect(health).toEqual({ staleCount: 2 });
+		const page = await t.query(internal.embeddings.allStaleDocuments, {});
+		expect(page.staleCount).toBe(2);
 	});
 
 	it("does not count an empty document with no chunks as stale", async () => {
@@ -168,10 +151,8 @@ describe("plan 015 — embeddingHealth query", () => {
 			await ctx.db.insert("documents", docRow("node-empty", ""));
 		});
 
-		const health = await t
-			.withIdentity(USER)
-			.query(api.embeddings.embeddingHealth, {});
-		expect(health).toEqual({ staleCount: 0 });
+		const page = await t.query(internal.embeddings.allStaleDocuments, {});
+		expect(page.staleCount).toBe(0);
 	});
 
 	it("counts a document with real markdown and no chunks as stale", async () => {
@@ -183,13 +164,11 @@ describe("plan 015 — embeddingHealth query", () => {
 			await ctx.db.insert("documents", docRow("node-never-embedded"));
 		});
 
-		const health = await t
-			.withIdentity(USER)
-			.query(api.embeddings.embeddingHealth, {});
-		expect(health).toEqual({ staleCount: 1 });
+		const page = await t.query(internal.embeddings.allStaleDocuments, {});
+		expect(page.staleCount).toBe(1);
 	});
 
-	it("pages past 256 documents and publishes the full-corpus health count", async () => {
+	it("pages past 256 documents and counts every stale one once", async () => {
 		const previousAllowlist = process.env.AI_UNMETERED_USER_IDS;
 		process.env.AI_UNMETERED_USER_IDS = USER.subject;
 		try {
@@ -247,21 +226,6 @@ describe("plan 015 — embeddingHealth query", () => {
 			);
 			expect(ids).toHaveLength(300);
 			expect(new Set(ids).size).toBe(300);
-			await expect(
-				t.withIdentity(USER).query(api.embeddings.embeddingHealth, {}),
-			).resolves.toEqual({ staleCount: null });
-
-			await t.mutation(internal.embeddings.recordEmbeddingSweepPage, {
-				startedAtBeginning: true,
-				isDone: true,
-				continueCursor: "",
-				pageStaleCount: ids.length,
-				pageScannedCount: 300,
-				resolvedCount: 0,
-			});
-			await expect(
-				t.withIdentity(USER).query(api.embeddings.embeddingHealth, {}),
-			).resolves.toEqual({ staleCount: 300 });
 		} finally {
 			if (previousAllowlist === undefined) {
 				delete process.env.AI_UNMETERED_USER_IDS;

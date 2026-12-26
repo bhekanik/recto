@@ -1,12 +1,15 @@
-import type { Root as MdastRoot } from "mdast";
-import remarkFrontmatter from "remark-frontmatter";
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
+import type {
+	Link,
+	LinkReference,
+	Root as MdastRoot,
+	PhrasingContent,
+} from "mdast";
 import { unified } from "unified";
-import { visit } from "unist-util-visit";
+import { SKIP, visit } from "unist-util-visit";
 
 import { stripFlagsFromMdast } from "../markdown/flags";
-import { splitFrontmatter } from "../markdown/frontmatter";
+import { parseBody, splitFrontmatter } from "../markdown/frontmatter";
+import { htmlLineBreaks } from "./line-breaks";
 import { isSafeLinkUrl } from "./sanitize";
 
 /**
@@ -26,19 +29,22 @@ export const DOCX_MIME_TYPE =
 /** Origin used when a document's own links/images are root-relative. */
 export const DEFAULT_EXPORT_ORIGIN = "https://recto.app";
 
-/** Drop the leading YAML frontmatter node — it is metadata, not body. */
-function stripFrontmatter() {
-	return (tree: MdastRoot) => {
-		tree.children = tree.children.filter((node) => node.type !== "yaml");
-	};
-}
-
 function absolutize(url: string, origin: string): string {
 	try {
 		return new URL(url, origin).href;
 	} catch {
 		return url;
 	}
+}
+
+/** Word has no link inside a link, so an image in one leaves its text. */
+function imagesToText(link: Link | LinkReference): void {
+	visit(link, (node, index, parent) => {
+		if (parent === undefined || index === undefined) return;
+		if (node.type !== "image" && node.type !== "imageReference") return;
+		const value = node.alt?.trim() || "Image";
+		parent.children[index] = { type: "text", value };
+	});
 }
 
 /**
@@ -50,9 +56,21 @@ function absolutize(url: string, origin: string): string {
  */
 function imagesToLinks(origin: string) {
 	return (tree: MdastRoot) => {
-		visit(tree, "image", (node, index, parent) => {
+		const defined = new Map<string, string>();
+		visit(tree, "definition", (node) => {
+			if (!defined.has(node.identifier)) defined.set(node.identifier, node.url);
+		});
+		visit(tree, (node, index, parent) => {
+			if (node.type === "link" || node.type === "linkReference") {
+				imagesToText(node);
+				return SKIP;
+			}
 			if (parent === undefined || index === undefined) return;
-			const url = absolutize(node.url, origin);
+			if (node.type !== "image" && node.type !== "imageReference") return;
+			const source =
+				node.type === "image" ? node.url : defined.get(node.identifier);
+			if (source === undefined) return;
+			const url = absolutize(source, origin);
 			parent.children[index] = {
 				type: "link",
 				url,
@@ -94,6 +112,36 @@ function unwrapUnsafeLinks(origin: string) {
 	};
 }
 
+const NOT_IN_XML =
+	/[^\t\n\r\u{20}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]/gu;
+
+function xmlText(text: string): string {
+	return text.replaceAll("\v", "\n").replace(NOT_IN_XML, "");
+}
+
+function keepXmlText() {
+	return (tree: MdastRoot) => {
+		visit(tree, (node, index, parent) => {
+			if (node.type === "code") node.value = xmlText(node.value);
+			if (
+				node.type !== "text" &&
+				node.type !== "inlineCode" &&
+				node.type !== "html"
+			)
+				return;
+			if (parent === undefined || index === undefined) return;
+			const pieces = node.value
+				.split("\v")
+				.flatMap((line, at): PhrasingContent[] => {
+					const piece = { ...node, value: xmlText(line) };
+					return at === 0 ? [piece] : [{ type: "break" }, piece];
+				});
+			parent.children.splice(index, 1, ...pieces);
+			return index + pieces.length;
+		});
+	};
+}
+
 /**
  * Compile canonical Markdown to `.docx` bytes — real OOXML (footnotes, GFM
  * table alignment, task lists) straight from the MDAST, no HTML round-trip.
@@ -109,19 +157,18 @@ export async function renderDocx(
 ): Promise<ArrayBuffer> {
 	const { default: remarkDocx } = await import("remark-docx");
 	const { meta } = splitFrontmatter(markdown);
-	const docTitle = meta.title.trim() || fallbackTitle;
+	const docTitle = xmlText(meta.title).trim() || xmlText(fallbackTitle);
 	const processor = unified()
-		.use(remarkParse)
-		.use(remarkGfm)
-		.use(remarkFrontmatter, ["yaml"])
-		.use(stripFrontmatter)
 		// remark-docx prints raw HTML as text; a writing flag is not prose.
 		.use(() => stripFlagsFromMdast)
+		.use(htmlLineBreaks)
 		.use(() => imagesToLinks(origin))
 		.use(() => absolutizeLinkUrls(origin))
 		.use(() => unwrapUnsafeLinks(origin))
+		.use(keepXmlText)
 		// The dialect's `---` is a horizontal rule, not a page break.
 		.use(remarkDocx, { title: docTitle, thematicBreak: "line" });
-	const file = await processor.process(markdown);
-	return await file.result;
+	const tree = parseBody(markdown);
+	await processor.run(tree);
+	return await processor.stringify(tree);
 }

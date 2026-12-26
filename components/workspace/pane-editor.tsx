@@ -1,7 +1,6 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
@@ -47,6 +46,7 @@ import {
 import { exportHtml } from "@/lib/export/load";
 import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import { proseAnalysis } from "@/lib/lint/load";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import { useLazyModule } from "@/lib/loading/lazy-module";
 import { whenIdle } from "@/lib/loading/when-idle";
 import {
@@ -117,9 +117,11 @@ const FOCUS_WITHOUT_RING: FocusOptions & { focusVisible: boolean } = {
 	focusVisible: false,
 };
 
-function focusEditor(handle: EditorHandle): void {
+function focusEditor(handle: EditorHandle, isStillActive: () => boolean): void {
 	handle.focus();
-	requestAnimationFrame(() => handle.focus());
+	requestAnimationFrame(() => {
+		if (isStillActive()) handle.focus();
+	});
 }
 
 function isShowing(handle: EditorHandle, markdown: string): boolean {
@@ -240,8 +242,11 @@ export function PaneEditor({
 	}, []);
 
 	const sync = useDocumentSyncFor(documentId);
-	const documents = useQuery(api.documents.list, documentId ? {} : "skip");
-	const sharedWithMe = useQuery(api.review.listSharedWithMe, {});
+	const { data: documents } = useLiveQuery(
+		api.documents.list,
+		documentId ? {} : "skip",
+	);
+	const { data: sharedWithMe } = useLiveQuery(api.review.listSharedWithMe, {});
 	const title =
 		[...(documents ?? []), ...(sharedWithMe ?? [])].find(
 			(d) => d._id === documentId,
@@ -667,11 +672,13 @@ export function PaneEditor({
 				}
 			}
 
-			if (isActive) focusEditor(handle);
+			if (isActive) focusEditor(handle, () => isActiveRef.current);
 			lastModeRef.current = leaf.mode;
 			if (isSearchWaitingRef.current && leaf.mode !== "rich") {
 				isSearchWaitingRef.current = false;
-				requestAnimationFrame(() => cmRef.current?.openSearch());
+				requestAnimationFrame(() => {
+					if (isActiveRef.current) cmRef.current?.openSearch();
+				});
 			}
 			return true;
 		};
@@ -831,13 +838,13 @@ export function PaneEditor({
 		const onFocusEditor = () => {
 			if (leaf.mode === "preview") {
 				focusPreview();
-				requestAnimationFrame(focusPreview);
+				requestAnimationFrame(() => {
+					if (isActiveRef.current) focusPreview();
+				});
 				return;
 			}
 			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-			if (!handle) return;
-			handle.focus();
-			requestAnimationFrame(() => handle.focus());
+			if (handle) focusEditor(handle, () => isActiveRef.current);
 		};
 		window.addEventListener(FOCUS_EDITOR_EVENT, onFocusEditor);
 		return () => window.removeEventListener(FOCUS_EDITOR_EVENT, onFocusEditor);

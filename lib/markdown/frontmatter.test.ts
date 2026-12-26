@@ -154,6 +154,20 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 		expect(titled).toBe(`---\ntitle: Book\n---\n\n${scene}`);
 	});
 
+	it.each([
+		"# Chapter one",
+		"2026-01-15",
+		"null",
+		"~",
+	])("shows %j between two rules as body text", (opening) => {
+		const scene = `---\n\n${opening}\n\n---\n\nChapter two.\n`;
+		expect(splitFrontmatter(scene)).toEqual({
+			meta: EMPTY_META,
+			frontmatter: "",
+			body: scene,
+		});
+	});
+
 	it("rewrites only the lines of the field that changed", () => {
 		const head =
 			"---\n# mine\ntags: [a, b]\ntitle: >\n  Old\n\n  title\nsubtitle: S # why\ndate: 2026-06-16\n---\n\n";

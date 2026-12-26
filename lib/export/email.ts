@@ -1,16 +1,10 @@
 import type { Element, Root as HastRoot } from "hast";
-import type { Root as MdastRoot } from "mdast";
-import rehypeSanitize from "rehype-sanitize";
 import rehypeStringify from "rehype-stringify";
-import remarkFrontmatter from "remark-frontmatter";
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 import { visit } from "unist-util-visit";
 
-import { parseMarkdown, splitFrontmatter } from "@/lib/markdown";
-import { EXPORT_SANITIZE_SCHEMA } from "./sanitize";
+import { parseBody, splitFrontmatter } from "@/lib/markdown";
+import { exportBody } from "./body";
 
 /**
  * The EMAIL render pipeline (plan 008) — a third sibling of the in-app preview
@@ -20,40 +14,6 @@ import { EXPORT_SANITIZE_SCHEMA } from "./sanitize";
  * `<style>` blocks and external CSS. This is preview/export-side output, NOT a
  * send path: there is no recipient, no "from", no transport (overview §8 / §5e).
  */
-
-/** Origin against which root-relative URLs are absolutized (mirrors lib/export/html.ts). */
-function appOrigin(): string {
-	return typeof window !== "undefined"
-		? window.location.origin
-		: "https://recto.app";
-}
-
-/** Drop the leading YAML frontmatter node — it is metadata, not body. */
-function stripFrontmatter() {
-	return (tree: MdastRoot) => {
-		tree.children = tree.children.filter((node) => node.type !== "yaml");
-	};
-}
-
-/** Resolve every root-relative href/src to an absolute https URL (blueprint 11 §5). */
-function absolutizeUrls(origin: string) {
-	return (tree: HastRoot) => {
-		visit(tree, "element", (node: Element) => {
-			const props = node.properties;
-			if (!props) return;
-			for (const attr of ["href", "src"] as const) {
-				const value = props[attr];
-				if (typeof value === "string" && value.length > 0) {
-					try {
-						props[attr] = new URL(value, origin).href;
-					} catch {
-						// leave unresolvable values as-authored
-					}
-				}
-			}
-		});
-	};
-}
 
 /**
  * Per-element inline styles — the same visual contract as EXPORT_STYLE in
@@ -89,52 +49,41 @@ const PRE_CODE_STYLE =
 	'font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:0.9em;background:none;padding:0;';
 
 /** Set an inline `style` on each element matching INLINE_STYLES. */
-function inlineElementStyles() {
-	return (tree: HastRoot) => {
-		visit(tree, "element", (node: Element, _index, parent) => {
-			const tag = node.tagName;
-			let style = INLINE_STYLES[tag];
-			if (
-				tag === "code" &&
-				parent &&
-				"tagName" in parent &&
-				(parent as Element).tagName === "pre"
-			) {
-				style = PRE_CODE_STYLE;
-			}
-			if (!style) return;
-			node.properties = node.properties ?? {};
-			const existing = node.properties.style;
-			node.properties.style =
-				typeof existing === "string" && existing.length > 0
-					? `${existing};${style}`
-					: style;
-		});
-	};
+function inlineElementStyles(tree: HastRoot): void {
+	visit(tree, "element", (node: Element, _index, parent) => {
+		const tag = node.tagName;
+		let style = INLINE_STYLES[tag];
+		if (
+			tag === "code" &&
+			parent &&
+			"tagName" in parent &&
+			(parent as Element).tagName === "pre"
+		) {
+			style = PRE_CODE_STYLE;
+		}
+		if (!style) return;
+		node.properties = node.properties ?? {};
+		const existing = node.properties.style;
+		node.properties.style =
+			typeof existing === "string" && existing.length > 0
+				? `${existing};${style}`
+				: style;
+	});
 }
 
-function buildEmailProcessor() {
-	return unified()
-		.use(remarkParse)
-		.use(remarkGfm)
-		.use(remarkFrontmatter, ["yaml"])
-		.use(stripFrontmatter)
-		.use(remarkRehype, { allowDangerousHtml: false })
-		.use(() => absolutizeUrls(appOrigin()))
-		.use(rehypeSanitize, EXPORT_SANITIZE_SCHEMA)
-		.use(inlineElementStyles)
-		.use(rehypeStringify);
-}
+const stringifier = unified().use(rehypeStringify);
 
 /** Email-safe HTML body (inline styles, absolute URLs) from canonical markdown. */
 export function generateEmailHtml(markdown: string): string {
-	return buildEmailProcessor().processSync(markdown).toString();
+	const tree = exportBody(markdown);
+	inlineElementStyles(tree);
+	return stringifier.stringify(tree);
 }
 
 /** Plain-text snippet from the body's text nodes — used as the preview fallback. */
-function bodySnippet(body: string, maxChars = 140): string {
+function bodySnippet(markdown: string, maxChars = 140): string {
 	const texts: string[] = [];
-	visit(parseMarkdown(body), "text", (node) => {
+	visit(parseBody(markdown), "text", (node) => {
 		texts.push(node.value);
 	});
 	const text = texts.join(" ").replace(/\s+/g, " ").trim();
@@ -160,8 +109,8 @@ export function emailInboxModel(
 	markdown: string,
 	fallbackTitle: string,
 ): EmailInboxModel {
-	const { meta, body } = splitFrontmatter(markdown);
+	const { meta } = splitFrontmatter(markdown);
 	const subject = meta.subject.trim() || meta.title.trim() || fallbackTitle;
-	const preview = meta.preview.trim() || bodySnippet(body);
+	const preview = meta.preview.trim() || bodySnippet(markdown);
 	return { subject, preview, bodyHtml: generateEmailHtml(markdown) };
 }

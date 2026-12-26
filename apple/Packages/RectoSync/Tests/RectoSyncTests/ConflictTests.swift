@@ -1,5 +1,6 @@
 import Foundation
 import RectoHistory
+import RectoStore
 import Testing
 
 @testable import RectoSync
@@ -139,7 +140,9 @@ struct CommitResponseTests {
   func outcomes() {
     let ok = CommitEditResponse(
       committed: true, headNodeId: "n1", updatedAt: 42, pointerRevision: 7)
-    #expect(ok.outcome == .committed(headNodeId: "n1", updatedAt: 42, pointerRevision: 7))
+    #expect(
+      ok.outcome
+        == .committed(headNodeId: "n1", updatedAt: 42, pointerRevision: 7, isReplay: false))
 
     let conflict = CommitEditResponse(
       committed: false, headNodeId: nil, updatedAt: nil, diverged: true,

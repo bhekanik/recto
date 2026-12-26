@@ -5,7 +5,7 @@ import { internal } from "../_generated/api";
 import type { DataModel, Id } from "../_generated/dataModel";
 import { action } from "../_generated/server";
 import { resolveCredential } from "./credentials";
-import { aiError, errorCode } from "./errors";
+import { aiError, errorCode, isTextTooLong, PASSAGE_TOO_LONG } from "./errors";
 import {
 	AI_CHAT_MODEL,
 	createProvider,
@@ -13,6 +13,7 @@ import {
 	ProviderUsageSettlementError,
 	parseProviderUsage,
 	providerOutcomeIsUnknown,
+	replyTokensFor,
 } from "./provider";
 import {
 	MAX_AI_TEXT_BYTES,
@@ -26,7 +27,6 @@ import {
 type ActionCtx = GenericActionCtx<DataModel>;
 const MAX_INSTRUCTION_BYTES = 8_192;
 const MAX_PLATFORM_BYTES = 64;
-const MAX_TRANSFORM_TOKENS = 1_024;
 
 export type TransformInput = {
 	requestId: string;
@@ -46,6 +46,7 @@ export type GenerateResult =
 type Provider = Awaited<ReturnType<typeof createProvider>>;
 export type PreparedTransform = {
 	kind: "prepared";
+	maxTokens: number;
 	ctx: ActionCtx;
 	input: TransformInput;
 	userId: string;
@@ -56,6 +57,7 @@ export type PreparedTransform = {
 
 export async function settleCompletedTransform(args: {
 	output: string;
+	isCutShort?: boolean;
 	settle: () => Promise<boolean>;
 }): Promise<void> {
 	try {
@@ -63,6 +65,7 @@ export async function settleCompletedTransform(args: {
 	} catch {
 		throw new ProviderUsageSettlementError();
 	}
+	if (args.isCutShort) aiError("ai_text_too_long", PASSAGE_TOO_LONG);
 	if (args.output.length === 0) throw new Error("The model returned nothing");
 }
 
@@ -126,6 +129,9 @@ export async function prepareTransform(
 	input: TransformInput,
 ): Promise<PreparedTransform | GenerateResult> {
 	validateInput(input);
+	const maxTokens =
+		replyTokensFor(utf8Length(input.selection)) ??
+		aiError("ai_text_too_long", PASSAGE_TOO_LONG);
 	const userId = await requireActionUserId(ctx);
 	const sourceMarkdown = await verifySource(ctx, { ...input, userId });
 	const hash = await requestHash({
@@ -190,6 +196,7 @@ export async function prepareTransform(
 	}
 	return {
 		kind: "prepared",
+		maxTokens,
 		ctx,
 		input,
 		userId,
@@ -207,12 +214,13 @@ export async function executePreparedTransform(
 	const { ctx, input, provider, runId, userId, sourceMarkdown } = prepared;
 	const startedAt = Date.now();
 	let output = "";
+	let isCutShort = false;
 	let usage: OpenAI.CompletionUsage | null | undefined;
 	try {
 		const stream = await provider.client.chat.completions.create(
 			{
 				model: AI_CHAT_MODEL,
-				max_tokens: MAX_TRANSFORM_TOKENS,
+				max_tokens: prepared.maxTokens,
 				stream: true,
 				stream_options: { include_usage: true },
 				messages: [
@@ -238,6 +246,7 @@ export async function executePreparedTransform(
 			if (finishReason === "error") {
 				throw new Error("The provider stopped before the text was complete.");
 			}
+			if (finishReason === "length") isCutShort = true;
 			const delta = choice?.delta.content ?? "";
 			if (delta) {
 				output += delta;
@@ -247,6 +256,7 @@ export async function executePreparedTransform(
 		}
 		await settleCompletedTransform({
 			output,
+			isCutShort,
 			settle: async () => {
 				const settled = await ctx.runMutation(internal.ai.runs.recordUsage, {
 					runId,
@@ -287,6 +297,7 @@ export async function executePreparedTransform(
 			userId,
 			errorCode: errorCode(failure),
 			outcomeUnknown: providerOutcomeIsUnknown(failure),
+			refused: isTextTooLong(failure),
 		});
 		throw error;
 	} finally {

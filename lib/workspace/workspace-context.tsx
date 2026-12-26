@@ -1,7 +1,6 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { useQuery } from "convex/react";
 import {
 	createContext,
 	type ReactNode,
@@ -27,7 +26,16 @@ import {
 	type HistoryController,
 	useDocumentHistory,
 } from "@/lib/history/use-document-history";
+import { useHistoryFailure } from "@/lib/history/use-history-nodes";
+import { isRefusal } from "@/lib/live-query/reask";
+import { type LiveQuery, useLiveQuery } from "@/lib/live-query/use-live-query";
 import { useLazyModule } from "@/lib/loading/lazy-module";
+import {
+	type OpenedSuggestions,
+	openSuggestions,
+	recoverSuggestions,
+	suggestionScope,
+} from "@/lib/review/suggestion-drafts";
 import { useAccessQuery } from "@/lib/review/use-access-query";
 import { useReviewerHistory } from "@/lib/review/use-reviewer-history";
 import { newProjectionId, type ProjectionKind } from "@/lib/sync/draft-buffer";
@@ -116,6 +124,7 @@ type SyncHostProps = {
 	documentId: Id<"documents">;
 	activePaneId: string;
 	registry: DocumentModelRegistry;
+	isOnlyDocument: boolean;
 	onSyncUpdate: (documentId: Id<"documents">, state: DocumentSyncState) => void;
 	onHistoryUpdate: (
 		documentId: Id<"documents">,
@@ -137,16 +146,23 @@ type SyncHostProps = {
  *
  * The branch decision keys on `review.documentShareState`: a non-null `role`
  * other than "owner" means the caller opened a shared-with-me doc. It stays that
- * way when the share ends, so the reviewer's text stays on screen.
+ * way when the share ends, so the reviewer's text stays on screen. When the
+ * role could not be read, the list of shared documents gives it. Failing that,
+ * `documents.get` opens the text for its owner and for nobody else.
  */
-function DocumentSyncHost(props: SyncHostProps) {
-	const shareState = useQuery(api.review.documentShareState, {
+function DocumentSyncHost({
+	listedRole,
+	...props
+}: SyncHostProps & { listedRole: GranteeRole | undefined }) {
+	const access = useLiveQuery(api.review.documentShareState, {
 		documentId: props.documentId,
 	});
+	const { data: shareState } = access;
+	const isUnread = shareState === undefined && access.error !== null;
 
 	const [grantedRole, setGrantedRole] = useState<GranteeRole | null>(null);
 	const [openedAs, setOpenedAs] = useState<GranteeRole | null>(null);
-	const role = shareState?.role;
+	const role = isUnread ? listedRole : shareState?.role;
 	if (role && role !== "owner") {
 		if (role !== grantedRole) setGrantedRole(role);
 		if (role !== openedAs && openedAs !== "suggester") setOpenedAs(role);
@@ -164,8 +180,8 @@ function DocumentSyncHost(props: SyncHostProps) {
 	}
 	// Loading: render nothing rather than briefly mounting the owner path for a
 	// doc that may turn out to be shared-with-me (which would risk an owner write).
-	if (shareState === undefined) return null;
-	return <OwnerSyncHost {...props} />;
+	if (shareState === undefined && !isUnread) return null;
+	return <OwnerSyncHost {...props} unreadAccess={isUnread ? access : null} />;
 }
 
 function deriveTitle(markdown: string): string {
@@ -176,10 +192,16 @@ function OwnerSyncHost({
 	documentId,
 	activePaneId,
 	registry,
+	isOnlyDocument,
 	onSyncUpdate,
 	onHistoryUpdate,
-}: SyncHostProps) {
-	const document = useQuery(api.documents.get, { documentId });
+	unreadAccess,
+}: SyncHostProps & { unreadAccess: LiveQuery<unknown> | null }) {
+	const row = useLiveQuery(api.documents.get, { documentId });
+	const { data: document } = row;
+	const historyRead = useHistoryFailure(documentId);
+	const [isAlone, setIsAlone] = useState(isOnlyDocument);
+	if (isAlone && !isOnlyDocument) setIsAlone(false);
 	const [editorReady, setEditorReady] = useState(false);
 
 	const getEditorHandle = useCallback(
@@ -268,6 +290,7 @@ function OwnerSyncHost({
 			kind?: ProjectionKind;
 			pointerNodeId?: string;
 			resolvedProjectionId?: string;
+			serverMarkdown?: string;
 		}) => {
 			// Publish first: this is how the text reaches a preview-only pane, and
 			// nothing may be treated as accepted before it has.
@@ -276,6 +299,12 @@ function OwnerSyncHost({
 			setProjectionGeneration(
 				`${hostInstanceIdRef.current}:${documentId}:${projectionCountRef.current}`,
 			);
+			if (projection.serverMarkdown !== undefined) {
+				acceptRemoteProjection(
+					projection.serverMarkdown,
+					projection.serverUpdatedAt,
+				);
+			}
 			if (projection.source === "server") {
 				acceptRemoteProjection(
 					projection.markdown,
@@ -364,6 +393,21 @@ function OwnerSyncHost({
 		setEditorReady(false);
 	}, [document]);
 
+	const isUnowned = document === null && unreadAccess !== null;
+	const failedRead =
+		document === undefined
+			? row
+			: projectedMarkdown !== null
+				? null
+				: isUnowned
+					? unreadAccess
+					: historyRead;
+	const openFailure = failedRead?.isStuck ? failedRead : null;
+	if (openFailure?.error && (isAlone || isRefusal(openFailure.error))) {
+		throw openFailure.error;
+	}
+	const retryOpen = openFailure?.retry ?? history.retryOpen;
+
 	// Keep the latest sync bundle (including fresh function refs) in a ref so we
 	// can push it up without depending on the unstable `sync` object identity.
 	const stateRef = useRef<DocumentSyncState | null>(null);
@@ -383,7 +427,7 @@ function OwnerSyncHost({
 		recordHistory: history.recordChange,
 		flushHistory: history.flush,
 		hasUnstoredWork: sync.hasUnstoredWork,
-		retryOpen: history.retryOpen,
+		retryOpen,
 		share: null,
 	};
 
@@ -402,7 +446,7 @@ function OwnerSyncHost({
 		sync.draftConflict,
 		history.hasPendingWrites,
 		history.blockedWrite,
-		history.retryOpen,
+		retryOpen,
 		// The PROJECTION, not documents.markdown: a change that only moves what
 		// the panes should render — an undo, a branch switch, a remote projection
 		// at the same word count — never touched the raw field, so it never
@@ -429,12 +473,7 @@ function OwnerSyncHost({
 	return null;
 }
 
-type OpenedText = {
-	title: string;
-	markdown: string;
-	baseNodeId: string;
-	baseMarkdown: string;
-};
+type OpenedText = OpenedSuggestions & { title: string };
 
 /**
  * Reviewer-mode sync/history host (plan 010 Phase C). Mounted INSTEAD of
@@ -442,14 +481,15 @@ type OpenedText = {
  * deliberately does NOT run `useDocumentSync` (the owner autosave) nor the owner
  * `useDocumentHistory` (which advances the owner pointer). Instead it seeds the
  * editor once from `review.getReviewerDocument` (for a `suggester`, that includes
- * their own open suggestions) and — for a `suggester` only —
+ * their own open suggestions, and text on this device that was not sent) and —
+ * for a `suggester` only —
  * routes edits to the reviewer's shadow branch via `useReviewerHistory` →
  * `review.reviewerAppend`. A `commenter` gets the same read-only seed (so
  * comments anchor against the live text) but its edits are dropped.
  *
  * This is the UI-side isolation boundary: the owner's `documents` row is never
  * written by a grantee's keystrokes. The `DocumentSyncState` it publishes carries
- * the save state of the suggestions and a no-op `flushMarkdown`/conflict surface.
+ * the save state of the suggestions and a no-op `flushMarkdown`.
  */
 function ReviewerSyncHost({
 	documentId,
@@ -461,26 +501,44 @@ function ReviewerSyncHost({
 	hasEnded,
 }: SyncHostProps & { canSuggest: boolean; hasEnded: boolean }) {
 	const { userId } = useAuth();
+	const [reviewerUserId, setReviewerUserId] = useState(userId);
+	if (!reviewerUserId && userId) setReviewerUserId(userId);
 	const [opened, setOpened] = useState<OpenedText | null>(null);
-	const [isRetrying, setIsRetrying] = useState(false);
-	const live = useAccessQuery(
-		api.review.getReviewerDocument,
-		opened || isRetrying ? "skip" : { documentId },
+	const [draftConflict, setDraftConflict] = useState<DraftConflict | null>(
+		null,
 	);
-	useEffect(() => {
-		if (isRetrying) setIsRetrying(false);
-	}, [isRetrying]);
-	const hasFailed = !opened && (isRetrying || live instanceof Error);
-	const retryOpen = useCallback(() => setIsRetrying(true), []);
+	const {
+		data: live,
+		error,
+		retry: retryOpen,
+	} = useAccessQuery(
+		api.review.getReviewerDocument,
+		opened ? "skip" : { documentId },
+	);
+	const hasFailed = !opened && !live && error !== null;
 	const [hostId] = useState(newProjectionId);
-	if (!opened && live && !(live instanceof Error)) {
+	useEffect(() => {
+		if (opened || !live) return;
 		const { title, markdown, baseNodeId, suggestions } = live;
-		setOpened({
-			title,
-			...(suggestions ?? { markdown, baseNodeId, baseMarkdown: markdown }),
-		});
-	}
-	const [editorReady, setEditorReady] = useState(false);
+		const server = suggestions ?? {
+			markdown,
+			baseNodeId,
+			baseMarkdown: markdown,
+		};
+		if (!canSuggest) {
+			setOpened({ title, ...openSuggestions(server, []) });
+			return;
+		}
+		if (!reviewerUserId) return;
+		return recoverSuggestions(
+			suggestionScope(reviewerUserId, documentId),
+			(drafts) => {
+				const text = openSuggestions(server, drafts);
+				setOpened({ title, ...text });
+				if (text.coversSavedText) setDraftConflict({ kind: "restored" });
+			},
+		);
+	}, [opened, live, canSuggest, reviewerUserId, documentId]);
 	const seededRef = useRef(false);
 
 	const getEditorHandle = useCallback(
@@ -488,31 +546,35 @@ function ReviewerSyncHost({
 		[registry, documentId, activePaneId],
 	);
 
-	const enabled = editorReady && opened !== null;
-
 	const history = useReviewerHistory({
 		documentId,
-		reviewerUserId: userId ?? "",
+		reviewerUserId: reviewerUserId ?? "",
 		getEditorHandle,
 		seedMarkdown: opened?.markdown,
+		startedFrom: opened?.startedFrom,
+		unsentMarkdown: opened?.unsentMarkdown,
+		takenDraftIds: opened?.takenIds,
 		baseNodeId: opened?.baseNodeId,
 		baseMarkdown: opened?.baseMarkdown,
-		enabled,
+		enabled: opened !== null,
+		canSuggest,
 	});
-	const markdown = history.markdown ?? opened?.markdown ?? "";
+	const markdown = history.markdown;
 	const title = opened?.title ?? null;
-	const wordCount = markdown.trim() ? markdown.trim().split(/\s+/).length : 0;
+	const wordCount = markdown?.trim() ? markdown.trim().split(/\s+/).length : 0;
 
 	// Seed the reviewer editor ONCE from the text the document opened with.
 	// The editor then owns live state — it is NEVER re-bound to this reactive query
 	// (re-seeding would clobber the reviewer's in-progress branch). Retry until the
 	// editor handle is mounted.
 	useEffect(() => {
-		if (!enabled || seededRef.current || !opened) return;
+		if (seededRef.current || !opened) return;
 		const trySeed = (): boolean => {
 			const handle = getEditorHandle();
 			if (!handle) return false;
-			handle.seed(opened.markdown, { programmatic: true });
+			handle.seed(opened.unsentMarkdown ?? opened.markdown, {
+				programmatic: true,
+			});
 			seededRef.current = true;
 			return true;
 		};
@@ -521,15 +583,7 @@ function ReviewerSyncHost({
 			if (trySeed()) window.clearInterval(interval);
 		}, 50);
 		return () => window.clearInterval(interval);
-	}, [enabled, getEditorHandle, opened]);
-
-	useEffect(() => {
-		if (opened) {
-			const t = setTimeout(() => setEditorReady(true), 50);
-			return () => clearTimeout(t);
-		}
-		setEditorReady(false);
-	}, [opened]);
+	}, [getEditorHandle, opened]);
 
 	// Only a `suggester` records edits onto a branch; a `commenter` is read-only
 	// (its keystrokes are dropped, never appended — the editor stays a viewer).
@@ -542,14 +596,14 @@ function ReviewerSyncHost({
 	);
 	const noopRecord = useCallback(() => {}, []);
 	const noopFlush = useCallback(() => {}, []);
-	const noopDismiss = useCallback(() => {}, []);
+	const dismissDraftConflict = useCallback(() => setDraftConflict(null), []);
 
 	const stateRef = useRef<DocumentSyncState | null>(null);
 	stateRef.current = {
 		wordCount,
 		syncStatus: "saved",
-		draftConflict: null,
-		dismissDraftConflict: noopDismiss,
+		draftConflict,
+		dismissDraftConflict,
 		markdown: hasFailed ? null : markdown,
 		projectionGeneration: `${hostId}:${history.replacements}`,
 		hasPendingWrites: history.hasPendingWrites,
@@ -561,7 +615,7 @@ function ReviewerSyncHost({
 		flushMarkdown: async () => {},
 		recordHistory: canSuggest ? history.recordChange : noopRecord,
 		flushHistory: canSuggest ? history.flush : noopFlush,
-		hasUnstoredWork: () => false,
+		hasUnstoredWork: history.hasUnstoredWork,
 		retryOpen: hasFailed ? retryOpen : null,
 		share: title === null ? null : { title, hasEnded },
 	};
@@ -579,6 +633,7 @@ function ReviewerSyncHost({
 		history.replacements,
 		history.hasPendingWrites,
 		history.blockedWrite,
+		draftConflict,
 		title,
 		canSuggest,
 		hasEnded,
@@ -608,8 +663,11 @@ export function WorkspaceProvider({
 	children: ReactNode;
 }) {
 	const { userId } = useAuth();
-	const documents = useQuery(api.documents.list, enabled ? {} : "skip");
-	const sharedWithMe = useQuery(
+	const { data: documents, error: documentsError } = useLiveQuery(
+		api.documents.list,
+		enabled ? {} : "skip",
+	);
+	const { data: sharedWithMe, error: sharedError } = useLiveQuery(
 		api.review.listSharedWithMe,
 		enabled ? {} : "skip",
 	);
@@ -637,6 +695,7 @@ export function WorkspaceProvider({
 		enabled,
 		userId: userId ?? null,
 		validDocumentIds,
+		canOpenUnlisted: documentsError !== null || sharedError !== null,
 	});
 
 	const sharedTitlesRef = useRef(new Map<string, string>());
@@ -654,7 +713,11 @@ export function WorkspaceProvider({
 		);
 	}, [storedWorkspace, validDocumentIds]);
 	useEffect(() => {
-		for (const id of validDocumentIds ?? []) {
+		const openedUnlisted =
+			!validDocumentIds && storedWorkspace
+				? openDocumentIdsFromTree(storedWorkspace.paneTree)
+				: [];
+		for (const id of validDocumentIds ?? openedUnlisted) {
 			knownDocumentIdsRef.current.add(id);
 		}
 		for (const { _id, title } of sharedWithMe ?? []) {
@@ -662,7 +725,7 @@ export function WorkspaceProvider({
 		}
 		if (!workspace || !storedWorkspace || workspace === storedWorkspace) return;
 		setWorkspace(workspace);
-		scheduleSave(workspace);
+		scheduleSave(workspace, "automatic");
 		const open = new Set(openDocumentIdsFromTree(workspace.paneTree));
 		for (const id of openDocumentIdsFromTree(storedWorkspace.paneTree)) {
 			const title = sharedTitlesRef.current.get(id);
@@ -791,6 +854,8 @@ export function WorkspaceProvider({
 					documentId={documentId}
 					activePaneId={workspace?.activePaneId ?? ""}
 					registry={registry}
+					isOnlyDocument={openDocumentIds.length === 1}
+					listedRole={sharedWithMe?.find(({ _id }) => _id === documentId)?.role}
 					onSyncUpdate={onSyncUpdate}
 					onHistoryUpdate={onHistoryUpdate}
 				/>

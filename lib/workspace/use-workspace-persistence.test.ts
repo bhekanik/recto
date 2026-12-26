@@ -9,6 +9,7 @@ import {
 	onTestFinished,
 	vi,
 } from "vitest";
+import { asQueryResult } from "@/lib/live-query/fake-server";
 
 /**
  * The migration from the single shared `workspaces` row to per-device rows is
@@ -45,14 +46,20 @@ vi.mock("convex/react", async () => {
 	// getFunctionName is the supported way to identify one.
 	const { getFunctionName } = await import("convex/server");
 	return {
-		useQuery: (
-			reference: Parameters<typeof getFunctionName>[0],
-			args: unknown,
-		) => {
-			const name = getFunctionName(reference);
+		useConvex: () => null,
+		useQuery_experimental: ({
+			query,
+			args,
+		}: {
+			query: Parameters<typeof getFunctionName>[0];
+			args: unknown;
+		}) => {
+			const name = getFunctionName(query);
 			queryCalls.push({ name, args });
-			if (args === "skip") return undefined;
-			return name.includes("getForDevice") ? state.device : state.legacy;
+			if (args === "skip") return asQueryResult(undefined);
+			return asQueryResult(
+				name.includes("getForDevice") ? state.device : state.legacy,
+			);
 		},
 		useMutation: () => saveMock,
 	};
@@ -60,9 +67,11 @@ vi.mock("convex/react", async () => {
 
 const {
 	createWorkspaceActions,
+	unsavedLayoutKey,
 	useWorkspacePersistence,
 	WORKSPACE_DEBOUNCE_MS,
 } = await import("./use-workspace-persistence");
+const { DOCUMENT_LIST_PATH } = await import("@/lib/handoff/document-link");
 const { DEVICE_ID_STORAGE_KEY } = await import("./device");
 const { collectLeaves } = await import("./queries");
 const { serializeWorkspace } = await import("./operations");
@@ -205,6 +214,27 @@ describe("useWorkspacePersistence device migration", () => {
 
 		expect(latest?.isHydrated).toBe(true);
 		expect(collectLeaves(latest?.workspace?.paneTree as never)).toHaveLength(1);
+	});
+
+	it("leaves the saved panes behind on the way out of a crash", async () => {
+		window.history.replaceState(null, "", DOCUMENT_LIST_PATH);
+		onTestFinished(() => window.history.replaceState(null, "", "/"));
+		const crashed = twoPaneLayout();
+		window.localStorage.setItem(
+			unsavedLayoutKey("owner"),
+			JSON.stringify(crashed),
+		);
+		state.device = { json: JSON.stringify(crashed), updatedAt: 5 };
+		render();
+
+		expect(latest?.workspace?.activePaneId).not.toBe(crashed.activePaneId);
+		await act(async () => {
+			await latest?.flushSave();
+		});
+		expect(saveMock.mock.lastCall?.[0].json).not.toContain(
+			crashed.activePaneId,
+		);
+		expect(window.localStorage.getItem(unsavedLayoutKey("owner"))).toBeNull();
 	});
 
 	it("writes layout changes to this device's row, tagged as web", async () => {

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as z from "zod/v4-mini";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { PASSAGE_TOO_LONG } from "@/convex/ai/errors";
 import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
@@ -58,25 +59,27 @@ export type AiTransformSnapshot = {
 	sourceMarkdown: string;
 	range: TransformRange;
 	selection: string;
-	richReplace?: (aiText: string) => string | null;
 };
+
+function withRewrite(
+	{ sourceMarkdown, range }: AiTransformSnapshot,
+	aiText: string,
+): string | null {
+	try {
+		return applyTransform(sourceMarkdown, range, aiText);
+	} catch {
+		return null;
+	}
+}
 
 export function snapshotMatchesCurrent(
 	snapshot: AiTransformSnapshot,
 	controller: Pick<HistoryController, "currentNodeId"> | null,
 	markdown: string,
 ): boolean {
-	if (
-		!controller ||
-		controller.currentNodeId !== snapshot.sourceNodeId ||
-		markdown !== snapshot.sourceMarkdown
-	) {
-		return false;
-	}
 	return (
-		snapshot.richReplace !== undefined ||
-		markdown.slice(snapshot.range.from, snapshot.range.to) ===
-			snapshot.selection
+		controller?.currentNodeId === snapshot.sourceNodeId &&
+		markdown === snapshot.sourceMarkdown
 	);
 }
 
@@ -255,7 +258,9 @@ export async function reconcileTransformRun(args: {
 		}
 		const acknowledged = await args.acknowledge(requestId);
 		if (!args.isCurrent(requestId)) return { status: "stale" };
-		return acknowledged ? resolution : { status: "unresolved" };
+		return acknowledged || remoteRun?.status === "failed"
+			? resolution
+			: { status: "unresolved" };
 	} catch {
 		return args.isCurrent(requestId)
 			? { status: "unresolved" }
@@ -312,6 +317,12 @@ const aiTransformErrorSchema = z.object({
 	error: z.string(),
 	code: z.optional(z.string()),
 });
+
+function refusalMessage(errorCode: string | undefined): string {
+	return errorCode === "ai_text_too_long"
+		? PASSAGE_TOO_LONG
+		: "The rewrite stopped before it finished. Try again.";
+}
 
 export async function readAiTransformError(response: Response): Promise<{
 	message: string;
@@ -618,19 +629,29 @@ export function useAiTransform(args: {
 				acc += decoder.decode();
 			} catch (error) {
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
-				ownerRef.current.finish(ticket);
+				let message =
+					error instanceof Error
+						? error.message
+						: "The rewrite failed. Try again.";
 				if (ticket.phase === "sent" && !retryIsKnownSafe) {
-					setState(unknownOutcome(acc));
-					return;
+					const run = await convex
+						.query(api.ai.runs.get, { requestId: ticket.requestId })
+						.catch(() => null);
+					if (!ownerRef.current.isCurrent(ticket, documentIdRef.current))
+						return;
+					if (run?.status !== "failed") {
+						ownerRef.current.finish(ticket);
+						setState(unknownOutcome(acc));
+						return;
+					}
+					message = refusalMessage(run.errorCode);
 				}
+				ownerRef.current.finish(ticket);
 				unresolvedRef.current = null;
 				setState({
 					...INITIAL,
 					status: "error",
-					error:
-						error instanceof Error
-							? error.message
-							: "The rewrite failed. Try again.",
+					error: message,
 				});
 				return;
 			}
@@ -662,35 +683,34 @@ export function useAiTransform(args: {
 				return;
 			}
 
-			let nextMarkdown: string;
-			if (input.snapshot.richReplace) {
-				const replaced = input.snapshot.richReplace(aiText);
-				if (replaced === null) {
-					ownerRef.current.finish(ticket);
-					unresolvedRef.current = null;
-					setState({
-						...INITIAL,
-						status: "error",
-						error: "Lost the selection. Select again and retry.",
-					});
-					return;
-				}
-				nextMarkdown = replaced;
-			} else {
-				nextMarkdown = applyTransform(
-					sourceMarkdown,
-					input.snapshot.range,
-					aiText,
-				);
+			const nextMarkdown = withRewrite(input.snapshot, aiText);
+			if (nextMarkdown === null) {
+				ownerRef.current.finish(ticket);
+				unresolvedRef.current = null;
+				setState({
+					...INITIAL,
+					status: "error",
+					error: "Lost the selection. Select again and retry.",
+				});
+				return;
 			}
 			if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
+			const refusals: string[] = [];
 			const commit = await commitTransformAfterAcknowledgement({
-				acknowledge: async () =>
-					(
-						await acknowledgeRun({
-							requestId: ticket.requestId,
-						})
-					).acknowledged,
+				acknowledge: async () => {
+					const answer = await acknowledgeRun({
+						requestId: ticket.requestId,
+					});
+					if ("status" in answer && answer.status === "failed") {
+						refusals.push(
+							refusalMessage(
+								"errorCode" in answer ? answer.errorCode : undefined,
+							),
+						);
+						return false;
+					}
+					return answer.acknowledged;
+				},
 				snapshot: input.snapshot,
 				controller,
 				getMarkdown: getDocMarkdown,
@@ -700,8 +720,15 @@ export function useAiTransform(args: {
 				origin: `ai:${input.instructionLabel}`,
 			});
 			if (commit.status === "acknowledgement-failed") {
+				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
 				ownerRef.current.finish(ticket);
-				setState(unknownOutcome(aiText));
+				const [refusal] = refusals;
+				if (refusal) unresolvedRef.current = null;
+				setState(
+					refusal
+						? { ...INITIAL, status: "error", error: refusal }
+						: unknownOutcome(aiText),
+				);
 				return;
 			}
 			if (commit.status === "source-changed") {
@@ -852,13 +879,7 @@ export function useAiTransform(args: {
 				});
 				return;
 			}
-			const nextMarkdown = unresolved.snapshot.richReplace
-				? unresolved.snapshot.richReplace(resolution.output)
-				: applyTransform(
-						unresolved.snapshot.sourceMarkdown,
-						unresolved.snapshot.range,
-						resolution.output,
-					);
+			const nextMarkdown = withRewrite(unresolved.snapshot, resolution.output);
 			if (nextMarkdown === null) {
 				unresolvedRef.current = null;
 				setState({

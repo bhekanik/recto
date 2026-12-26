@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
+import { asQueryResult } from "@/lib/live-query/fake-server";
 import { ReviewSurface } from "./review-surface";
 
 const convex = vi.hoisted(() => ({
@@ -15,10 +16,17 @@ const convex = vi.hoisted(() => ({
 vi.mock("convex/react", async () => {
 	const { getFunctionName } = await import("convex/server");
 	return {
-		useQuery: (ref: Parameters<typeof getFunctionName>[0]) =>
-			getFunctionName(ref) === "review:getBranchDiff"
-				? convex.diff
-				: convex.branches,
+		useConvex: () => null,
+		useQuery_experimental: ({
+			query,
+		}: {
+			query: Parameters<typeof getFunctionName>[0];
+		}) =>
+			asQueryResult(
+				getFunctionName(query) === "review:getBranchDiff"
+					? convex.diff
+					: convex.branches,
+			),
 		useMutation: (ref: Parameters<typeof getFunctionName>[0]) => {
 			const name = getFunctionName(ref);
 			return (args: unknown) => convex.mutate(name, args);
@@ -150,5 +158,44 @@ describe("the review surface", () => {
 		await press("Review each change");
 		expect(document.body.textContent).toContain("1 change needs your choice.");
 		await press("Accept change 1");
+	});
+
+	it("holds the focus while it is open, and gives it back when its opener is gone", async () => {
+		convex.branches = [];
+		const opener = document.body.appendChild(document.createElement("button"));
+		const list = document.body.appendChild(document.createElement("div"));
+		list.tabIndex = -1;
+		root = createRoot(document.body.appendChild(document.createElement("div")));
+		const render = (open: boolean) =>
+			act(async () =>
+				root?.render(
+					<ReviewSurface
+						documentId={"doc" as Id<"documents">}
+						open={open}
+						onClose={vi.fn()}
+						returnFocusTo={{ current: list }}
+					/>,
+				),
+			);
+		const pressTab = () =>
+			window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+
+		await render(false);
+		opener.focus();
+		await render(true);
+		const dialog = document.querySelector("[role=dialog]");
+		expect(document.activeElement).toBe(dialog);
+		for (let presses = 0; presses < 3; presses++) {
+			pressTab();
+			expect(dialog?.contains(document.activeElement)).toBe(true);
+			expect(document.activeElement).not.toBe(dialog);
+		}
+		opener.remove();
+		await render(false);
+		expect(document.activeElement).toBe(list);
+
+		await render(true);
+		await render(false);
+		expect(document.activeElement).toBe(list);
 	});
 });

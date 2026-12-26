@@ -1,26 +1,23 @@
-import { useQuery_experimental } from "convex/react";
 import type {
 	FunctionArgs,
 	FunctionReference,
 	FunctionReturnType,
 } from "convex/server";
 
+import { type LiveQuery, useLiveQuery } from "@/lib/live-query/use-live-query";
 import { classifyRefusal } from "@/lib/sync/refusal";
 
 /**
- * A query on a document the caller may lose access to: null without access,
- * undefined while loading, and any other failure as a value, because `useQuery`
- * throws it and takes the whole page down. A backend from before ADR-49 refuses
- * with `not_found` where a newer one answers null.
+ * A live query on a document the caller may lose access to: `data` is null
+ * without access. A backend from before ADR-49 refuses with `not_found` where a
+ * newer one answers null.
  */
 export function useAccessQuery<Query extends FunctionReference<"query">>(
 	query: Query,
 	args: FunctionArgs<Query> | "skip",
-): FunctionReturnType<Query> | null | undefined | Error {
-	const result = useQuery_experimental({ query, args });
-	if (result.status === "pending") return undefined;
-	if (result.status === "success") return result.data;
-	return classifyRefusal(result.error).code === "not_found"
-		? null
-		: result.error;
+): LiveQuery<FunctionReturnType<Query> | null> {
+	const live = useLiveQuery(query, args);
+	return classifyRefusal(live.error).code === "not_found"
+		? { ...live, data: null, error: null, isStuck: false }
+		: live;
 }

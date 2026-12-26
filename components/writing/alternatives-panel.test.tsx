@@ -33,6 +33,7 @@ function controller(): AlternativesController {
 		writing: () => state,
 		open: vi.fn(() => null),
 		openAt: vi.fn(),
+		follow: vi.fn(() => () => null),
 		close: vi.fn(),
 		add: vi.fn(),
 		addSuggested: vi.fn(() => true),
