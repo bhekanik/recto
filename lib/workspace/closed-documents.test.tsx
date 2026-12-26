@@ -1,7 +1,7 @@
 import { getFunctionName } from "convex/server";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
@@ -51,7 +51,8 @@ vi.mock("convex/react", () => ({
 	useMutation: (mutation: Query) => {
 		const name = getFunctionName(mutation);
 		return (args: { node?: { nodeId: string } }) =>
-			new Promise((resolve) => {
+			new Promise((resolve, reject) => {
+				if (name === "docNodes:ensureRoot") return reject(new Error("offline"));
 				server.answers.push(() =>
 					resolve(
 						name === "documents:commitEdit"
@@ -73,6 +74,7 @@ const { WorkspaceProvider, useWorkspace } = await import("./workspace-context");
 let root: Root;
 let context: ReturnType<typeof useWorkspace>;
 let text: string;
+let canRetryOpen: boolean;
 
 const wait = (ms: number) =>
 	act(() => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -149,6 +151,7 @@ beforeEach(async () => {
 	};
 	function Inside() {
 		context = useWorkspace();
+		canRetryOpen = context.getDocumentSync(NOTES)?.retryOpen != null;
 		return null;
 	}
 	root = createRoot(document.createElement("div"));
@@ -194,4 +197,16 @@ it("holds a closed document until words it could not store reach the server", as
 	}
 	act(() => context.actions.setPaneDocument("pane", null));
 	expect(context.getDocumentSync(ESSAY)).toBeNull();
+});
+
+it("tells the panes when a document could not be opened", async () => {
+	vi.useFakeTimers();
+	onTestFinished(() => void vi.useRealTimers());
+	server.nodes[NOTES] = [];
+	act(() => context.actions.setPaneDocument("pane", NOTES));
+	act(() => void context.registry.acquire(NOTES));
+	for (let step = 0; step < 10; step++) {
+		await act(() => vi.advanceTimersByTimeAsync(500));
+	}
+	expect(canRetryOpen).toBe(true);
 });
