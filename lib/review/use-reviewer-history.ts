@@ -293,6 +293,7 @@ export function useReviewerHistory(args: {
 	const noopResolveBlocked = useCallback(() => {}, []);
 
 	return {
+		retryOpen: null,
 		nodes,
 		currentNodeId,
 		canUndo,
