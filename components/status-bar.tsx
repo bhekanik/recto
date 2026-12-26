@@ -29,6 +29,8 @@ const MODE_ICON: Record<Mode, typeof Type> = {
 };
 
 export type StatusBarProps = {
+	/** False until the text is here, so the bar makes no claim about it. */
+	isOpened: boolean;
 	mode: Mode;
 	onModeChange: (mode: Mode) => void;
 	syncStatus: SyncStatus;
@@ -211,6 +213,7 @@ function GoalIndicator({
 }
 
 export function StatusBar({
+	isOpened,
 	mode,
 	onModeChange,
 	syncStatus,
@@ -240,7 +243,7 @@ export function StatusBar({
 		<footer className="flex h-8 shrink-0 items-center justify-between gap-[var(--space-3)] border-t border-[var(--color-line)] bg-[var(--color-bg-raised)] px-[var(--space-3)] text-[length:var(--text-ui-sm)] leading-[var(--leading-ui-sm)] text-[var(--color-ink-tertiary)]">
 			<ModeSwitcher mode={mode} onModeChange={onModeChange} />
 			<div className="flex items-center gap-[var(--space-3)]">
-				{suggestions && (
+				{isOpened && suggestions && (
 					<button
 						type="button"
 						className="hidden h-6 items-center rounded-[var(--radius-sm)] px-1.5 tabular-nums transition-colors duration-[var(--motion-instant)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-ink-secondary)] sm:flex"
@@ -254,45 +257,51 @@ export function StatusBar({
 								: `${suggestions.count.toLocaleString()} ${suggestions.count === 1 ? "issue" : "issues"}`}
 					</button>
 				)}
-				<GoalPopover
-					open={goalOpen}
-					onOpenChange={onGoalOpenChange}
-					triggerLabel={
-						goalLabel
-							? `${words}. ${goalLabel}`
-							: `${words}. Word goal and progress`
-					}
-					triggerClassName="flex h-6 items-center gap-1.5 rounded-[var(--radius-sm)] px-1.5 tabular-nums transition-colors duration-[var(--motion-instant)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-ink-secondary)]"
-					summary={
-						<dl className="flex flex-col gap-[var(--space-1)] border-b border-[var(--color-line)] pb-[var(--space-3)] text-[length:var(--text-ui-sm)]">
-							{summary.map(([label, value]) => (
-								<div key={label} className="flex justify-between">
-									<dt className="text-[var(--color-ink-tertiary)]">{label}</dt>
-									<dd className="tabular-nums">{value}</dd>
-								</div>
-							))}
-						</dl>
-					}
-					wordGoalTarget={goalSettings.wordGoalTarget}
-					onWordGoalTargetChange={goalSettings.setWordGoalTarget}
-					dailyGoalTarget={goalSettings.dailyGoalTarget}
-					onDailyGoalTargetChange={goalSettings.setDailyGoalTarget}
-					wordGoalKind={goalSettings.wordGoalKind}
-					onWordGoalKindChange={goalSettings.setWordGoalKind}
-					goalScope={goalSettings.goalScope}
-					onGoalScopeChange={goalSettings.setGoalScope}
-					goalStyle={goalSettings.goalStyle}
-					onGoalStyleChange={goalSettings.setGoalStyle}
-				>
-					{goalTarget > 0 && (
-						<GoalIndicator
-							style={goalSettings.goalStyle}
-							progress={goalProgress}
-						/>
-					)}
-					{words}
-				</GoalPopover>
-				<SyncIndicator status={syncStatus} onShowBlocked={onShowBlocked} />
+				{isOpened && (
+					<GoalPopover
+						open={goalOpen}
+						onOpenChange={onGoalOpenChange}
+						triggerLabel={
+							goalLabel
+								? `${words}. ${goalLabel}`
+								: `${words}. Word goal and progress`
+						}
+						triggerClassName="flex h-6 items-center gap-1.5 rounded-[var(--radius-sm)] px-1.5 tabular-nums transition-colors duration-[var(--motion-instant)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-ink-secondary)]"
+						summary={
+							<dl className="flex flex-col gap-[var(--space-1)] border-b border-[var(--color-line)] pb-[var(--space-3)] text-[length:var(--text-ui-sm)]">
+								{summary.map(([label, value]) => (
+									<div key={label} className="flex justify-between">
+										<dt className="text-[var(--color-ink-tertiary)]">
+											{label}
+										</dt>
+										<dd className="tabular-nums">{value}</dd>
+									</div>
+								))}
+							</dl>
+						}
+						wordGoalTarget={goalSettings.wordGoalTarget}
+						onWordGoalTargetChange={goalSettings.setWordGoalTarget}
+						dailyGoalTarget={goalSettings.dailyGoalTarget}
+						onDailyGoalTargetChange={goalSettings.setDailyGoalTarget}
+						wordGoalKind={goalSettings.wordGoalKind}
+						onWordGoalKindChange={goalSettings.setWordGoalKind}
+						goalScope={goalSettings.goalScope}
+						onGoalScopeChange={goalSettings.setGoalScope}
+						goalStyle={goalSettings.goalStyle}
+						onGoalStyleChange={goalSettings.setGoalStyle}
+					>
+						{goalTarget > 0 && (
+							<GoalIndicator
+								style={goalSettings.goalStyle}
+								progress={goalProgress}
+							/>
+						)}
+						{words}
+					</GoalPopover>
+				)}
+				{(isOpened || onShowBlocked) && (
+					<SyncIndicator status={syncStatus} onShowBlocked={onShowBlocked} />
+				)}
 			</div>
 		</footer>
 	);

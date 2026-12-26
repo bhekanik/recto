@@ -9,11 +9,12 @@ import type { DocumentSyncState } from "@/lib/workspace/workspace-context";
 
 type SyncStatusBarProps = Omit<
 	StatusBarProps,
-	"syncStatus" | "onShowBlocked"
+	"isOpened" | "syncStatus" | "onShowBlocked"
 > & {
 	/** The active document is the only source of sync state and actions. */
 	sync: Pick<
 		DocumentSyncState,
+		| "markdown"
 		| "syncStatus"
 		| "hasPendingWrites"
 		| "blockedWrite"
@@ -31,6 +32,7 @@ export function SyncStatusBar({ sync, ...statusBarProps }: SyncStatusBarProps) {
 		<>
 			<StatusBar
 				{...statusBarProps}
+				isOpened={sync.markdown !== null}
 				syncStatus={syncStatus}
 				onShowBlocked={blocked ? () => setDialogOpen(true) : undefined}
 			/>
