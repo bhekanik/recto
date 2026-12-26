@@ -276,7 +276,7 @@ No conflict: a3/a4/b3 have distinct ULIDs and distinct parentNodeId chains.
 The tree simply gained a branch — exactly the branching model from §1.
 ```
 
-- **Nodes:** because every `nodeId` is a globally unique ULID and every node is immutable, the merge is a **set union** of rows under `by_document`. Convex stores each node as a **separate row** ([`README.md`](./README.md) §7 hard constraint: *"store history as separate rows, never an embedded array"*), so two devices inserting different nodes never write the same row — there is nothing to conflict on.
+- **Nodes:** because every `nodeId` is a globally unique ULID and every node is immutable, the merge is a **set union** of rows under `by_document`. Convex stores each node as a **separate row** ([`README.md`](./README.md) §7 hard constraint: *"store history as separate rows, never an embedded array"*), so two devices inserting different nodes never write the same row — there is nothing to conflict on. If one copy of a node holds a snapshot and the other does not, the merge keeps the one with the snapshot: the server adds it when the node's parent is gone.
 - **Pointer:** `documents.currentNodeId` is a single field; it is reconciled **last-write-wins** by `updatedAt`, consistent with the debounced LWW snapshot model in [`10-sync-persistence.md`](./10-sync-persistence.md). A device that synced "behind" sees its local pointer overwritten by the more recent one, but **loses no history** — every node it created is still in the union, reachable via the visualizer.
 - **Worst case** of a lost pointer write is recoverable: the durable version layer ([`08-version-control.md`](./08-version-control.md)) is the explicit safety net, and any abandoned-but-not-pruned node is still navigable.
 
@@ -335,7 +335,7 @@ The undo tree is only as good as the user's ability to see and reach it. The vis
 
 Behaviours:
 
-- **Tree view of nodes and branches.** A vertical/indented tree (Vim-`undotree`-style) showing parent→child structure and every branch. Each node shows its `createdAt` and a short label derived from its change (the same "significant change" classification from §4 names them: *"paste"*, *"added heading"*, *"typing"*).
+- **Tree view of nodes and branches.** A vertical/indented tree (Vim-`undotree`-style) showing parent→child structure and every branch. Each node shows its `createdAt` and a short label derived from its change (the same "significant change" classification from §4 names them: *"paste"*, *"added heading"*, *"typing"*). A node whose parent is no longer stored is drawn as a root of its own.
 - **Hover-to-preview.** Hovering a node materializes its state (§5.1) into a lightweight read-only preview without moving the pointer — so you can scan branches before committing.
 - **Click-to-jump.** Clicking a node calls `navigateTo` (§5): it moves `documents.currentNodeId` and re-projects into both editors (§5.2). This is the GUI equivalent of Vim's `g-`/`g+`/`:earlier`/`:later` that `@replit/codemirror-vim` does not provide (§2). A click on a suggestion does not move the pointer: it shows the text and offers the review (ADR-54).
 - **Marking.** The **current node** (`documents.currentNodeId`) is highlighted distinctly. **Tagged nodes** — those referenced by a `versions` row ([`08-version-control.md`](./08-version-control.md)) — are badged with their version label, visually distinguishing durable versions from ordinary history.

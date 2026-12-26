@@ -29,9 +29,16 @@ public actor InMemoryTransport: RectoTransport {
     public var pointerRevision: Double
     public var createdAt: Double
     public var updatedAt: Double
+    /// A rename moves `updatedAt` but not the text, so it notes when the text was saved.
+    public var lastRename: (updatedAt: Double, textSavedAt: Double)?
     public var lastCommit:
       (clientMutationId: String, headNodeId: String, updatedAt: Double, pointerRevision: Double)?
     public var lastPointerMove: (clientMutationId: String, response: UpdateCurrentNodeResponse)?
+
+    var textSavedAt: Double {
+      guard let lastRename, lastRename.updatedAt == updatedAt else { return updatedAt }
+      return lastRename.textSavedAt
+    }
   }
 
   public enum Fault: Sendable, Equatable {
@@ -349,7 +356,9 @@ public actor InMemoryTransport: RectoTransport {
     // are the same fact stated twice. If they disagree the caller is confused,
     // and inserting the node anyway would put an unmaterializable row in the DAG
     // forever.
-    guard request.node.parentNodeId == request.expectedHeadNodeId else {
+    guard request.node.parentNodeId == request.expectedHeadNodeId,
+      request.node.parentNodeId != request.node.nodeId
+    else {
       throw TransportFault.misparentedNode
     }
 
@@ -534,7 +543,7 @@ public actor InMemoryTransport: RectoTransport {
   private func keepUnseenDraft(
     of document: Document, replacedBy markdown: String, textSeenAt: Double?
   ) {
-    guard let textSeenAt, document.updatedAt > textSeenAt,
+    guard let textSeenAt, document.textSavedAt > textSeenAt,
       document.markdownHeadNodeId == document.currentNodeId,
       !(document.markdown as NSString).isEqual(to: markdown)
     else { return }
@@ -546,7 +555,7 @@ public actor InMemoryTransport: RectoTransport {
         nodeId: UUID().uuidString, parentNodeId: document.currentNodeId,
         patch: (head.map { computePatch($0, document.markdown) } ?? noChange).encoded,
         snapshot: head == nil ? document.markdown : nil, selection: nil, origin: "server",
-        createdAt: document.updatedAt))
+        createdAt: document.textSavedAt))
     notifyNodeSubscribers(documentId: document.id)
   }
 
@@ -556,9 +565,14 @@ public actor InMemoryTransport: RectoTransport {
   public func rename(documentId: String, title: String) async throws {
     await awaitGate()
     try applyPreFault()
-    documents[documentId]?.title = title
-    documents[documentId]?.titleMode = .manual
-    documents[documentId]?.updatedAt = tick()
+    if var document = documents[documentId] {
+      let updatedAt = tick()
+      document.lastRename = (updatedAt, document.textSavedAt)
+      document.title = title
+      document.titleMode = .manual
+      document.updatedAt = updatedAt
+      documents[documentId] = document
+    }
     renameOrder.append(title)
     notifyDocumentSubscribers()
   }

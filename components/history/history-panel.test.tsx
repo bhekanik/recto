@@ -152,6 +152,32 @@ it("closes the suggestion when the list of versions opens", async () => {
 	expect(document.body.textContent).not.toContain("Text of first");
 });
 
+it("lists an edit whose parent is gone, and shows and compares its text", async () => {
+	history = {
+		...reviewed,
+		nodes: [...reviewed.nodes, node("refused", "deleted", "device")],
+	};
+	await show([]);
+	const row = button("refused").closest("li");
+	expect(row?.textContent).not.toContain("Document created");
+
+	await act(async () => button("refused").focus());
+	expect(document.body.textContent).toContain("Text of refused");
+
+	for (const name of ["refused", "mine"]) {
+		const compare = button(name)
+			.closest("li")
+			?.querySelector<HTMLButtonElement>("[data-compare]");
+		await act(async () => compare?.click());
+	}
+	expect(
+		document.querySelector("[aria-label=Comparison]")?.textContent,
+	).toContain("refused");
+
+	await press("refused");
+	expect(navigateTo).toHaveBeenCalledWith("refused");
+});
+
 const line = (length: number) =>
 	Array.from({ length }, (_, i) =>
 		node(`edit ${i}.`, i === 0 ? null : `edit ${i - 1}.`, "device"),

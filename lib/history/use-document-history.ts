@@ -30,9 +30,11 @@ import {
 	type DocNode,
 	indexNodes,
 	materialize,
+	readText,
 	unionMerge,
 } from "./materialize";
 import { isKeptDraft, isSuggestionOrigin, ownerOrigin } from "./origin";
+import { type OwnWords, replaceShown } from "./own-words";
 import { computePatch, encodePatch } from "./patch";
 import { useHistoryNodes } from "./use-history-nodes";
 
@@ -142,6 +144,8 @@ const HANDLE_RETRY_MS = 250;
 /** Automatic ensureRoot attempts before the writer is asked to retry. */
 const ENSURE_ROOT_MAX_ATTEMPTS = 4;
 const ENSURE_ROOT_BASE_DELAY_MS = 400;
+const TEXT_IS_GONE =
+	"This edit can't be opened. A part of its history is gone.";
 
 /** What the queue is holding, so a confirmation can name it exactly. */
 export type DiscardSummary = {
@@ -524,6 +528,8 @@ export function useDocumentHistory(args: {
 	const heldDraftRef = useRef<{ revision: number; markdown: string } | null>(
 		null,
 	);
+	/** The last text from elsewhere on screen, and this window's words in it. */
+	const ownWordsRef = useRef<OwnWords>({ text: "", own: [] });
 	const earlierHostNodeIdsRef = useRef(new Set<string>());
 	const earlierHostCommitIdsRef = useRef(new Set<string>());
 	const confirmHead = useCallback((revision: number, nodeId: string) => {
@@ -1319,6 +1325,7 @@ export function useDocumentHistory(args: {
 		setPointer(headNodeId);
 		headNodeIdRef.current = headNodeId;
 		hydratedRef.current = true;
+		ownWordsRef.current = { text: savedDraft ?? rootMarkdown, own: [] };
 
 		// First open goes through the SAME provenance rule as a remote update.
 		// The sync hook cannot apply it — it has no DAG — so it leaves the editor
@@ -1455,10 +1462,9 @@ export function useDocumentHistory(args: {
 			// Commit any pending draft so we branch from a real node, not mid-edit.
 			flush();
 
-			let markdown: string;
-			try {
-				markdown = materialize(nodeId, map);
-			} catch {
+			const markdown = readText(nodeId, map);
+			if (markdown === null) {
+				toast(TEXT_IS_GONE, "error");
 				return;
 			}
 
@@ -1544,10 +1550,9 @@ export function useDocumentHistory(args: {
 		(versionNodeId: string) => {
 			const controller = controllerRef.current;
 			if (!controller || !nodesById.has(versionNodeId)) return;
-			let markdown: string;
-			try {
-				markdown = materialize(versionNodeId, nodesById);
-			} catch {
+			const markdown = readText(versionNodeId, nodesById);
+			if (markdown === null) {
+				toast(TEXT_IS_GONE, "error");
 				return;
 			}
 			flush();
@@ -1807,15 +1812,10 @@ export function useDocumentHistory(args: {
 		settleLocalMove,
 	]);
 
-	const materializeAt = useCallback((nodeId: string) => {
-		const map = nodesByIdRef.current;
-		if (!map.has(nodeId)) return null;
-		try {
-			return materialize(nodeId, map);
-		} catch {
-			return null;
-		}
-	}, []);
+	const materializeAt = useCallback(
+		(nodeId: string) => readText(nodeId, nodesByIdRef.current),
+		[],
+	);
 
 	const canUndo = useMemo(() => {
 		if (!currentNodeId) return false;
@@ -1955,6 +1955,19 @@ export function useDocumentHistory(args: {
 			isTheirTextReplaced = join.isTheirTextReplaced;
 		}
 		const isJoined = editorText !== theirs;
+		const { words, isOwnTextGone } = replaceShown(
+			ownWordsRef.current,
+			controller?.heldMarkdown ?? controller?.currentMarkdown ?? editorText,
+			editorText,
+		);
+		ownWordsRef.current = words;
+		const say = (notice: string) =>
+			toast(
+				isOwnTextGone
+					? `${notice} Your replaced words are in History.`
+					: notice,
+				"info",
+			);
 
 		// A preview-only pane registers no writable handle, but the projection is
 		// PUBLISHED to the pane and rendered from there, so it does reach the
@@ -2011,12 +2024,11 @@ export function useDocumentHistory(args: {
 				{ kind: "draft", serverMarkdown: theirs },
 			);
 			if (isTheirTextReplaced) {
-				toast(
-					"Kept your text where another device changed the same place. The other text is in History.",
-					"info",
+				say(
+					"Kept your text where another window or device changed the same place. The other text is in History.",
 				);
 			} else if (editorText !== typed) {
-				toast("Joined your text with changes from another device.", "info");
+				say("Joined your text with changes from another window or device.");
 			}
 			return true;
 		}
@@ -2033,7 +2045,7 @@ export function useDocumentHistory(args: {
 				undefined,
 		});
 		resyncProjectionIdRef.current = null;
-		toast("Updated from another device", "info");
+		say("Updated from another window or device.");
 		return true;
 	}, [
 		confirmHead,

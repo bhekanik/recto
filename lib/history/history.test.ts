@@ -7,6 +7,7 @@ import {
 	flattenTree,
 	indexNodes,
 	materialize,
+	readText,
 	unionMerge,
 } from "./materialize";
 import {
@@ -70,6 +71,44 @@ describe("materialize (G2 — nearest-snapshot replay)", () => {
 	});
 });
 
+describe("readText", () => {
+	const node = (
+		nodeId: string,
+		parentNodeId: string | null,
+		insert: string,
+		snapshot?: string,
+	): DocNode => ({
+		nodeId,
+		parentNodeId,
+		patch: encodePatch({ from: 0, to: 0, insert }),
+		snapshot,
+	});
+	const byId = indexNodes([
+		node("root", null, "", "A"),
+		node("child", "root", "B"),
+		node("stored-whole", "deleted", "C", "CD"),
+		node("on-stored-whole", "stored-whole", "E"),
+		node("cut-off", "deleted", "F"),
+		node("on-cut-off", "cut-off", "G"),
+	]);
+
+	it.each([
+		["child", "BA"],
+		["stored-whole", "CD"],
+		["on-stored-whole", "ECD"],
+	])("reads %s as %j", (nodeId, text) => {
+		expect(readText(nodeId, byId)).toBe(text);
+	});
+
+	it.each([
+		"cut-off",
+		"on-cut-off",
+		"unknown",
+	])("reads no text for %s instead of a wrong one", (nodeId) => {
+		expect(readText(nodeId, byId)).toBeNull();
+	});
+});
+
 describe("flattenTree", () => {
 	it("keeps the oldest child in its parent's column and finishes each branch before the next", () => {
 		const node = (nodeId: string, parentNodeId: string | null, at: number) => ({
@@ -97,6 +136,31 @@ describe("flattenTree", () => {
 	});
 });
 
+it("flattenTree lists a node whose parent is gone as a root of its own, with its branch", () => {
+	const node = (nodeId: string, parentNodeId: string | null, at: number) => ({
+		nodeId,
+		parentNodeId,
+		patch: "",
+		createdAt: at,
+	});
+	const rows = flattenTree([
+		node("on-lost", "lost", 5),
+		node("lost", "deleted", 4),
+		node("lost-too", "deleted", 6),
+		node("edit", "root", 2),
+		node("branch", "root", 3),
+		node("root", null, 1),
+	]);
+	expect(rows.map(({ node, depth }) => [node.nodeId, depth])).toEqual([
+		["root", 0],
+		["edit", 0],
+		["branch", 1],
+		["lost", 0],
+		["on-lost", 0],
+		["lost-too", 0],
+	]);
+});
+
 describe("unionMerge (G1 — conflict-free node-set union)", () => {
 	it("unions two divergent offline branches with no conflict", () => {
 		const base: DocNode[] = [
@@ -117,6 +181,17 @@ describe("unionMerge (G1 — conflict-free node-set union)", () => {
 		expect(ids).toEqual(new Set(["root", "n2", "a3", "a4", "b3"]));
 		// n2 now has two children — the branch was preserved, nothing dropped.
 		expect(merged.filter((n) => n.parentNodeId === "n2").length).toBe(2);
+	});
+
+	it("keeps the text that the server stored with a node, in either order", () => {
+		const sent: DocNode = {
+			nodeId: "refused",
+			parentNodeId: "deleted",
+			patch: encodePatch(computePatch("Old.\n", "Old. Mine.\n")),
+		};
+		const stored: DocNode = { ...sent, snapshot: "Old. Mine.\n" };
+		expect(unionMerge([stored], [sent])).toEqual([stored]);
+		expect(unionMerge([sent], [stored])).toEqual([stored]);
 	});
 });
 
