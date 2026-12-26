@@ -4,7 +4,11 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { type AiRequestOwner, sha256Text } from "./request-owner";
 
 /** The synced draft a Lab pass reads: the server's head and its text. */
-export type LabSource = { sourceNodeId: string; markdown: string };
+export type LabSource = {
+	sourceNodeId: string;
+	markdown: string;
+	saved: string;
+};
 
 /** What every `ai/lab:*` action takes besides its own arguments. */
 export type LabBaseArgs = {
@@ -12,6 +16,7 @@ export type LabBaseArgs = {
 	documentId: Id<"documents">;
 	sourceNodeId: string;
 	sourceHash: string;
+	shown?: string;
 	platform: string;
 	traceContent: boolean;
 };
@@ -109,7 +114,7 @@ export async function runLabRequest<T>(
 			if (!current()) return { status: "stale" };
 			if (!cleared) return fail(STILL_RUNNING);
 		}
-		const sourceHash = await sha256Text(source.markdown);
+		const sourceHash = await sha256Text(source.saved);
 		if (!current() || !owner.markSent(ticket)) return { status: "stale" };
 		const result = await call(
 			{
@@ -117,6 +122,7 @@ export async function runLabRequest<T>(
 				documentId,
 				sourceNodeId: source.sourceNodeId,
 				sourceHash,
+				...(source.markdown === source.saved ? {} : { shown: source.markdown }),
 				platform: "web",
 				traceContent: true,
 			},

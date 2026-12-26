@@ -5,6 +5,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
 import { applyTransform } from "@/lib/ai/apply-transform";
+import { insideMarks } from "@/lib/markdown/cut-marks";
 import { useCommentHighlights } from "@/lib/studio/use-comment-highlights";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import type { WorkspaceState } from "@/lib/workspace/types";
@@ -322,10 +323,14 @@ const chooseWording: Command = (markdown, { from, to }, text) => {
 	return chosen?.markdown ?? null;
 };
 
+const chooseWordingInside: Command = (markdown, range, text) =>
+	chooseWording(markdown, insideMarks(markdown, range), text);
+
 it.each(
 	[1, 2, 3, 4].flatMap((seed) => [
 		["a rewrite", seed, rewrite] as const,
 		["a wording", seed, chooseWording] as const,
+		["a wording inside the marks", seed, chooseWordingInside] as const,
 	]),
 )("changes only the selected words with %s (seed %i)", async (_, seed, command) => {
 	const random = randomFrom(seed);

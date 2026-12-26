@@ -843,14 +843,9 @@ describe("Assist while the screen shows words that another device saved", () => 
 		const answerWith = (reply: unknown, during: () => void = () => {}) => {
 			askAi.mockReset();
 			askAi.mockImplementation(async ({ sourceNodeId, sourceHash }) => {
-				const isCurrent = async () => {
-					const markdown = String(session.doc.markdown);
-					return (
-						sourceNodeId === session.doc.currentNodeId &&
-						(sourceHash === (await sha256Text(markdown)) ||
-							sourceHash === (await sha256Text(normalizeMarkdown(markdown))))
-					);
-				};
+				const isCurrent = async () =>
+					sourceNodeId === session.doc.currentNodeId &&
+					sourceHash === (await sha256Text(String(session.doc.markdown)));
 				if (!(await isCurrent())) throw new ConvexError({ code: CHANGED });
 				during();
 				await new Promise((resolve) => setTimeout(resolve, 500));
@@ -1179,7 +1174,12 @@ describe("Assist while the screen shows words that another device saved", () => 
 
 	const UNTIDY = "Start *here*.\n";
 	const TIDY = "Start _here_.\n";
-	const READS_SAVED: Pass[] = ["the draft review"];
+	const READS_SHOWN: Pass[] = [
+		"shorten",
+		"review",
+		"wordings",
+		"a rewrite of a marked word",
+	];
 
 	it.each(
 		ALL,
@@ -1195,10 +1195,11 @@ describe("Assist while the screen shows words that another device saved", () => 
 		expect(askAi).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
 				sourceNodeId: ROOT,
-				sourceHash: await sha256Text(
-					READS_SAVED.includes(name) ? UNTIDY : TIDY,
-				),
+				sourceHash: await sha256Text(UNTIDY),
 			}),
+		);
+		expect(askAi.mock.calls[0]?.[0].shown).toBe(
+			READS_SHOWN.includes(name) ? TIDY : undefined,
 		);
 		expect(stepsBefore).toBe(1);
 		expect(session.readable[1]).toBe(UNTIDY);
@@ -1221,6 +1222,33 @@ describe("Assist while the screen shows words that another device saved", () => 
 		expect(
 			JSON.parse(String(session.doc.nodes.at(-1)?.writing)).alternatives,
 		).toMatchObject([{ location: from, length: 5 }]);
+		own.close();
+	});
+
+	it.each([
+		"Title\n=====\n\nStart *here*. Their words.\n",
+		"Title\n=====\n\nChanged *here* with `&#x20;`.\n",
+	])("does not count a wording as typed text when another window saves %j first", async (theirs) => {
+		const saved = "Title\n=====\n\nStart *here*.\n";
+		const shown = "# Title\n\nStart _here_.\n";
+		const { session, own, handle, get } = await open(saved, saved);
+		handle.seed(shown);
+		const from = shown.indexOf("Start");
+		const range = { from, to: from + 5 };
+		await act(async () => {
+			await get().alternatives.add("Begin", "word", range);
+		});
+		session.writeElsewhere(COMMIT, {
+			markdown: theirs,
+			node: { nodeId: "theirs", parentNodeId: ROOT, snapshot: theirs },
+		});
+		await wait(5_000);
+		expect(handle.getCanonicalMarkdown()).toBe(theirs);
+		expect(vi.mocked(toast).mock.calls.flat()).not.toContain(
+			"Joined your text with changes from another window or device.",
+		);
+		expect(session.doc.currentNodeId).toBe("theirs");
+		expect(session.doc.markdown).toBe(theirs);
 		own.close();
 	});
 

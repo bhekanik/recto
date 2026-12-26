@@ -4,10 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { Id } from "@/convex/_generated/dataModel";
 import {
 	explainLabError,
+	type LabBaseArgs,
 	type LabRequestDeps,
 	runLabRequest,
 } from "./lab-request";
-import { AiRequestOwner } from "./request-owner";
+import { AiRequestOwner, sha256Text } from "./request-owner";
 
 const documentId = "doc1" as Id<"documents">;
 
@@ -16,7 +17,11 @@ function deps(overrides: Partial<LabRequestDeps> = {}): LabRequestDeps {
 		owner: new AiRequestOwner(),
 		documentId,
 		currentDocumentId: () => documentId,
-		source: async () => ({ sourceNodeId: "n1", markdown: "Draft." }),
+		source: async () => ({
+			sourceNodeId: "n1",
+			markdown: "Draft.",
+			saved: "Draft.",
+		}),
 		latestRun: async () => null,
 		acknowledge: vi.fn(async () => true),
 		...overrides,
@@ -31,7 +36,7 @@ describe("a Lab request", () => {
 		expect(outcome).toEqual({
 			status: "done",
 			result: { cuts: [] },
-			source: { sourceNodeId: "n1", markdown: "Draft." },
+			source: { sourceNodeId: "n1", markdown: "Draft.", saved: "Draft." },
 		});
 		const [args] = call.mock.calls[0] as unknown as [Record<string, unknown>];
 		expect(args).toMatchObject({
@@ -43,6 +48,19 @@ describe("a Lab request", () => {
 		expect(args.sourceHash).toMatch(/^[0-9a-f]{64}$/);
 		expect(d.acknowledge).toHaveBeenCalledWith(args.requestId);
 		expect(d.owner.currentRequestId()).toBeNull();
+	});
+
+	it("sends the text on screen only when it is not the saved text", async () => {
+		const call = vi.fn(async (_: LabBaseArgs) => ({ cuts: [] }));
+		await runLabRequest(deps(), call);
+		const source = { sourceNodeId: "n1", markdown: "_A_", saved: "*A*" };
+		await runLabRequest(deps({ source: async () => source }), call);
+		const [same, other] = call.mock.calls.map(([args]) => args);
+		expect(same).not.toHaveProperty("shown");
+		expect(other).toMatchObject({
+			sourceHash: await sha256Text("*A*"),
+			shown: "_A_",
+		});
 	});
 
 	it("shows nothing when the writer moved to another document meanwhile", async () => {

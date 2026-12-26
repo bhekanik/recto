@@ -39,9 +39,6 @@ function harness(
 	});
 	const t = convexTest(schema, {
 		"./ai/lab.ts": () => import("./lab"),
-		"./ai/normalForm.ts": () => import("./normalForm"),
-		"./ai/review.ts": () => import("./review"),
-		"./ai/transform.ts": () => import("./transform"),
 		"./ai/runs.ts": async () => ({ ...runs, authorizeNextCall }),
 		"./ai/credentials.ts": () => import("./credentials"),
 		"./ai/consent.ts": () => import("./consent"),
@@ -365,16 +362,26 @@ describe("a draft that is not in normal form", () => {
 	const SHOWN = "A _first_ line.\n\nIt has various forms.\n";
 	const PASSAGE = "It has various forms.";
 
-	async function rewrite(t: Harness, text: string) {
+	async function seedUntidy(t: Harness) {
 		const documentId = await seedDocument(t);
 		await t.run(async (ctx) => {
 			await ctx.db.patch(documentId, { markdown: SAVED });
 		});
+		return documentId;
+	}
+
+	async function rewrite(
+		t: Harness,
+		text: string,
+		seeded?: Awaited<ReturnType<typeof seedUntidy>>,
+	) {
+		const documentId = seeded ?? (await seedUntidy(t));
 		return await t.withIdentity({ subject: USER }).action(api.ai.lab.rewrite, {
 			requestId: "rewrite-request",
 			documentId,
 			sourceNodeId: "source",
-			sourceHash: await sha256(text),
+			sourceHash: await sha256(SAVED),
+			...(text === SAVED ? {} : { shown: text }),
 			platform: "test",
 			traceContent: false,
 			passage: PASSAGE,
@@ -402,50 +409,27 @@ describe("a draft that is not in normal form", () => {
 		expect(document?.markdown).toBe(SAVED);
 	});
 
-	it("is read for a rewrite of selected text, and refused for a review that would store its normal form", async () => {
+	it("does not mix the two texts in one request", async () => {
 		const t = harness();
-		stubProvider(() => ({ status: 500 }));
-		const documentId = await seedDocument(t);
-		await t.run(async (ctx) => {
-			await ctx.db.patch(documentId, { markdown: SAVED });
+		const provider = stubProvider(() => ({ content: REPLY }));
+		const documentId = await seedUntidy(t);
+		await rewrite(t, SHOWN, documentId);
+		await expect(rewrite(t, SAVED, documentId)).rejects.toMatchObject({
+			data: { code: "request_conflict" },
 		});
-		const writer = t.withIdentity({ subject: USER });
-		const request = {
-			documentId,
-			sourceNodeId: "source",
-			sourceHash: await sha256(SHOWN),
-			platform: "test",
-			traceContent: false,
-		};
-		await expect(
-			writer.action(api.ai.review.run, {
-				...request,
-				requestId: "review-request",
-				text: SHOWN,
-			}),
-		).rejects.toMatchObject({ data: { code: "document_changed" } });
-		expect((await stored(t)).run).toBeNull();
-		await writer
-			.action(api.ai.transform.run, {
-				...request,
-				requestId: "transform-request",
-				instruction: "Tighten.",
-				selection: PASSAGE,
-			})
-			.catch(() => {});
-		expect((await stored(t)).run).toMatchObject({
-			kind: "transform",
-			sourceMarkdown: SAVED,
-			providerStartedAt: expect.any(Number),
+		expect(await rewrite(t, SHOWN, documentId)).toMatchObject({
+			rewrites: ["It has three forms."],
 		});
+		expect(provider).toHaveBeenCalledOnce();
 	});
 
-	it("is refused when the screen shows other words", async () => {
+	it("is refused before a run starts when the text on screen is too long", async () => {
 		const t = harness();
 		const provider = stubProvider(() => ({ content: REPLY }));
 		await expect(
-			rewrite(t, SHOWN.replace("first", "second")),
-		).rejects.toMatchObject({ data: { code: "document_changed" } });
+			rewrite(t, `${SHOWN}${"é".repeat(475_001)}`),
+		).rejects.toMatchObject({ data: { code: "ai_text_too_long" } });
+		expect((await stored(t)).run).toBeNull();
 		expect(provider).not.toHaveBeenCalled();
 	});
 

@@ -10,7 +10,7 @@ Status: open. Found by the independent checks of pull request #118. None of them
 ## Suggested rewrites
 
 - **A draft that is not saved as it shows** gets a button and a message, not suggestions, until the writer edits it once. This happens in every mode for a reopened draft whose last words are only autosaved. See [assist-reads-drafts-it-did-not-save.md](assist-reads-drafts-it-did-not-save.md).
-- **The first use of Assist on a long draft that is saved in another form** reads the draft once more, on the device and on the server.
+- **The first use of Assist on a long draft that is saved in another form** reads the draft once more on the device.
 - **A comment from "Review the whole draft"** that quotes `*italic*` has no highlight in Raw and Vim, which show `_italic_`. The comment is in the panel.
 - **An open card loses its suggestions when the draft changes**, also from another window. A click on the marked word brings them back at once.
 - **The same sentence with the same problem always shows the same suggestions** until the document closes. The writer cannot ask for new ones unless the sentence changes. After a reload, Assist writes them again.

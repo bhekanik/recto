@@ -49,7 +49,7 @@ export async function readSyncedSource(
 			if (storesAnswer && held !== null) return { error: EDIT_FIRST };
 			const saved = held ?? controller.getRecordedText();
 			return saved !== null && isShownFormOf(markdown, saved)
-				? { sourceNodeId, markdown }
+				? { sourceNodeId, markdown, saved }
 				: { error: NEEDS_EDIT };
 		}
 		if (Date.now() >= deadline) break;

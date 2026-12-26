@@ -8,6 +8,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { snapshotText, type TextSnapshot } from "@/lib/editor/text-snapshot";
 import { normalizeMarkdown } from "@/lib/markdown";
+import { isShownFormOf } from "@/lib/markdown/normalize";
 import { caretAtOffset } from "@/lib/modes/caret";
 import {
 	type DraftLineage,
@@ -758,6 +759,7 @@ export function useDocumentHistory(args: {
 
 	/** Queue a remote head, keeping the newest observation of it. */
 	const queueRemotePointer = useCallback((next: QueuedRemotePointer) => {
+		if (next.revision < confirmedPointerRevisionRef.current) return;
 		const queued = pendingRemotePointerRef.current;
 		if (queued && queued.revision > next.revision) return;
 		pendingRemotePointerRef.current = next;
@@ -1644,14 +1646,19 @@ export function useDocumentHistory(args: {
 			const isShown =
 				markdown === undefined || markdown === handle?.getCanonicalMarkdown();
 			if (!isShown) handle?.seed(markdown, { programmatic: true });
-			if (markdown !== undefined && markdown !== controller.currentMarkdown) {
+			const recorded = controller.currentMarkdown;
+			const isRecorded = markdown === undefined || markdown === recorded;
+			const isSameText =
+				isRecorded ||
+				(isShown && recorded !== null && isShownFormOf(markdown, recorded));
+			if (isRecorded) {
+				controller.commitUnchanged(null);
+			} else {
 				controller.record(markdown, null, { structural: true });
 				controller.flush();
-			} else {
-				controller.commitUnchanged(null);
-				if (!unsavedTextNodeIdsRef.current.has(before)) {
-					unsavedTextNodeIdsRef.current.delete(controller.currentNodeId);
-				}
+			}
+			if (isSameText && !unsavedTextNodeIdsRef.current.has(before)) {
+				unsavedTextNodeIdsRef.current.delete(controller.currentNodeId);
 			}
 			const after = controller.currentNodeId;
 			if (after === before) writingOverrideRef.current = null;
@@ -1797,7 +1804,11 @@ export function useDocumentHistory(args: {
 
 		// Move onto the server's head. The editor is deliberately NOT re-seeded:
 		// the whole point is that the writer keeps what they were looking at.
-		const serverHead = serverCurrentNodeId ?? confirmedHeadNodeIdRef.current;
+		const isQueryBehind =
+			(serverPointerRevision ?? 0) < confirmedPointerRevisionRef.current;
+		const serverHead =
+			(isQueryBehind ? null : serverCurrentNodeId) ??
+			confirmedHeadNodeIdRef.current;
 		if (!serverHead) return;
 		const headText = readText(serverHead, nodesByIdRef.current);
 		// Undefined while the document is not loaded: then no text is the server's.
@@ -1839,8 +1850,9 @@ export function useDocumentHistory(args: {
 		if (isServerText) {
 			// Nothing is unsaved: the server's head IS what is on screen. Publish it
 			// as the server's state, naming the pending work it settles, so the
-			// record is cleared instead of surviving the reload. Newer text that is
-			// not on screen stays new, so the next reconcile shows it.
+			// record is cleared instead of surviving the reload. Text that is ahead of
+			// the head and not on screen is new, and shows before the next edit.
+			editorIdleRef.current = true;
 			const shownAt = serverMarkdown === onScreen ? (serverUpdatedAt ?? 0) : 0;
 			publishProjection(onScreen, "server", shownAt, undefined, {
 				resolvedProjectionId: getPendingProjectionId?.() ?? undefined,
@@ -1850,9 +1862,12 @@ export function useDocumentHistory(args: {
 			// at once, as a commit that asks the server to keep the text it replaces:
 			// an autosave ahead of it would replace that text first.
 			isTextUnseenRef.current = true;
-			controller?.record(onScreen, null);
-			controller?.flush();
-			isTextUnseenRef.current = false;
+			try {
+				controller?.record(onScreen, null);
+				controller?.flush();
+			} finally {
+				isTextUnseenRef.current = false;
+			}
 		}
 		setReconcileTick((tick) => tick + 1);
 	}, [

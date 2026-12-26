@@ -5,6 +5,8 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { EDIT_FIRST } from "@/lib/ai/held-text";
 import { type EditorHandle, SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
+import { insideBlock, insideMarks } from "@/lib/markdown/cut-marks";
+import { shownWording } from "@/lib/markdown/splice";
 import type { Mode } from "@/lib/modes/types";
 import { textEdits } from "@/lib/review/merge";
 import { toast } from "@/lib/ui/toast";
@@ -25,7 +27,9 @@ import {
 	alternativeTargets,
 	articleFix,
 	type Range,
+	rangesOf,
 	type Scope,
+	sentenceAt,
 } from "./targets";
 
 type Deps = {
@@ -37,6 +41,9 @@ type Deps = {
 };
 
 const PASSAGE_CHANGED = "The passage changed. Select it again.";
+const ONE_PARAGRAPH = "Select words in one paragraph to compare.";
+const BREAKS_FORMATTING =
+	"This wording would break the formatting around it, so it was not used.";
 const NOT_KEPT =
 	"The draft changed, so the wording was not kept. Choose it again.";
 
@@ -56,8 +63,25 @@ type Preview = {
 
 type Article = NonNullable<Preview["article"]>;
 
+type Shown = Range & {
+	markdown: string;
+	original: string;
+	words: Map<string, string>;
+};
+
 function groupIn(state: WritingState, groupId: string) {
 	return state.alternatives.find((group) => group.id === groupId);
+}
+
+function isAt(
+	{ detached, location, length }: AlternativeGroup,
+	{ from, to }: Range,
+): boolean {
+	return !detached && location === from && location + length === to;
+}
+
+function rangeOf({ location, length }: AlternativeGroup): Range {
+	return { from: location, to: location + length };
 }
 
 function withGroup(
@@ -120,13 +144,10 @@ function previewIn(
 	const start = groupIn(shown.baseState, shown.groupId);
 	const now = groupIn(state, shown.groupId);
 	if (!start || !now) return null;
-	const passage = {
-		from: start.location,
-		to: start.location + start.length,
-	};
+	const passage = rangeOf(start);
 	const isInPlace = !now.detached && now.activeId === shown.startId;
 	const place = isInPlace
-		? { from: now.location, to: now.location + now.length }
+		? rangeOf(now)
 		: followThroughBlocks(shown.base, markdown).words(passage);
 	if (!place || !isSamePassage(shown.base, passage, markdown, place))
 		return null;
@@ -206,17 +227,7 @@ export function useAlternatives({
 
 	/** The state on the text on screen, the preview's while one shows. */
 	const writing = useCallback((): WritingState => {
-		const shown = previewRef.current;
-		if (shown) {
-			const choice = choosing(
-				shown.baseState,
-				shown.shownId,
-				shown.groupId,
-				shown.base,
-				shown.article ?? undefined,
-			);
-			if (choice) return choice.state;
-		}
+		if (previewRef.current) return previewRef.current.state;
 		const target = resolve();
 		if (!target) return emptyWritingState();
 		return (
@@ -244,7 +255,52 @@ export function useAlternatives({
 			toast(SELECTION_NOT_FOUND, "info");
 			return null;
 		}
-		const next = selection ? alternativeTargets(markdown, selection) : null;
+		const { alternatives } = writing();
+		const inside = (range: Range) => {
+			const block = insideBlock(markdown, range);
+			return block && insideMarks(markdown, block);
+		};
+		const wordsIn = (range: Range, scope?: string) => {
+			if (
+				activeMode !== "rich" ||
+				alternatives.some((group) => isAt(group, range))
+			)
+				return range;
+			const words = inside(range);
+			if (!words) return undefined;
+			const saved = alternatives.find((group) => {
+				if (group.detached) return false;
+				const place = rangeOf(group);
+				if (scope === "word" && group.scope === "word")
+					return place.from <= words.from && words.to <= place.to;
+				const { from, to } = inside(place) ?? place;
+				return from === words.from && to === words.to;
+			});
+			return saved ? rangeOf(saved) : words;
+		};
+		const isCaret = selection?.from === selection?.to;
+		const selected = isCaret ? selection : selection && wordsIn(selection);
+		if (selection && !selected) {
+			toast(ONE_PARAGRAPH, "info");
+			return null;
+		}
+		const found = selected && alternativeTargets(markdown, selected);
+		const { word, sentence, paragraph } = found?.ranges ?? {};
+		const afterMark = selected && sentenceAt(markdown, selected.from + 1);
+		const ranges = rangesOf({
+			word: word && wordsIn(word, "word"),
+			sentence:
+				(sentence && wordsIn(sentence, "sentence")) ??
+				(afterMark ? wordsIn(afterMark, "sentence") : undefined),
+			paragraph: paragraph && wordsIn(paragraph, "paragraph"),
+		});
+		const scopes = ["word", "sentence", "paragraph"] as const;
+		const initial = scopes.find((scope) => ranges[scope]);
+		const next = found &&
+			initial && {
+				ranges,
+				initial: ranges[found.initial] ? found.initial : initial,
+			};
 		if (!next) {
 			toast(
 				"Put the caret in a word, or select the passage to compare.",
@@ -255,7 +311,7 @@ export function useAlternatives({
 		targetsRef.current = { made: next, markdown };
 		setTargets(next);
 		return next;
-	}, [resolve]);
+	}, [resolve, writing, activeMode]);
 
 	/** Open the panel on a passage the Lab pointed at, not the caret's. */
 	const openAt = useCallback(
@@ -270,8 +326,7 @@ export function useAlternatives({
 
 	const follow = useCallback(
 		(range: Range): ((markdown: string) => Range | null) => {
-			const isHere = ({ detached, location, length }: AlternativeGroup) =>
-				!detached && location === range.from && location + length === range.to;
+			const isHere = (group: AlternativeGroup) => isAt(group, range);
 			const group =
 				writing().alternatives.find(isHere) ??
 				previewRef.current?.baseState.alternatives.find(isHere);
@@ -347,15 +402,15 @@ export function useAlternatives({
 			const opened = targetsRef.current;
 			if (!opened?.made.ranges[scope]) return;
 			const { words } = followThroughBlocks(opened.markdown, markdown);
-			const moved = (old?: Range) => (old && words(old)) ?? undefined;
+			const moved = (old?: Range) => old && words(old);
 			const { word, sentence, paragraph } = opened.made.ranges;
 			const made: AlternativeTargets = {
-				ranges: {
+				ranges: rangesOf({
 					word: moved(word),
 					sentence: moved(sentence),
 					paragraph: moved(paragraph),
 					[scope]: place,
-				},
+				}),
 				initial: opened.made.initial,
 			};
 			targetsRef.current = { made, markdown };
@@ -423,19 +478,38 @@ export function useAlternatives({
 			record(chosen.state, chosen.markdown, chosen.markdown);
 			return;
 		}
-		if (!isShown) {
+		if (!isShown && under === shown.base) {
 			const typedOver = followEdits(shown.state, shown.showing, live);
-			const kept = groupIn(typedOver, shown.groupId);
+			const onShow = groupIn(shown.state, shown.groupId);
+			const followed = groupIn(typedOver, shown.groupId);
+			const place =
+				onShow &&
+				(followed && !followed.detached
+					? rangeOf(followed)
+					: followThroughBlocks(shown.showing, live).words(rangeOf(onShow)));
+			const written = onShow?.candidates.find(
+				({ id }) => id === shown.shownId,
+			)?.text;
 			const newer = chosenIn(under);
 			const state = newer
 				? followEdits(newer.state, newer.markdown, live)
 				: writingStateFor(live, controller);
+			const isAttached = followed !== undefined && !followed.detached;
+			const isOnly = (text: string) =>
+				!!written && text.indexOf(written) === text.lastIndexOf(written);
+			const isSure =
+				place &&
+				live.slice(place.from, place.to) === written &&
+				isSamePassage(shown.showing, rangeOf(onShow), live, place) &&
+				(isAttached || (isOnly(shown.showing) && isOnly(live)));
 			const merged =
-				kept &&
-				!kept.detached &&
-				live.slice(kept.location, kept.location + kept.length) === wording &&
+				isSure &&
 				state &&
-				withGroup(state, kept, shown.shownId);
+				withGroup(
+					state,
+					{ ...onShow, location: place.from, length: place.to - place.from },
+					shown.shownId,
+				);
 			if (merged) {
 				record(merged.state, live);
 				return;
@@ -477,7 +551,7 @@ export function useAlternatives({
 				shown.base,
 			);
 			if (!choice) {
-				toast(SELECTION_NOT_FOUND, "info");
+				toast(BREAKS_FORMATTING, "info");
 				return;
 			}
 			target.handle.seed(choice.markdown, { programmatic: true });
@@ -629,10 +703,47 @@ export function useAlternatives({
 		return () => root.removeEventListener("focusin", onFocus);
 	}, [preview, resolve, keep]);
 
+	const shownRef = useRef<Shown>(null);
+	const shownAs = useCallback(
+		(
+			text: string,
+			group: Pick<AlternativeGroup, "id" | "location" | "length"> &
+				Partial<Pick<AlternativeGroup, "candidates">>,
+		): string => {
+			const handle = activeMode === "rich" && resolve()?.handle;
+			if (!handle) return text;
+			const shown = previewRef.current;
+			const start =
+				shown?.groupId === group.id
+					? groupIn(shown.baseState, group.id)
+					: undefined;
+			const markdown =
+				shown && start ? shown.base : handle.getCanonicalMarkdown();
+			const { location: from, length } = start ?? group;
+			const to = from + length;
+			const original = group.candidates?.[0]?.text ?? markdown.slice(from, to);
+			const known = shownRef.current;
+			const isKnown =
+				known?.markdown === markdown &&
+				known.original === original &&
+				known.from === from &&
+				known.to === to;
+			const words = isKnown ? known.words : new Map<string, string>();
+			if (!isKnown) shownRef.current = { markdown, original, from, to, words };
+			const visible =
+				words.get(text) ?? shownWording(markdown, { from, to }, text, original);
+			words.set(text, visible);
+			return visible;
+		},
+		[activeMode, resolve],
+	);
+
 	return {
 		targets,
+		previewGroupId: preview?.groupId ?? null,
 		previewShownId: preview?.shownId ?? null,
 		writing,
+		shownAs,
 		open,
 		openAt,
 		follow,
