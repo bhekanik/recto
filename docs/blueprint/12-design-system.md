@@ -230,7 +230,7 @@ A **quiet status bar** runs along the bottom edge. It is a safety-net surface (P
 | Element | Content | Token / ink |
 |---------|---------|-------------|
 | **Writing view** | The active pane's mode, as a switcher that names the current one | `--text-ui-sm`, `--color-ink-secondary` |
-| **Style marks** | How many marks the style check found, or that it failed; only while the check is on, and not on phones | `--text-ui-sm`, `--color-ink-tertiary` |
+| **Suggestions** | How many suggestions the writing check has, or that it failed. It opens the writing check. Only while a check is on, and not on phones | `--text-ui-sm`, `--color-ink-tertiary` |
 | **Word count** | Live word count (D15, README §4 P7). It opens this session, today, days in a row, reading time and the word goal | `--text-ui-sm`, `--color-ink-tertiary`; secondary on hover |
 | **Sync** | Saved / saving / not synced (§5) | semantic colors per §5 |
 
