@@ -34,6 +34,7 @@
 | [ADR-18](#adr-18--shadcn-ui-is-the-component-system-compose-dont-reinvent) | shadcn/ui is the component system; compose, don't reinvent | D13, P3 |
 | [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit) | One edit is one transaction: `documents.commitEdit` | D8, D10 |
 | [ADR-20](#adr-20--light-theme-paper-palette--appearance-setting-reverses-d13) | Light theme: Paper palette + appearance setting, reverses D13 | **Reverses D13**; locks D-N5 |
+| [ADR-30](#adr-30--a-reviewer-continues-from-their-own-open-suggestions) | A reviewer continues from their own open suggestions | plan 010 |
 | [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed) | Accepting suggestions is a three-way merge of what the owner reviewed | plan 010 |
 | [ADR-41](#adr-41--a-stored-draft-is-judged-by-its-place-in-the-undo-tree) | A stored draft is judged by its place in the undo tree | D8, D10, D11 |
 | [ADR-42](#adr-42--the-nightly-sweeps-run-in-bounded-steps-and-delete-only-on-complete-evidence) | Nightly sweeps run in bounded steps and delete only on complete evidence | — |
@@ -634,6 +635,7 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 | ADR-16 | D8 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`../plan/phase-0-spikes.md`](../plan/phase-0-spikes.md) |
 | ADR-19 | D8, D10 | [`07-undo-tree.md`](./07-undo-tree.md), [`10-sync-persistence.md`](./10-sync-persistence.md), [`03-data-model.md`](./03-data-model.md) |
 | ADR-20 | Reverses D13; locks D-N5 | [`12-design-system.md`](./12-design-system.md), [`../../packages/design-tokens/tokens.json`](../../packages/design-tokens/tokens.json) |
+| ADR-30 | — | [`03-data-model.md`](./03-data-model.md) |
 | ADR-41 | D8, D10, D11 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-42 | — | [`03-data-model.md`](./03-data-model.md), [`07-undo-tree.md`](./07-undo-tree.md) |
 | ADR-46 | D8, D11, D15 | [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md) |
@@ -1166,6 +1168,40 @@ And deleting the Clerk user does not cover it: Clerk's own Sign in with Apple gu
 
 - [`../../plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §4.1, §10 · [`03-data-model.md`](./03-data-model.md) §1.2, §3.4–§3.6 · [`10-sync-persistence.md`](./10-sync-persistence.md) §8 · [`11-clipboard-export.md`](./11-clipboard-export.md)
 - [App Store Review Guideline 5.1.1(v)](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) · [Apple TN3194 — Handling account deletions and revoking tokens for Sign in with Apple](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple) · [Clerk Backend API — Delete user](https://clerk.com/docs/reference/backend-api/tag/Users#operation/DeleteUser)
+
+---
+
+## ADR-30 — A reviewer continues from their own open suggestions
+
+**Status:** Accepted (2026-12-26). Extends [ADR-40](#adr-40--accepting-suggestions-is-a-three-way-merge-of-what-the-owner-reviewed).
+
+### Context
+
+A reviewer who reopened a shared draft saw only the owner's text. Their next suggestion started from that text and moved the branch head, so the owner's review lost every suggestion from the earlier visit. The status bar said "Saved" whether or not the server had accepted a suggestion.
+
+### Decision
+
+**1. The server returns the reviewer's own open suggestions.** `getReviewerDocument` adds `suggestions` for a `suggester` who has an open branch. It never returns another reviewer's branch. The older fields keep their meaning, so a page from before the release still works.
+
+**2. Text that merges cleanly is shown merged.** If the owner has written since, and nothing conflicts, the reviewer sees the owner's newer text with their suggestions in it. Their next suggestion is written on the owner's current node, so the merge in ADR-40 still starts from an owner node. If something conflicts, the reviewer continues on their own version and the owner decides.
+
+**3. The browser saves text, one state at a time.** `SuggestionSaver` sends the newest text as a child of the last node the server accepted. Undo is saved the same way, so the branch ends at what the reviewer sees. A failed save keeps the text, shows "Not synced" and offers another try. The next edit also sends everything that is missing.
+
+**4. The page does not follow the owner's later edits while it is open.** An unfocused pane used to take the owner's new text and drop the reviewer's.
+
+### Alternatives rejected
+
+- **Rebuild the merged text in the browser.** Rejected. It needs the owner's history, which a reviewer must not receive.
+- **Write a node when the reviewer opens the draft.** Rejected. Opening a draft must not change what the owner sees.
+
+### Consequences
+
+- When a suggestion conflicts with the owner's newer text, the reviewer does not see that newer text until the owner accepts or rejects.
+- Two open tabs of the same reviewer still replace each other's suggestions: see [`../issues/reviewer-suggestions-in-two-tabs.md`](../issues/reviewer-suggestions-in-two-tabs.md).
+
+### References
+
+- `lib/review/reviewer-sessions.test.ts` · `lib/review/suggestion-saver.test.ts`
 
 ---
 

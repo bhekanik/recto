@@ -1,0 +1,259 @@
+import { convexTest } from "convex-test";
+import { describe, expect, it } from "vitest";
+import { api } from "@/convex/_generated/api";
+import type { Id } from "@/convex/_generated/dataModel";
+import schema from "@/convex/schema";
+import { computePatch, encodePatch } from "@/lib/history/patch";
+
+const modules = {
+	"../../convex/documents.ts": () => import("@/convex/documents"),
+	"../../convex/review.ts": () => import("@/convex/review"),
+	"../../convex/_generated/api.js": () => import("@/convex/_generated/api"),
+};
+
+const OWNER = { subject: "owner-user", email: "owner@example.com" };
+const REVIEWER = { subject: "reviewer-user", email: "reviewer@example.com" };
+const OTHER = { subject: "other-user", email: "other@example.com" };
+
+const TEXT =
+	"The harbour was quiet that morning.\n\nNobody told the gulls.\n\nThe boats stayed in.";
+
+async function setup() {
+	const t = convexTest(schema, modules);
+	const owner = t.withIdentity(OWNER);
+	const { documentId, rootNodeId } = await owner.mutation(
+		api.documents.create,
+		{},
+	);
+	let head = rootNodeId;
+	let ownerMarkdown = "";
+	const ownerWrites = async (markdown: string, writing?: string) => {
+		const nodeId = crypto.randomUUID();
+		const result = await owner.mutation(api.documents.commitEdit, {
+			documentId,
+			node: {
+				nodeId,
+				parentNodeId: head,
+				patch: encodePatch(computePatch(ownerMarkdown, markdown)),
+				selection: null,
+				origin: "device-owner",
+				createdAt: Date.now(),
+				writing,
+			},
+			markdown,
+			wordCount: 1,
+			title: "Harbour",
+			expectedHeadNodeId: head,
+			clientMutationId: crypto.randomUUID(),
+		});
+		expect(result.committed).toBe(true);
+		head = nodeId;
+		ownerMarkdown = markdown;
+	};
+	const readOwner = async () => {
+		const doc = await t.run((ctx) => ctx.db.get(documentId));
+		head = doc?.currentNodeId ?? head;
+		ownerMarkdown = doc?.markdown ?? ownerMarkdown;
+		return ownerMarkdown;
+	};
+	const share = (email: string, role: "suggester" | "commenter") =>
+		owner.mutation(api.review.addShare, { documentId, email, role });
+	const read = (who: typeof OWNER) =>
+		t.withIdentity(who).query(api.review.getReviewerDocument, { documentId });
+	const open = async (who: typeof OWNER) => {
+		const seen = await read(who);
+		const session = seen.suggestions ?? {
+			markdown: seen.markdown,
+			baseNodeId: seen.baseNodeId,
+			baseMarkdown: seen.markdown,
+		};
+		let saved = { nodeId: session.baseNodeId, markdown: session.baseMarkdown };
+		let markdown = session.markdown;
+		const replace = async (from: string, to: string) => {
+			expect(markdown).toContain(from);
+			markdown = markdown.replace(from, to);
+			const nodeId = crypto.randomUUID();
+			await t.withIdentity(who).mutation(api.review.reviewerAppend, {
+				documentId,
+				nodeId,
+				parentNodeId: saved.nodeId,
+				patch: encodePatch(computePatch(saved.markdown, markdown)),
+				selection: null,
+				createdAt: Date.now(),
+			});
+			saved = { nodeId, markdown };
+		};
+		return { markdown, replace };
+	};
+	const branches = () =>
+		owner.query(api.review.listOpenBranches, { documentId });
+	const diff = (branchId: Id<"reviewBranches">) =>
+		owner.query(api.review.getBranchDiff, { documentId, branchId });
+	const accept = async () => {
+		const [branch] = await branches();
+		if (!branch) throw new Error("No open branch");
+		await owner.mutation(api.review.acceptBranch, {
+			documentId,
+			branchId: branch._id,
+			reviewed: (await diff(branch._id)).reviewed,
+		});
+		return readOwner();
+	};
+	const reject = async () => {
+		const [branch] = await branches();
+		if (!branch) throw new Error("No open branch");
+		await owner.mutation(api.review.rejectBranch, {
+			documentId,
+			branchId: branch._id,
+		});
+	};
+	await ownerWrites(TEXT);
+	await share(REVIEWER.email, "suggester");
+	return {
+		ownerWrites,
+		readOwner,
+		share,
+		read,
+		open,
+		branches,
+		diff,
+		accept,
+		reject,
+	};
+}
+
+describe("a reviewer who comes back", () => {
+	it("continues from their own suggestions, and one accept takes both sessions", async () => {
+		const s = await setup();
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+
+		const second = await s.open(REVIEWER);
+		expect(second.markdown).toBe(TEXT.replace("quiet", "still"));
+		await second.replace("stayed in", "stayed home");
+
+		expect(await s.branches()).toHaveLength(1);
+		expect(await s.accept()).toBe(
+			TEXT.replace("quiet", "still").replace("stayed in", "stayed home"),
+		);
+		expect((await s.read(REVIEWER)).suggestions).toBeNull();
+	});
+
+	it("sees the owner's newer text with their suggestions in it, and neither is lost on accept", async () => {
+		const s = await setup();
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		await s.ownerWrites(TEXT.replace("Nobody", "No one"));
+
+		const second = await s.open(REVIEWER);
+		const both = TEXT.replace("quiet", "still").replace("Nobody", "No one");
+		expect(second.markdown).toBe(both);
+		await second.replace("stayed in", "stayed home");
+
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		expect(await s.diff(branch._id)).toMatchObject({
+			hasConflicts: false,
+			mergeable: true,
+		});
+		expect(await s.accept()).toBe(both.replace("stayed in", "stayed home"));
+	});
+
+	it("keeps their own version of a passage that the owner also changed, still marked as a conflict", async () => {
+		const s = await setup();
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		await s.ownerWrites(TEXT.replace("quiet", "loud"));
+
+		const second = await s.open(REVIEWER);
+		expect(second.markdown).toBe(TEXT.replace("quiet", "still"));
+		await second.replace("stayed in", "stayed home");
+
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		expect((await s.diff(branch._id)).hasConflicts).toBe(true);
+		expect(await s.readOwner()).toContain("loud");
+	});
+
+	it("keeps writing after the owner accepts, and only the new change is suggested", async () => {
+		const s = await setup();
+		const session = await s.open(REVIEWER);
+		await session.replace("quiet", "still");
+		const accepted = await s.accept();
+		await session.replace("stayed in", "stayed home");
+
+		const [branch] = await s.branches();
+		if (!branch) throw new Error("No open branch");
+		const diff = await s.diff(branch._id);
+		expect(diff.currentMarkdown).toBe(accepted);
+		expect(diff.branchMarkdown).toBe(
+			accepted.replace("stayed in", "stayed home"),
+		);
+		expect(diff.hasConflicts).toBe(false);
+	});
+
+	it("starts from the owner's text after a rejection", async () => {
+		const s = await setup();
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		await s.reject();
+		expect((await s.open(REVIEWER)).markdown).toBe(TEXT);
+	});
+});
+
+describe("what a grantee can read", () => {
+	it("returns no other reviewer's suggestions", async () => {
+		const s = await setup();
+		await s.share(OTHER.email, "suggester");
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		const seen = await s.read(OTHER);
+		expect(seen.suggestions).toBeNull();
+		expect(JSON.stringify(seen)).not.toContain("still");
+	});
+
+	it("returns none of the owner's older text, wordings or cut passages", async () => {
+		const s = await setup();
+		await (await s.open(REVIEWER)).replace("stayed in", "stayed home");
+		const writing = JSON.stringify({
+			version: 1,
+			alternatives: [
+				{
+					id: "g",
+					scope: "word",
+					location: TEXT.indexOf("quiet"),
+					length: 5,
+					candidates: [
+						{ id: "a", text: "quiet", author: "human" },
+						{ id: "b", text: "private wording", author: "human" },
+					],
+					activeId: "a",
+					detached: false,
+				},
+			],
+		});
+		await s.ownerWrites(
+			`${TEXT}\n\nA passage the owner removed later.`,
+			writing,
+		);
+		await s.ownerWrites(TEXT);
+		const seen = await s.read(REVIEWER);
+		expect(Object.keys(seen).sort()).toEqual([
+			"baseNodeId",
+			"markdown",
+			"suggestions",
+			"title",
+		]);
+		expect(Object.keys(seen.suggestions ?? {}).sort()).toEqual([
+			"baseMarkdown",
+			"baseNodeId",
+			"markdown",
+		]);
+		expect(JSON.stringify(seen)).not.toContain("private wording");
+		expect(JSON.stringify(seen)).not.toContain("removed later");
+	});
+
+	it("returns only the owner's text to a commenter", async () => {
+		const s = await setup();
+		await (await s.open(REVIEWER)).replace("quiet", "still");
+		await s.share(REVIEWER.email, "commenter");
+		const seen = await s.read(REVIEWER);
+		expect(seen.markdown).toBe(TEXT);
+		expect(seen.suggestions).toBeNull();
+	});
+});

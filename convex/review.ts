@@ -432,6 +432,20 @@ export const documentShareState = query({
 	},
 });
 
+function findOpenBranch(
+	ctx: QueryCtx | MutationCtx,
+	documentId: Id<"documents">,
+	reviewerUserId: string,
+): Promise<Doc<"reviewBranches"> | null> {
+	return ctx.db
+		.query("reviewBranches")
+		.withIndex("by_document_reviewer", (q) =>
+			q.eq("documentId", documentId).eq("reviewerUserId", reviewerUserId),
+		)
+		.filter((q) => q.eq(q.field("status"), "open"))
+		.first();
+}
+
 /**
  * Reviewer suggestion append. APPEND-ONLY, access-gated at "suggester".
  * Inserts an immutable docNode (origin `review:<reviewerUserId>`) and
@@ -460,14 +474,7 @@ export const reviewerAppend = mutation({
 		);
 
 		const ownOrigin = `review:${userId}`;
-		const ownOpenBranch = () =>
-			ctx.db
-				.query("reviewBranches")
-				.withIndex("by_document_reviewer", (q) =>
-					q.eq("documentId", args.documentId).eq("reviewerUserId", userId),
-				)
-				.filter((q) => q.eq(q.field("status"), "open"))
-				.first();
+		const ownOpenBranch = () => findOpenBranch(ctx, args.documentId, userId);
 
 		const existing = await ctx.db
 			.query("docNodes")
@@ -1341,11 +1348,51 @@ export const rejectBranch = mutation({
 // Phase C — reviewer editing session + owner review surface
 // ---------------------------------------------------------------------------
 
+type OpenSuggestions = {
+	markdown: string;
+	baseNodeId: string;
+	baseMarkdown: string;
+};
+
+function openSuggestions(
+	doc: Doc<"documents">,
+	branch: Doc<"reviewBranches">,
+	rows: Doc<"docNodes">[],
+	ownerMarkdown: string,
+): OpenSuggestions | null {
+	const nodes = rows.map(toServerNode);
+	const fork = forkNodeId(branch, rows);
+	if (fork === null) return null;
+	try {
+		const suggested = materialize(branch.headNodeId, nodes);
+		const unchanged = {
+			markdown: suggested,
+			baseNodeId: branch.headNodeId,
+			baseMarkdown: suggested,
+		};
+		if (fork === doc.currentNodeId) return unchanged;
+		const merge = mergeBranch(
+			materialize(fork, nodes),
+			ownerMarkdown,
+			suggested,
+		);
+		if (merge.conflicts.length > 0) return unchanged;
+		return {
+			markdown: merge.markdown,
+			baseNodeId: doc.currentNodeId,
+			baseMarkdown: ownerMarkdown,
+		};
+	} catch {
+		return null;
+	}
+}
+
 /**
  * Read a shared document FOR A GRANTEE (access ≥ commenter). `documents.get` is
  * owner-only and returns null for a reviewer, so this is the reviewer-side seed
  * source: it materializes the owner's CURRENT node and returns the title +
- * markdown + the base nodeId the reviewer branch will fork from.
+ * markdown + the base nodeId the reviewer branch will fork from. A `suggester`
+ * with an open branch also gets `suggestions`, their own work to continue.
  *
  * READ-ONLY: this only resolves the share (lazy granteeUserId binding happens on
  * the first reviewerAppend mutation) and never writes the documents row. The
@@ -1355,7 +1402,7 @@ export const rejectBranch = mutation({
 export const getReviewerDocument = query({
 	args: { documentId: v.id("documents") },
 	handler: async (ctx, args) => {
-		const { doc } = await requireDocumentAccess(
+		const { doc, role, userId } = await requireDocumentAccess(
 			ctx,
 			args.documentId,
 			"commenter",
@@ -1365,6 +1412,10 @@ export const getReviewerDocument = query({
 			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
 			.collect();
 		const nodes = rows.map(toServerNode);
+		const branch =
+			role === "suggester"
+				? await findOpenBranch(ctx, args.documentId, userId)
+				: null;
 		let markdown = doc.markdown;
 		// Prefer the materialized current node (canonical) but fall back to the
 		// stored markdown if the node graph can't be walked (legacy/edge).
@@ -1377,6 +1428,7 @@ export const getReviewerDocument = query({
 			title: doc.title,
 			markdown,
 			baseNodeId: doc.currentNodeId,
+			suggestions: branch && openSuggestions(doc, branch, rows, markdown),
 		};
 	},
 });
