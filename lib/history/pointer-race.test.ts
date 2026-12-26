@@ -6397,6 +6397,28 @@ describe("two windows were both typed in", () => {
 			]);
 		});
 
+		it("saves a document that was too large when the writer shortens it and then discards", async () => {
+			const server = await backend();
+			const window = await refused(server);
+			await server.saveAhead("Start. Theirs.\n");
+			window.s.render(await server.asSeen());
+			window.s.run(() => window.s.history.resolveBlockedWrite());
+			await refuseNext(NAMES.commitEdit, "Too large", "too_large");
+			expect(window.s.history.blockedWrite?.code).toBe("too_large");
+			expect(window.handle.text).toBe(MINE);
+			window.s.type("Mine.\n");
+			await settle(600);
+			expect(outstanding()).toHaveLength(0);
+			window.s.run(() => window.s.history.resolveBlockedWrite());
+			await finish(window, server, "Mine.\n");
+			expect(await server.history()).toEqual([
+				"",
+				"Start.\n",
+				"Start. Theirs.\n",
+				"Mine.\n",
+			]);
+		});
+
 		it.each([
 			["has not loaded", false],
 			["has loaded", true],
