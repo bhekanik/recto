@@ -692,7 +692,7 @@ export const rewrite = action({
 				{ role: "system", content: REWRITE_PROMPT },
 				{
 					role: "user",
-					content: `Draft, with the passage between ⟦ and ⟧:\n${source.slice(0, passageFrom)}⟦${passage}⟧${source.slice(passageTo)}\n\nProblem: ${problem}\nPassage: ${passage}`,
+					content: `Passage to rewrite:\n${passage}\n\nProblem: ${problem}\n\nDraft that the rewrite goes into, with ⟦…⟧ in its place:\n${source.slice(0, passageFrom)}⟦…⟧${source.slice(passageTo)}`,
 				},
 			],
 			parse: ([reply = ""], source) =>
