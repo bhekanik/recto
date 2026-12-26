@@ -17,8 +17,8 @@ import type { CommentHighlight } from "@/lib/review/comment-decorations-cm";
 import type { CommentMark } from "@/lib/review/comment-decorations-pm";
 import {
 	ADD_COMMENT_SUMMON_EVENT,
+	commentingFlag,
 	dispatchSetComments,
-	setCommentingEnabledMirror,
 	subscribeOpenComment,
 } from "@/lib/review/summon";
 import { useAccessQuery } from "@/lib/review/use-access-query";
@@ -75,7 +75,7 @@ export function useCommentHighlights({
 	// document value). Keep the out-of-tree selection toolbar's "comment" button in
 	// sync with whether commenting is available on the active doc.
 	useEffect(() => {
-		setCommentingEnabledMirror(canComment);
+		commentingFlag.set(canComment);
 	}, [canComment]);
 
 	const activeComments = useAccessQuery(

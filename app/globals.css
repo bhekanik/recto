@@ -358,6 +358,7 @@
 /* Headings — bold sans, comfortable but calm spacing, em-sized so they scale
    with the reading zoom. */
 :is(.milkdown, .recto-preview) :is(h1, h2, h3, h4, h5, h6) {
+	scroll-margin-block-start: var(--space-5);
 	font-family: var(--reading-font, var(--font-app-sans));
 	font-weight: 700;
 	letter-spacing: -0.015em;
