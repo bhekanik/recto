@@ -119,6 +119,32 @@ export function halfMarksFinder(markdown: string): (range: Range) => Range[] {
 			.filter((half) => half.from < to && from < half.to);
 }
 
+/**
+ * `range` without the marks that hold all of it and no other text. A link that
+ * is written as its own target stays: other words would lose the target.
+ */
+export function insideMarks(markdown: string, range: Range): Range {
+	let inside = range;
+	const walk = (node: Nodes) => {
+		const { from, to } = rangeOf(node);
+		if (inside.from < from || to < inside.to) return;
+		const mark = markOf(node, markdown);
+		if (
+			mark &&
+			inside.from <= mark.content.from &&
+			mark.content.to <= inside.to
+		) {
+			const { open, close } = mark.around("x");
+			const isWritten = markdown.slice(from, to).startsWith(open);
+			if (!isWritten || !markdown.slice(from, to).endsWith(close)) return;
+			inside = mark.content;
+		}
+		if ("children" in node) node.children.forEach(walk);
+	};
+	walk(bodyOf(readTree(markdown), markdown));
+	return inside;
+}
+
 export function withStars(mark: Mark, markdown: string): Mark {
 	if (markdown[mark.from] !== "_") return mark;
 	const { open, close } = mark.around("");

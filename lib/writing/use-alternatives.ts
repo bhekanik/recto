@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Id } from "@/convex/_generated/dataModel";
 import { type EditorHandle, SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
+import { insideMarks } from "@/lib/markdown/cut-marks";
+import { shownWording } from "@/lib/markdown/splice";
 import type { Mode } from "@/lib/modes/types";
 import { textEdits } from "@/lib/review/merge";
 import { toast } from "@/lib/ui/toast";
@@ -57,6 +59,13 @@ type Article = NonNullable<Preview["article"]>;
 
 function groupIn(state: WritingState, groupId: string) {
 	return state.alternatives.find((group) => group.id === groupId);
+}
+
+function isAt(
+	{ detached, location, length }: AlternativeGroup,
+	{ from, to }: Range,
+): boolean {
+	return !detached && location === from && location + length === to;
 }
 
 function withGroup(
@@ -243,7 +252,21 @@ export function useAlternatives({
 			toast(SELECTION_NOT_FOUND, "info");
 			return null;
 		}
-		const next = selection ? alternativeTargets(markdown, selection) : null;
+		const { alternatives } = writing();
+		const wordsIn = (range: Range) =>
+			activeMode !== "rich" || alternatives.some((group) => isAt(group, range))
+				? range
+				: insideMarks(markdown, range);
+		const found = selection && alternativeTargets(markdown, wordsIn(selection));
+		const next = found && {
+			...found,
+			ranges: Object.fromEntries(
+				Object.entries(found.ranges).map(([scope, range]) => [
+					scope,
+					wordsIn(range),
+				]),
+			),
+		};
 		if (!next) {
 			toast(
 				"Put the caret in a word, or select the passage to compare.",
@@ -254,7 +277,7 @@ export function useAlternatives({
 		targetsRef.current = { made: next, markdown };
 		setTargets(next);
 		return next;
-	}, [resolve]);
+	}, [resolve, writing, activeMode]);
 
 	/** Open the panel on a passage the Lab pointed at, not the caret's. */
 	const openAt = useCallback(
@@ -269,8 +292,7 @@ export function useAlternatives({
 
 	const follow = useCallback(
 		(range: Range): ((markdown: string) => Range | null) => {
-			const isHere = ({ detached, location, length }: AlternativeGroup) =>
-				!detached && location === range.from && location + length === range.to;
+			const isHere = (group: AlternativeGroup) => isAt(group, range);
 			const group =
 				writing().alternatives.find(isHere) ??
 				previewRef.current?.baseState.alternatives.find(isHere);
@@ -627,10 +649,24 @@ export function useAlternatives({
 		return () => root.removeEventListener("focusin", onFocus);
 	}, [preview, resolve, keep]);
 
+	const shownAs = useCallback(
+		(
+			text: string,
+			{ location, length }: Pick<AlternativeGroup, "location" | "length">,
+		): string => {
+			const handle = activeMode === "rich" && resolve()?.handle;
+			if (!handle) return text;
+			const passage = { from: location, to: location + length };
+			return shownWording(handle.getCanonicalMarkdown(), passage, text);
+		},
+		[activeMode, resolve],
+	);
+
 	return {
 		targets,
 		previewShownId: preview?.shownId ?? null,
 		writing,
+		shownAs,
 		open,
 		openAt,
 		follow,

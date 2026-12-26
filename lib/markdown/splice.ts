@@ -18,7 +18,7 @@ import {
 } from "./cut-marks";
 import { bodyOf } from "./frontmatter";
 import { readTree } from "./parse";
-import { charactersIn, textOf } from "./visible-text";
+import { charactersIn, readVisible, textOf } from "./visible-text";
 
 type Block = Range & { kind: string; start: number; code: string | null };
 type Unit = Range & {
@@ -524,4 +524,20 @@ export function wordingIn(
 ): string {
 	const { text, before, after } = balanced(markdown, passage, split);
 	return " ".repeat(before) + text + " ".repeat(after);
+}
+
+/** `text`, a wording of `passage`, as a reader sees it there. */
+export function shownWording(
+	markdown: string,
+	passage: Range,
+	text: string,
+): string {
+	const root = bodyOf(readTree(markdown), markdown);
+	if (marksCutBy(root, markdown, passage).isInCode) return text;
+	const isOnShow = markdown.slice(passage.from, passage.to) === text;
+	const wording = isOnShow ? passageIn(markdown, passage) : text;
+	const isLineStart = /(?:^|\n)$/.test(markdown.slice(0, passage.from));
+	const lead = isLineStart ? "" : "x ";
+	const shown = readVisible(lead + wording, markdown).text.slice(lead.length);
+	return shown.trim() || text;
 }

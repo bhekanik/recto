@@ -12,7 +12,7 @@ import {
 	validateWritingState,
 	type WritingState,
 } from "@/lib/writing/state";
-import { applied } from "./cut-marks";
+import { applied, insideMarks } from "./cut-marks";
 import { parseMarkdown } from "./parse";
 import { spliceMarkdown, spliceOut } from "./splice";
 
@@ -452,4 +452,24 @@ it.each([1, 2, 3])("goes to a wording and back (seed %i)", (seed) => {
 		);
 	}
 	expect(refused).toBeLessThan(15);
+});
+
+it.each([
+	["⟦[**⟪home⟫**](https://x.example)⟧ now.\n"],
+	["⟦**⟪One sentence.⟫⟧** Next.\n"],
+	["Use ⟦`` ⟪a`b⟫ ``⟧ now.\n"],
+	["Go ⟦⟪[home][]⟫⟧ now.\n\n[home]: https://x.example\n"],
+	["Go ⟦⟪[home]⟫⟧ now.\n\n[home]: https://x.example\n"],
+	["Go ⟦⟪<https://x.example>⟫⟧ now.\n"],
+	["⟦⟪**one** and **two**⟫⟧ now.\n"],
+	["One ⟦⟪**the**sis⟫⟧ now.\n"],
+])("finds the words inside the marks in %s", (marked) => {
+	const placeOf = (sign: string) =>
+		marked.slice(0, marked.indexOf(sign)).replace(/[⟦⟧⟪⟫]/g, "").length;
+	const markdown = marked.replace(/[⟦⟧⟪⟫]/g, "");
+	const range = { from: placeOf("⟦"), to: placeOf("⟧") };
+	expect(insideMarks(markdown, range)).toEqual({
+		from: placeOf("⟪"),
+		to: placeOf("⟫"),
+	});
 });
