@@ -196,11 +196,14 @@ What we use instead is exactly what the single-user, lossless-Markdown design ca
 Two stores hold the studio's preferences, and the boundary between them is a
 product decision, not a technical one.
 
-**localStorage holds everything**, under `recto:studio-settings`. It is
-synchronous, so the studio never flashes defaults while a Convex query is in
-flight; it is what the pre-paint appearance script reads; and it is the whole
-story while signed out or offline. A device id lives beside it under
-`recto:device-id` — a random UUID, no fingerprinting.
+**localStorage holds everything**, under `recto:studio-settings`, except the
+dictionary and the checks turned off. Those belong to one account, so they are
+only in `recto:account-settings:<user id>` with that account's synced settings.
+
+`recto:studio-settings` is synchronous, so the studio never flashes defaults
+while a Convex query is in flight; it is what the pre-paint appearance script
+reads; and it is the whole story while signed out or offline. A device id lives
+beside it under `recto:device-id` — a random UUID, no fingerprinting.
 
 **Convex holds a subset**, in the `settings` table as one opaque JSON object.
 The test for what belongs there is whether the setting is about the **writer**
@@ -217,6 +220,7 @@ or about the **screen in front of them**.
 |---|---|
 | `theme` | Taste, not environment. The palette is part of how the writer's studio looks to them, and it should follow onto a new machine. (`appearance` decides *whether* a dark palette applies at all, which is why the two split differently.) |
 | `readingFont`, `spellcheck`, `smartPaste` | How the writer works with text. |
+| `englishVariety`, `readingAudience`, `dictionary`, `checksOff` | What the writing check accepts (ADR-22). |
 | `diffGranularity`, `diffLayout` | How they read their own history. |
 | `wordGoalTarget`, `wordGoalKind`, `dailyGoalTarget`, `goalStyle`, `goalScope` | Goals belong to the writer. The streak data behind them (`writingStats`) is already per-user, so keeping the target per-device would have shown one person two different goals against one streak. |
 | `typewriter`, `focusDim`, `focusDimScope` | Focus-mode habits. |
@@ -239,9 +243,9 @@ or about the **screen in front of them**.
    recent click survives *and* a stale tab cannot revert another device. An
    acknowledgement clears only the keys whose revision is unchanged, so a change
    made while the save was in flight is not marked saved by it. A failed save
-   (offline, rejected) leaves those keys dirty, persists them to
-   `recto:settings-dirty` so a reload does not lose them, and a backoff timer
-   re-sends; the backoff stops after six attempts but a later change or an
+   (offline, rejected) leaves those keys dirty, persists them in
+   `recto:account-settings:<user id>` so a reload does not lose them, and a backoff
+   timer re-sends; the backoff stops after six attempts but a later change or an
    `online` event resumes it.
 4. **A key the server does not carry keeps its local value, and a key this
    BUILD does not know is carried through untouched.** `SYNCED_KEYS` is compiled

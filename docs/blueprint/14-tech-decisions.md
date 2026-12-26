@@ -1091,7 +1091,7 @@ Two smaller gaps came from the same direction: an offline-created document has n
 
 - **Every push is compare-and-set.** The hook tracks which settings *this device* changed and has not had accepted, each with the revision it was at when the request went out. On a lost CAS it takes the winner's values for everything else, keeps the writer's own change, and writes again on top of the winner's stamp. An unconditional whole-object write is how a tab left open overnight silently reverts a week of settings from another device the moment someone toggles one thing in it.
 - **An acknowledgement only clears what was actually sent.** A save carries a snapshot of the values at the moment it left; if the writer changes one of those keys while the request is in flight, the acknowledgement covers the *old* value. Comparing revisions clears only the keys the server really received, and the rest are flushed again.
-- **A failed save is retried, not dropped, and the work survives a reload.** Offline or rejected, the dirty keys stay dirty, a backoff timer re-sends them, and the key set is persisted to `recto:settings-dirty`. The backoff gives up after six attempts, but a later change or an `online` event resets it — a retry loop that stops permanently is how a laptop that was offline at bedtime is still holding the change at breakfast.
+- **A failed save is retried, not dropped, and the work survives a reload.** Offline or rejected, the dirty keys stay dirty, a backoff timer re-sends them, and the key set is persisted in `recto:account-settings:<user id>`. The backoff gives up after six attempts, but a later change or an `online` event resets it — a retry loop that stops permanently is how a laptop that was offline at bedtime is still holding the change at breakfast.
 - **Unknown properties are carried through untouched** (`pickUnknown` / `serializeSynced`). `SYNCED_KEYS` is compiled from the running build's `DEFAULTS`, so an older web client's idea of "the whole object" is missing every setting a newer native client added; writing that back would delete them for every device. Chosen over making `save` a server-side key patch because the offline path already forces key-level reasoning on the client, and this keeps the whole-object contract W10–W12 were given.
 
 `updatedAt` is strictly increasing so two saves in one millisecond cannot share a stamp and let a stale CAS pass.
@@ -1226,6 +1226,40 @@ The rule is on the read. A page that was open before the owner's latest edit can
 ### References
 
 - `lib/review/reviewer-sessions.test.ts` · `lib/review/suggestion-saver.test.ts` · `lib/review/use-reviewer-history.test.ts`
+
+---
+
+## ADR-32 — The Mac shows errors in words for the writer
+
+**Status:** Accepted (2026-12-26). Extends [`../../apple/Packages/NATIVE_CORE.md`](../../apple/Packages/NATIVE_CORE.md).
+
+### Context
+
+The Mac put the text of a Swift error on the screen. A writer could read `staleGeneration(expected: 4, actual: 5)`, "Clerk returned no JWT for the "convex" template" or a server request id. When a choice between two versions failed, the banner did not say so. When the server refused a change for good, the banner said "Sync failed" and offered nothing, the same as for a lost connection.
+
+### Decision
+
+**1. Each Recto error type has words for the writer.** They are in `errorDescription`. The technical text stays in `String(describing:)`, which the log uses.
+
+**2. One function chooses what reaches the screen.** `writerMessage(_:otherwise:)` returns the words of a Recto error, of a server error that has a code, and of the system's file and network errors. For all other errors it returns the fallback of the caller, which says what happened to the text and what to do next.
+
+**3. A document that can't sync says why, and offers a copy.** `DocumentState.syncBlock` is set while a queued change is parked. The banner names the reason and has "Export a copy…". The status bar says "Not synced", as on the web. A change that Recto will send again shows a different message, because the writer has nothing to do.
+
+**4. A failed choice shows its reason in the conflict banner.** The two choices stay on screen. A choice made before the other version reaches this Mac used to do nothing. It now says that the other version is missing.
+
+### Alternatives rejected
+
+- **Show the server's message for a refused change.** It names fields and byte counts, and it can change without a Mac release.
+- **Delete the refused change from the banner.** It can be the only copy of that work.
+
+### Consequences
+
+- A new error type without `errorDescription` shows the caller's fallback, never its Swift name.
+- A document that was deleted on another device keeps its Mac version, and the banner says so once a change is refused.
+
+### References
+
+- `apple/Packages/RectoSync/Tests/RectoSyncTests/ConvexAPITests.swift` · `apple/Packages/RectoCore/Tests/RectoCoreTests/RefusedTextTests.swift`
 
 ---
 
@@ -1598,7 +1632,7 @@ The studio page loaded both editors, the preview, the HTML export and the prose 
 2. **A mode switch waits for its view.** Until the code is there, the writer stays in the current editor and every key goes there. The switch then takes the newest text. Find waits in the same way.
 3. **A failed load can always be tried again.** `lazyModule` (`lib/loading/lazy-module.ts`) forgets a failed import. A failed switch leaves the writer where they were and says so. A failed first load shows a message with a button, never an empty editor.
 4. **An editor module is imported only through `lib/editor/load.ts`.** One static import, even of a small helper in the same file, puts the whole editor back into the page. Use `import type` for types.
-5. **The lint worker says when it has started.** If it does not within 10 s, the main thread checks the text, in short parts and only when idle. Webpack resolves the worker's packages with the `worker` condition, because their browser builds need a `document`.
+5. **The writing check worker says when it has started.** If it does not within 10 s, the main thread checks the text, in short parts and only when idle. Webpack resolves the worker's packages with the `worker` condition, because their browser builds need a `document`.
 
 ### Alternatives rejected
 
@@ -1642,7 +1676,7 @@ A review also makes up to eight provider calls. The consent, sharing and deletio
 
 **The web can retry a request that the server never stored.** The server has no row if the request was lost or refused. If the server refused it, the writer can retry at once. If no answer arrived, the writer can retry 31 minutes after the request was sent.
 
-**Each provider call in a review needs permission.** `authorizeNextCall` checks the whole run boundary again: consent, the same acceptance that the run started with, no share, no document or account deletion, and an unchanged draft. A refusal marks the run `failed` with the reason and releases the text. Usage from the earlier calls stays recorded. Transform, Lab and embedding runs make one call, which `markProviderStarted` already guards.
+**Each provider call in a review needs permission.** `authorizeNextCall` checks the whole run boundary again: consent, the same acceptance that the run started with, no share, no document or account deletion, and an unchanged draft. A refusal marks the run `failed` with the reason and releases the text. Usage from the earlier calls stays recorded. Transform, embedding and most Lab runs make one call, which `markProviderStarted` already guards. The metaphors pass sends three calls at once, so its refusal waits for the calls already sent. If one of them has no known result, the run becomes `outcome_unknown`.
 
 **A trace needs the same permission.** The LangSmith client sends nothing in the background (`manualFlushMode`). Each action sends its trace once, at the end. `traceAllowed` checks consent, sharing and deletion again before every request to LangSmith, retries included. If permission is gone, the trace is dropped. The whole send stops after ten seconds, so an outage at LangSmith does not hold the action.
 
@@ -1783,3 +1817,66 @@ Each feature had added its own button and its own panel. With one document open 
 
 - The Mac app uses the same names and the same search ranking (`PaletteSearch` in `apple/RectoApp/Sources/PaletteModel.swift`). In both apps, a search that finds only commands that can't run now says why, and offers the command that fixes it.
 - The blueprint keeps the architecture terms (pane, mode, checkpoint).
+## ADR-22 — Writing check: Harper in a worker, with our own style rules
+
+**Status:** accepted 2026-12-25.
+
+### Context
+
+The writer asked for spelling and grammar checking with the features of Hemingway and Grammarly. Recto had the browser's spelling underline, and four style categories that showed marks without corrections.
+
+### Decision
+
+- **[Harper](https://github.com/automattic/harper) (`harper.js`, Apache-2.0) does spelling, grammar and punctuation.** It is WebAssembly and runs in the browser, so a draft does not leave the device. The slim file is 20 MB, about 8 MB compressed. It loads when the writer first turns on a check.
+- **One worker serves all panes** (`lib/proofing/client.ts`) and stops when no pane uses it. If it does not start within 10 s, the main thread runs the style checks in short parts while the page is idle. While Harper loads, the worker sends style results first. Harper checks one draft at a time: a change of English frees an object that a second check would still be using, and that stops Harper.
+- **Our rules do style and readability** (`style.ts`, `simpler-wording.ts`, `readability.ts`). A sentence is graded with the Automated Readability Index, in each paragraph on its own. Sentences with fewer than 14 words are never hard.
+- **`spellcheck` now means spelling and grammar; `lint` means style and readability.** Both stay off by default.
+- **Positions are exact.** Each editor gives the text it wants checked and keeps the map back to its own positions. Rich mode no longer searches the document for the words, which could mark the wrong copy. A correction applies only if the words are unchanged. A correction that only adds text also needs the same next character.
+- **A correction never breaks formatting or loses a link.** Harper reads "the \*\*the\*\*" as two words and does not know about the asterisks. `lib/markdown/safe-replacement.ts` changes only the words that differ. It parses the block before and after the change and compares everything except the words: the order of the elements, their addresses and names, and the markup between them. If anything differs, no correction is offered. There is no list of elements that can break, because such a list always missed one. The words of `[a link][]` or `[a link]` are also the name of its definition, so a correction there is not offered in Raw and Vim. Rich mode applies the same narrow change and keeps the style of the replaced words.
+- **The check belongs to the editor on screen.** Both editors stay mounted after a mode change, so a change of editor drops the results and starts a new check.
+- **Corrections win over style notes** when both cover the same words.
+- **Opinionated Harper rules are off:** `UseTitleCase`, `OxfordComma`, `LongSentences`, `DisjointPrefixes` and `Expand*`. They caused most of the false reports over 20,000 words of our own prose.
+- **Harper gets 100 plain words before the draft.** Without them, a hyphen in the first words hides repeated words later on. See `docs/issues/harper-repeated-words.md`.
+- **The browser's spelling check is the fallback** when Harper cannot load, or when more than 40% of the words are unknown. Harper's `isLikelyEnglish` accepted a French sentence, so we do not use it.
+- **Settings that belong to the writer sync** (English, audience, dictionary, checks turned off). Dismissed issues stay on the device.
+- **These words belong to one account.** The browser stores the synced settings and the unsent changes under `recto:account-settings:<user id>`, and the dismissed issues under `recto:dismissed-checks:<user id>:<document id>`. The settings that all accounts share (`recto:studio-settings`) never contain the dictionary or the checks turned off. Another account reads other keys, so the order in which tabs load cannot mix them. A tab stores and sends only for the account it loaded, and reloads when the account changes. Account deletion removes that account's keys. After that, `lib/studio/account-storage.ts` refuses every write for the account in this tab and in the other open tabs, so a save that ends late cannot bring the words back. Signing out keeps them, so that a change that was not sent yet is not lost.
+- **The dictionary holds 1,500 words or 32 KiB**, whichever is less, so that the settings stay under the 64 KiB limit. The oldest words go first.
+- **Meaning-level checks are Lab passes** (`proofread`, `tone`, `metaphors`), behind the same consent as the rest of the Lab.
+- **The metaphors pass finds, and the writer judges.** Asked if a metaphor is good, a model tends to agree. So the pass asks small questions in order: what is the feeling of the sentence and which words do not share it, what would literally happen, could it happen, and does the picture still help the reader. The writer always sees the literal picture. The answers and the opinion stay hidden until the writer asks. It stops at each group of metaphors that are read together, because the clash is usually between them.
+- **The metaphors pass reads the draft three times at once and joins the results.** One reading found between 3 and 10 of the 10 metaphors listed by hand in one note. Three readings together found all 10 in three trials. A doubt needs most of the readings that judged the group. A phrase that only one reading marked, without a doubt, stays highlighted faintly but gets no stop, and phrases in one sentence share a stop. In 12 live runs on six drafts this cut the stops (from 26 to 18 and from 19 to 12 on the two worst) and lost no highlight. Telling the model to skip literal wording cost real metaphors, so the prompt still says to mark when unsure.
+- **Model thinking is off for this pass.** With it on, a 640-word note used the whole output limit and returned nothing. With it off, a reading takes seconds and the clashes are still found.
+- **Lab rewrites must not bring in a new metaphor.** The prompts for reviews and alternatives say so.
+- **The writing check is a tab of the side panel** (ADR-50). The metaphors pass closes the side panel, and closing the panel does not end the walkthrough, because the writer reads the draft itself.
+- **Every mark leads to an action.** Pointing at a mark opens a card with the reason and a fix, or `Edit it` where no safe fix exists. A click in a hard sentence only places the caret, because a card there would interrupt editing. Turning on a check opens the panel.
+- **The panel lists mistakes before style, and a repeated issue once.** Only a repeated mistake can be corrected everywhere at once. A style change depends on its sentence, so the writer goes to each place.
+- **Dismissing an issue and turning off a check can be undone** from the toast. The panel can also show dismissed issues again.
+- **A repeated correction is one step to undo.** Raw and Vim make all of the changes in one edit.
+- **A metaphor flag goes at the end of its text block.** The block is the paragraph, heading, list item text or table cell that holds the last word of the metaphor. The flag names the phrase, so the writer still sees what to rework. A flag beside the phrase was tried first. Links, bold text, entities and table cells each needed their own rule, and each rule had faults. A block of code gets no flag. Raw and Vim check the draft with the real flag before they write it. The review works on canonical Markdown, but Raw and Vim can still show text as it was typed, for example `&rsquo;` or an unpadded table. So every mode finds the block by its letters, and Raw and Vim find each highlight by the letters around it when the two texts differ.
+- **A metaphor flag belongs to one stop.** The walkthrough follows the place of each flag. A flag from an earlier run belongs to a stop if it is in the same block and names the same words. A choice applies only to the stop on the screen: if an edit just removed that metaphor, nothing is decided. The choice is saved for that stop, not for the place where the walkthrough is after the flag is written.
+- **A finding follows the words of its own paragraph** (`lib/writing/follow.ts`). A flag can make the editor write the paragraph again, with wider table columns or other Markdown marks. If the letters that the reader sees are the same, the finding keeps its place by counting letters. If they changed, it needs the same words with a neighbour that did not change, in the same paragraph. If the number of paragraphs changed too, the finding is removed: a lost finding is better than one on other words.
+- **A typing pause does not read the whole draft.** With Metaphors open, the marks come from the characters around each phrase. The full Markdown tree is read only when the writer makes a choice (`readTree` in `lib/markdown/parse.ts` keeps the last one). A test fails if a pause reads more than one passage.
+- **The marks of the writing check are hidden while metaphors are marked**, so that the two do not cover the same words.
+- **"It was" and "there are" are not marked.** The rule fired on most plain sentences and had no better wording to offer.
+- **Each metaphor reading asks for permission before it is sent, and records its own cost.** If the writer withdraws consent, the readings that have not started are not sent. A reading that is already sent still records its cost. The run stays open until every sent reading has ended, and becomes `outcome_unknown` if one of them has no known result, so the same request is never paid for twice (ADR-48). Each reading counts against the request limit.
+- **The metaphors result has a size limit.** A group keeps 20 phrases, and the result is cut at 256 KB, or less beside a large draft. The run row also holds the draft, and Convex stores at most 1 MiB in a row.
+- **Adverbs that carry meaning are not marked**, such as "only" and "probably".
+- **A failed check says so** in the status bar and the panel. It never shows zero suggestions.
+
+### Two build faults it depends on
+
+Both came from dependencies, and both stopped the earlier style check in production builds.
+
+- `decode-named-character-reference` resolves to a build that needs `document`, so the worker failed when it started and the checks ran on the main thread. `next.config.ts` gives the worker its own webpack layer that resolves packages with the `worker` condition. Turbopack uses an alias to the DOM-free file.
+- The production minifier corrupted the pattern in `adverb-where`, so every style check threw an error. `patches/adverb-where@0.2.6.patch` builds the same pattern another way. Webpack caches packages by version: delete `.next/cache` after you change a patch.
+
+### Alternatives rejected
+
+- **LanguageTool.** It needs a Java server or a paid service, and drafts would leave the device.
+- **An AI model for all checks.** It costs money for each pause in typing, is slow, and sends every draft to a third party.
+- **The browser's spelling check alone.** It gives no grammar check and no access to its results.
+- **`retext-simplify`.** It marked words such as "selection", "type" and "function". A short list of our own replaces it.
+
+### Consequences
+
+- The Mac app does not have this check: [`../issues/mac-writing-check-parity.md`](../issues/mac-writing-check-parity.md).
+- There is no plagiarism check and no overall score.

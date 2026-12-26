@@ -178,6 +178,134 @@ describe("the Lab's review", () => {
 		expect(followed.text).toBe(across);
 	});
 
+	it("follows what is unchanged between two edits made at once", () => {
+		const before = "A [link] here. A calm sea waits.\n\n[link]: https://a.b";
+		const after = "A [link](https://a.b) here. A calm sea waits.";
+		const from = before.indexOf("calm sea");
+		const followed = followReview(
+			{
+				...review,
+				text: before,
+				findings: [{ from, to: from + 8, reason: "x" }],
+			},
+			after,
+		);
+		expect(followed.findings.map((f) => after.slice(f.from, f.to))).toEqual([
+			"calm sea",
+		]);
+	});
+
+	it.each<[where: string, after: string, kept?: string[]]>([
+		[
+			"a link address",
+			"He built the [column](https://a.b/pillar). An anchor waits.",
+		],
+		[
+			"other words around it",
+			"She bought a marble pillar at the shop. An anchor waits.",
+		],
+		["a longer word", "He built the pillar-free column. An anchor waits."],
+		[
+			"another paragraph",
+			"He built it. An anchor waits.\n\nShe saw the pillar.",
+			[],
+		],
+	])("does not move a deleted finding into %s", (_what, after, kept = [
+		"anchor",
+	]) => {
+		const before = "He built a pillar. An anchor waits.";
+		const found = (words: string) => ({
+			from: before.indexOf(words),
+			to: before.indexOf(words) + words.length,
+			reason: words,
+		});
+		const followed = followReview(
+			{ ...review, text: before, findings: [found("pillar"), found("anchor")] },
+			after,
+		);
+		expect(
+			followed.findings.map((f) => [f.reason, after.slice(f.from, f.to)]),
+		).toEqual(kept.map((words) => [words, words]));
+	});
+
+	it.each([
+		"",
+		"\n\nThe end.",
+	])("drops the finding of a removed paragraph when the next one changes too%j", (rest) => {
+		const before = `He saw a pillar in the hall.\n\nShe saw a pillar in the yard.${rest}`;
+		const from = before.indexOf("pillar");
+		const findings = [{ from, to: from + 6, reason: "" }];
+		expect(
+			followReview(
+				{ ...review, text: before, findings },
+				`She saw a pillar in the garden.${rest}`,
+			).findings,
+		).toEqual([]);
+	});
+
+	it.each([
+		[
+			"keeps",
+			"is",
+			"A big pillar<!--flag: x--> or wall<!--flag: x--> is.",
+			true,
+		],
+		["drops", "is not", "A big pillar or wall<!--flag: x--> is.", false],
+	])("%s a flag when the words change and the number of equal flags %s the same", (_what, _is, after, isKept) => {
+		const token = "<!--flag: x-->";
+		const before = `A pillar${token} or wall${token} was.`;
+		const from = before.lastIndexOf(token);
+		const walk = {
+			at: 0,
+			decided: {},
+			flags: { 0: { from, to: from + token.length } },
+		};
+		const followed = followReview(
+			{ ...review, text: before, findings: [], walk },
+			after,
+		);
+		const at = after.lastIndexOf(token);
+		expect(followed.walk?.flags).toEqual(
+			isKept ? { 0: { from: at, to: at + token.length } } : {},
+		);
+	});
+
+	it("keeps a paragraph between two changed ones with Windows line ends", () => {
+		const textOf = (word: string, last: string) =>
+			`${`${word} `.repeat(250)}ends.\r\n\r\nA calm sea.\r\n \r\nAn ${last} anchor waits.`;
+		const before = textOf("old", "old");
+		const after = textOf("newer", "odd");
+		const from = before.indexOf("calm sea");
+		const { findings } = followReview(
+			{
+				...review,
+				text: before,
+				findings: [{ from, to: from + 8, reason: "" }],
+			},
+			after,
+		);
+		expect(findings.map((f) => after.slice(f.from, f.to))).toEqual([
+			"calm sea",
+		]);
+	});
+
+	it("follows findings between corrections in many paragraphs", () => {
+		const before = Array.from(
+			{ length: 40 },
+			(_, i) => `Teh pillar ${i} stands.`,
+		).join("\n\n");
+		const after = before.replaceAll("Teh", "The");
+		const findings = [...before.matchAll(/pillar \d+/g)].map((match) => ({
+			from: match.index,
+			to: match.index + match[0].length,
+			reason: match[0],
+		}));
+		const followed = followReview({ ...review, text: before, findings }, after);
+		expect(followed.findings.map((f) => after.slice(f.from, f.to))).toEqual(
+			findings.map(({ reason }) => reason),
+		);
+	});
+
 	it("draws findings and cuts as marks, cuts carrying their index", () => {
 		const marks = labMarksFor(proposal(), null);
 		expect(marks.map((m) => [m.kind, m.text, m.index])).toEqual([

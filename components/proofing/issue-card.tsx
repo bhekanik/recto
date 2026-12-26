@@ -1,0 +1,260 @@
+"use client";
+
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { type RefObject, useEffect, useMemo, useRef } from "react";
+
+import { Button } from "@/components/ui/button";
+import {
+	Popover,
+	PopoverContent,
+	PopoverDescription,
+	PopoverTitle,
+} from "@/components/ui/popover";
+import { CHECK_PICK_EVENT, type CheckPickDetail } from "@/lib/editor/checks";
+import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
+import {
+	dictionaryWord,
+	dismissWithUndo,
+	editIssue,
+	fixIssue,
+	turnOffWithUndo,
+} from "@/lib/proofing/actions";
+import {
+	closeIssue,
+	openIssue,
+	openNextIssue,
+	setAside,
+	stepIssue,
+	useActiveCheck,
+} from "@/lib/proofing/active-check";
+import { CATEGORY_LABELS, fixLabel } from "@/lib/proofing/labels";
+import type { Issue } from "@/lib/proofing/types";
+import { useStudioSettingsContext } from "@/lib/studio/settings-context";
+import { toast } from "@/lib/ui/toast";
+
+const LEAVE_MS = 300;
+
+export function IssueCard({
+	onRewrite,
+}: {
+	onRewrite?: (issue: Issue) => void;
+}) {
+	const { check, open } = useActiveCheck();
+	const { addToDictionary, setCheckOff } = useStudioSettingsContext();
+	const firstRef = useRef<HTMLButtonElement>(null);
+	const previousRef = useRef<HTMLButtonElement>(null);
+	const nextRef = useRef<HTMLButtonElement>(null);
+	const focusRef = useRef<RefObject<HTMLButtonElement | null>>(firstRef);
+	const issue = open
+		? check?.issues.find((candidate) => candidate.id === open.id)
+		: undefined;
+	const surface = check?.surface ?? null;
+
+	useEffect(() => {
+		const onPick = (event: Event) => {
+			const { id, by } = (event as CustomEvent<CheckPickDetail>).detail;
+			openIssue(id, by);
+		};
+		window.addEventListener(CHECK_PICK_EVENT, onPick);
+		return () => window.removeEventListener(CHECK_PICK_EVENT, onPick);
+	}, []);
+
+	const isOpen = issue !== undefined;
+	useEffect(() => {
+		if (!isOpen) {
+			focusRef.current = firstRef;
+			return;
+		}
+		const onInput = (event: Event) => {
+			if (event.target instanceof HTMLElement && event.target.isContentEditable)
+				closeIssue();
+		};
+		document.addEventListener("beforeinput", onInput, true);
+		return () => document.removeEventListener("beforeinput", onInput, true);
+	}, [isOpen]);
+
+	const isHovering = isOpen && open?.by === "hover";
+	useEffect(() => {
+		if (!isHovering) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const onMove = (event: MouseEvent) => {
+			clearTimeout(timer);
+			const isNear =
+				event.target instanceof Element &&
+				event.target.closest(".recto-check, [data-slot=popover-content]");
+			if (!isNear) timer = setTimeout(closeIssue, LEAVE_MS);
+		};
+		document.addEventListener("mousemove", onMove);
+		return () => {
+			clearTimeout(timer);
+			document.removeEventListener("mousemove", onMove);
+		};
+	}, [isHovering]);
+
+	const issueId = issue?.id;
+	const anchor = useMemo(
+		() => ({
+			getBoundingClientRect: () =>
+				(issueId && surface?.rect(issueId)) || new DOMRect(),
+			contextElement: surface?.element() ?? undefined,
+		}),
+		[issueId, surface],
+	);
+
+	if (!issue || !check || !open) return null;
+
+	const word = dictionaryWord(issue);
+	const isKeyboard = open.by === "keyboard";
+	const position = check.issues.indexOf(issue) + 1;
+	const goOn = () => {
+		focusRef.current = firstRef;
+		if (isKeyboard && openNextIssue()) return;
+		if (isKeyboard) toast("Nothing left to fix.", "info");
+		closeIssue();
+		dispatchFocusEditor();
+	};
+	const step = (by: 1 | -1) => {
+		focusRef.current = by === 1 ? nextRef : previousRef;
+		stepIssue(by);
+	};
+
+	return (
+		<Popover
+			open
+			onOpenChange={(next, details) => {
+				if (next) return;
+				closeIssue();
+				if (details.reason === "escape-key") dispatchFocusEditor();
+			}}
+		>
+			<PopoverContent
+				key={issue.id}
+				anchor={anchor}
+				align="start"
+				sideOffset={6}
+				initialFocus={isKeyboard ? focusRef.current : false}
+				finalFocus={false}
+				className="w-80 max-w-[calc(100vw-1rem)] gap-2 border border-[var(--color-line)] bg-[var(--color-bg-raised)] p-3"
+			>
+				<div className="flex min-h-6 items-center justify-between gap-2 text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+					<PopoverTitle className="flex items-center gap-1.5 text-[length:var(--text-ui-sm)]">
+						<span
+							aria-hidden
+							className={`recto-check-dot recto-check--${issue.category}`}
+						/>
+						{CATEGORY_LABELS[issue.category]}
+					</PopoverTitle>
+					{open.by !== "hover" && check.issues.length > 1 && (
+						<div className="flex items-center gap-0.5">
+							<Button
+								ref={previousRef}
+								size="icon-xs"
+								variant="ghost"
+								aria-label="Previous suggestion"
+								onClick={() => step(-1)}
+							>
+								<ChevronLeft aria-hidden />
+							</Button>
+							<span className="tabular-nums">
+								{position} of {check.issues.length}
+							</span>
+							<Button
+								ref={nextRef}
+								size="icon-xs"
+								variant="ghost"
+								aria-label="Next suggestion"
+								onClick={() => step(1)}
+							>
+								<ChevronRight aria-hidden />
+							</Button>
+						</div>
+					)}
+				</div>
+				<PopoverDescription className="text-[length:var(--text-ui)] text-[var(--color-ink-primary)]">
+					{issue.message}
+				</PopoverDescription>
+				{issue.fixes.length > 0 && (
+					<div className="flex flex-wrap gap-1.5">
+						{issue.fixes.map((fix, index) => (
+							<Button
+								key={`${fix.from}:${fix.to}:${fix.text}`}
+								ref={index === 0 ? firstRef : undefined}
+								size="sm"
+								variant={index === 0 ? "default" : "outline"}
+								className="h-auto min-h-7 max-w-full whitespace-normal text-left"
+								onClick={() => {
+									if (!fixIssue(issue, fix))
+										setAside((other) => other === issue);
+									goOn();
+								}}
+							>
+								{fixLabel(fix)}
+							</Button>
+						))}
+					</div>
+				)}
+				{issue.fixes.length === 0 && (
+					<Button
+						ref={firstRef}
+						size="sm"
+						className="self-start"
+						onClick={() => editIssue(issue, surface)}
+					>
+						Edit it
+					</Button>
+				)}
+				<div className="flex flex-wrap gap-1 border-t border-[var(--color-line)] pt-2">
+					<Button
+						size="xs"
+						variant="ghost"
+						onClick={() => {
+							setAside((other) => other === issue);
+							dismissWithUndo(check.dismissalsKey, [issue]);
+							goOn();
+						}}
+					>
+						Dismiss
+					</Button>
+					{word && (
+						<Button
+							size="xs"
+							variant="ghost"
+							onClick={() => {
+								setAside((other) => dictionaryWord(other) === word);
+								addToDictionary(word);
+								goOn();
+							}}
+						>
+							Add to dictionary
+						</Button>
+					)}
+					{onRewrite && !word && (
+						<Button
+							size="xs"
+							variant="ghost"
+							onClick={() => {
+								closeIssue();
+								onRewrite(issue);
+							}}
+						>
+							Suggest rewrites
+						</Button>
+					)}
+					{issue.rule !== "SpellCheck" && (
+						<Button
+							size="xs"
+							variant="ghost"
+							onClick={() => {
+								setAside((other) => other.rule === issue.rule);
+								turnOffWithUndo(issue.rule, setCheckOff);
+								goOn();
+							}}
+						>
+							Turn off this check
+						</Button>
+					)}
+				</div>
+			</PopoverContent>
+		</Popover>
+	);
+}

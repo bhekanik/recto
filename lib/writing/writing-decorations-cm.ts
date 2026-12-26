@@ -1,4 +1,5 @@
 import {
+	type EditorState,
 	type Extension,
 	StateEffect,
 	type StateEffectType,
@@ -44,6 +45,25 @@ function markField(effectType: StateEffectType<WritingMark[]>) {
 	});
 }
 
+const labField = markField(setLabMarks);
+
 export function writingMarksExtension(): Extension {
-	return [markField(setWritingMarks), markField(setLabMarks)];
+	return [markField(setWritingMarks), labField];
+}
+
+export function currentMetaphor(
+	state: EditorState,
+): { from: number; to: number } | null {
+	const marks = state.field(labField, false);
+	let range: { from: number; to: number } | null = null;
+	marks?.between(0, state.doc.length, (from, to, mark) => {
+		if (mark.spec.class !== "recto-writing-lab-metaphor-current") return;
+		range = range
+			? {
+					from: Math.min(range.from, from),
+					to: Math.max(range.to, to),
+				}
+			: { from, to };
+	});
+	return range;
 }

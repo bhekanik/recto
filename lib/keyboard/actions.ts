@@ -58,6 +58,9 @@ export type ActionId =
 	| "lab-opening"
 	| "lab-clarity"
 	| "lab-voice"
+	| "lab-proofread"
+	| "lab-tone"
+	| "lab-metaphors"
 	| "lab-trim-10"
 	| "lab-trim-20"
 	| "lab-trim-30"
@@ -82,6 +85,8 @@ export type ActionId =
 	| "zoom-reset"
 	| "toggle-spellcheck"
 	| "toggle-lint"
+	| "writing-check"
+	| "next-issue"
 	| "toggle-lint-passive"
 	| "toggle-lint-readability"
 	| "toggle-lint-adverb"
@@ -561,6 +566,27 @@ export const ACTIONS: ActionDef[] = [
 		shortcut: { mac: "", other: "" },
 	},
 	{
+		id: "lab-proofread",
+		label: "Proofread",
+		section: "Assist",
+		aliases: ["lab", "proofread", "grammar", "spelling", "errors", "typos"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "lab-tone",
+		label: "Check the tone",
+		section: "Assist",
+		aliases: ["lab", "tone", "sounds like", "formal", "friendly", "mood"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "lab-metaphors",
+		label: "Find the metaphors",
+		section: "Assist",
+		aliases: ["lab", "metaphor", "simile", "imagery", "figurative", "idiom"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
 		id: "lab-trim-10",
 		label: "Shorten by a tenth",
 		section: "Assist",
@@ -765,13 +791,13 @@ export const ACTIONS: ActionDef[] = [
 	},
 	{
 		id: "toggle-spellcheck",
-		label: "Spelling check",
+		label: "Spelling and grammar",
 		section: "Display",
-		aliases: ["spellcheck", "typos", "spelling", "squiggles"],
+		aliases: ["spellcheck", "typos", "punctuation", "squiggles"],
 		shortcut: { mac: `${M};`, other: "Ctrl+;" },
 		toggle: {
-			whenOff: "Turn on spelling check",
-			whenOn: "Turn off spelling check",
+			whenOff: "Turn on spelling and grammar check",
+			whenOn: "Turn off spelling and grammar check",
 		},
 	},
 	{
@@ -789,6 +815,39 @@ export const ACTIONS: ActionDef[] = [
 		],
 		shortcut: { mac: "", other: "" },
 		toggle: { whenOff: "Turn on style check", whenOn: "Turn off style check" },
+	},
+	{
+		id: "writing-check",
+		label: "Writing check",
+		section: "Notes and review",
+		aliases: [
+			"spelling",
+			"grammar",
+			"style",
+			"readability",
+			"grade",
+			"dictionary",
+			"proofread",
+		],
+		shortcut: { mac: `${S}${M};`, other: "Ctrl+Shift+;" },
+		toggle: {
+			whenOff: "Show writing check",
+			whenOn: "Hide writing check",
+		},
+	},
+	{
+		id: "next-issue",
+		label: "Go to the next suggestion",
+		section: "Notes and review",
+		aliases: [
+			"next error",
+			"next issue",
+			"fix",
+			"spelling",
+			"grammar",
+			"correct",
+		],
+		shortcut: { mac: `${A}${M};`, other: "Ctrl+Alt+;" },
 	},
 	{
 		id: "toggle-lint-passive",
@@ -822,11 +881,14 @@ export const ACTIONS: ActionDef[] = [
 	},
 	{
 		id: "toggle-lint-weasel",
-		label: "Style check: vague words",
+		label: "Style check: wordy and vague words",
 		section: "Display",
-		aliases: ["vague", "weasel", "lint", "prose"],
+		aliases: ["vague", "wordy", "weasel", "lint", "prose"],
 		shortcut: { mac: "", other: "" },
-		toggle: { whenOff: "Mark vague words", whenOn: "Stop marking vague words" },
+		toggle: {
+			whenOff: "Mark wordy and vague words",
+			whenOn: "Stop marking wordy and vague words",
+		},
 	},
 	{
 		id: "toggle-smart-paste",

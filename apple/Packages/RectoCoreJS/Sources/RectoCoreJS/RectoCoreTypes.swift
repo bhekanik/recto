@@ -80,7 +80,7 @@ public enum LintCategory: String, Sendable, CaseIterable, Codable {
     case weasel
 }
 
-public enum RectoCoreError: Error, CustomStringConvertible {
+public enum RectoCoreError: LocalizedError, CustomStringConvertible {
     /// `Resources/recto-core.js` is not in the bundle.
     case bundleMissing(String)
     /// `JSContext()` returned nil, or the bundle threw while being evaluated.
@@ -105,6 +105,16 @@ public enum RectoCoreError: Error, CustomStringConvertible {
             return "RectoCore.\(call) threw: \(message)"
         case .unexpectedResult(let call, let detail):
             return "RectoCore.\(call) returned \(detail)"
+        }
+    }
+
+    /// Words for the writer; `description` is for the log.
+    public var errorDescription: String? {
+        switch self {
+        case .bundleMissing, .bundleLoadFailed, .missingGlobal:
+            "Part of Recto is missing or damaged. Install Recto again."
+        case .javaScript, .unexpectedResult:
+            "Recto couldn’t process this text. Your text hasn’t changed."
         }
     }
 }

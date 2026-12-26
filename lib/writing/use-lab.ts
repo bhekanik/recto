@@ -14,6 +14,7 @@ import { AiRequestOwner } from "@/lib/ai/request-owner";
 import type { EditorHandle } from "@/lib/editor/handle";
 import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
+import { findFlags } from "@/lib/markdown/flags";
 import type { Mode } from "@/lib/modes/types";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
@@ -33,6 +34,21 @@ import {
 	toggleCut,
 	walkThrough,
 } from "./lab";
+import {
+	currentStop,
+	decideStop,
+	flagOfStop,
+	forgetFlag,
+	lastFinding,
+	type MetaphorChoice,
+	NEW_WALK,
+	onlyNewFlag,
+	rememberFlag,
+	rememberFlags,
+	reworkNote,
+	startWalk,
+	stepBack,
+} from "./metaphors";
 import {
 	emptyWritingState,
 	validateWritingState,
@@ -228,6 +244,7 @@ export function useLab({
 			setBusy({ kind: "trim", target });
 			await alternativesRef.current.keep();
 			setProposal(null);
+			if (reviewRef.current?.walk) setReview(null);
 			const outcome = await request(documentId, (args) =>
 				runTrim({ ...args, target }),
 			);
@@ -253,7 +270,7 @@ export function useLab({
 			if (!next) toast("Nothing to cut. The draft is already tight.", "info");
 			setProposal(next);
 		},
-		[canStart, setBusy, setProposal, request, runTrim, live],
+		[canStart, setBusy, setProposal, setReview, request, runTrim, live],
 	);
 
 	const reviewPass = useCallback(
@@ -262,6 +279,7 @@ export function useLab({
 			if (!documentId) return;
 			setBusy({ kind: "review", pass });
 			await alternativesRef.current.keep();
+			if (pass === "metaphors") setProposal(null);
 			const outcome = await request(documentId, (args) =>
 				runReview({ ...args, pass }),
 			);
@@ -279,13 +297,7 @@ export function useLab({
 			const made: LabReview = {
 				pass,
 				assessment: result.assessment,
-				findings: result.findings
-					.filter(fits)
-					.map(({ from, to, reason, suggestion }) =>
-						suggestion === undefined
-							? { from, to, reason }
-							: { from, to, reason, suggestion },
-					),
+				findings: result.findings.filter(fits),
 				opening:
 					result.opening && fits(result.opening)
 						? { from: result.opening.from, to: result.opening.to }
@@ -293,11 +305,17 @@ export function useLab({
 				openings: result.openings,
 				dropped: result.dropped,
 				text: read.markdown,
+				...(pass === "metaphors" ? { walk: NEW_WALK } : {}),
 			};
+			if (made.walk && made.findings.length === 0) {
+				toast("Assist found no metaphors.", "info");
+				setReview(null);
+				return;
+			}
 			// The draft may have moved on while the pass ran; carry the ranges over.
 			setReview(followReview(made, live() ?? read.markdown));
 		},
-		[canStart, setBusy, setReview, request, runReview, live],
+		[canStart, setBusy, setProposal, setReview, request, runReview, live],
 	);
 
 	/** Ask for other wordings of `range`; they join its alternatives as the AI's. */
@@ -503,6 +521,74 @@ export function useLab({
 			alternativesRef.current.openAt(opening, "paragraph");
 	}, [currentReview]);
 
+	// MARK: - Metaphors
+
+	const walkMetaphors = useCallback(() => {
+		const current = currentReview();
+		if (current)
+			setReview(rememberFlags(startWalk(current), findFlags(current.text)));
+		else toast(SWITCH_MODE, "info");
+	}, [currentReview, setReview]);
+
+	const seenStopRef = useRef<number | null>(null);
+	seenStopRef.current = review?.walk?.at ?? null;
+
+	const previousMetaphor = useCallback(() => {
+		const current = currentReview();
+		if (current) setReview(stepBack(current));
+	}, [currentReview, setReview]);
+
+	const decideMetaphor = useCallback(
+		(choice: MetaphorChoice) => {
+			const handle = resolve()?.handle;
+			const seen = seenStopRef.current;
+			const current = currentReview();
+			if (!handle || !current) {
+				toast(SWITCH_MODE, "info");
+				return;
+			}
+			const stop = currentStop(current);
+			if (seen === null) return;
+			if (stop?.group !== seen) {
+				toast("That metaphor is gone, so nothing was decided.", "info");
+				return;
+			}
+			const note = reworkNote(current, stop);
+			let flagged = flagOfStop(current, stop, findFlags(current.text));
+			if (choice === "keep" && flagged !== -1) handle.flags?.remove(flagged);
+			if (choice === "rework" && flagged === -1) {
+				const last = lastFinding(stop);
+				const at =
+					(last && handle.metaphor?.flagPlace(current.text, last, note)) ??
+					null;
+				flagged = at === null ? -1 : (handle.flags?.insertAt(at, note) ?? -1);
+				if (flagged === -1) {
+					toast(
+						"This passage could not be flagged. Edit it in place.",
+						"error",
+					);
+					return;
+				}
+			}
+			const followed = followReview(current, live() ?? current.text);
+			const next = decideStop(
+				choice === "rework"
+					? rememberFlag(
+							followed,
+							stop,
+							onlyNewFlag(current.text, followed.text, note) ??
+								findFlags(followed.text)[flagged],
+						)
+					: forgetFlag(followed, stop),
+				choice,
+				stop.group,
+			);
+			setReview(next);
+			if (!currentStop(next)) handle.focus();
+		},
+		[resolve, currentReview, live, setReview],
+	);
+
 	// MARK: - Following the text
 
 	/**
@@ -576,6 +662,11 @@ export function useLab({
 		);
 	}, [activeDocId, activePaneId, activeMode, proposal, review]);
 
+	const walkingAt = review?.walk?.at ?? null;
+	useEffect(() => {
+		if (walkingAt !== null) resolve()?.handle.metaphor?.reveal();
+	}, [walkingAt, resolve]);
+
 	return {
 		busy,
 		proposal,
@@ -594,6 +685,9 @@ export function useLab({
 		showFinding,
 		compareFinding,
 		compareOpenings,
+		walkMetaphors,
+		previousMetaphor,
+		decideMetaphor,
 	};
 }
 

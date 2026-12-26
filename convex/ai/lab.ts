@@ -1,5 +1,5 @@
 import type { GenericActionCtx } from "convex/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type OpenAI from "openai";
 import { internal } from "../_generated/api";
 import type { DataModel, Id } from "../_generated/dataModel";
@@ -57,10 +57,18 @@ export function locateCuts(
 	source: string,
 	proposed: readonly ProposedCut[],
 ): { cuts: LabCut[]; dropped: number } {
+	const { placed, dropped } = place(source, proposed);
+	return { cuts: placed.map(({ cut }) => cut), dropped };
+}
+
+function place<T extends ProposedCut>(
+	source: string,
+	proposed: readonly T[],
+): { placed: { cut: LabCut; item: T }[]; dropped: number } {
 	const frontmatterEnd = source.startsWith("---\n")
 		? source.indexOf("\n---", 4) + 4
 		: 0;
-	const cuts: LabCut[] = [];
+	const placed: { cut: LabCut; item: T }[] = [];
 	let dropped = 0;
 	for (const item of proposed) {
 		const text = typeof item.text === "string" ? item.text : "";
@@ -72,15 +80,15 @@ export function locateCuts(
 			text.trim().length === 0 ||
 			from === null ||
 			from < frontmatterEnd ||
-			cuts.some((cut) => from < cut.to && cut.from < from + text.length)
+			placed.some(({ cut }) => from < cut.to && cut.from < from + text.length)
 		) {
 			dropped += 1;
 			continue;
 		}
-		cuts.push({ from, to: from + text.length, reason });
+		placed.push({ cut: { from, to: from + text.length, reason }, item });
 	}
-	cuts.sort((a, b) => a.from - b.from);
-	return { cuts, dropped };
+	placed.sort((a, b) => a.cut.from - b.cut.from);
+	return { placed, dropped };
 }
 
 function occurrences(source: string, text: string): number[] {
@@ -153,7 +161,12 @@ type LabPass<T extends object> = {
 	check?: (source: string) => void;
 	messages: (source: string) => Message[];
 	maxTokens: number;
-	parse: (reply: string, source: string) => T;
+	extra?: {
+		reasoning: { enabled: boolean };
+		response_format: { type: "json_object" };
+	};
+	readings?: number;
+	parse: (replies: string[], source: string) => T;
 };
 
 function validateBase(input: BaseInput): void {
@@ -191,6 +204,31 @@ function replay<T extends object>(run: {
 	return null;
 }
 
+class CallRefused extends ConvexError<{ code: string; message: string }> {}
+
+type Settled<T> = { reads: [T, ...T[]]; stopped?: Error };
+
+export async function readAll<T>(
+	count: number,
+	read: (index: number) => Promise<T>,
+): Promise<Settled<T>> {
+	const outcomes = await Promise.allSettled(
+		Array.from({ length: count }, (_, index) => read(index)),
+	);
+	const errors = outcomes.flatMap((outcome) =>
+		outcome.status === "rejected" ? [outcome.reason as Error] : [],
+	);
+	const [first, ...rest] = outcomes.flatMap((outcome) =>
+		outcome.status === "fulfilled" ? [outcome.value] : [],
+	);
+	const stopped =
+		errors.find((error) => error instanceof ConvexError) ??
+		errors.find((error) => error instanceof ProviderUsageSettlementError);
+	if (first === undefined)
+		throw stopped ?? errors.find(providerOutcomeIsUnknown) ?? errors[0];
+	return { reads: [first, ...rest], ...(stopped ? { stopped } : {}) };
+}
+
 /**
  * The transform's lifecycle for a Lab pass: a reserved run per request id,
  * source verification against the stored head, the writer's or the house key,
@@ -224,6 +262,7 @@ async function runPass<T extends object>(
 		expectedSourceMarkdown: sourceMarkdown,
 		requestHash: hash,
 		model: AI_CHAT_MODEL,
+		calls: pass.readings ?? 1,
 	});
 	if (begun.replay) {
 		const result = replay<T>(begun.run);
@@ -267,33 +306,67 @@ async function runPass<T extends object>(
 		});
 		throw error;
 	}
-	const startedAt = Date.now();
+	let unsettled = false;
 	try {
-		const completion = await provider.client.chat.completions.create(
-			{
-				model: AI_CHAT_MODEL,
-				max_tokens: pass.maxTokens,
-				messages: pass.messages(sourceMarkdown),
-			},
-			{ langsmithExtra: { metadata: { traceContent: input.traceContent } } },
-		);
-		const usage: OpenAI.CompletionUsage | undefined = completion.usage;
-		const metrics = {
-			...parseProviderUsage(usage),
-			latencyMs: Date.now() - startedAt,
-			langsmithRunId: provider.langsmithRunId,
-		};
-		const settled = await ctx
-			.runMutation(internal.ai.runs.recordUsage, {
+		const { client, langsmithRunId } = provider;
+		const send = async (callIndex: number) => {
+			const next = await ctx.runMutation(internal.ai.runs.authorizeNextCall, {
 				runId,
 				userId,
-				callIndex: 0,
-				usage: metrics,
-			})
-			.catch(() => ({ recorded: false }));
-		if (!settled.recorded) throw new ProviderUsageSettlementError();
+				expectedSourceMarkdown: sourceMarkdown,
+				othersInFlight: true,
+			});
+			if (!next.authorized)
+				throw new CallRefused({ code: next.code, message: next.message });
+			const startedAt = Date.now();
+			const completion = await client.chat.completions.create(
+				{
+					model: AI_CHAT_MODEL,
+					max_tokens: pass.maxTokens,
+					...pass.extra,
+					messages: pass.messages(sourceMarkdown),
+				},
+				{ langsmithExtra: { metadata: { traceContent: input.traceContent } } },
+			);
+			const usage: OpenAI.CompletionUsage | undefined = completion.usage;
+			const metrics = {
+				...parseProviderUsage(usage),
+				latencyMs: Date.now() - startedAt,
+				langsmithRunId,
+			};
+			const settled = await ctx
+				.runMutation(internal.ai.runs.recordUsage, {
+					runId,
+					userId,
+					callIndex,
+					usage: metrics,
+				})
+				.catch(() => ({ recorded: false }));
+			if (!settled.recorded) throw new ProviderUsageSettlementError();
+			const choice = completion.choices[0];
+			const finishReason: string | null | undefined = choice?.finish_reason;
+			if (finishReason === "error")
+				throw new Error("The provider stopped before the reply was complete.");
+			return { reply: choice?.message.content ?? "", metrics };
+		};
+		const read = async (callIndex: number) => {
+			try {
+				return await send(callIndex);
+			} catch (error) {
+				if (
+					error instanceof Error &&
+					!(error instanceof CallRefused) &&
+					providerOutcomeIsUnknown(error)
+				)
+					unsettled = true;
+				throw error;
+			}
+		};
+		const { reads, stopped } = await readAll(pass.readings ?? 1, read);
+		if (stopped) throw stopped;
+		const metrics = reads[0].metrics;
 		const result = pass.parse(
-			completion.choices[0]?.message.content ?? "",
+			reads.map(({ reply }) => reply),
 			sourceMarkdown,
 		);
 		const recorded = await ctx.runMutation(internal.ai.runs.succeed, {
@@ -313,11 +386,13 @@ async function runPass<T extends object>(
 	} catch (error) {
 		const failure =
 			error instanceof Error ? error : new Error("AI provider failed");
+		const refused = failure instanceof CallRefused;
 		await ctx.runMutation(internal.ai.runs.finishError, {
 			runId,
 			userId,
 			errorCode: errorCode(failure),
-			outcomeUnknown: providerOutcomeIsUnknown(failure),
+			outcomeUnknown: refused ? unsettled : providerOutcomeIsUnknown(failure),
+			refused,
 		});
 		throw error;
 	} finally {
@@ -346,7 +421,7 @@ export const run = action({
 					content: `Target: about ${input.target}% shorter.\n\nDraft:\n${source}`,
 				},
 			],
-			parse: (reply, source) => locateCuts(source, parseCuts(reply)),
+			parse: ([reply = ""], source) => locateCuts(source, parseCuts(reply)),
 		});
 	},
 });
@@ -364,7 +439,7 @@ const MAX_ALTERNATIVE_LENGTH: Record<AlternativeScope, number> = {
 
 const ALTERNATIVES_PROMPT = `You suggest other wordings for one passage of a writer's draft in a Markdown writing app.
 The writer compares your wordings in place against their own, so each must fit the surrounding text exactly where the passage stands: same grammatical role, same scope (a word stays a word or short phrase; a sentence stays a sentence; a paragraph stays a paragraph), and the same meaning.
-Keep the writer's voice and spelling conventions. Do not invent facts, names or numbers. Do not repeat the passage itself.
+Keep the writer's voice and spelling conventions. Do not invent facts, names or numbers. Do not bring in a metaphor the passage does not already use. Do not repeat the passage itself.
 Reply with JSON only: {"alternatives":["wording one","wording two"]}, at most five, best first.`;
 
 /** Wordings the writer can compare in place: trimmed, distinct, the right size. */
@@ -450,14 +525,21 @@ export const alternatives = action({
 					},
 				];
 			},
-			parse: (reply) => parseAlternatives(reply, input.passage, scope),
+			parse: ([reply = ""]) => parseAlternatives(reply, input.passage, scope),
 		});
 	},
 });
 
 // MARK: - Review passes
 
-export const REVIEW_PASSES = ["opening", "clarity", "voice"] as const;
+export const REVIEW_PASSES = [
+	"opening",
+	"clarity",
+	"voice",
+	"proofread",
+	"tone",
+	"metaphors",
+] as const;
 export type ReviewPass = (typeof REVIEW_PASSES)[number];
 
 export type LabFinding = {
@@ -466,6 +548,11 @@ export type LabFinding = {
 	reason: string;
 	/** A restrained rewrite of just this passage, when one exists without new facts. */
 	suggestion?: string;
+	group?: number;
+	worn?: boolean;
+	feeling?: string;
+	real?: string;
+	doubt?: string;
 };
 
 export type ReviewResult = {
@@ -477,24 +564,64 @@ export type ReviewResult = {
 	dropped: number;
 };
 
-const MAX_FINDINGS = 8;
+const MAX_FINDINGS: Record<ReviewPass, number> = {
+	opening: 8,
+	clarity: 8,
+	voice: 8,
+	proofread: 25,
+	tone: 8,
+	metaphors: 60,
+};
 const MAX_SUGGESTION_LENGTH = 2_000;
+const MAX_REVIEW_TOKENS: Partial<Record<ReviewPass, number>> = {
+	metaphors: 24_576,
+};
+
+const METAPHOR_READINGS = 3;
+const MAX_METAPHORS_PER_GROUP = 20;
+const MAX_RUN_BYTES = 1_030_000;
+const MAX_METAPHOR_BYTES = 256_000;
+const METAPHOR_REQUEST: LabPass<ReviewResult>["extra"] = {
+	reasoning: { enabled: false },
+	response_format: { type: "json_object" },
+};
 
 const REVIEW_SHARED = `You are an editor reviewing a writer's draft in a Markdown writing app. The writer decides; you point and explain.
-Keep facts, quotations, citations, names, numbers, personal experience and the writer's voice, including useful roughness and British spelling where the draft uses it. Never invent material. When a fix needs something only the writer knows, say so as a question in the reason and leave the suggestion out.
-Quote passages exactly as they appear in the draft. Read patterns in context; a pattern is a hypothesis, not a rule. Stop when the useful points are made; at most eight findings.`;
+Keep facts, quotations, citations, names, numbers, personal experience and the writer's voice, including useful roughness and British spelling where the draft uses it. Never invent material, and never suggest a metaphor the writer did not use: say the thing plainly instead. When a fix needs something only the writer knows, say so as a question in the reason and leave the suggestion out.
+Quote passages exactly as they appear in the draft. Read patterns in context; a pattern is a hypothesis, not a rule. Stop when the useful points are made.`;
 
 const REVIEW_PROMPTS: Record<ReviewPass, string> = {
-	opening: `${REVIEW_SHARED}
+	opening: `${REVIEW_SHARED} At most eight findings.
 Assess the opening (the first paragraph after any title) against the whole draft: does it say what the piece is about, earn the reader's attention and promise what follows delivers? Write the assessment in two to four plain sentences.
 Propose up to three alternative openings, each a full replacement for that first paragraph, built only from material already in the draft. If the draft lacks what a better opening needs, ask for it in the assessment instead of inventing it.
 Reply with JSON only: {"assessment":"…","openings":["…"],"findings":[{"text":"exact passage","before":"up to six words before it","reason":"the concrete problem","suggestion":"optional restrained rewrite of just this passage"}]}`,
-	clarity: `${REVIEW_SHARED}
+	clarity: `${REVIEW_SHARED} At most eight findings.
 Find passages a careful reader would stumble over: ambiguous references, convoluted or overloaded sentences, missing steps in an argument, undefined terms. For each, name the concrete difficulty in the reason, and suggest a restrained rewrite of just that passage that keeps its meaning, unless fixing it needs information only the writer has.
 Reply with JSON only: {"assessment":"one or two sentences on the draft's clarity overall","findings":[{"text":"exact passage","before":"up to six words before it","reason":"…","suggestion":"…"}]}`,
-	voice: `${REVIEW_SHARED}
+	voice: `${REVIEW_SHARED} At most eight findings.
 Find words and phrasing that do not fit the draft's own voice: sudden formality or jargon, clichés, hedges and filler, phrasing that sounds generated rather than written. Judge against how the rest of the draft sounds, not a style guide. For each, give a restrained alternative for just that passage in the writer's register.
 Reply with JSON only: {"assessment":"one or two sentences on the draft's voice overall","findings":[{"text":"exact passage","before":"up to six words before it","reason":"…","suggestion":"…"}]}`,
+	proofread: `${REVIEW_SHARED} At most twenty-five findings, the clearest errors first.
+Proofread the draft. Find definite errors only: spelling, wrong or missing words, verb tense and agreement, pronoun case, articles, prepositions, punctuation, broken or run-on sentences, and spelling or capitalisation that is not consistent through the draft. Leave correct sentences alone, and leave deliberate style, dialect and fragments alone. For each error, quote the smallest passage that shows it, name the error in the reason in a few plain words, and give the corrected passage as the suggestion.
+Reply with JSON only: {"assessment":"one sentence on how clean the draft is","findings":[{"text":"exact passage","before":"up to six words before it","reason":"…","suggestion":"…"}]}`,
+	tone: `${REVIEW_SHARED} At most eight findings.
+Describe how the draft sounds to a reader who does not know the writer: name two or three qualities, such as confident, friendly, formal, defensive or uncertain, and say what in the wording gives that impression. Then find passages whose tone works against the rest: harsher, vaguer, more apologetic or more formal than what surrounds them. For each, say how it comes across and give a restrained alternative for just that passage.
+Reply with JSON only: {"assessment":"two or three sentences on how the draft sounds","findings":[{"text":"exact passage","before":"up to six words before it","reason":"…","suggestion":"…"}]}`,
+	metaphors: `You help a writer check the figurative language in a draft in a Markdown writing app. The writer reads fast, misses metaphors, and wants to stop at each one and judge it. Find them all, then test each one with the questions below. The writer judges; you give reasons the writer can check.
+Go through the draft sentence by sentence, in order. For each sentence:
+1. Decide what the sentence is about and what feeling it carries, such as grim, warm, urgent, playful or neutral. Judge the sentence as a whole, in its context.
+2. Mark every word or phrase that describes one thing as if it were another: metaphors, similes, personification, idioms, and single verbs, nouns, adjectives and prepositions with a physical sense that is not meant literally ("undergird", "unpack", "buckets", "gap", "surface").
+3. Mark every word whose own feeling does not fit the feeling from step 1, even if it is not a metaphor. The word is not wrong in itself; it is wrong in this sentence. A deliberate contrast, such as irony, still gets a mark, and you say that it looks deliberate.
+Do not mark literal uses that fit, names, quotations from other people, code or link addresses. When unsure, mark it. Mark the smallest phrase that carries the picture or the feeling, copied exactly from the draft, never a whole sentence.
+Put marks in one group when a reader meets them together: all those in one sentence, and those in the next sentence when they describe the same thing. A mark on its own is a group of one.
+"worn" is true when the phrase is so common that most readers no longer see a picture ("grasp an idea", "a deadline looms") and its feeling fits. Worn metaphors still go in: several close together can clash. For a group of one worn metaphor, leave every answer below empty.
+For every other group, answer these in order, each in one plain sentence under 180 characters, with everyday words and no new metaphor:
+"feeling": the feeling of the sentence, then the feeling of any marked word that does not share it. Example, for "The attack was nestled amid a year of war": "The sentence is grim and violent; nestled is cosy and safe."
+"picture": what would physically happen if every phrase in the group were literally true at once. The writer reads this before judging, so describe it without praise, criticism or a hint. Example, for "two overarching pillars that undergird the argument": "Two pillars arch over the argument and, at the same time, hold it up from below."
+"real": treat the picture as a scene in a film. That the subject is an idea or a piece of software does not matter: ignore it. Ask whether one real scene could hold every action and object in the picture, doing to each other what the words say, for a reason a person would have. Start with "Yes" or "No"; if no, name the two things that cannot go together or the action nobody does. Examples: for the pillars, "No: one pillar cannot be above a thing and below it at once"; for "a window into her past", "Yes: people look through windows to see what is on the other side."
+"doubt": your conclusion from those answers. An impossible picture is not a fault by itself: "time flies" is impossible and still helps. But when "real" is no because the parts cannot go together or nobody does that action, the reader usually cannot see the picture, so give a doubt unless the oddness is clearly the point. Worn phrases are not excused when they meet. Irony that clearly works is not a fault. Saying that an idea or a tool acts like a person ("the design forces us", "the data tells us") is ordinary English and not a fault by itself, and neither is one physical verb used with an idea. Give a doubt only when the parts of the picture work against each other, the likeness misleads or tells the reader nothing about the point, or a feeling does not fit. Say which one, and why. Leave it empty when the picture helps the reader. Do not look for a fault to please the writer, and do not offer a rewrite.
+"holds": false when the parts of the picture clash, the likeness misleads, or a feeling does not fit. True when the picture works, or when your only point is that a phrase is common, ordinary or mild.
+At most sixty groups. Inside JSON strings, escape double quotes. Reply with JSON only: {"groups":[{"metaphors":[{"text":"exact phrase","before":"up to six words immediately before it in the draft","worn":false}],"feeling":"…","picture":"…","real":"…","doubt":"…","holds":true}]}`,
 };
 
 /** The first paragraph after frontmatter and title headings: what an opening replaces. */
@@ -513,6 +640,330 @@ export function openingRange(
 		return { from: index, to: source.slice(0, to).trimEnd().length };
 	}
 	return undefined;
+}
+
+type ProposedMetaphor = ProposedCut & {
+	reason: string;
+	group: number;
+	worn: boolean;
+	answers: Pick<LabFinding, "feeling" | "real" | "doubt">;
+};
+
+function answer(name: "feeling" | "real" | "doubt", value: unknown) {
+	const text = typeof value === "string" ? value.trim().slice(0, 400) : "";
+	return text ? { [name]: text } : {};
+}
+
+function metaphorGroups(reply: string): { groups: unknown[]; broken: number } {
+	const start = reply.indexOf("{");
+	const end = reply.lastIndexOf("}");
+	if (start === -1 || end <= start)
+		throw new Error("The model did not return JSON");
+	const body = reply.slice(start, end + 1);
+	try {
+		const { groups } = JSON.parse(body) as { groups?: unknown };
+		if (Array.isArray(groups)) return { groups, broken: 0 };
+	} catch {
+		const entries = body.split(/(?=\{\s*"metaphors")/).slice(1);
+		const groups = entries.flatMap(readEntry);
+		if (groups.length > 0)
+			return { groups, broken: entries.length - groups.length };
+	}
+	throw new Error("The model's reply had no metaphors");
+}
+
+function readEntry(entry: string): unknown[] {
+	let end = entry.lastIndexOf("}");
+	for (let tries = 0; end > 0 && tries < 3; tries++) {
+		try {
+			return [JSON.parse(entry.slice(0, end + 1))];
+		} catch {
+			end = entry.lastIndexOf("}", end - 1);
+		}
+	}
+	return [];
+}
+
+function comparable(text: string): string {
+	const plain = text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+	const lower = plain.toLowerCase();
+	return lower.length === plain.length ? lower : plain;
+}
+
+function findPhrase(
+	source: string,
+	item: ProposedMetaphor,
+	after: number,
+	taken: readonly { from: number; to: number }[],
+): { from: number; to: number } | null {
+	const text = comparable(
+		typeof item.text === "string" ? item.text : "",
+	).trim();
+	const before = comparable(
+		typeof item.before === "string" ? item.before : "",
+	).trim();
+	const isLetter = (char: string | undefined) =>
+		char !== undefined && /[\p{L}\p{N}]/u.test(char);
+	const whole = occurrences(source, text).filter(
+		(from) =>
+			!taken.some(
+				(other) => from < other.to && other.from < from + text.length,
+			) &&
+			!(isLetter(text[0]) && isLetter(source[from - 1])) &&
+			!(isLetter(text.at(-1)) && isLetter(source[from + text.length])),
+	);
+	const anchored = before
+		? whole.filter((from) => source.slice(0, from).trimEnd().endsWith(before))
+		: [];
+	const choices = anchored.length > 0 ? anchored : whole;
+	const from = choices.find((at) => at >= after) ?? choices[0];
+	return from === undefined ? null : { from, to: from + text.length };
+}
+
+function placeMetaphors(source: string, proposed: readonly ProposedMetaphor[]) {
+	const text = comparable(source);
+	const bodyStart = source.startsWith("---\n")
+		? source.indexOf("\n---", 4) + 4
+		: 0;
+	const placed: { from: number; to: number; item: ProposedMetaphor }[] = [];
+	let after = bodyStart;
+	for (const item of proposed) {
+		const range = findPhrase(text, item, after, placed);
+		if (!range || range.from < bodyStart) continue;
+		placed.push({ ...range, item });
+		after = range.to;
+	}
+	placed.sort((a, b) => a.from - b.from);
+	return { placed, dropped: proposed.length - placed.length };
+}
+
+function parseReading(reply: string, source: string): ReviewResult {
+	const { groups, broken } = metaphorGroups(reply);
+	const proposed: ProposedMetaphor[] = [];
+	let beyond = broken;
+	groups.forEach((entry, index) => {
+		const { metaphors, feeling, picture, real, doubt, holds } = (entry ??
+			{}) as {
+			metaphors?: unknown;
+			feeling?: unknown;
+			picture?: unknown;
+			real?: unknown;
+			doubt?: unknown;
+			holds?: unknown;
+		};
+		if (!Array.isArray(metaphors)) return;
+		if (index >= MAX_FINDINGS.metaphors) {
+			beyond += metaphors.length;
+			return;
+		}
+		beyond += Math.max(0, metaphors.length - MAX_METAPHORS_PER_GROUP);
+		for (const metaphor of metaphors.slice(
+			0,
+			MAX_METAPHORS_PER_GROUP,
+		) as unknown[]) {
+			if (typeof metaphor !== "object" || metaphor === null) continue;
+			const { text, before, worn } = metaphor as ProposedCut & {
+				worn?: unknown;
+			};
+			proposed.push({
+				text,
+				before,
+				reason: typeof picture === "string" ? picture.trim().slice(0, 300) : "",
+				group: index,
+				worn: worn === true,
+				answers: {
+					...answer("feeling", feeling),
+					...answer("real", real),
+					...answer("doubt", holds === true ? "" : doubt),
+				},
+			});
+		}
+	});
+	const { placed, dropped } = placeMetaphors(source, proposed);
+	const order = [...new Set(placed.map(({ item }) => item.group))];
+	return {
+		assessment: "",
+		findings: placed.map(({ from, to, item }) => ({
+			from,
+			to,
+			reason: item.reason,
+			group: order.indexOf(item.group),
+			worn: item.worn,
+			...item.answers,
+		})),
+		openings: [],
+		dropped: dropped + beyond,
+	};
+}
+
+type Group = { findings: LabFinding[]; votes: LabFinding[] };
+
+function groupsOf(reading: ReviewResult): LabFinding[][] {
+	const groups = new Map<number, LabFinding[]>();
+	for (const finding of reading.findings) {
+		const group = finding.group ?? 0;
+		groups.set(group, [...(groups.get(group) ?? []), finding]);
+	}
+	return [...groups.values()];
+}
+
+const overlaps = (a: LabFinding, b: LabFinding) =>
+	a.from < b.to && b.from < a.to;
+
+function mergeReadings(readings: readonly ReviewResult[]): Group[] {
+	const merged: Group[] = [];
+	for (const findings of readings.flatMap(groupsOf)) {
+		const first = findings[0];
+		if (!first) continue;
+		const known = merged.flatMap((group) => group.findings);
+		const fresh = findings.filter(
+			(finding) => !known.some((other) => overlaps(finding, other)),
+		);
+		const home = merged.find((group) =>
+			group.findings.some((other) =>
+				findings.some((finding) => overlaps(finding, other)),
+			),
+		);
+		if (home) {
+			home.findings.push(...fresh);
+			home.votes.push(first);
+		} else merged.push({ findings: fresh, votes: [first] });
+	}
+	return merged;
+}
+
+function verdict({ findings, votes }: Group): Partial<LabFinding> {
+	const judged = votes.filter((vote) => vote.feeling || vote.reason);
+	const doubting = judged.filter((vote) => vote.doubt);
+	const agreed = doubting.length * 2 > judged.length;
+	const speaker =
+		(agreed ? doubting[0] : judged.find((vote) => !vote.doubt)) ?? judged[0];
+	if (!speaker) return {};
+	const { reason, feeling, real, doubt } = speaker;
+	return {
+		reason,
+		...(feeling ? { feeling } : {}),
+		...(real ? { real } : {}),
+		...(agreed && doubt ? { doubt } : {}),
+		...(findings.length === 1 && votes.length > judged.length * 2
+			? { worn: true }
+			: {}),
+	};
+}
+
+type SettledGroup = {
+	findings: LabFinding[];
+	answers: Partial<LabFinding>;
+	votes: number;
+};
+
+function settle(group: Group, readings: number): SettledGroup[] {
+	const answers = verdict(group);
+	const votes = group.votes.length;
+	if (readings < METAPHOR_READINGS || votes > 1 || answers.doubt)
+		return [{ findings: group.findings, answers, votes }];
+	return group.findings.map((finding) => ({
+		findings: [finding],
+		answers: { ...answers, worn: true },
+		votes,
+	}));
+}
+
+const isQuiet = ({ findings, answers }: SettledGroup) =>
+	findings.length === 1 && (answers.worn ?? findings[0]?.worn) === true;
+
+const startOf = ({ findings }: SettledGroup) =>
+	Math.min(...findings.map((finding) => finding.from));
+
+const endOf = ({ findings }: SettledGroup) =>
+	Math.max(...findings.map((finding) => finding.to));
+
+const SENTENCE_END = /[.!?…]["'”’)\]*_]*\s|\n/;
+
+function shareSentence(a: SettledGroup, b: SettledGroup, source: string) {
+	const [first, second] = startOf(a) <= startOf(b) ? [a, b] : [b, a];
+	return !SENTENCE_END.test(source.slice(endOf(first), startOf(second)));
+}
+
+function joinSentences(
+	groups: readonly SettledGroup[],
+	source: string,
+): SettledGroup[] {
+	const stops: SettledGroup[] = [];
+	const faint: SettledGroup[] = [];
+	for (const group of groups.filter((group) => !isQuiet(group))) {
+		const stop = stops.find((other) => shareSentence(other, group, source));
+		if (!stop) {
+			stops.push(group);
+			continue;
+		}
+		stop.findings.push(...group.findings);
+		const doubts = Number(!!group.answers.doubt) - Number(!!stop.answers.doubt);
+		if (doubts > 0 || (doubts === 0 && group.votes > stop.votes)) {
+			stop.answers = group.answers;
+			stop.votes = group.votes;
+		}
+	}
+	for (const group of groups.filter(isQuiet)) {
+		const stop =
+			group.votes > 1 &&
+			stops.find((other) => shareSentence(other, group, source));
+		if (stop) stop.findings.push(...group.findings);
+		else faint.push(group);
+	}
+	return [...stops, ...faint].sort((a, b) => startOf(a) - startOf(b));
+}
+
+function withinStorage(findings: readonly LabFinding[], source: string) {
+	let room = Math.min(MAX_METAPHOR_BYTES, MAX_RUN_BYTES - utf8Length(source));
+	const end = findings.findIndex((finding) => {
+		room -= utf8Length(JSON.stringify(finding)) + 1;
+		return room < 0;
+	});
+	return end === -1 ? [...findings] : findings.slice(0, end);
+}
+
+export function parseMetaphors(
+	replies: readonly string[],
+	source: string,
+): ReviewResult {
+	const readings: ReviewResult[] = [];
+	let failure: unknown;
+	for (const reply of replies) {
+		try {
+			readings.push(parseReading(reply, source));
+		} catch (error) {
+			failure = error;
+		}
+	}
+	if (readings.length === 0) throw failure;
+	const settled = mergeReadings(readings).flatMap((group) =>
+		settle(group, readings.length),
+	);
+	const findings = joinSentences(settled, source).flatMap(
+		({ findings, answers }, group) =>
+			findings.map(({ from, to, reason, worn }) => ({
+				from,
+				to,
+				reason,
+				worn,
+				...answers,
+				group,
+			})),
+	);
+	const kept = withinStorage(
+		findings.sort((a, b) => a.from - b.from),
+		source,
+	);
+	return {
+		assessment: "",
+		findings: kept,
+		openings: [],
+		dropped:
+			Math.min(...readings.map((reading) => reading.dropped)) +
+			findings.length -
+			kept.length,
+	};
 }
 
 export function parseReview(
@@ -535,15 +986,10 @@ export function parseReview(
 					typeof item === "object" && item !== null,
 			)
 		: [];
-	const located = locateCuts(source, proposed.slice(0, MAX_FINDINGS));
-	const findings: LabFinding[] = located.cuts.map((cut) => {
-		const item = proposed.find(
-			(candidate) =>
-				typeof candidate.text === "string" &&
-				source.slice(cut.from, cut.to) === candidate.text,
-		);
+	const located = place(source, proposed.slice(0, MAX_FINDINGS[pass]));
+	const findings: LabFinding[] = located.placed.map(({ cut, item }) => {
 		const suggestion =
-			typeof item?.suggestion === "string" ? item.suggestion.trim() : "";
+			typeof item.suggestion === "string" ? item.suggestion.trim() : "";
 		return suggestion.length > 0 &&
 			suggestion.length <= MAX_SUGGESTION_LENGTH &&
 			suggestion !== source.slice(cut.from, cut.to)
@@ -567,7 +1013,8 @@ export function parseReview(
 		findings,
 		openings,
 		...(opening ? { opening } : {}),
-		dropped: located.dropped + Math.max(0, proposed.length - MAX_FINDINGS),
+		dropped:
+			located.dropped + Math.max(0, proposed.length - MAX_FINDINGS[pass]),
 	};
 }
 
@@ -589,12 +1036,18 @@ export const review = action({
 		return await runPass(ctx, input, {
 			name: pass,
 			identity: {},
-			maxTokens: MAX_LAB_TOKENS,
+			maxTokens: MAX_REVIEW_TOKENS[pass] ?? MAX_LAB_TOKENS,
+			...(pass === "metaphors"
+				? { extra: METAPHOR_REQUEST, readings: METAPHOR_READINGS }
+				: {}),
 			messages: (source) => [
 				{ role: "system", content: REVIEW_PROMPTS[pass] },
 				{ role: "user", content: `Draft:\n${source}` },
 			],
-			parse: (reply, source) => parseReview(reply, source, pass),
+			parse: (replies, source) =>
+				pass === "metaphors"
+					? parseMetaphors(replies, source)
+					: parseReview(replies[0] ?? "", source, pass),
 		});
 	},
 });

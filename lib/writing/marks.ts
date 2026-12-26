@@ -15,8 +15,13 @@ export type WritingMark = {
 		| "alternative-variant"
 		| "lab-cut"
 		| "lab-kept"
-		| "lab-finding";
+		| "lab-finding"
+		| "lab-metaphor"
+		| "lab-metaphor-current"
+		| "lab-metaphor-quiet"
+		| "lab-passage";
 	text: string;
+	context?: { before: string; after: string };
 	/** A Lab cut's index, drawn as `data-lab-cut` so a click can name it. */
 	index?: number;
 };

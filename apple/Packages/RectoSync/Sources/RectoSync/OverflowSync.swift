@@ -68,11 +68,12 @@ public actor OverflowSync {
           for try await remote in stream {
             guard owner == epoch, !Task.isCancelled else { return }
             try await store.receiveOverflow(localId: localId, markdown: remote.markdown, revision: remote.revision)
+            try await store.clearSettledOverflowSyncError(localId: localId)
           }
         }
       } catch {
         guard owner == epoch, !Task.isCancelled else { return }
-        try? await store.setOverflowSyncError(localId: localId, message: error.localizedDescription)
+        try? await store.setOverflowSyncError(localId: localId, message: Self.message(error))
       }
       try? await Task.sleep(for: .seconds(3))
     }
@@ -86,6 +87,15 @@ public actor OverflowSync {
     let markdown: String?
   }
 
+  private static func message(_ error: any Error) -> String {
+    writerMessage(error, otherwise: "These notes aren’t synced yet. They’re safe on this Mac, and Recto keeps trying.")
+  }
+
+  private static func isPermanent(_ error: RemoteCallError) -> Bool {
+    guard let code = error.code.flatMap(ServerRefusal.Code.init(rawValue:)) else { return false }
+    return ServerRefusal(code: code, message: error.message).isTerminal
+  }
+
   private func syncOnce(owner: Int) async {
     do {
       let documents = try await store.documentsWithUnsyncedOverflow()
@@ -94,11 +104,18 @@ public actor OverflowSync {
         guard document.deletedAt == nil, let id = document.convexId else { continue }
         do {
           if let mutation = try await store.prepareOverflowMutation(localId: document.localId) {
-            let reply: Reply = try await api.mutation("overflow:save", args: [
-              "documentId": .string(id), "markdown": .string(mutation.markdown),
-              "expectedRevision": .number(Double(mutation.expectedRevision)),
-              "clientMutationId": .string(mutation.id),
-            ])
+            let reply: Reply
+            do {
+              reply = try await api.mutation("overflow:save", args: [
+                "documentId": .string(id), "markdown": .string(mutation.markdown),
+                "expectedRevision": .number(Double(mutation.expectedRevision)),
+                "clientMutationId": .string(mutation.id),
+              ])
+            } catch let error as RemoteCallError where Self.isPermanent(error) {
+              guard owner == epoch, !Task.isCancelled else { return }
+              try await store.refuseOverflowMutation(localId: document.localId, mutation: mutation)
+              throw error
+            }
             guard owner == epoch, !Task.isCancelled else { return }
             if reply.saved {
               // Leave the immutable request pending until this read succeeds, so a lost
@@ -117,10 +134,10 @@ public actor OverflowSync {
         } catch {
           // Persisted requests survive offline errors and lost replies for identical retry.
           guard owner == epoch, !Task.isCancelled else { return }
-          try? await store.setOverflowSyncError(localId: document.localId, message: error.localizedDescription)
-          lastError = error.localizedDescription
+          try? await store.setOverflowSyncError(localId: document.localId, message: Self.message(error))
+          lastError = Self.message(error)
         }
       }
-    } catch { lastError = error.localizedDescription }
+    } catch { lastError = Self.message(error) }
   }
 }

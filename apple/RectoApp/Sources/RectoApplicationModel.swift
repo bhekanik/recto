@@ -147,7 +147,8 @@ final class RectoApplicationModel {
             await auth.start()
             await applyPendingOpen()
         } catch {
-            startupState = .failed(error.localizedDescription)
+            startupState = .failed(writerMessage(
+                error, otherwise: "Recto couldn’t open your library. Your documents are still on this Mac."))
         }
     }
 
@@ -157,7 +158,8 @@ final class RectoApplicationModel {
             emailChallenge = try await auth.signInWithEmailCode(emailAddress: emailAddress)
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t send the code. Check your internet connection, then try again.")
         }
     }
 
@@ -170,7 +172,8 @@ final class RectoApplicationModel {
             emailChallenge = nil
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t check the code. Check your internet connection, then try again.")
         }
     }
 
@@ -194,7 +197,8 @@ final class RectoApplicationModel {
                 errorMessage = nil
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t read your library. Your documents are still on this Mac.")
         }
         await applyPendingOpen()
     }
@@ -237,7 +241,8 @@ final class RectoApplicationModel {
             // A new document is for writing in.
             request(.focusEditor)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t create a document. Try again.")
         }
     }
 
@@ -248,7 +253,8 @@ final class RectoApplicationModel {
             emailChallenge = nil
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t sign you out. Try again.")
         }
     }
 
@@ -258,7 +264,8 @@ final class RectoApplicationModel {
             emailChallenge = nil
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = writerMessage(
+                error, otherwise: "Recto couldn’t go back to sign-in. Try again.")
         }
     }
 
