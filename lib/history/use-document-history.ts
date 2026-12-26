@@ -1709,10 +1709,10 @@ export function useDocumentHistory(args: {
 	const isCommitted = useCallback((markdown: string) => {
 		const controller = controllerRef.current;
 		if (!controller || controller.hasPendingDraft) return false;
-		if (unansweredNodeIdsRef.current.has(controller.currentNodeId)) {
+		if (outboxRef.current.some((entry) => entry.kind !== "version")) {
 			return false;
 		}
-		const committed = controller.currentMarkdown;
+		const committed = controller.heldMarkdown ?? controller.currentMarkdown;
 		if (committed === null) return false;
 		return (
 			committed === markdown ||

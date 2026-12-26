@@ -4762,6 +4762,216 @@ describe("two windows were both typed in", () => {
 		s.unmount();
 	});
 
+	describe("after an edit that was taken back at once", () => {
+		const theirs = node(THEIRS, ROOT, THEIR_TEXT);
+		const moved = {
+			applied: false,
+			currentNodeId: THEIRS,
+			pointerRevision: 3,
+		};
+
+		/** Types a letter and removes it before it becomes a node. */
+		function typeAndTakeBack(s: ReturnType<typeof mountStudio>, text: string) {
+			s.type(`${text}x`);
+			s.type(text);
+		}
+		function moveHead(
+			s: ReturnType<typeof mountStudio>,
+			head = theirs,
+			revision = 2,
+		) {
+			dagRows = [...(dagRows ?? []), head];
+			s.render(serverAt(head.nodeId, head.snapshot ?? "", revision));
+		}
+		async function typeAndSave(s: ReturnType<typeof mountStudio>) {
+			s.type(`${FIRST}\n\n${LAST} Mine.\n`);
+			await settle(600);
+			await acceptAll();
+		}
+
+		it("shows the other window's text", async () => {
+			const { s, handle } = open();
+			await settle();
+			typeAndTakeBack(s, BASE);
+			moveHead(s);
+			await untilJoined();
+			expect(handle.text).toBe(THEIR_TEXT);
+			expect(s.history.currentNodeId).toBe(THEIRS);
+			expect(s.syncStatus).toBe("saved");
+			expect(loadDraft(DOC_ID)).toBeNull();
+			expect(commits()).toEqual([]);
+			expect(toasts).toEqual([ADOPTED]);
+
+			s.type(`${THEIR_TEXT}More.\n`);
+			await settle(600);
+			expect(sentNode(0).parentNodeId).toBe(THEIRS);
+			s.unmount();
+		});
+
+		it("loses nothing when the page reloads first", async () => {
+			const { s } = open();
+			await settle();
+			typeAndTakeBack(s, BASE);
+			moveHead(s);
+			s.unmount();
+			const reopened = fakeHandle();
+			const second = mountStudio(reopened);
+			second.render(serverAt(THEIRS, THEIR_TEXT, 2));
+			await untilJoined();
+			expect(reopened.text).toBe(THEIR_TEXT);
+			expect(second.syncStatus).toBe("saved");
+			expect(second.sync.draftConflict).toBeNull();
+			second.unmount();
+		});
+
+		it.each([
+			["an undo", (s: ReturnType<typeof mountStudio>) => s.history.undo()],
+			[
+				"a restore",
+				(s: ReturnType<typeof mountStudio>) => s.history.restoreVersion(ROOT),
+			],
+		])("shows the other window's text when it also refused %s", async (name, step) => {
+			const { s, handle } = open();
+			await typeAndSave(s);
+			s.run(() => step(s));
+			typeAndTakeBack(s, BASE);
+			await settle(100);
+			const late = node(THEIRS, sentNode(0).nodeId, THEIR_TEXT);
+			if (name === "an undo") {
+				await respond(NAMES.updatePointer, moved, {
+					server: serverAt(THEIRS, THEIR_TEXT, 9),
+					dag: [...(dagRows ?? []), late],
+				});
+			} else {
+				await refuseCommit(late, 9);
+			}
+			await untilJoined();
+			await untilJoined();
+			expect(handle.text).toBe(THEIR_TEXT);
+			expect(s.syncStatus).toBe("saved");
+			expect(loadDraft(DOC_ID)).toBeNull();
+			s.unmount();
+		});
+
+		it("shows the other window's text when a refused undo is answered after an autosave went out", async () => {
+			const { s, handle } = open();
+			await typeAndSave(s);
+			s.run(() => s.history.undo());
+			typeAndTakeBack(s, BASE);
+			await settle(600);
+			await respond(NAMES.updatePointer, moved, {
+				server: serverAt(THEIRS, THEIR_TEXT, 9),
+				dag: [...(dagRows ?? []), node(THEIRS, sentNode(0).nodeId, THEIR_TEXT)],
+			});
+			await respond(NAMES.updateMarkdown, {
+				updatedAt: 9_000,
+				stale: true,
+				headMoved: true,
+			});
+			await untilJoined();
+			await untilJoined();
+			expect(handle.text).toBe(THEIR_TEXT);
+			expect(s.syncStatus).toBe("saved");
+			expect(loadDraft(DOC_ID)).toBeNull();
+			s.unmount();
+		});
+
+		it("keeps the copy in storage until the server answers the undo before it", async () => {
+			const { s } = open();
+			await settle();
+			s.type(`${FIRST}\n\n${LAST} Mine.\n`);
+			await settle(600);
+			s.run(() => s.history.undo());
+			typeAndTakeBack(s, BASE);
+			await settle();
+			expect(loadDraft(DOC_ID)?.markdown).toBe(BASE);
+			expect(s.syncStatus).toBe("unsynced");
+
+			await acceptAll();
+			await settle();
+			expect(callsTo(NAMES.updatePointer)).toHaveLength(1);
+			expect(loadDraft(DOC_ID)).toBeNull();
+			expect(s.syncStatus).toBe("saved");
+			s.unmount();
+		});
+
+		it("does not replace the text before the server answers an undo", async () => {
+			const { s, handle } = open();
+			await typeAndSave(s);
+			s.run(() => s.history.undo());
+			typeAndTakeBack(s, BASE);
+			moveHead(s, theirs, 9);
+			await untilJoined();
+			expect(outstanding()[0]?.name).toBe(NAMES.updatePointer);
+			expect(handle.text).toBe(BASE);
+			expect(loadDraft(DOC_ID)).not.toBeNull();
+			s.unmount();
+		});
+
+		it("still joins words that stay", async () => {
+			const { s, handle } = open();
+			await settle();
+			typeAndTakeBack(s, BASE);
+			moveHead(s);
+			s.type(`${FIRST}\n\n${LAST} Mine.\n`);
+			await settle(600);
+			await refuseCommit(theirs);
+			await untilJoined();
+			expect(handle.text).toBe(`${CHANGED}\n\n${LAST} Mine.\n`);
+			s.unmount();
+		});
+
+		it("is saved, and follows, when a change leaves text that another window saved ahead", async () => {
+			const { s, handle } = open("Start.\n");
+			s.render({ ...serverAt(ROOT, "Start. Ahead.\n", 1), updatedAt: 2_000 });
+			await untilJoined();
+			s.type("Start. Ahead.\n");
+			await untilJoined();
+			expect(commits()).toEqual([]);
+			expect(s.syncStatus).toBe("saved");
+
+			s.type("Start. Ahead.\n");
+			moveHead(s);
+			await untilJoined();
+			expect(handle.text).toBe(THEIR_TEXT);
+			expect(s.syncStatus).toBe("saved");
+			s.unmount();
+		});
+	});
+
+	it("stays saved when a refused autosave is answered after the other text is shown", async () => {
+		const { s, handle } = open();
+		s.type(`${FIRST}\n\n${LAST} Mine.\n`);
+		await settle(600);
+		await acceptAll();
+		s.run(() => s.history.undo());
+		await act(async () => {
+			void s.sync.flushMarkdown();
+		});
+		expect(outstanding().map(({ name }) => name)).toEqual([
+			NAMES.updatePointer,
+			NAMES.updateMarkdown,
+		]);
+		await settle();
+		await respond(
+			NAMES.updatePointer,
+			{ applied: false, currentNodeId: THEIRS, pointerRevision: 9 },
+			{
+				server: serverAt(THEIRS, THEIR_TEXT, 9),
+				dag: [...(dagRows ?? []), node(THEIRS, sentNode(0).nodeId, THEIR_TEXT)],
+			},
+		);
+		expect(handle.text).toBe(THEIR_TEXT);
+		await respond(NAMES.updateMarkdown, {
+			updatedAt: 9_000,
+			stale: true,
+			headMoved: true,
+		});
+		await untilJoined();
+		expect(s.syncStatus).toBe("saved");
+		s.unmount();
+	});
+
 	it("keeps text typed after a refused undo", async () => {
 		const { s, handle } = open();
 		const one = `${FIRST}\n\n${LAST} One.\n`;

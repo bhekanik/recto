@@ -362,8 +362,11 @@ export function useDocumentSync({
 		// R1: without a head there is no compare-and-set, and a headless write
 		// would land under whichever branch currently owns the document. The
 		// draft stays dirty; workspace-context re-flushes once history hydrates.
+		// An edit that was taken back has nothing to write, so it needs no head.
 		if (getCurrentHeadNodeId && getCurrentHeadNodeId() === null) {
 			setSyncStatus("unsynced");
+			const pending = pendingProjectionRef.current;
+			if (pending) retireDraft(pending.id, markdown);
 			return "skipped";
 		}
 
@@ -416,8 +419,9 @@ export function useDocumentSync({
 				//
 				// The draft deliberately stays DIRTY. Only a completed projection
 				// clears it (acceptRemoteProjection): dropping it here would
-				// discard the writer's text before anything had replaced it.
-				setSyncStatus("unsynced");
+				// discard the writer's text before anything had replaced it. When
+				// that projection came first, nothing is left to save.
+				if (pendingProjectionRef.current) setSyncStatus("unsynced");
 				return "done";
 			}
 
@@ -675,11 +679,13 @@ export function useDocumentSync({
 			serverUpdatedAt: number;
 			ok: boolean;
 		}) => {
-			if (!settled.ok) return; // stays dirty, stays recoverable
-			observeServerRevision(settled.serverUpdatedAt, settled.markdown);
-			// Whatever the write carried: this IS that write's own acknowledgement,
-			// which is the only thing entitled to speak for any of the three.
-			retirePending(settled.projectionId, ["draft", "commit", "pointer"]);
+			// A refused write stays dirty, stays recoverable.
+			if (settled.ok) {
+				observeServerRevision(settled.serverUpdatedAt, settled.markdown);
+				// Whatever the write carried: this IS that write's own acknowledgement,
+				// which is the only thing entitled to speak for any of the three.
+				retirePending(settled.projectionId, ["draft", "commit", "pointer"]);
+			}
 			if (
 				pendingProjectionRef.current?.kind === "draft" &&
 				!debouncedSaveRef.current.isPending()
