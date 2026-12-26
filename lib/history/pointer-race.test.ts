@@ -77,7 +77,28 @@ function installLocalStorage() {
 	});
 }
 
+/** Set while more of the history loads than `dagRows`, the last whole one. */
+let isLoadingMore = false;
+type Answers = Record<string, unknown>;
+const answered = new WeakMap<object, { from: unknown; answers: Answers }>();
+
+function answerQueries(requests: Answers): Answers {
+	const from = isLoadingMore ? "loading more" : dagRows;
+	const last = answered.get(requests);
+	if (last && last.from === from) return last.answers;
+	const page = isLoadingMore
+		? undefined
+		: dagRows && { nodes: dagRows, next: null };
+	const answers = Object.fromEntries(
+		Object.keys(requests).map((key) => [key, key === "newest" ? 0 : page]),
+	);
+	answered.set(requests, { from, answers });
+	return answers;
+}
+
 vi.mock("convex/react", () => ({
+	useConvex: () => null,
+	useQueries: answerQueries,
 	useMutation: (ref: never) => {
 		const name = getFunctionName(ref);
 		const existing = mutationFns.get(name);
@@ -93,11 +114,6 @@ vi.mock("convex/react", () => ({
 		mutationFns.set(name, fn);
 		return fn;
 	},
-}));
-
-vi.mock("./use-history-nodes", () => ({
-	useHistoryNodes: (documentId: string | null) =>
-		documentId === null ? undefined : dagRows,
 }));
 
 const { decideServerPointer, useDocumentHistory } = await import(
@@ -5424,6 +5440,47 @@ describe("two windows were both typed in", () => {
 			s.unmount();
 		});
 
+		describe("empty unsent text on empty server text", () => {
+			async function openEmpty(serverHeadNodeIds = [CUT_OFF]) {
+				saveDraft(DOC_ID, "", "draft-1", {
+					kind: "draft",
+					baseNodeIds: [CUT_OFF],
+					serverHeadNodeIds,
+				});
+				const opened = openOn({ markdown: "" });
+				await settle(600);
+				return opened;
+			}
+
+			it("is stored, and the document is saved", async () => {
+				const { s, handle } = await openEmpty();
+				await acceptAll();
+				await settle();
+				expect(commits().map(({ markdown }) => markdown)).toEqual([""]);
+				expect(sentNode(0).snapshot).toBe("");
+				expect(s.syncStatus).toBe("saved");
+				expect(loadDraft(DOC_ID)).toBeNull();
+				expect(s.history.commitWriting('{"ghosts":[]}', "")).not.toBeNull();
+				await acceptAll();
+
+				const theirs = node(THEIRS, sentNode(1).nodeId, "Window B text.\n");
+				dagRows = [...(dagRows ?? []), theirs];
+				s.render(serverAt(THEIRS, "Window B text.\n", 900));
+				await untilJoined();
+				expect(handle.text).toBe("Window B text.\n");
+				s.unmount();
+			});
+
+			it("is stored when the head moves to an earlier window's edit", async () => {
+				const { s } = await openEmpty([CUT_OFF, THEIRS]);
+				dagRows = [...(dagRows ?? []), node(THEIRS, CUT_OFF, "Earlier.\n")];
+				s.render(serverAt(THEIRS, "Earlier.\n", 3));
+				await settle(600);
+				expect(commits().map(({ markdown }) => markdown)).toEqual([""]);
+				s.unmount();
+			});
+		});
+
 		it("opens empty server text as a saved draft", async () => {
 			const { s, handle } = openOn({ markdown: "" });
 			s.type("Mine.\n");
@@ -5506,136 +5563,315 @@ describe("two windows were both typed in", () => {
 
 	describe("when the head is not in the loaded history yet", () => {
 		const LATE = "01LATENODE000000000000000";
-		const lostLate = {
-			...node(LATE, "deleted", ""),
-			snapshot: undefined,
-		};
+		const LATER = "01LATERNODE00000000000000";
+		const healthy = node(LATE, ROOT, "Late text.\n");
+		const cutOff = { ...node(LATE, "deleted", ""), snapshot: undefined };
+
+		beforeEach(() => () => {
+			isLoadingMore = false;
+		});
 
 		function openEarly(server: Partial<ServerDoc> = {}) {
 			dagRows = [rootNode("Draft.\n")];
 			const handle = fakeHandle();
 			const s = mountStudio(handle);
-			const doc = { ...serverAt(LATE, "Late text.\n", 2), ...server };
+			let doc = { ...serverAt(LATE, "Late text.\n", 2), ...server };
 			s.render(doc);
-			const load = (row: HistoryNode) => {
-				dagRows = [...(dagRows ?? []), row];
+			const load = (...rows: HistoryNode[]) => {
+				dagRows = [...(dagRows ?? []), ...rows];
 				s.render({ ...doc });
 			};
-			return { s, handle, load };
+			const move = (next: ServerDoc) => {
+				doc = next;
+				s.render(doc);
+			};
+			const expectWaiting = () => {
+				expect(s.projectedMarkdown).toBeNull();
+				expect(s.history.currentNodeId).toBeNull();
+				expect(handle.seeds).toEqual([]);
+				expect(mutationCalls).toEqual([]);
+				expect(toasts).toEqual([]);
+			};
+			return { s, handle, load, move, expectWaiting };
 		}
 
-		it("opens the server's text with no saved draft, and says nothing when the head loads", async () => {
-			const { s, handle, load } = openEarly();
-			expect(handle.text).toBe("Late text.\n");
-			await settle(100);
-			load(node(LATE, ROOT, "Late text.\n"));
-			await untilJoined();
-			expect(handle.seeds).toEqual(["Late text.\n"]);
-			expect(toasts).toEqual([]);
-			expect(commits()).toEqual([]);
+		it.each([
+			["can be read", healthy, LATE, ["Late text. Mine.\n"]],
+			[
+				"cannot be read",
+				cutOff,
+				undefined,
+				["Late text.\n", "Late text. Mine.\n"],
+			],
+		])("waits for a head that loads one answer later and %s", async (_name, row, markdownHeadNodeId, saved) => {
+			const { s, handle, load, expectWaiting } = openEarly({
+				markdownHeadNodeId,
+			});
+			await settle(2_900);
+			expectWaiting();
 
-			s.run(() => s.history.undo());
-			expect(handle.text).toBe("Draft.\n");
+			load(row);
+			expect(handle.seeds).toEqual(["Late text.\n"]);
+			await untilJoined();
 			expect(commits()).toEqual([]);
+			expect(toasts).toEqual([]);
+
+			s.type("Late text. Mine.\n");
+			await settle(600);
+			await acceptAll();
+			expect(textsAfter(s.history, 2)).toEqual(saved);
+			s.run(() => s.history.undo());
+			expect(handle.text).toBe("Late text.\n");
 			s.unmount();
 		});
 
-		it("saves one edit for one change", async () => {
-			const { s, handle, load } = openEarly();
-			s.type("Late text. More.\n");
+		it("goes on waiting when another window moves the head again", async () => {
+			const { s, handle, load, move, expectWaiting } = openEarly();
+			await settle(2_000);
+			move(serverAt(LATER, "Later text.\n", 3));
+			await settle(2_000);
+			expectWaiting();
+
+			load(healthy, node(LATER, LATE, "Later text.\n"));
+			expect(handle.seeds).toEqual(["Later text.\n"]);
+			expect(s.history.currentNodeId).toBe(LATER);
+			s.unmount();
+		});
+
+		it("opens like a head it cannot read when the head never loads", async () => {
+			const { s, handle, expectWaiting } = openEarly({
+				markdownHeadNodeId: undefined,
+			});
+			await settle(2_900);
+			expectWaiting();
+			await settle(100);
+			expect(handle.seeds).toEqual(["Late text.\n"]);
+			s.run(() => s.history.undo());
+			expect(toasts).toEqual([
+				"This edit can't be opened. A part of its history is gone.",
+			]);
+			expect(s.history.nodes).toHaveLength(1);
+
+			s.type("Mine.\n");
 			await settle(600);
-			load(node(LATE, ROOT, "Late text.\n"));
-			expect(commits()).toHaveLength(1);
+			await acceptAll();
+			expect(textsAfter(s.history, 1)).toEqual(["Late text.\n", "Mine.\n"]);
 			expect(sentNode(0)).toMatchObject({
 				parentNodeId: LATE,
-				snapshot: "Late text. More.\n",
+				snapshot: "Late text.\n",
 			});
 			s.run(() => s.history.undo());
 			expect(handle.text).toBe("Late text.\n");
+			expect(handle.seeds).toHaveLength(2);
 			s.unmount();
 		});
 
-		it("does not say that the text is gone when undo has nothing to go to", async () => {
-			const { s, handle } = openEarly();
-			s.run(() => s.history.undo());
-			expect(toasts).toEqual([]);
-			expect(handle.text).toBe("Late text.\n");
+		it("does not count the time while a part of the history still loads", async () => {
+			const { s, handle, load, expectWaiting } = openEarly();
+			await settle(1_000);
+			isLoadingMore = true;
+			load();
+			await settle(20_000);
+			expectWaiting();
+			isLoadingMore = false;
+			load();
+			await settle(2_900);
+			expectWaiting();
+			await settle(100);
+			expect(handle.seeds).toEqual(["Late text.\n"]);
 			s.unmount();
 		});
 
-		it("puts unsent text that was written on that head on the screen", async () => {
+		it.each([
+			["loads", healthy],
+			["never loads", null],
+		])("keeps unsent text and the other window's text when the head %s", async (_name, row) => {
 			saveDraft(DOC_ID, "Late text. Offline.\n", "draft-1", {
 				kind: "draft",
 				baseNodeIds: [LATE, ROOT],
 				serverHeadNodeIds: [LATE],
 			});
-			const { s, handle } = openEarly();
-			await settle();
+			const { s, handle, load, expectWaiting } = openEarly({
+				markdown: "Late text. Theirs.\n",
+			});
+			await settle(2_900);
+			expectWaiting();
+			expect(loadDraft(DOC_ID)?.markdown).toBe("Late text. Offline.\n");
+
+			if (row) load(row);
+			else await settle(100);
+			await settle(700);
 			expect(handle.text).toBe("Late text. Offline.\n");
-			expect(s.sync.draftConflict).toBeNull();
-			expect(callsTo(NAMES.appendNode)).toEqual([]);
+			expect(callsTo(NAMES.updatePointer)).toEqual([]);
+			await acceptAll();
+			expect(textsAfter(s.history, row ? 2 : 1)).toEqual([
+				"Late text. Theirs.\n",
+				"Late text. Offline.\n",
+			]);
+			expect(sentNode(0).parentNodeId).toBe(LATE);
 			s.unmount();
 		});
 
-		it.each([
-			["can be read", node(LATE, ROOT, "Late text.\n")],
-			["cannot be read", lostLate],
-		])("keeps the server's later words as an edit when the head loads and %s", async (_name, row) => {
-			const { s, handle, load } = openEarly({
-				markdown: "Late text. Draft.\n",
+		it("leaves a second unsent text in storage until the head loads", async () => {
+			const key = `recto:draft:${DOC_ID}:kept-kept-1`;
+			const lineage = { baseNodeIds: [LATE], serverHeadNodeIds: [LATE] };
+			localStorage.setItem(
+				key,
+				JSON.stringify({
+					markdown: "Kept text.\n",
+					updatedAt: 1,
+					projectionId: "kept-1",
+					projectionKind: "draft",
+					...lineage,
+				}),
+			);
+			saveDraft(DOC_ID, "Newest text.\n", "draft-1", {
+				kind: "draft",
+				...lineage,
 			});
-			load(row);
+			const { s, load, expectWaiting } = openEarly();
+			await settle(2_900);
+			expectWaiting();
+			expect(localStorage.getItem(key)).toContain("Kept text.");
+
+			load(healthy);
+			await settle(700);
+			expect(lastCallTo(NAMES.appendNode)?.args.nodeId).toBe("kept-1");
+			expect(s.history.materializeAt("kept-1")).toBe("Kept text.\n");
+			s.unmount();
+		});
+
+		it("sends an unsent undo only when the head loads", async () => {
+			saveDraft(DOC_ID, "Draft.\n", "move-1", {
+				kind: "pointer",
+				pointerNodeId: ROOT,
+				baseNodeIds: [ROOT],
+				serverHeadNodeIds: [LATE],
+			});
+			const { s, handle, load, expectWaiting } = openEarly();
+			await settle(2_900);
+			expectWaiting();
+			expect(loadDraft(DOC_ID)?.pointerNodeId).toBe(ROOT);
+
+			load(healthy);
+			await settle(700);
+			expect(handle.text).toBe("Draft.\n");
+			expect(lastCallTo(NAMES.updatePointer)?.args).toMatchObject({
+				currentNodeId: ROOT,
+				expectedPointerRevision: 2,
+			});
+			s.unmount();
+		});
+
+		it("joins against the text that another window saved ahead of the head", async () => {
+			const ahead = "Para 1. B1.\n\nPara 2.\n";
+			const { s, handle, load } = openEarly({ markdown: ahead });
+			await settle(1_000);
+			load(node(LATE, ROOT, "Para 1.\n\nPara 2.\n"));
+			expect(handle.text).toBe(ahead);
+			s.type("Para 1. B1.\n\nPara 2. From A.\n");
+			await settle(600);
+			const theirs = node(THEIRS, LATE, "Para 1. B2.\n\nPara 2.\n");
+			await refuseCommit(theirs, 3);
+			await refuseCommit(theirs, 3);
 			await untilJoined();
-			expect(handle.seeds).toEqual(["Late text. Draft.\n"]);
+			expect(handle.text).toBe("Para 1. B2.\n\nPara 2. From A.\n");
+			s.unmount();
+		});
+
+		it("says nothing when the head loads after the wait is over", async () => {
+			const { s, handle, load } = openEarly();
+			await settle(3_000);
+			load(healthy);
+			await untilJoined();
+			expect(handle.seeds).toEqual(["Late text.\n"]);
 			expect(toasts).toEqual([]);
 
-			s.type("Mine.\n");
+			s.type("Late text. Mine.\n");
 			await settle(600);
-			expect(textsAfter(s.history, 2)).toEqual([
-				"Late text. Draft.\n",
-				"Mine.\n",
+			expect(textsAfter(s.history, 2)).toEqual(["Late text. Mine.\n"]);
+			s.unmount();
+		});
+
+		it("shows what another window saves later on a head that never loads", async () => {
+			const { s, handle, move } = openEarly();
+			await settle(3_000);
+			move(serverAt(LATE, "Late text, more.\n", 3));
+			await untilJoined();
+			await untilJoined();
+			expect(handle.text).toBe("Late text, more.\n");
+			expect(toasts).toEqual([ADOPTED]);
+			expect(commits()).toEqual([]);
+			s.unmount();
+		});
+
+		it("goes on after the writer gives up a write on a head that never loads", async () => {
+			const { s, handle } = openEarly();
+			await settle(3_000);
+			s.type("Late text. Mine.\n");
+			await settle(600);
+			await settleSavesAhead();
+			await refuseNext(NAMES.commitEdit, "Too large", "too_large");
+			s.run(() => s.history.resolveBlockedWrite());
+			expect(handle.text).toBe("Late text. Mine.\n");
+			await settle(600);
+			await acceptAll();
+			expect(textsAfter(s.history, 1)).toEqual([
+				"Late text.\n",
+				"Late text. Mine.\n",
 			]);
+			expect(s.syncStatus).toBe("saved");
+			s.unmount();
+		});
+
+		it("does not take another window's new head for a lost one when the writer gives up a write", async () => {
+			const { s, handle } = open("Start.\n");
+			s.type("Start. Mine.\n");
+			await settle(600);
+			await settleSavesAhead();
+			await refuseNext(NAMES.commitEdit, "Too large", "too_large");
+			const theirs = serverAt(THEIRS, "Start. Theirs.\n", 2);
+			s.render(theirs);
+			s.run(() => s.history.resolveBlockedWrite());
+			await settle(600);
+			expect(s.history.currentNodeId).not.toBe(THEIRS);
+			expect(handle.text).toBe("Start. Mine.\n");
+			expect(commits()).toHaveLength(1);
 			s.unmount();
 		});
 	});
 
 	describe.each([
-		["390 KB of short lines", `\`\`\`\n${"a\n".repeat(195_000)}\`\`\`\n`],
-		["900 KB", `${"a".repeat(899_999)}\n`],
-	])("a text of %s", (_size, text) => {
+		["390 KB of short lines", `\`\`\`\n${"a\n".repeat(195_000)}\`\`\`\n`, null],
+		["900 KB", `${"a".repeat(899_999)}\n`, `X${"a".repeat(899_997)}Y\n`],
+	])("a text of %s", (_size, text, changed) => {
 		const HEAD = "01BIGNODE0000000000000000";
-		const healthy = node(HEAD, ROOT, text);
-		const lost = { ...node(HEAD, "deleted", ""), snapshot: undefined };
-		const sizes = { [text.length]: "same", [text.length + 6]: "edited" };
-		const name = (markdown: string) => sizes[markdown.length] ?? "wrong";
+		const edited = changed ?? `${text}More.\n`;
+		const name = (markdown: string) =>
+			markdown === text ? "same" : markdown === edited ? "edited" : "wrong";
 
 		it.each([
-			["can be read", healthy, false, "same", 1],
-			["loads after the first edit", healthy, true, "same", 1],
-			["cannot be read", lost, false, "same", 2],
+			["can be read", node(HEAD, ROOT, text), 1],
 			[
-				"loads after the first edit and cannot be read",
-				lost,
-				true,
-				"edited",
-				1,
+				"cannot be read",
+				{ ...node(HEAD, "deleted", ""), snapshot: undefined },
+				2,
 			],
-		])("stays whole on a head that %s", async (_name, head, isLate, undone, saved) => {
-			const edited = `${text}More.\n`;
+			["never loads", null, 2],
+		])("stays whole on a head that %s", async (_name, head, saved) => {
 			const handle = fakeHandle();
-			dagRows = [rootNode("Draft.\n"), ...(isLate ? [] : [head])];
+			dagRows = [rootNode("Draft.\n"), ...(head ? [head] : [])];
 			let s = mountStudio(handle);
 			s.render(serverAt(HEAD, text, 2));
+			if (!head) await settle(3_000);
 			expect(name(handle.text)).toBe("same");
 			s.type(edited);
 			await settle(600);
-			if (isLate) dagRows = [...(dagRows ?? []), head];
-			s.render(serverAt(HEAD, text, 2));
 
 			await acceptAll();
 			s.run(() => s.history.undo());
 			await acceptAll();
-			expect(name(handle.text)).toBe(undone);
+			expect(name(handle.text)).toBe("same");
 			s.run(() => s.history.redo());
 			await acceptAll();
 			expect(name(handle.text)).toBe("edited");

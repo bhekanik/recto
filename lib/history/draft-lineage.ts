@@ -65,7 +65,9 @@ export function placeDraft(args: {
 	}
 
 	const spine = [...ancestorChain(headNodeId, nodesById)].reverse();
-	const baseIndex = baseNodeIds.findIndex((id) => nodesById.has(id));
+	const baseIndex = baseNodeIds.findIndex(
+		(id) => id === headNodeId || nodesById.has(id),
+	);
 	const baseNodeId = baseNodeIds[baseIndex];
 	const baseText =
 		baseNodeId === undefined ? null : readText(baseNodeId, nodesById);

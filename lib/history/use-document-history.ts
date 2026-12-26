@@ -30,19 +30,13 @@ import {
 	type DocNode,
 	indexNodes,
 	isSameHistory,
-	isTextLost,
 	pathUp,
 	readText,
 	unionMerge,
 } from "./materialize";
 import { isKeptDraft, isSuggestionOrigin, ownerOrigin } from "./origin";
 import { type OwnWords, replaceShown } from "./own-words";
-import {
-	computePatch,
-	EMPTY_PATCH,
-	encodePatch,
-	SNAPSHOT_EVERY_N,
-} from "./patch";
+import { computePatch, EMPTY_PATCH, encodePatch } from "./patch";
 import { useHistoryNodes } from "./use-history-nodes";
 
 export type HistoryNode = DocNode & {
@@ -461,7 +455,10 @@ export function useDocumentHistory(args: {
 		getIsBackedUp,
 	} = args;
 
-	const dagRows = useHistoryNodes(enabled ? documentId : null);
+	const dagRows = useHistoryNodes(
+		enabled ? documentId : null,
+		serverCurrentNodeId,
+	);
 	const commitEdit = useMutation(api.documents.commitEdit);
 	const ensureRoot = useMutation(api.docNodes.ensureRoot);
 	const updatePointer = useMutation(api.documents.updateCurrentNodeId);
@@ -1179,9 +1176,11 @@ export function useDocumentHistory(args: {
 			let newest: { nodeId: string; updatedAt: number } | null = null;
 			for (const draft of getKeptDrafts?.() ?? []) {
 				// An older version could store this text where it cannot be read.
-				const nodeId = isTextLost(draft.projectionId, map)
-					? `${draft.projectionId}-text`
-					: draft.projectionId;
+				const nodeId =
+					map.has(draft.projectionId) &&
+					readText(draft.projectionId, map) === null
+						? `${draft.projectionId}-text`
+						: draft.projectionId;
 				const placement = placeDraft({ draft, headNodeId, nodesById: map });
 				if (
 					map.has(nodeId) ||
@@ -1278,15 +1277,14 @@ export function useDocumentHistory(args: {
 		// Opening is the first thing this device has seen, so there is no earlier
 		// baseline for the server to be newer than.
 		// When the head cannot be read, the server's text is all there is. It opens
-		// as a saved draft, so the first edit here also stores it as a node. A head
-		// that is not loaded yet says nothing about its text.
-		const savedDraft = !map.has(serverCurrentNodeId)
-			? null
-			: isTextLost(serverCurrentNodeId, map)
+		// as a saved draft, so the first edit here also stores it as a node.
+		const serverHeadText = readText(serverCurrentNodeId, map);
+		const savedDraft =
+			serverHeadText === null
 				? (serverMarkdown ?? null)
 				: trustedServerDraft({
 						headNodeId: serverCurrentNodeId,
-						materialized: readText(serverCurrentNodeId, map),
+						materialized: serverHeadText,
 						serverMarkdown,
 						serverMarkdownHeadNodeId,
 						isNewerThanBaseline: true,
@@ -1345,18 +1343,12 @@ export function useDocumentHistory(args: {
 		// target rather than the head the server is still showing.
 		const headNodeId =
 			replayPointer?.nodeId ?? resumed?.nodeId ?? serverCurrentNodeId;
-		const isHeadLoaded = map.has(headNodeId);
-		const headText = isHeadLoaded
-			? readText(headNodeId, map)
-			: (serverMarkdown ?? "");
+		const headText = readText(headNodeId, map);
 		const rootMarkdown = headText ?? "";
 
-		// A head that is not loaded may hold other text than the server's, so the
-		// first node on it also takes a snapshot.
 		const controller = new GroupingController({
 			rootNodeId: headNodeId,
 			rootMarkdown: headText,
-			depthSinceSnapshot: isHeadLoaded ? 0 : SNAPSHOT_EVERY_N,
 			onCommit,
 		});
 		controllerRef.current = controller;
@@ -1543,7 +1535,7 @@ export function useDocumentHistory(args: {
 		// device) becomes a node here, and that node is what we undo from. Reading
 		// the pointer before the flush would step back one level too far.
 		flush({ typedOnly: true });
-		if (isTextLost(currentNodeIdRef.current, nodesByIdRef.current)) {
+		if (readText(currentNodeIdRef.current, nodesByIdRef.current) === null) {
 			toast(TEXT_IS_GONE, "error");
 			return;
 		}
@@ -1799,7 +1791,10 @@ export function useDocumentHistory(args: {
 		// the whole point is that the writer keeps what they were looking at.
 		const serverHead = serverCurrentNodeId ?? currentNodeIdRef.current;
 		const map = nodesByIdRef.current;
-		if (!serverHead || !map.has(serverHead)) return;
+		if (!serverHead) return;
+		// A head this window already stands on has no row. Any other is on its way.
+		const isGone = serverHead === confirmedHeadNodeIdRef.current;
+		if (!map.has(serverHead) && !isGone) return;
 		const headText = readText(serverHead, map);
 		const serverText = headText ?? serverMarkdown ?? "";
 		const controller = controllerRef.current;
@@ -1892,18 +1887,12 @@ export function useDocumentHistory(args: {
 		if (target === null) return true; // nothing outstanding
 
 		const map = nodesByIdRef.current;
-		if (!map.has(target.nodeId)) return false; // node not synced yet
+		const alreadyThere = target.nodeId === currentNodeIdRef.current;
+		if (!alreadyThere && !map.has(target.nodeId)) return false; // not synced yet
 
 		const materialized = readText(target.nodeId, map);
-		const alreadyThere = target.nodeId === currentNodeIdRef.current;
 		const controller = controllerRef.current;
 		const heldText = controller?.heldMarkdown ?? null;
-		// The head loaded after this window opened, and its text is not the
-		// server's: the text on screen is a draft on it.
-		const isLateDraft =
-			alreadyThere &&
-			heldText === null &&
-			controller?.currentMarkdown !== materialized;
 
 		// The other device's autosave can be AHEAD of its last node: a writer who
 		// never pauses long enough to close a grouping boundary has their text in
@@ -1924,7 +1913,6 @@ export function useDocumentHistory(args: {
 			serverMarkdownHeadNodeId,
 			isNewerThanBaseline:
 				(materialized === null && !alreadyThere) ||
-				isLateDraft ||
 				(serverUpdatedAt ?? 0) > (getBaselineUpdatedAt?.() ?? 0),
 		});
 		const trustedDraft = draft !== null;
@@ -2003,12 +1991,11 @@ export function useDocumentHistory(args: {
 			isTheirTextReplaced = join.isTheirTextReplaced;
 		}
 		const isJoined = editorText !== theirs;
-		const shown =
-			controller?.heldMarkdown ?? controller?.currentMarkdown ?? editorText;
+		const shown = controller?.heldMarkdown ?? controller?.currentMarkdown;
 		const isShown = alreadyThere && editorText === shown;
 		const { words, isOwnTextGone } = replaceShown(
 			ownWordsRef.current,
-			shown,
+			shown ?? editorText,
 			editorText,
 		);
 		ownWordsRef.current = words;
