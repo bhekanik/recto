@@ -1120,7 +1120,7 @@ public actor RectoStore {
         try node.update(db)
 
         let rebuilt = try? Self.materialize(
-          db, documentLocalId: documentLocalId, nodeId: document.localHeadNodeId)
+          db, documentLocalId: documentLocalId, nodeId: document.localHeadNodeId, usingCache: false)
         let canRebuild = rebuilt.map { ($0 as NSString).isEqual(to: document.markdown) } == true
         let adoption = HeadAdoption(
           draftRevision: document.draftRevision + 1, replacedHeadNodeId: document.localHeadNodeId,
@@ -1544,9 +1544,9 @@ public actor RectoStore {
   /// Walk to the nearest ancestor carrying either a cached materialization or a
   /// snapshot, then replay patches forward. The snapshot cadence bounds this at
   /// `snapshotEveryN` steps even with a cold cache.
-  private static func materialize(_ db: Database, documentLocalId: String, nodeId: String) throws
-    -> String
-  {
+  private static func materialize(
+    _ db: Database, documentLocalId: String, nodeId: String, usingCache: Bool = true
+  ) throws -> String {
     var chain: [DocNodeRecord] = []
     var currentId: String? = nodeId
     var base: String?
@@ -1558,7 +1558,7 @@ public actor RectoStore {
       else {
         throw StoreError.nodeNotFound(document: documentLocalId, node: id)
       }
-      if let cached = node.materialized, id != nodeId {
+      if usingCache, let cached = node.materialized, id != nodeId {
         base = cached
         break
       }
@@ -2310,13 +2310,17 @@ public actor RectoStore {
     let residue = try SettingRecord.fetchOne(db, key: purgeResidueKey)?.json
     switch residue.flatMap(PurgeResidue.init) {
     case .freePages:
-      try db.execute(sql: "CREATE TABLE IF NOT EXISTS purge_scrub (zeros BLOB NOT NULL)")
+      let hasTable = try db.tableExists("purge_scrub")
       let free = try Int.fetchOne(db, sql: "PRAGMA freelist_count") ?? 0
       guard free > 0 else {
-        try recordPurgeResidue(db, .scrubTable)
+        try recordPurgeResidue(db, hasTable ? .scrubTable : .oldPagesInFiles)
         return 0
       }
-      let pages = max(min(free - 2, scrubbedPagesPerStep), 1)
+      guard hasTable else {
+        try db.execute(sql: "CREATE TABLE purge_scrub (zeros BLOB NOT NULL)")
+        return 0
+      }
+      let pages = max(min(free - 3, scrubbedPagesPerStep), 1)
       let pageSize = try Int.fetchOne(db, sql: "PRAGMA page_size") ?? 4096
       try db.execute(
         sql: "INSERT INTO purge_scrub VALUES (zeroblob(?))", arguments: [pages * (pageSize - 4)])
@@ -2346,8 +2350,9 @@ public actor RectoStore {
   /// Pages that were free before the purge can still hold text, and so can the
   /// pages it freed when the disk was too full to overwrite them. A table of
   /// zeros takes every free page, and deleting its rows with `secure_delete` on
-  /// clears each page to its last byte. That runs a few pages at a time, so a
-  /// save never waits for more than one step.
+  /// clears each page to its last byte. One turn on this actor clears at most
+  /// about 500 pages, and the last turn also runs the checkpoint, so a save waits
+  /// for one turn at most.
   ///
   /// In WAL mode the clean pages go to the `-wal` file and the old ones stay in
   /// the main file. Only a truncating checkpoint replaces them and empties the

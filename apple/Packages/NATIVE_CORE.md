@@ -251,7 +251,8 @@ advanced — would be told `diverged` instead of getting its original answer.
   the save replaces what is there. The server cannot tell that draft from web text, so
   it can stay in the history as one more `server` node.
 - **A commit that had already landed says nothing about the text.** The web can
-  have typed on it since, so `serverBodySeenAt` stays where it was.
+  have typed on it since. The server answers such a commit with `isReplay`, and
+  `serverBodySeenAt` stays where it was.
 
 Nothing reaches the network until `SyncEngine.start()`. `requestDrain()` and
 `openDocument(_:)` on a stopped engine record the intent and return — `start()`
@@ -348,9 +349,9 @@ as the next, so a crash or a move in another window cannot lose it.
 
 The store keeps the replaced heads in memory only, because the text on screen does
 not survive a relaunch. An entry holds ids and revisions. The text comes from the
-history, and the entry keeps its own copy only when the history cannot rebuild it. A
-save clears the entries, and so does the removal of the document. Other head moves
-leave them in place: an entry counts only while its adopted head is still the local
+history, and the entry keeps its own copy when the history cannot rebuild it without
+the cached texts. A save clears the entries, and so does the removal of the document.
+Other head moves leave them in place: an entry counts only while its adopted head is still the local
 head and its revision is newer than the text on screen. Clearing them there would
 forget the first unseen move when another adoption follows.
 
@@ -464,8 +465,9 @@ follows is **best-effort maintenance** in three phases, and no phase needs a `VA
 3. A truncating checkpoint replaces the old pages in the main file, because until then
    the clean ones are only in the `-wal` file.
 
-A save never waits for more than one step. The file keeps its size, and later text
-uses the free pages. The clean-up runs after the transaction has committed, so
+A save waits for one turn at most: about 500 pages, and in the last turn also the
+checkpoint. The file keeps its size, and later text uses the free pages. The clean-up
+runs after the transaction has committed, so
 reporting its failure as the failure of the identity transition told the caller to
 retry a decision whose destructive half had already happened. The purge records the
 phase as a setting (`purge-residue`). If a phase cannot finish, for example because

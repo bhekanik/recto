@@ -1368,16 +1368,15 @@ public actor SyncEngine: SyncControlling {
       let outcome = try await transport.commitEdit(request).outcome
       try requireCurrent(generation)
       switch outcome {
-      case .committed(let headNodeId, let updatedAt, let pointerRevision):
+      case .committed(let headNodeId, let updatedAt, let pointerRevision, let isReplay):
         try await store.markNodesSynced(
           documentLocalId: document.localId, nodeIds: [request.nodeId])
         // A commit the server already had is answered with the server's current
         // time, and the text there can be newer than ours by then.
-        let landedNow = pointerRevision == (document.remotePointerRevision ?? 0) + 1
         try await store.setSyncState(
           documentLocalId: document.localId, .syncing, remoteHeadNodeId: headNodeId,
           remoteUpdatedAt: updatedAt, remotePointerRevision: pointerRevision,
-          divergedRemoteHeadNodeId: .some(nil), hasSeenServerText: landedNow)
+          divergedRemoteHeadNodeId: .some(nil), hasSeenServerText: !isReplay)
         return .completed
 
       case .diverged(let remoteHeadNodeId, let remotePointerRevision):
