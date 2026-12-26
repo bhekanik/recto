@@ -1229,6 +1229,40 @@ The rule is on the read. A page that was open before the owner's latest edit can
 
 ---
 
+## ADR-32 — The Mac shows errors in words for the writer
+
+**Status:** Accepted (2026-12-26). Extends [`../../apple/Packages/NATIVE_CORE.md`](../../apple/Packages/NATIVE_CORE.md).
+
+### Context
+
+The Mac put the text of a Swift error on the screen. A writer could read `staleGeneration(expected: 4, actual: 5)`, "Clerk returned no JWT for the "convex" template" or a server request id. When a choice between two versions failed, the banner did not say so. When the server refused a change for good, the banner said "Sync failed" and offered nothing, the same as for a lost connection.
+
+### Decision
+
+**1. Each Recto error type has words for the writer.** They are in `errorDescription`. The technical text stays in `String(describing:)`, which the log uses.
+
+**2. One function chooses what reaches the screen.** `writerMessage(_:otherwise:)` returns the words of a Recto error, of a server error that has a code, and of the system's file and network errors. For all other errors it returns the fallback of the caller, which says what happened to the text and what to do next.
+
+**3. A document that can't sync says why, and offers a copy.** `DocumentState.syncBlock` is set while a queued change is parked. The banner names the reason and has "Export a copy…". The status bar says "Not synced", as on the web. A change that Recto will send again shows a different message, because the writer has nothing to do.
+
+**4. A failed choice shows its reason in the conflict banner.** The two choices stay on screen. A choice made before the other version reaches this Mac used to do nothing. It now says that the other version is missing.
+
+### Alternatives rejected
+
+- **Show the server's message for a refused change.** It names fields and byte counts, and it can change without a Mac release.
+- **Delete the refused change from the banner.** It can be the only copy of that work.
+
+### Consequences
+
+- A new error type without `errorDescription` shows the caller's fallback, never its Swift name.
+- A document that was deleted on another device keeps its Mac version, and the banner says so once a change is refused.
+
+### References
+
+- `apple/Packages/RectoSync/Tests/RectoSyncTests/ConvexAPITests.swift` · `apple/Packages/RectoCore/Tests/RectoCoreTests/RefusedTextTests.swift`
+
+---
+
 ## ADR-40 — Accepting suggestions is a three-way merge of what the owner reviewed
 
 **Status:** Accepted (2026-12-25). Replaces the accept rule of [`../../plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) Phase C.

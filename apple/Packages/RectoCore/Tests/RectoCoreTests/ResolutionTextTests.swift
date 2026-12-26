@@ -62,6 +62,30 @@ struct ResolutionTextTests {
     return texts
   }
 
+  @Test("a choice made before the other version arrives says so and changes nothing", arguments: [true, false])
+  func choiceNeedsBothVersions(keepingLocal: Bool) async throws {
+    let store = try RectoStore.inMemory()
+    let localId = try await DocumentLibrary(store: store, sync: nil, origin: "mac")
+      .createDocument(title: "Early choice").localId
+    let session = DocumentSession(
+      documentLocalId: localId, store: store, sync: nil, origin: "mac", schedulesTimers: false)
+    try await session.open()
+    try await session.applyLocalChange(markdown: "one mac", selection: nil, structural: true)
+    let head = try #require(await session.currentState?.head)
+    let commit = try #require(
+      try await store.pendingJobs(documentLocalId: localId).last { $0.kind == .commitEdit }?.id)
+    #expect(
+      try await store.recordCommitDivergence(
+        documentLocalId: localId, jobId: commit, syncedNodeId: head,
+        remoteHeadNodeId: "not-here-yet", remotePointerRevision: 2))
+
+    await #expect(throws: SessionError.otherVersionMissing) {
+      try await resolve(session, keepingLocal: keepingLocal)
+    }
+    #expect(await session.currentState?.markdown == "one mac")
+    #expect(await session.currentState?.syncState == .diverged)
+  }
+
   @Test("words still in the draft survive either choice", arguments: [true, false])
   func draftSurvives(keepingLocal: Bool) async throws {
     let (_, mac, session, localId) = try await diverged()

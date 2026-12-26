@@ -274,8 +274,8 @@ private struct DocumentRow: View {
         case .synced: "Synced"
         case .pending: "Saved locally, waiting to sync"
         case .syncing: "Syncing"
-        case .diverged: "Needs review"
-        case .failed: "Sync failed. Your changes are safe on this Mac"
+        case .diverged: "Changed on another device. Open it to choose a version"
+        case .failed: "Not synced yet. Your changes are safe on this Mac"
         }
     }
 }

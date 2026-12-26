@@ -73,7 +73,7 @@ public actor OverflowSync {
         }
       } catch {
         guard owner == epoch, !Task.isCancelled else { return }
-        try? await store.setOverflowSyncError(localId: localId, message: error.localizedDescription)
+        try? await store.setOverflowSyncError(localId: localId, message: Self.message(error))
       }
       try? await Task.sleep(for: .seconds(3))
     }
@@ -85,6 +85,10 @@ public actor OverflowSync {
     let saved: Bool
     let revision: Int
     let markdown: String?
+  }
+
+  private static func message(_ error: any Error) -> String {
+    writerMessage(error, otherwise: "These notes aren’t synced yet. They’re safe on this Mac, and Recto keeps trying.")
   }
 
   private static func isPermanent(_ error: RemoteCallError) -> Bool {
@@ -130,10 +134,10 @@ public actor OverflowSync {
         } catch {
           // Persisted requests survive offline errors and lost replies for identical retry.
           guard owner == epoch, !Task.isCancelled else { return }
-          try? await store.setOverflowSyncError(localId: document.localId, message: error.localizedDescription)
-          lastError = error.localizedDescription
+          try? await store.setOverflowSyncError(localId: document.localId, message: Self.message(error))
+          lastError = Self.message(error)
         }
       }
-    } catch { lastError = error.localizedDescription }
+    } catch { lastError = Self.message(error) }
   }
 }

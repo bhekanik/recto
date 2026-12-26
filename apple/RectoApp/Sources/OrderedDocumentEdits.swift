@@ -148,7 +148,8 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
             enqueueTitle(change)
             return true
         } catch {
-            lastError = error.localizedDescription
+            lastError = writerMessage(
+                error, otherwise: "Recto couldn’t save your last change on this Mac. Copy your text to keep it safe.")
             return false
         }
     }
@@ -208,7 +209,9 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
 
     private func didFinish(error: (any Error)?) {
         pendingCount = max(pendingCount - 1, 0)
-        lastError = error.map { String(describing: $0) }
+        lastError = error.map {
+            writerMessage($0, otherwise: "Recto couldn’t add your last change to the history. The text is saved on this Mac.")
+        }
         guard pendingCount == 0 else { return }
         let waiters = drainWaiters
         drainWaiters.removeAll()
@@ -230,7 +233,8 @@ final class OrderedDocumentEdits: ObservableObject, EditorIngressCoordinating {
                 try await publishTitle(change, title)
                 lastTitleError = nil
             } catch {
-                lastTitleError = String(describing: error)
+                lastTitleError = writerMessage(
+                    error, otherwise: "Recto couldn’t update the title. Your text is saved on this Mac.")
             }
         }
         titleWorker = nil
