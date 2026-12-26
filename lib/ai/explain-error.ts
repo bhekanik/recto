@@ -25,6 +25,8 @@ export function explainAiCode(code: string | undefined): string {
 			return "Your OpenRouter account has no credit left. Add credit there, then try again.";
 		case "ai_provider_unavailable":
 			return "OpenRouter could not answer. Try again in a minute.";
+		case "ai_request_invalid":
+			return "OpenRouter did not accept this request. The same request will fail again. A shorter passage may work.";
 		case "ai_request_refused":
 			return "OpenRouter blocked this request. Your key may be over its limit, or the text may break a content rule.";
 		case "ai_credential_unreadable":

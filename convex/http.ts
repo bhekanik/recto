@@ -203,6 +203,7 @@ const aiTransform = httpAction(async (ctx, request) => {
 						answered();
 					},
 					request.signal,
+					failed,
 				);
 				controller.close();
 			} catch (error) {

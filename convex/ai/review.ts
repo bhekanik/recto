@@ -545,7 +545,7 @@ export const run = action({
 		} catch (error) {
 			const failure =
 				error instanceof Error ? error : new Error("AI review failed");
-			const reported = nameRefusal(failure);
+			const reported = nameRefusal(failure, provider.keySource);
 			await ctx.runMutation(internal.ai.runs.finishError, {
 				runId,
 				userId,

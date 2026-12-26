@@ -209,7 +209,7 @@ async function runEmbedding(
 	} catch (error) {
 		const failure =
 			error instanceof Error ? error : new Error("Embedding failed");
-		const reported = nameRefusal(failure);
+		const reported = nameRefusal(failure, provider.keySource);
 		await ctx.runMutation(internal.ai.runs.finishError, {
 			runId,
 			userId,

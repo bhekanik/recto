@@ -1238,7 +1238,7 @@ The server stores one OpenRouter key for each writer, and the Mac app has a scre
 1. **One dialog adds, replaces and removes the key** (`components/ai/assist-key-dialog.tsx`). The Assist panel always has a row that opens it. The row shows the last four characters of a saved key.
 2. **The dialog opens when the key is needed:** when the writer turns Assist on without a key, and when a request fails because the key is missing, refused or cannot be read. `lib/ai/explain-error.ts` sends the event and the studio listens.
 3. **The server's own message never shows.** `explainAiCode` turns an error code into words the writer can act on. A code that it does not know gets a general message.
-4. **The server names a refusal by OpenRouter** (`nameRefusal` in `convex/ai/provider.ts`): key refused, no credit, request blocked, too many requests, or no answer. `POST /ai/transform` sends its status only after the first text or a failure, because a 200 cannot be taken back. An error with an unknown outcome is never named as a refusal.
+4. **The server names a refusal by OpenRouter** (`nameRefusal` in `convex/ai/provider.ts`): key refused, no credit, request blocked, request not accepted, too many requests, or no answer. A refusal of Recto's own key or credit counts as no answer, because the writer cannot fix it. `POST /ai/transform` sends its status only after the first text or a failure, because a 200 cannot be taken back. An error with an unknown outcome is never named as a refusal.
 5. **A rewrite that can run again has a Try again button.** If the text changed, the message asks the writer to select it again, because the old request can no longer apply.
 
 ### Alternatives rejected

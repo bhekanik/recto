@@ -9,6 +9,7 @@ export type AiErrorCode =
 	| "ai_credit_required"
 	| "ai_provider_unavailable"
 	| "ai_rate_limited"
+	| "ai_request_invalid"
 	| "ai_request_refused"
 	| "document_changed"
 	| "document_not_found"
@@ -46,6 +47,7 @@ export function httpStatusForAiError(error: Error): number {
 		case "ai_rate_limited":
 			return 429;
 		case "invalid_argument":
+		case "ai_request_invalid":
 			return 400;
 		case "account_deletion_in_progress":
 		case "ai_consent_required":
