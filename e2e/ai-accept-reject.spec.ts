@@ -51,16 +51,18 @@ test("AI transform accept then undo restores the original", async ({
 	// Deterministic precondition for the undo assertion: the typed sentence
 	// must exist as an undo-tree node BEFORE the transform commits, or the AI
 	// node parents to the empty root and undo restores "" (see product finding
-	// in plan 021's report). Verify via the undo-tree panel; if the keystrokes
+	// in plan 021's report). Verify via the history panel; if the keystrokes
 	// were dropped (controller not yet hydrated), nudge the editor to trigger
 	// a fresh record and re-check.
-	const historyPanel = page.getByRole("dialog", { name: "Document history" });
+	const historyPanel = page.getByRole("complementary", { name: "Side panel" });
 	await expect(async () => {
 		await page.keyboard.press("Control+Shift+u");
 		await expect(historyPanel).toBeVisible();
 		const labels = await historyPanel.locator("li").allInnerTexts();
 		const committed = labels.some((l) => /Added |Changed to |Edited/.test(l));
-		await historyPanel.getByRole("button", { name: "Close history" }).click();
+		await historyPanel
+			.getByRole("button", { name: "Close side panel" })
+			.click();
 		await expect(historyPanel).toBeHidden();
 		if (!committed) {
 			await focusRawEditorEnd(page);
@@ -73,7 +75,7 @@ test("AI transform accept then undo restores the original", async ({
 
 	// AI is opt-in and default-OFF; each test starts from a fresh context, so
 	// this toggle deterministically turns it ON.
-	await runPaletteAction(page, "Toggle AI features");
+	await runPaletteAction(page, "Turn on Assist");
 
 	// Select exactly the sentence (caret sits at the document end), then
 	// summon the transform with its keyboard chord.
@@ -83,13 +85,13 @@ test("AI transform accept then undo restores the original", async ({
 	}
 	await page.keyboard.press("Control+Shift+i");
 
-	const popover = page.getByRole("dialog", { name: "AI transform" });
+	const popover = page.getByRole("dialog", { name: "Rewrite selection" });
 	await expect(popover).toBeVisible();
 	await popover.getByRole("option", { name: "Fix grammar" }).click();
 
 	// Streaming completes into either a decision (Keep / Reject) or an error.
 	const keep = popover.getByRole("button", { name: "Keep" });
-	const errorHeading = popover.getByText("AI error");
+	const errorHeading = popover.getByText("Rewrite failed");
 	await expect(keep.or(errorHeading).first()).toBeVisible({
 		timeout: 120_000,
 	});

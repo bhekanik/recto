@@ -54,6 +54,8 @@ type DiffRunsBodyProps = {
 	layout: DiffLayout;
 };
 
+const RUN_TAG = { add: "ins", del: "del", same: "span" } as const;
+
 /**
  * The positional diff-run renderer (inline or side-by-side). Relocated verbatim
  * from history-panel.tsx and review-surface.tsx (byte-identical, down to the
@@ -63,57 +65,66 @@ type DiffRunsBodyProps = {
 export function DiffRunsBody({ runs, layout }: DiffRunsBodyProps) {
 	return layout === "inline" ? (
 		<p className="whitespace-pre-wrap">
-			{runs.map((run, i) => (
-				<span
-					// biome-ignore lint/suspicious/noArrayIndexKey: diff is positional
-					key={i}
-					className={cn(
-						run.type === "add" &&
-							"bg-[oklch(0.8_0.09_150/0.12)] text-[var(--color-success)]",
-						run.type === "del" &&
-							"bg-[oklch(0.7_0.14_25/0.12)] text-[var(--color-danger)] line-through",
-						run.type === "same" && "text-[var(--color-ink-tertiary)]",
-					)}
-				>
-					{run.text}
-				</span>
-			))}
+			{runs.map((run, i) => {
+				const Run = RUN_TAG[run.type];
+				return (
+					<Run
+						// biome-ignore lint/suspicious/noArrayIndexKey: diff is positional
+						key={i}
+						className={cn(
+							run.type === "add" &&
+								"no-underline bg-[oklch(0.8_0.09_150/0.12)] text-[var(--color-success)]",
+							run.type === "del" &&
+								"bg-[oklch(0.7_0.14_25/0.12)] text-[var(--color-danger)] line-through",
+							run.type === "same" && "text-[var(--color-ink-tertiary)]",
+						)}
+					>
+						{run.text}
+					</Run>
+				);
+			})}
 		</p>
 	) : (
 		<div className="grid grid-cols-2 gap-[var(--space-3)]">
 			<div className="whitespace-pre-wrap">
 				{runs
 					.filter((r) => r.type !== "add")
-					.map((run, i) => (
-						<span
-							// biome-ignore lint/suspicious/noArrayIndexKey: diff is positional
-							key={i}
-							className={cn(
-								run.type === "del" &&
-									"bg-[oklch(0.7_0.14_25/0.12)] text-[var(--color-danger)]",
-								run.type === "same" && "text-[var(--color-ink-tertiary)]",
-							)}
-						>
-							{run.text}
-						</span>
-					))}
+					.map((run, i) => {
+						const Run = RUN_TAG[run.type];
+						return (
+							<Run
+								// biome-ignore lint/suspicious/noArrayIndexKey: diff is positional
+								key={i}
+								className={cn(
+									run.type === "del" &&
+										"no-underline bg-[oklch(0.7_0.14_25/0.12)] text-[var(--color-danger)]",
+									run.type === "same" && "text-[var(--color-ink-tertiary)]",
+								)}
+							>
+								{run.text}
+							</Run>
+						);
+					})}
 			</div>
 			<div className="whitespace-pre-wrap">
 				{runs
 					.filter((r) => r.type !== "del")
-					.map((run, i) => (
-						<span
-							// biome-ignore lint/suspicious/noArrayIndexKey: diff is positional
-							key={i}
-							className={cn(
-								run.type === "add" &&
-									"bg-[oklch(0.8_0.09_150/0.12)] text-[var(--color-success)]",
-								run.type === "same" && "text-[var(--color-ink-tertiary)]",
-							)}
-						>
-							{run.text}
-						</span>
-					))}
+					.map((run, i) => {
+						const Run = RUN_TAG[run.type];
+						return (
+							<Run
+								// biome-ignore lint/suspicious/noArrayIndexKey: diff is positional
+								key={i}
+								className={cn(
+									run.type === "add" &&
+										"no-underline bg-[oklch(0.8_0.09_150/0.12)] text-[var(--color-success)]",
+									run.type === "same" && "text-[var(--color-ink-tertiary)]",
+								)}
+							>
+								{run.text}
+							</Run>
+						);
+					})}
 			</div>
 		</div>
 	);
@@ -123,6 +134,7 @@ type DiffHunksBodyProps = {
 	runs: DiffRun[];
 	/** Hunk indices currently marked to accept (see lib/history/diff.groupHunks). */
 	accepted: Set<number>;
+	conflicts: ReadonlySet<number>;
 	/** Toggle one hunk's accept/reject state. */
 	onToggleHunk: (index: number) => void;
 };
@@ -143,6 +155,7 @@ type DiffHunksBodyProps = {
 export function DiffHunksBody({
 	runs,
 	accepted,
+	conflicts,
 	onToggleHunk,
 }: DiffHunksBodyProps) {
 	const hunks = groupHunks(runs);
@@ -181,6 +194,7 @@ export function DiffHunksBody({
 		const hunk = hunkByFirstRun.get(i);
 		if (!hunk) continue; // mid-hunk run, already emitted by its hunk block
 		const isAccepted = accepted.has(hunk.index);
+		const change = conflicts.has(hunk.index) ? "conflicting change" : "change";
 		blocks.push(
 			<span
 				key={`hunk-${hunk.index}`}
@@ -216,10 +230,10 @@ export function DiffHunksBody({
 					aria-pressed={isAccepted}
 					aria-label={
 						isAccepted
-							? `Reject change ${hunk.index + 1}`
-							: `Accept change ${hunk.index + 1}`
+							? `Reject ${change} ${hunk.index + 1}`
+							: `Accept ${change} ${hunk.index + 1}`
 					}
-					title={isAccepted ? "Reject this change" : "Accept this change"}
+					title={isAccepted ? `Reject this ${change}` : `Accept this ${change}`}
 					className={cn(
 						"inline-flex size-4 shrink-0 items-center justify-center rounded-full border align-baseline transition-colors",
 						isAccepted

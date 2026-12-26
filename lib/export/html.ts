@@ -1,5 +1,6 @@
 import type { Element, Root as HastRoot } from "hast";
 import type { Root as MdastRoot } from "mdast";
+import rehypeSanitize from "rehype-sanitize";
 import rehypeStringify from "rehype-stringify";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
@@ -9,6 +10,7 @@ import { unified } from "unified";
 import { visit } from "unist-util-visit";
 
 import { type DocumentMeta, splitFrontmatter } from "@/lib/markdown";
+import { EXPORT_SANITIZE_SCHEMA } from "./sanitize";
 
 /** Origin against which root-relative URLs are absolutized for export. */
 function appOrigin(): string {
@@ -46,9 +48,9 @@ function absolutizeUrls(origin: string) {
 
 /**
  * The EXPORT html pipeline (blueprint 11 §6) — distinct from the in-app preview
- * pipeline. No rehype-sanitize: export targets foreign consumers (Word / Docs /
- * Pages) and the input is the user's own dialect-only document (single-user, D5).
- * Frontmatter is stripped; root-relative URLs are absolutized.
+ * pipeline. It targets foreign consumers (Word / Docs / Pages). A document can
+ * hold another person's text (shares, imports), so the tree is sanitized after
+ * URLs are absolutized. Frontmatter is stripped.
  */
 function buildProcessor() {
 	return unified()
@@ -58,6 +60,7 @@ function buildProcessor() {
 		.use(stripFrontmatter)
 		.use(remarkRehype, { allowDangerousHtml: false })
 		.use(() => absolutizeUrls(appOrigin()))
+		.use(rehypeSanitize, EXPORT_SANITIZE_SCHEMA)
 		.use(rehypeStringify);
 }
 
@@ -71,7 +74,7 @@ const EXPORT_STYLE = `
   h1,h2,h3,h4,h5,h6 { line-height: 1.25; margin: 1.6em 0 0.5em; font-weight: 600; }
   h1 { font-size: 1.8rem; } h2 { font-size: 1.5rem; } h3 { font-size: 1.3rem; }
   p, ul, ol, blockquote, pre, table { margin: 0 0 1em; }
-  a { color: #0b5; text-decoration: underline; }
+  a { color: #007a38; text-decoration: underline; }
   code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.9em;
     background: #f3f3f3; padding: 0.1em 0.35em; border-radius: 3px; }
   pre { background: #f6f6f6; padding: 1rem; border-radius: 6px; overflow-x: auto; }

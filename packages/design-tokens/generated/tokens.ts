@@ -50,7 +50,7 @@ export const RECTO_HEX = {
 		"lint-readability": "#8d5901",
 		"lint-adverb": "#286cab",
 		"lint-weasel": "#8b4486",
-		"comment": "#0b7f7f",
+		"comment": "#017272",
 		"focus-ring": "#6756b9",
 		"caret": "#6756b9",
 	},

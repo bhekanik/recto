@@ -13,6 +13,13 @@ documents keep their line-ending convention through native typing and paste.
 New and newline-free documents use LF. Recto preserves unchanged text bytes,
 Unicode and an existing UTF-8 byte-order mark.
 
+Sign out is in the library toolbar's Account menu and in ⌘K. It asks first,
+then removes the synced documents from this Mac. If a change has not synced,
+Recto refuses and keeps you signed in. Deleting a comment or a version,
+rejecting suggestions and removing someone's access also ask first. When a
+server call fails, use `refusalMessage(_:otherwise:)`: production Convex hides
+plain error text, so only an error with a code has words worth showing.
+
 The macOS 26 target uses `FileDocument` and
 `DocumentGroup(newDocument:editor:)`. Apple's replacement `Document` API is a
 macOS 27 beta API. Move this boundary when Recto raises its deployment target
@@ -24,7 +31,7 @@ the floating bold, italic, strikethrough, inline-code and link panel. Standalone
 and synced documents both send those edits through their existing history
 owners as structural boundaries.
 
-Keep unused material beside a library draft with [Overflow](../../docs/how-to/keep-notes-in-overflow.md). Open it through `Toggle Overflow` in the command palette or Review menu, or use the tray button beside the formatting toolbar. Control-Shift-X stashes the draft's selection there as one undoable step. Compare other wordings for a word or passage in place with [alternatives](../../docs/how-to/compare-wordings-with-alternatives.md) (Control-Shift-A). [Ghost](../../docs/how-to/set-text-aside-with-ghost.md) a passage with Control-/ to set it aside in place. The [Lab](../../docs/how-to/trim-a-draft-in-the-lab.md) proposes cuts to tighten a draft, faded in place until you make them.
+Keep unused material beside a library draft with [Overflow](../../docs/how-to/keep-notes-in-overflow.md). Open it through `Overflow` in the command palette or View menu, or use the tray button beside the formatting toolbar. Control-Shift-X moves the draft's selection there as one undoable step. Compare other wordings for a word or passage in place with [alternatives](../../docs/how-to/compare-wordings-with-alternatives.md) (Control-Shift-A). [Ghost](../../docs/how-to/set-text-aside-with-ghost.md) a passage with Control-/ to set it aside in place. The [Lab](../../docs/how-to/trim-a-draft-in-the-lab.md) proposes cuts to tighten a draft, faded in place until you make them.
 
 `project.yml` is the source of truth. XcodeGen 2.46.0 generated the committed
 `Recto.xcodeproj`; regenerate it after adding or removing project files:

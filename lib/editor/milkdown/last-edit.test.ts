@@ -64,6 +64,17 @@ async function openInRich() {
 	await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
 
 	return {
+		makeList: (text: string) =>
+			act(() => {
+				const view = richRef.current?.getPmView();
+				if (!view) throw new Error("editor is not ready");
+				view.dispatch(
+					view.state.tr.insertText(text, 1, view.state.doc.content.size - 1),
+				);
+				richRef.current?.runFormat("bulletList");
+			}),
+		seed: (markdown: string) =>
+			act(() => richRef.current?.seed(markdown, { programmatic: true })),
 		type(text: string) {
 			const view = richRef.current?.getPmView();
 			if (!view) throw new Error("editor is not ready");
@@ -97,6 +108,57 @@ describe("the last words typed in Rich", () => {
 			window.dispatchEvent(new Event("pagehide"));
 		});
 		expect(loadDraft(DOC_ID)?.markdown).toContain("RELOADED");
+		editor.close();
+	});
+
+	it("are warned about when the page is closed at once", async () => {
+		const editor = await openInRich();
+		const isCloseHeld = () => {
+			const closing = new Event("beforeunload", { cancelable: true });
+			act(() => {
+				window.dispatchEvent(closing);
+			});
+			return closing.defaultPrevented;
+		};
+		expect(isCloseHeld()).toBe(false);
+		editor.type(" CLOSED");
+		expect(isCloseHeld()).toBe(true);
+		editor.close();
+	});
+
+	it("are reported before other text replaces them, and only then", async () => {
+		const editor = await openInRich();
+		editor.type(" REPLACED");
+		editor.seed("Text from history.\n");
+		expect(loadDraft(DOC_ID)?.markdown).toContain("REPLACED");
+
+		localStorage.clear();
+		await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+		editor.close();
+		expect(loadDraft(DOC_ID)).toBeNull();
+	});
+
+	it("are reported when they put back the text an undo has just removed", async () => {
+		const editor = await openInRich();
+		editor.type(" AGAIN");
+		await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+		editor.seed(SAVED);
+		localStorage.clear();
+		editor.type(" AGAIN");
+		await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+		expect(loadDraft(DOC_ID)?.markdown).toContain("AGAIN");
+		editor.close();
+	});
+
+	it("are reported when a new list reads the same as the one an undo removed", async () => {
+		const editor = await openInRich();
+		editor.seed("- item\n");
+		await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+		editor.seed("Plain\n");
+		localStorage.clear();
+		editor.makeList("item");
+		await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+		expect(loadDraft(DOC_ID)?.markdown).toContain("item");
 		editor.close();
 	});
 

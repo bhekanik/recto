@@ -1,11 +1,9 @@
 const KEY = "recto:device-origin";
-const SUGGESTION_ORIGIN_PREFIXES = ["review:", "ai:review:"];
+const SUGGESTION_ORIGIN = /^(review:.*|ai:review:\S+)$/;
 let cached: string | null = null;
 
 export function isSuggestionOrigin(origin: string | undefined): boolean {
-	return SUGGESTION_ORIGIN_PREFIXES.some((prefix) =>
-		origin?.startsWith(prefix),
-	);
+	return origin !== undefined && SUGGESTION_ORIGIN.test(origin);
 }
 
 /**

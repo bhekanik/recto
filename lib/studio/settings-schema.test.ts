@@ -27,8 +27,8 @@ describe("the synced / device-local split", () => {
 		expect([...DEVICE_LOCAL_KEYS]).toEqual([
 			"appearance",
 			"readingScale",
-			"topToolbar",
-			"outlineOpen",
+			"formattingToolbar",
+			"sideTool",
 		]);
 	});
 
@@ -94,10 +94,21 @@ describe("coerceSettings", () => {
 		expect(coerced.quietChrome).toBe(true);
 	});
 
-	it("the notes panel ships unpinned and a bad value falls back", () => {
-		expect(DEFAULTS.notesPinned).toBe(false);
-		expect(coerceSettings({ notesPinned: true }).notesPinned).toBe(true);
-		expect(coerceSettings({ notesPinned: "yes" }).notesPinned).toBe(false);
+	it("opens no side tool by default, and reads the old outline setting", () => {
+		expect(DEFAULTS.sideTool).toBeNull();
+		expect(coerceSettings({ sideTool: "notes" }).sideTool).toBe("notes");
+		expect(coerceSettings({ sideTool: "junk" }).sideTool).toBeNull();
+		expect(coerceSettings({ outlineOpen: true }).sideTool).toBe("outline");
+		expect(
+			coerceSettings({ outlineOpen: true, sideTool: null }).sideTool,
+		).toBeNull();
+	});
+
+	it("hides the formatting toolbar unless this device asked for it", () => {
+		expect(coerceSettings({ topToolbar: true }).formattingToolbar).toBe(false);
+		expect(coerceSettings({ formattingToolbar: true }).formattingToolbar).toBe(
+			true,
+		);
 	});
 
 	it("clamps the reading scale into range", () => {
@@ -140,8 +151,8 @@ describe("mergeSyncedJson", () => {
 		...DEFAULTS,
 		appearance: "dark",
 		readingScale: 1.5,
-		topToolbar: false,
-		outlineOpen: true,
+		formattingToolbar: false,
+		sideTool: "outline",
 		theme: "moonlit",
 	};
 
@@ -157,14 +168,14 @@ describe("mergeSyncedJson", () => {
 			JSON.stringify({
 				appearance: "light",
 				readingScale: 1,
-				topToolbar: true,
-				outlineOpen: false,
+				formattingToolbar: true,
+				sideTool: null,
 			}),
 		);
 		expect(merged.appearance).toBe("dark");
 		expect(merged.readingScale).toBe(1.5);
-		expect(merged.topToolbar).toBe(false);
-		expect(merged.outlineOpen).toBe(true);
+		expect(merged.formattingToolbar).toBe(false);
+		expect(merged.sideTool).toBe("outline");
 	});
 
 	it("keeps the local value for a synced key the server does not carry", () => {
@@ -259,8 +270,8 @@ describe("changedSyncedKeys", () => {
 				...DEFAULTS,
 				appearance: "dark",
 				readingScale: 1.4,
-				topToolbar: false,
-				outlineOpen: true,
+				formattingToolbar: false,
+				sideTool: "outline",
 			}),
 		).toEqual([]);
 	});

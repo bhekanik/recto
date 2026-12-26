@@ -70,7 +70,7 @@ The fields that matter to *this* document:
 | `title` | Shown in the document switcher, the open-documents list, and pane headers. Derived (see §1.4) but editable. |
 | `markdown` | The at-rest canonical form. **Never** rendered directly by a pane; a pane hydrates an in-memory canonical model from it (see [`02-architecture.md`](./02-architecture.md)). |
 | `wordCount` | Surfaced in the switcher and pane status; always available (D15). |
-| `updatedAt` | The default sort key for the document list (most-recently-edited first), via the `by_user_updated` index. |
+| `updatedAt` | The default sort key for the document list (most-recently-edited first), via `documentSummaries.by_user_updated` (ADR-44). |
 
 `markdown`, `currentNodeId`, undo (`docNodes`), and version history (`versions`) are *out of scope* for this file; they belong to [`10-sync-persistence.md`](./10-sync-persistence.md), [`07-undo-tree.md`](./07-undo-tree.md), and [`08-version-control.md`](./08-version-control.md). Here we treat a document as an addressable thing with a title and a word count that can be opened into panes.
 
@@ -80,7 +80,7 @@ All writes go through Convex mutations (per [`../plan/README.md`](../plan/README
 
 | Operation | What it does | Convex call (illustrative names) | Workspace side effect |
 |-----------|--------------|----------------------------------|------------------------|
-| **List** | All of the user's documents, newest-edited first. | `query documents.list` over `by_user_updated`. | None. |
+| **List** | All of the user's documents, newest-edited first. | `query documents.list` over `documentSummaries` (ADR-44). | None. |
 | **Create** | New empty document; `title` = `"Untitled"`; empty `markdown`; `wordCount` = 0. | `mutation documents.create`. | Opens the new document into the **active pane** (replacing what it showed) and adds its id to `openDocumentIds`. |
 | **Rename** | Set `title`. Manual override of the derived title (§1.4). | `mutation documents.rename`. | Pane headers and switcher relabel reactively. |
 | **Delete** | Remove the document and its history rows. | `mutation documents.remove` (cascades `docNodes`/`versions` per [`03-data-model.md`](./03-data-model.md)). | Any pane bound to it must be reconciled — see §1.5. |

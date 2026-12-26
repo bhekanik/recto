@@ -216,7 +216,7 @@
 
 	/* Raw + Vim source — a centered, bounded monospace column that also scales. */
 	.codemirror .cm-editor {
-		max-inline-size: 84ch;
+		max-inline-size: calc(84ch + 2 * var(--space-4));
 		margin-inline: auto;
 		font-size: calc(var(--text-body) * 0.92 * var(--reading-scale, 1));
 	}
@@ -283,6 +283,13 @@
 		padding: 0.0625rem 0.3125rem;
 		background: var(--color-bg-app);
 		white-space: nowrap;
+	}
+
+	@media (hover: none) and (pointer: coarse) {
+		.recto-kbd,
+		.recto-key-hint {
+			display: none;
+		}
 	}
 
 	@keyframes recto-fade-in {
@@ -516,6 +523,14 @@
 	background: var(--color-selection) !important;
 }
 
+.codemirror .cm-editor.cm-focused {
+	outline: none;
+}
+
+.codemirror .cm-editor .cm-line {
+	padding-inline: var(--space-4);
+}
+
 .cm-editor .cm-cursor {
 	border-left-width: 2.5px;
 	border-left-color: var(--color-caret);
@@ -544,47 +559,55 @@
 	color: inherit !important;
 }
 
-/* CodeMirror find/replace panel (plan 006) — themed to the dark OKLCH surface so
-   it reads as part of the studio (not the library's bright default) across all
-   four themes. Tokens only — no raw hex. */
-.cm-panels {
+.recto-editor-body .cm-editor .cm-panels {
 	background: var(--color-bg-overlay);
 	color: var(--color-ink-primary);
-	border-top: 1px solid var(--color-line);
+	border-color: var(--color-line);
 }
-.cm-panel.cm-search {
-	padding: var(--space-2) var(--space-3);
+.recto-editor-body .cm-editor .cm-panel.cm-search {
+	padding: var(--space-2) 2.5rem var(--space-2) var(--space-3);
 	font-family: var(--font-ui);
-	font-size: var(--text-ui);
+	font-size: var(--text-ui-sm);
 }
-.cm-panel.cm-search input,
-.cm-panel.cm-search button,
-.cm-panel.cm-search label {
-	color: var(--color-ink-primary);
+.recto-editor-body .cm-editor .cm-panel.cm-search label {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	min-height: 1.75rem;
+	font-size: inherit;
+	vertical-align: middle;
 }
-.cm-panel.cm-search input[type="text"] {
-	background: var(--color-bg-raised);
+.recto-editor-body .cm-editor .cm-panel.cm-search input[type="checkbox"] {
+	width: 1rem;
+	height: 1rem;
+	margin: 0;
+	accent-color: var(--color-accent);
+}
+.recto-editor-body .cm-editor .cm-panel.cm-search :is(.cm-textfield, button) {
+	min-height: 1.75rem;
 	border: 1px solid var(--color-line);
 	border-radius: var(--radius-sm);
-	padding: 2px 6px;
+	background: var(--color-bg-raised);
+	color: var(--color-ink-primary);
+	font-size: inherit;
+	vertical-align: middle;
 }
-.cm-panel.cm-search input[type="text"]:focus-visible {
+.recto-editor-body .cm-editor .cm-panel.cm-search button:hover {
+	background: var(--color-bg-hover);
+}
+.recto-editor-body
+	.cm-editor
+	.cm-panel.cm-search
+	:is(input, button):focus-visible {
 	outline: 2px solid var(--color-focus-ring);
 	outline-offset: 1px;
 }
-.cm-panel.cm-search button {
-	background: var(--color-bg-raised);
-	border: 1px solid var(--color-line);
-	border-radius: var(--radius-sm);
-}
-.cm-panel.cm-search button:hover {
-	background: var(--color-bg-hover);
-}
-.cm-panel.cm-search label input[type="checkbox"] {
-	accent-color: var(--color-accent);
-}
-.cm-panel.cm-search .cm-button {
-	background-image: none;
+.recto-editor-body .cm-editor .cm-panel.cm-search [name="close"] {
+	top: var(--space-2);
+	right: var(--space-2);
+	width: 1.75rem;
+	border-color: transparent;
+	background: transparent;
 }
 /* Search match highlights — accent wash for matches, selection for the current. */
 .cm-searchMatch {
@@ -853,6 +876,21 @@
 /* The header supplies the top breathing room, so the body shouldn't double it. */
 .recto-rich-pane .milkdown .ProseMirror {
 	padding-block-start: var(--space-4);
+}
+
+.recto-doc-header + .recto-prose {
+	padding-block-start: var(--space-4);
+}
+
+.recto-email-body {
+	--color-ink-primary: #1a1a1a;
+	--color-ink-secondary: #555555;
+	--color-ink-tertiary: #6b6b6b;
+	--color-accent: #555555;
+	--color-accent-2: #1a56b0;
+	--color-line: #dddddd;
+	--color-line-strong: #cccccc;
+	--reading-font: "Source Serif 4", Georgia, "Times New Roman", serif;
 }
 
 /* Phones: trim the side gutters so the writing column keeps its width on a

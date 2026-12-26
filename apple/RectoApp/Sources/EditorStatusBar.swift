@@ -189,13 +189,13 @@ private struct StudioControls: View {
             .buttonStyle(.plain)
             .focusable(false)
             .help("Body font: \(settings.readingFont == .serif ? "Serif" : "Sans") — click to switch")
-            .accessibilityLabel("Toggle body font")
+            .accessibilityLabel("Serif typeface")
 
             StatusDivider(theme: theme)
 
             HStack(spacing: 2) {
                 iconButton("minus", help: CommandRegistry.help("Smaller text", command: "zoom-out"),
-                           accessibility: "Decrease text size", action: settings.zoomOut)
+                           accessibility: "Make text smaller", action: settings.zoomOut)
                     .disabled(!settings.canZoomOut)
                 Button(action: settings.zoomReset) {
                     Text(verbatim: "\(settings.zoomPercent)%")
@@ -211,7 +211,7 @@ private struct StudioControls: View {
                 .help(CommandRegistry.help("Reset text size", command: "zoom-reset"))
                 .accessibilityLabel("Reset text size")
                 iconButton("plus", help: CommandRegistry.help("Bigger text", command: "zoom-in"),
-                           accessibility: "Increase text size", action: settings.zoomIn)
+                           accessibility: "Make text larger", action: settings.zoomIn)
                     .disabled(!settings.canZoomIn)
             }
 
@@ -219,16 +219,16 @@ private struct StudioControls: View {
 
             iconButton(
                 "textformat.abc.dottedunderline",
-                help: "Spellcheck: \(settings.spellcheck ? "On" : "Off")",
-                accessibility: "Toggle spellcheck",
+                help: "Spelling check: \(settings.spellcheck ? "On" : "Off")",
+                accessibility: "Spelling check",
                 isOn: settings.spellcheck,
                 action: settings.toggleSpellcheck
             )
 
             iconButton(
                 "text.viewfinder",
-                help: "Prose linter: \(settings.lint ? "On" : "Off")",
-                accessibility: "Toggle prose linter",
+                help: "Style check: \(settings.lint ? "On" : "Off")",
+                accessibility: "Style check",
                 isOn: settings.lint,
                 action: settings.toggleLint
             )
@@ -236,7 +236,7 @@ private struct StudioControls: View {
                 Text(verbatim: count.formatted())
                     .monospacedDigit()
                     .foregroundStyle(Color(nsColor: theme.ink3))
-                    .help("\(count.formatted()) prose \(count == 1 ? "suggestion" : "suggestions")")
+                    .help("\(count.formatted()) style \(count == 1 ? "suggestion" : "suggestions")")
             }
 
             StatusDivider(theme: theme)
@@ -245,15 +245,15 @@ private struct StudioControls: View {
                 "arrow.up.and.down.text.horizontal",
                 help: CommandRegistry.help(
                     "Typewriter scrolling: \(settings.typewriter ? "On" : "Off")", command: "toggle-typewriter"),
-                accessibility: "Toggle typewriter scrolling",
+                accessibility: "Typewriter scrolling",
                 isOn: settings.typewriter,
                 action: settings.toggleTypewriter
             )
             iconButton(
                 "highlighter",
                 help: CommandRegistry.help(
-                    "Focus dimming: \(settings.focusDim ? "On" : "Off")", command: "toggle-focus-dim"),
-                accessibility: "Toggle focus dimming",
+                    "Dim other text: \(settings.focusDim ? "On" : "Off")", command: "toggle-focus-dim"),
+                accessibility: "Dim other text",
                 isOn: settings.focusDim,
                 action: settings.toggleFocusDim
             )
@@ -269,8 +269,8 @@ private struct StudioControls: View {
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .help("Focus scope: \(settings.focusDimScope == .sentence ? "Sentence" : "Paragraph") — click to switch")
-                .accessibilityLabel("Cycle focus dim scope")
+                .help("Keeps this \(settings.focusDimScope == .sentence ? "sentence" : "paragraph") bright. Click to switch")
+                .accessibilityLabel("Keep bright: \(settings.focusDimScope == .sentence ? "sentence" : "paragraph")")
             }
         }
     }
@@ -416,8 +416,8 @@ private struct ZenButton: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help(CommandRegistry.help("Zen mode (hide everything but the page)", command: "toggle-focus"))
-        .accessibilityLabel("Toggle zen mode")
+        .help(CommandRegistry.help("Full-screen writing", command: "toggle-focus"))
+        .accessibilityLabel("Full-screen writing")
         .accessibilityAddTraits(zen.isOn ? .isSelected : [])
     }
 }
