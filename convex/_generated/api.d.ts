@@ -35,6 +35,7 @@ import type * as embeddings from "../embeddings.js";
 import type * as export_ from "../export.js";
 import type * as files from "../files.js";
 import type * as history from "../history.js";
+import type * as historyPath from "../historyPath.js";
 import type * as http from "../http.js";
 import type * as markHistory from "../markHistory.js";
 import type * as migrations from "../migrations.js";
@@ -84,6 +85,7 @@ declare const fullApi: ApiFromModules<{
   export: typeof export_;
   files: typeof files;
   history: typeof history;
+  historyPath: typeof historyPath;
   http: typeof http;
   markHistory: typeof markHistory;
   migrations: typeof migrations;

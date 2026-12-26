@@ -32,13 +32,8 @@ import {
 	requireWritingFits,
 	utf8Length,
 } from "./documents";
-import {
-	applyAcceptedHunks,
-	applyPatch,
-	groupHunks,
-	materialize,
-	type ServerNode,
-} from "./history";
+import { applyAcceptedHunks, applyPatch, groupHunks } from "./history";
+import { HistoryPath, HistoryTooLongError } from "./historyPath";
 import { indexNode } from "./nodeReferences";
 
 type QueryCtx = GenericQueryCtx<import("./_generated/dataModel").DataModel>;
@@ -64,6 +59,9 @@ const AI_REVIEW_MODEL = "z-ai/glm-5.2";
 const AI_REVIEW_ORIGIN_PREFIX = "ai:review:";
 const MAX_CONVEX_DOCUMENT_BYTES = 1_048_576;
 const MAX_REOPEN_EDIT_LENGTH = 250;
+/** What one open branch can hold: ADR-49 has the arithmetic. */
+const MAX_BRANCH_NODES = 6_000;
+const MAX_BRANCH_BYTES = 8 * 1024 * 1024;
 
 type NewDocNode = Omit<Doc<"docNodes">, "_id" | "_creationTime">;
 
@@ -109,15 +107,6 @@ async function usersAreBlocked(
 			.unique(),
 	]);
 	return leftBlocks !== null || rightBlocks !== null;
-}
-
-function toServerNode(row: Doc<"docNodes">): ServerNode {
-	return {
-		nodeId: row.nodeId,
-		parentNodeId: row.parentNodeId,
-		patch: row.patch,
-		snapshot: row.snapshot,
-	};
 }
 
 /** Rough word count for the accept write; the client recomputes precisely. */
@@ -453,12 +442,66 @@ function findOpenBranch(
 		.first();
 }
 
+/** Also the answer to a taken node id, so no message says that one exists. */
+function refuseUnknownParent(): never {
+	refuse("unknown_node", "Parent node not found");
+}
+
+const REVIEW_FULL_MESSAGE =
+	"Your suggestions have reached the most that can wait on one draft. Ask its owner to accept or reject them, then try again.";
+
+/** How much an open branch holds. Counted once for a row without totals. */
+async function heldBy(
+	branch: Doc<"reviewBranches">,
+	path: HistoryPath,
+): Promise<{ nodes: number; bytes: number }> {
+	if (branch.nodeCount !== undefined && branch.byteCount !== undefined) {
+		return { nodes: branch.nodeCount, bytes: branch.byteCount };
+	}
+	const held = { nodes: 0, bytes: 0 };
+	try {
+		for await (const node of path.up(branch.headNodeId)) {
+			if (!isReviewNode(node)) break;
+			if (node.branchId && node.branchId !== branch._id) break;
+			held.nodes += 1;
+			held.bytes += getDocumentSize(node);
+		}
+	} catch (error) {
+		if (!(error instanceof HistoryTooLongError)) throw error;
+		refuse("review_full", REVIEW_FULL_MESSAGE);
+	}
+	return held;
+}
+
+/** The fork of a suggestion written on `parent`: see {@link forkNodeId}. */
+async function forkUnder(
+	ctx: MutationCtx,
+	parent: Doc<"docNodes">,
+	path: HistoryPath,
+): Promise<string | null> {
+	if (!isReviewNode(parent)) return parent.nodeId;
+	const branch = parent.branchId && (await ctx.db.get(parent.branchId));
+	if (branch?.headNodeId === parent.nodeId && branch.forkNodeId) {
+		return branch.forkNodeId;
+	}
+	try {
+		return await walkToFork(parent.nodeId, path);
+	} catch (error) {
+		if (!(error instanceof HistoryTooLongError)) throw error;
+		throw new HistoryTooLongError(
+			"Recto can't add more to these suggestions from this page. Copy your text, then reload the page to go on.",
+		);
+	}
+}
+
 /**
  * Reviewer suggestion append. APPEND-ONLY, access-gated at "suggester".
  * Inserts an immutable docNode (origin `review:<reviewerUserId>`) and
  * opens-or-advances the caller's own open reviewBranches row; any other
  * `branchId` is ignored. Re-sending a node the caller already appended returns
- * the first answer and changes nothing. NEVER patches the documents row — this
+ * the first answer and changes nothing. Refuses once the open branch holds
+ * {@link MAX_BRANCH_NODES} or {@link MAX_BRANCH_BYTES}; only the owner can close
+ * it, by accepting or rejecting. NEVER patches the documents row — this
  * is the isolation boundary that keeps the owner's markdown / currentNodeId
  * untouched (plan 010).
  */
@@ -490,9 +533,7 @@ export const reviewerAppend = mutation({
 			)
 			.unique();
 		if (existing) {
-			if (existing.origin !== ownOrigin) {
-				throw new Error("Node id is already in use");
-			}
+			if (existing.origin !== ownOrigin) refuseUnknownParent();
 			const branchId = existing.branchId ?? (await ownOpenBranch())?._id;
 			if (!branchId) throw new Error("Branch not found");
 			return { nodeId: args.nodeId, branchId };
@@ -511,7 +552,7 @@ export const reviewerAppend = mutation({
 			)
 			.unique();
 		if (!parent || (isReviewNode(parent) && parent.origin !== ownOrigin)) {
-			refuse("unknown_node", "Parent node not found");
+			refuseUnknownParent();
 		}
 
 		// (b) Bound patch + snapshot length (same cap as documents.updateMarkdown).
@@ -527,11 +568,10 @@ export const reviewerAppend = mutation({
 
 		// (c) Patch must be parse-safe, within the parent's materialized markdown
 		// bounds, and leave well-formed text: the Mac refuses a node that does not.
-		const rows = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const parentMarkdown = materialize(parent.nodeId, rows.map(toServerNode));
+		const path = await HistoryPath.open(ctx, args.documentId);
+		path.add(parent);
+		const parentMarkdown = await path.text(parent.nodeId);
+		if (parentMarkdown === null) throw new Error("Missing ancestor");
 		requirePatch(args.patch);
 		const nodeText = applyPatch(parentMarkdown, args.patch);
 		if (!nodeText.isWellFormed() || args.snapshot?.isWellFormed() === false) {
@@ -546,23 +586,8 @@ export const reviewerAppend = mutation({
 			named.status === "open"
 				? named
 				: await ownOpenBranch();
-		const branchId = branch
-			? branch._id
-			: await ctx.db.insert("reviewBranches", {
-					documentId: args.documentId,
-					reviewerUserId: userId,
-					baseNodeId: doc.currentNodeId,
-					headNodeId: args.nodeId,
-					status: "open",
-					createdAt: now,
-					updatedAt: now,
-				});
-		if (branch) {
-			await ctx.db.patch(branch._id, {
-				headNodeId: args.nodeId,
-				updatedAt: now,
-			});
-		}
+		const held = branch ? await heldBy(branch, path) : { nodes: 0, bytes: 0 };
+		const forkNodeId = (await forkUnder(ctx, parent, path)) ?? undefined;
 
 		const node: NewDocNode = {
 			documentId: args.documentId,
@@ -577,11 +602,34 @@ export const reviewerAppend = mutation({
 			// reviewer's suggestion nodes across every document they ever
 			// suggested on, and a prefix match is not an index (ADR-21).
 			authorUserId: userId,
-			branchId,
 			createdAt: now,
 		};
 		assertDocNodeFits(node);
-		const nodeRowId = await ctx.db.insert("docNodes", node);
+		const nodeCount = held.nodes + 1;
+		const byteCount = held.bytes + getDocumentSize(node);
+		if (nodeCount > MAX_BRANCH_NODES || byteCount > MAX_BRANCH_BYTES) {
+			refuse("review_full", REVIEW_FULL_MESSAGE);
+		}
+
+		const advanced = {
+			headNodeId: args.nodeId,
+			forkNodeId,
+			nodeCount,
+			byteCount,
+			updatedAt: now,
+		};
+		const branchId = branch
+			? branch._id
+			: await ctx.db.insert("reviewBranches", {
+					...advanced,
+					documentId: args.documentId,
+					reviewerUserId: userId,
+					baseNodeId: doc.currentNodeId,
+					status: "open",
+					createdAt: now,
+				});
+		if (branch) await ctx.db.patch(branch._id, advanced);
+		const nodeRowId = await ctx.db.insert("docNodes", { ...node, branchId });
 		await indexNode(ctx, doc.userId, nodeRowId, args, nodeText);
 
 		return { nodeId: args.nodeId, branchId };
@@ -626,12 +674,9 @@ export const aiSuggestBranch = mutation({
 			throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
 		}
 
-		const rows = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const nodes = rows.map(toServerNode);
-		const currentMarkdown = materialize(doc.currentNodeId, nodes);
+		const path = await HistoryPath.open(ctx, args.documentId);
+		const currentMarkdown = await path.text(doc.currentNodeId);
+		if (currentMarkdown === null) throw new Error("Missing ancestor");
 
 		const now = Date.now();
 		const newNodeId = crypto.randomUUID();
@@ -680,6 +725,7 @@ export const aiSuggestBranch = mutation({
 			reviewerUserId: AI_REVIEWER_AUTHOR_ID,
 			baseNodeId: doc.currentNodeId,
 			headNodeId: newNodeId,
+			nodeCount: 1,
 			status: "open",
 			createdAt: now,
 			updatedAt: now,
@@ -913,6 +959,7 @@ export const applyAiReview = internalMutation({
 				reviewerUserId: AI_REVIEWER_AUTHOR_ID,
 				baseNodeId: args.sourceNodeId,
 				headNodeId: node.nodeId,
+				nodeCount: 1,
 				status: "open",
 				createdAt: now,
 				updatedAt: now,
@@ -927,6 +974,7 @@ type ReviewRefusalCode =
 	| "review_closed"
 	| "review_conflict"
 	| "review_history_missing"
+	| "review_history_too_long"
 	| "review_too_many_changes";
 
 function refuseReview(code: ReviewRefusalCode, message: string): never {
@@ -959,18 +1007,27 @@ function isReviewNode(node: Doc<"docNodes">): boolean {
 	);
 }
 
-function forkNodeId(
-	branch: Doc<"reviewBranches">,
-	rows: Doc<"docNodes">[],
-): string | null {
-	const byId = new Map(rows.map((row) => [row.nodeId, row]));
-	let node = byId.get(branch.headNodeId);
-	while (node && node.parentNodeId !== null) {
-		const parent = byId.get(node.parentNodeId);
-		if (parent && !isReviewNode(parent)) return parent.nodeId;
-		node = parent;
+/** The nearest version above `nodeId` that the owner wrote. */
+async function walkToFork(
+	nodeId: string,
+	path: HistoryPath,
+): Promise<string | null> {
+	for await (const node of path.up(nodeId)) {
+		if (node.nodeId !== nodeId && !isReviewNode(node)) return node.nodeId;
+		if (node.parentNodeId === null) return node.nodeId;
 	}
-	return node?.nodeId ?? null;
+	return null;
+}
+
+/** The owner's version that a branch was written on, or null when it is gone. */
+async function forkNodeId(
+	branch: Doc<"reviewBranches">,
+	path: HistoryPath,
+): Promise<string | null> {
+	if (branch.forkNodeId === undefined) {
+		return await walkToFork(branch.headNodeId, path);
+	}
+	return (await path.node(branch.forkNodeId))?.nodeId ?? null;
 }
 
 type OwnerText = {
@@ -978,41 +1035,28 @@ type OwnerText = {
 	markdown: string;
 };
 
-function ownerText(doc: Doc<"documents">, nodes: ServerNode[]): OwnerText {
-	const atHead = materialize(doc.currentNodeId, nodes);
-	const draftAhead = doc.markdownHeadNodeId === doc.currentNodeId;
-	return { atHead, markdown: draftAhead ? doc.markdown : atHead };
-}
-
 type LoadedMerge = {
-	rows: Doc<"docNodes">[];
+	path: HistoryPath;
 	owner: OwnerText;
 	merge: BranchMerge;
 };
 
+/** Null when history is missing. Throws {@link HistoryTooLongError}. */
 async function loadMerge(
 	ctx: QueryCtx | MutationCtx,
 	doc: Doc<"documents">,
 	branch: Doc<"reviewBranches">,
 ): Promise<LoadedMerge | null> {
-	const rows = await ctx.db
-		.query("docNodes")
-		.withIndex("by_document", (q) => q.eq("documentId", doc._id))
-		.collect();
-	const nodes = rows.map(toServerNode);
-	const fork = forkNodeId(branch, rows);
+	const path = await HistoryPath.open(ctx, doc._id);
+	const fork = await forkNodeId(branch, path);
 	if (fork === null) return null;
-	let owner: OwnerText;
-	let base: string;
-	let suggested: string;
-	try {
-		owner = ownerText(doc, nodes);
-		base = materialize(fork, nodes);
-		suggested = materialize(branch.headNodeId, nodes);
-	} catch {
-		return null;
-	}
-	return { rows, owner, merge: mergeBranch(base, owner.markdown, suggested) };
+	const atHead = await path.text(doc.currentNodeId);
+	const base = await path.text(fork);
+	const suggested = await path.text(branch.headNodeId);
+	if (atHead === null || base === null || suggested === null) return null;
+	const draftAhead = doc.markdownHeadNodeId === doc.currentNodeId;
+	const owner = { atHead, markdown: draftAhead ? doc.markdown : atHead };
+	return { path, owner, merge: mergeBranch(base, owner.markdown, suggested) };
 }
 
 async function requireMerge(
@@ -1020,7 +1064,13 @@ async function requireMerge(
 	doc: Doc<"documents">,
 	branch: Doc<"reviewBranches">,
 ): Promise<LoadedMerge> {
-	const loaded = await loadMerge(ctx, doc, branch);
+	const loaded = await loadMerge(ctx, doc, branch).catch((error) => {
+		if (!(error instanceof HistoryTooLongError)) throw error;
+		refuseReview(
+			"review_history_too_long",
+			"These suggestions are too far from this draft's saved versions to merge. Nothing was changed. Reject them and ask for a new review.",
+		);
+	});
 	if (loaded) return loaded;
 	refuseReview(
 		"review_history_missing",
@@ -1095,19 +1145,21 @@ async function appendOwnerNode(
 	return row;
 }
 
-function carriedWriting(
+async function carriedWriting(
 	parentNodeId: string,
-	rows: Doc<"docNodes">[],
+	path: HistoryPath,
 	before: string,
 	after: string,
-): string | undefined {
-	const byId = new Map(rows.map((row) => [row.nodeId, row]));
-	let explicit = byId.get(parentNodeId);
-	while (explicit && !explicit.writing) {
-		explicit = byId.get(explicit.parentNodeId ?? "");
-	}
-	if (!explicit?.writing || !decodeWritingState(explicit.writing)) return;
-	let state = materializeWriting(parentNodeId, byId);
+): Promise<string | undefined> {
+	const nodes = await writingNodes(parentNodeId, path).catch((error) => {
+		if (!(error instanceof HistoryTooLongError)) throw error;
+		refuseReview(
+			"review_history_too_long",
+			"The ghosts and alternatives in this draft are too many edits old to carry into the merged text. Nothing was changed. Ghost or restore any passage, then accept again.",
+		);
+	});
+	if (!nodes) return;
+	let state = materializeWriting(parentNodeId, nodes);
 	if (state.alternatives.length === 0 && state.ghosts.length === 0) return;
 	let markdown = before;
 	for (const edit of textEdits(before, after).reverse()) {
@@ -1120,11 +1172,33 @@ function carriedWriting(
 	return writing;
 }
 
+/** The nodes that decide the writing state at `nodeId`, or null for none. */
+async function writingNodes(
+	nodeId: string,
+	path: HistoryPath,
+): Promise<Map<string, Doc<"docNodes">> | null> {
+	if (!(await path.hasWriting())) return null;
+	const nodes = new Map<string, Doc<"docNodes">>();
+	let explicit: Doc<"docNodes"> | undefined;
+	for await (const node of path.up(nodeId)) {
+		nodes.set(node.nodeId, node);
+		if (!node.writing) continue;
+		explicit = node;
+		break;
+	}
+	if (!explicit?.writing || !decodeWritingState(explicit.writing)) return null;
+	for await (const node of path.up(explicit.nodeId)) {
+		nodes.set(node.nodeId, node);
+		if (node.snapshot !== undefined) break;
+	}
+	return nodes;
+}
+
 async function applyAccepted(
 	ctx: MutationCtx,
 	doc: Doc<"documents">,
 	branch: Doc<"reviewBranches">,
-	{ rows, owner }: LoadedMerge,
+	{ path, owner }: LoadedMerge,
 	markdown: string,
 ): Promise<{ newNodeId: string | null; markdown: string }> {
 	requireDocumentTextFits(markdown, doc.overflowMarkdown);
@@ -1133,7 +1207,6 @@ async function applyAccepted(
 	if (markdown === owner.markdown) return { newNodeId: null, markdown };
 
 	let parentNodeId = doc.currentNodeId;
-	let history = rows;
 	if (owner.markdown !== owner.atHead) {
 		const draft = await appendOwnerNode(ctx, doc, {
 			nodeId: crypto.randomUUID(),
@@ -1142,10 +1215,15 @@ async function applyAccepted(
 			createdAt: now,
 			before: owner.atHead,
 			after: owner.markdown,
-			writing: carriedWriting(parentNodeId, rows, owner.atHead, owner.markdown),
+			writing: await carriedWriting(
+				parentNodeId,
+				path,
+				owner.atHead,
+				owner.markdown,
+			),
 		});
 		parentNodeId = draft.nodeId;
-		history = [...rows, draft];
+		path.add(draft);
 	}
 	const newNodeId = crypto.randomUUID();
 	await appendOwnerNode(ctx, doc, {
@@ -1155,7 +1233,7 @@ async function applyAccepted(
 		createdAt: now,
 		before: owner.markdown,
 		after: markdown,
-		writing: carriedWriting(parentNodeId, history, owner.markdown, markdown),
+		writing: await carriedWriting(parentNodeId, path, owner.markdown, markdown),
 	});
 
 	await ctx.db.patch(doc._id, {
@@ -1187,7 +1265,8 @@ async function applyAccepted(
  * when there are too many changes to review word by word: {@link acceptHunks}
  * refuses that view and the client shows lines. `hasConflicts` says whether
  * {@link acceptBranch} refuses. `mergeable` is false when the history the merge
- * needs is gone; both texts are then the owner's and accepting refuses.
+ * needs is gone, or `isTooLong` to read; both texts are then the owner's and
+ * accepting refuses.
  * `reviewed` goes back with either accept.
  */
 export const getBranchDiff = query({
@@ -1199,7 +1278,12 @@ export const getBranchDiff = query({
 		const doc = await requireOwnedDocument(ctx, args.documentId);
 		const branch = await requireBranch(ctx, args);
 		const reviewed = reviewedNow(doc, branch);
-		const loaded = await loadMerge(ctx, doc, branch);
+		let isTooLong = false;
+		const loaded = await loadMerge(ctx, doc, branch).catch((error) => {
+			if (!(error instanceof HistoryTooLongError)) throw error;
+			isTooLong = true;
+			return null;
+		});
 		if (!loaded) {
 			return {
 				branchMarkdown: doc.markdown,
@@ -1207,6 +1291,7 @@ export const getBranchDiff = query({
 				conflictHunks: { word: [], line: [] },
 				hasConflicts: false,
 				mergeable: false,
+				isTooLong,
 				reviewed,
 			};
 		}
@@ -1219,6 +1304,7 @@ export const getBranchDiff = query({
 			conflictHunks: { word: conflictsIn("word"), line: conflictsIn("line") },
 			hasConflicts: merge.conflicts.length > 0,
 			mergeable: true,
+			isTooLong,
 			reviewed,
 		};
 	},
@@ -1366,57 +1452,55 @@ type OpenSuggestions = {
 	baseMarkdown: string;
 };
 
-function wasOwnerTextSince(
+async function wasOwnerTextSince(
 	since: number,
 	nodeId: string,
-	doc: Doc<"documents">,
-	rows: Doc<"docNodes">[],
-): boolean {
-	if (nodeId === doc.currentNodeId) return true;
-	return rows.some(
-		(row) =>
-			(row.nodeId === nodeId || row.parentNodeId === nodeId) &&
-			row._creationTime >= since &&
-			!isReviewNode(row),
-	);
+	currentNodeId: string,
+	path: HistoryPath,
+): Promise<boolean> {
+	if (nodeId === currentNodeId) return true;
+	const node = await path.node(nodeId);
+	if (node && node._creationTime >= since && !isReviewNode(node)) return true;
+	return await path.hasChild(nodeId, since, (child) => !isReviewNode(child));
 }
 
-function openSuggestions(args: {
+async function openSuggestions(args: {
 	doc: Doc<"documents">;
 	branch: Doc<"reviewBranches">;
-	rows: Doc<"docNodes">[];
-	nodes: ServerNode[];
+	path: HistoryPath;
 	ownerMarkdown: string;
 	accessSince: number;
-}): OpenSuggestions | null {
-	const { doc, branch, rows, nodes, ownerMarkdown, accessSince } = args;
-	const fork = forkNodeId(branch, rows);
-	if (fork === null || !wasOwnerTextSince(accessSince, fork, doc, rows)) {
+}): Promise<OpenSuggestions | null> {
+	const { doc, branch, path, ownerMarkdown, accessSince } = args;
+	const fork = await forkNodeId(branch, path);
+	if (
+		fork === null ||
+		!(await wasOwnerTextSince(accessSince, fork, doc.currentNodeId, path))
+	) {
 		return null;
 	}
-	try {
-		const suggested = materialize(branch.headNodeId, nodes);
-		const unchanged = {
-			markdown: suggested,
-			baseNodeId: branch.headNodeId,
-			baseMarkdown: suggested,
-		};
-		if (fork === doc.currentNodeId) return unchanged;
-		const merge = mergeBranch(
-			materialize(fork, nodes),
-			ownerMarkdown,
-			suggested,
-			MAX_REOPEN_EDIT_LENGTH,
-		);
-		if (merge.conflicts.length > 0) return unchanged;
-		return {
-			markdown: merge.markdown,
-			baseNodeId: doc.currentNodeId,
-			baseMarkdown: ownerMarkdown,
-		};
-	} catch {
-		return null;
-	}
+	const suggested = await path.text(branch.headNodeId);
+	if (suggested === null) return null;
+	const unchanged = {
+		markdown: suggested,
+		baseNodeId: branch.headNodeId,
+		baseMarkdown: suggested,
+	};
+	if (fork === doc.currentNodeId) return unchanged;
+	const base = await path.text(fork);
+	if (base === null) return null;
+	const merge = mergeBranch(
+		base,
+		ownerMarkdown,
+		suggested,
+		MAX_REOPEN_EDIT_LENGTH,
+	);
+	if (merge.conflicts.length > 0) return unchanged;
+	return {
+		markdown: merge.markdown,
+		baseNodeId: doc.currentNodeId,
+		baseMarkdown: ownerMarkdown,
+	};
 }
 
 /**
@@ -1441,44 +1525,34 @@ export const getReviewerDocument = query({
 			args.documentId,
 			"commenter",
 		);
-		const rows = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const nodes = rows.map(toServerNode);
+		const path = await HistoryPath.open(ctx, args.documentId);
 		const branch =
 			role === "suggester"
 				? await findOpenBranch(ctx, args.documentId, userId)
 				: null;
-		let markdown = doc.markdown;
 		// Prefer the materialized current node (canonical) but fall back to the
 		// stored markdown if the node graph can't be walked (legacy/edge).
-		try {
-			markdown = materialize(doc.currentNodeId, nodes);
-		} catch {
-			markdown = doc.markdown;
-		}
+		const markdown = (await path.text(doc.currentNodeId)) ?? doc.markdown;
 		return {
 			title: doc.title,
 			markdown,
 			baseNodeId: doc.currentNodeId,
 			suggestions:
 				branch &&
-				openSuggestions({
+				(await openSuggestions({
 					doc,
 					branch,
-					rows,
-					nodes,
+					path,
 					ownerMarkdown: markdown,
 					accessSince,
-				}),
+				})),
 		};
 	},
 });
 
 /**
  * Owner-only: open review branches for a document, enriched for the review
- * surface — each row carries the latest reviewer node count and the reviewer's
+ * surface — each row carries the number of edits it holds and the reviewer's
  * display name (resolved from the matching share, falling back to the user id).
  * Only `status:"open"` branches are returned (accepted/rejected are hidden).
  */
@@ -1493,26 +1567,6 @@ export const listOpenBranches = query({
 			.filter((q) => q.eq(q.field("status"), "open"))
 			.collect();
 		if (branches.length === 0) return [];
-
-		// Count this document's nodes per reviewer so the surface can show "N edits"
-		// without materializing each branch up front. Human nodes carry origin
-		// `review:<userId>`; AI nodes carry `ai:review:<model>` and are counted under
-		// the synthetic AI reviewer id (plan 011).
-		const nodes = await ctx.db
-			.query("docNodes")
-			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
-			.collect();
-		const countByReviewer = new Map<string, number>();
-		let aiNodeCount = 0;
-		for (const node of nodes) {
-			if (node.origin.startsWith(AI_REVIEW_ORIGIN_PREFIX)) {
-				aiNodeCount++;
-			} else if (node.origin.startsWith("review:")) {
-				const reviewer = node.origin.slice("review:".length);
-				countByReviewer.set(reviewer, (countByReviewer.get(reviewer) ?? 0) + 1);
-			}
-		}
-		countByReviewer.set(AI_REVIEWER_AUTHOR_ID, aiNodeCount);
 
 		// Resolve a friendly reviewer name from the share's invited email. The
 		// synthetic AI reviewer has no Clerk user / share, so map its id to the AI
@@ -1540,7 +1594,7 @@ export const listOpenBranches = query({
 				nameByUser.get(branch.reviewerUserId) ?? branch.reviewerUserId,
 			baseNodeId: branch.baseNodeId,
 			headNodeId: branch.headNodeId,
-			nodeCount: countByReviewer.get(branch.reviewerUserId) ?? 0,
+			nodeCount: branch.nodeCount ?? 1,
 			createdAt: branch.createdAt,
 			updatedAt: branch.updatedAt,
 		}));

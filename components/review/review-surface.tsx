@@ -396,9 +396,9 @@ function BranchDiff({
 			{diff && !diff.mergeable && (
 				<Alert variant="destructive">
 					<AlertDescription>
-						The version these suggestions were written on is missing from this
-						draft's history, so they can't be merged safely. Reject them and ask
-						for a new review.
+						{diff.isTooLong
+							? "These suggestions are too far from this draft's saved versions to merge. Reject them and ask for a new review."
+							: "The version these suggestions were written on is missing from this draft's history, so they can't be merged safely. Reject them and ask for a new review."}
 					</AlertDescription>
 				</Alert>
 			)}

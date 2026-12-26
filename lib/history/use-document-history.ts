@@ -157,8 +157,10 @@ export type DiscardSummary = {
  */
 export type BlockedWrite = {
 	kind: "commit" | "pointer";
-	/** Shown to the writer only when `code` is `too_large`. */
+	/** Shown to the writer only when `isExplained` or `code` is `too_large`. */
 	message: string;
+	/** `message` says what the writer can do, beyond trying again. */
+	isExplained?: boolean;
 	terminal: boolean;
 	/** The server's refusal code, when it classified the failure. */
 	code?: string;
