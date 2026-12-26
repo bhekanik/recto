@@ -421,16 +421,20 @@ export function useLab({
 		}
 		target.controller.flush();
 		const markdown = target.handle.getCanonicalMarkdown();
-		const result =
-			markdown === current.base
-				? cutting(
-						writingStateFor(markdown, target.controller) ?? emptyWritingState(),
-						current.base,
-						ranges,
-					)
-				: null;
-		if (!result) {
+		if (markdown !== current.base) {
 			toast("The draft changed since this review. Run it again.", "error");
+			return;
+		}
+		const result = cutting(
+			writingStateFor(markdown, target.controller) ?? emptyWritingState(),
+			current.base,
+			ranges,
+		);
+		if (!result) {
+			toast(
+				"These cuts would break the formatting around them, so nothing was cut.",
+				"error",
+			);
 			return;
 		}
 		target.controller.commitWriting(

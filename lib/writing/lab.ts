@@ -1,10 +1,11 @@
 import { computePatch } from "@/lib/history/patch";
 import { countWords } from "@/lib/markdown";
+import { replacing } from "./edits";
 import { followThroughBlocks } from "./follow";
 import { contextOf } from "./locate";
 import type { WritingMark } from "./marks";
 import { keepWalkOnAStop, type MetaphorWalk, metaphorMarks } from "./metaphors";
-import { mapWritingState, type WritingState } from "./state";
+import type { WritingState } from "./state";
 import type { Range, Scope } from "./targets";
 
 /**
@@ -143,7 +144,8 @@ export function decideWalkingCut(
 /**
  * The text and writing state after deleting `ranges` from `base`, with the
  * state mapped through each deletion so alternatives and ghosts survive
- * (`CloudDocumentModel.applyCuts`). Null for ranges that do not fit or overlap.
+ * (`CloudDocumentModel.applyCuts`). Null for ranges that do not fit, overlap
+ * or cannot go without changing the text around them.
  */
 export function cutting(
 	state: WritingState,
@@ -169,12 +171,10 @@ export function cutting(
 	let markdown = base;
 	let next = state;
 	for (const range of [...ordered].reverse()) {
-		markdown = markdown.slice(0, range.from) + markdown.slice(range.to);
-		next = mapWritingState(
-			next,
-			{ from: range.from, to: range.to, insert: "" },
-			markdown,
-		);
+		const cut = replacing(next, markdown, range, "");
+		if (!cut) return null;
+		markdown = cut.markdown;
+		next = cut.state;
 	}
 	return { markdown, state: next };
 }

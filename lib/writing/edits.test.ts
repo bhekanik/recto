@@ -9,7 +9,7 @@ import {
 	removing,
 	reviving,
 } from "./edits";
-import { emptyWritingState } from "./state";
+import { emptyWritingState, validateWritingState } from "./state";
 
 describe("ghost edits on the web", () => {
 	it("ghosts a range, joins touching ghosts, finds and revives them", () => {
@@ -83,8 +83,7 @@ describe("alternative edits on the web, as on the Mac", () => {
 			text: "an",
 		});
 		if (!choice) throw new Error("choosing failed");
-		const result =
-			text.slice(0, choice.from) + choice.text + text.slice(choice.to);
+		const result = choice.markdown;
 		expect(result).toBe("Like an eraser, for example, and the tension.");
 		const [eraserGroup, tensionGroup] = choice.state.alternatives;
 		expect(
@@ -106,6 +105,41 @@ describe("alternative edits on the web, as on the Mac", () => {
 		expect(groupContaining(state, at("tension") + 7)?.id).toBe(
 			state.alternatives[1]?.id,
 		);
+	});
+
+	it("keeps the marks around a passage that cuts them, there and back", () => {
+		const cut = "One two **three four** five. A ghost.";
+		const from = cut.indexOf("two");
+		const ghost = cut.indexOf("A ghost");
+		let id = 0;
+		const state = adding(
+			{
+				...emptyWritingState(),
+				ghosts: [{ id: "ghost", location: ghost, length: 7 }],
+			},
+			"new text",
+			"human",
+			"sentence",
+			from,
+			cut.indexOf(" four"),
+			cut,
+			() => `id${++id}`,
+		);
+		const group = state?.alternatives[0];
+		const [original, wording] = group?.candidates ?? [];
+		if (!state || !group || !original || !wording) throw new Error("no group");
+		const there = choosing(state, wording.id, group.id, cut);
+		if (!there) throw new Error("refused");
+		const back = choosing(there.state, original.id, group.id, there.markdown);
+		expect([there.markdown, back?.markdown]).toEqual([
+			"One new text **four** five. A ghost.",
+			"One two **three** **four** five. A ghost.",
+		]);
+		for (const { state, markdown } of [there, back ?? there]) {
+			expect(validateWritingState(state, markdown)).toEqual(state);
+			const [{ location, length } = { location: 0, length: 0 }] = state.ghosts;
+			expect(markdown.slice(location, location + length)).toBe("A ghost");
+		}
 	});
 });
 

@@ -3,9 +3,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
+import { applyTransform } from "@/lib/ai/apply-transform";
 import { useCommentHighlights } from "@/lib/studio/use-comment-highlights";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import type { WorkspaceState } from "@/lib/workspace/types";
+import { adding, choosing } from "@/lib/writing/edits";
+import { emptyWritingState } from "@/lib/writing/state";
 import { MilkdownEditor, type MilkdownEditorHandle } from ".";
 
 vi.mock("@/lib/review/use-access-query", () => ({ useAccessQuery: () => [] }));
@@ -42,7 +45,20 @@ async function open() {
 		expect(place).toBeGreaterThan(0);
 		return place;
 	};
-	return { handle, show, placeOf };
+	const charactersOn = () => {
+		const characters: { at: number; shown: string }[] = [];
+		view.state.doc.descendants(({ text = "", marks }, at) => {
+			const around = marks
+				.map(({ type, attrs }) => `${type.name} ${attrs.href ?? ""}`)
+				.sort()
+				.join();
+			for (const [index, character] of text.split("").entries())
+				if (character.trim())
+					characters.push({ at: at + index, shown: `${character} ${around}` });
+		});
+		return characters;
+	};
+	return { handle, show, placeOf, charactersOn };
 }
 
 const MARKED = [
@@ -74,6 +90,11 @@ const MARKED = [
 	["a mark that ends inside", "One **two ⟦three** four⟧ five.\n"],
 	["marks that start and end inside", "One ⟦**two** and _three_⟧ five.\n"],
 	["escaped letters", "Set max⟦\\_retry⟧\\_count and retry.\n"],
+	["text after an escaped backslash", "Path a\\\\⟦b⟧ and b.\n"],
+	["an escaped backslash", "Path a⟦\\\\⟧b and b.\n"],
+	["text after a backslash in code", "Use `a\\\\b\\_⟦c⟧` and c.\n"],
+	["a backtick in code", "Press `` a ⟦`⟧ b `` now.\n"],
+	["a backtick at the start of code", "Press `` ⟦`a⟧ b `` now.\n"],
 	["an image", "A ⟦![cat](https://x.example/cat.png)⟧ b.\n"],
 	["repeated words", "the cat and ⟦the cat⟧ and the cat\n"],
 	["repeated paragraphs", "Same.\n\n⟦Same.⟧\n\nSame.\n"],
@@ -151,4 +172,124 @@ it("comments on part of a bold word, not on the same letters elsewhere", async (
 		offsetHint: markdown.indexOf("sis** end"),
 	});
 	act(() => panel.unmount());
+});
+
+const WORDS = ["one", "two", "three", "a_b", "x*y", "c.", "(d)", "é", "&"];
+const CODE = ["`a\\\\b c`", "`d e`", "`` f`g h ``", "`` `i` ``"];
+const NEW_TEXTS = ["new text", "new", "(new)", "new."];
+
+function randomFrom(seed: number) {
+	let state = seed;
+	return (limit: number) => {
+		state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+		return (state >>> 8) % limit;
+	};
+}
+
+function randomDraft(random: (limit: number) => number): string {
+	const pick = (texts: readonly string[]) => texts[random(texts.length)] ?? "";
+	const words = () =>
+		Array.from({ length: 1 + random(3) }, () => pick(WORDS))
+			.join(" ")
+			.replace(/[_*&]/g, "\\$&");
+	const inline = (depth: number, used: string): string =>
+		Array.from({ length: 1 + random(4) }, () => {
+			const kind = depth === 0 ? 0 : random(8);
+			const mark = ["", "", "**", "_", "~~", "[", "`", ""][kind] ?? "";
+			if (!mark || used.includes(mark)) return words();
+			if (mark === "`") return pick(CODE);
+			const inner = inline(depth - 1, used + mark);
+			return mark === "["
+				? `[${inner}](https://x.example/${random(3)})`
+				: mark + inner + mark;
+		}).join(" ");
+	const lead = ["", "", "# ", "> ", "- "];
+	return `${Array.from(
+		{ length: 1 + random(4) },
+		() => pick(lead) + inline(3, ""),
+	).join("\n\n")}\n`;
+}
+
+type Command = (
+	markdown: string,
+	range: { from: number; to: number },
+	text: string,
+) => string | null;
+
+const rewrite: Command = (markdown, range, text) => {
+	try {
+		return applyTransform(markdown, range, text);
+	} catch {
+		return null;
+	}
+};
+
+const chooseWording: Command = (markdown, { from, to }, text) => {
+	let id = 0;
+	const state = adding(
+		emptyWritingState(),
+		text,
+		"human",
+		"sentence",
+		from,
+		to,
+		markdown,
+		() => `id${++id}`,
+	);
+	const group = state?.alternatives[0];
+	const wording = group?.candidates.at(-1);
+	if (!state || !group || !wording) return null;
+	const chosen = choosing(state, wording.id, group.id, markdown);
+	const now = chosen?.state.alternatives[0];
+	expect(now?.detached ?? false).toBe(false);
+	return chosen?.markdown ?? null;
+};
+
+it.each(
+	[1, 2, 3, 4].flatMap((seed) => [
+		["a rewrite", seed, rewrite] as const,
+		["a wording", seed, chooseWording] as const,
+	]),
+)("changes only the selected words with %s (seed %i)", async (_, seed, command) => {
+	const random = randomFrom(seed);
+	const { handle, show, charactersOn } = await open();
+	let refused = 0;
+	for (let round = 0; round < 60; round++) {
+		show(randomDraft(random));
+		const markdown = handle.getCanonicalMarkdown();
+		const shown = charactersOn();
+		const start = random(shown.length);
+		const end = start + random(Math.min(24, shown.length - start));
+		const [first, last] = [shown[start], shown[end]];
+		if (!first || !last) throw new Error("The draft is empty");
+		act(() =>
+			handle.importCaret({
+				offset: first.at,
+				anchor: first.at,
+				head: last.at + 1,
+			}),
+		);
+		const range = handle.getMarkdownSelection?.();
+		const text = NEW_TEXTS[random(NEW_TEXTS.length)] ?? "";
+		const written = range && command(markdown, range, text);
+		if (!written) {
+			refused++;
+			continue;
+		}
+		show(written);
+		const now = charactersOn().map(({ shown }) => shown);
+		const before = shown.slice(0, start).map(({ shown }) => shown);
+		const after = shown.slice(end + 1).map(({ shown }) => shown);
+		const cause = JSON.stringify({ markdown, range, written });
+		expect(now.slice(0, before.length), cause).toEqual(before);
+		expect(now.slice(now.length - after.length), cause).toEqual(after);
+		expect(
+			now
+				.slice(before.length, now.length - after.length)
+				.map((character) => character[0])
+				.join(""),
+			cause,
+		).toBe(text.replace(/\s/g, ""));
+	}
+	expect(refused).toBeLessThan(10);
 });

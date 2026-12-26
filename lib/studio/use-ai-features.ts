@@ -18,6 +18,7 @@ import { useAiTransform } from "@/lib/ai/use-ai-transform";
 import { useRag } from "@/lib/ai/use-rag";
 import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
+import { passageIn } from "@/lib/markdown/splice";
 import type { Mode } from "@/lib/modes/types";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { toast } from "@/lib/ui/toast";
@@ -169,7 +170,7 @@ export function useAiFeatures({
 			selection: {
 				sourceNodeId,
 				sourceMarkdown,
-				selection: sourceMarkdown.slice(range.from, range.to),
+				selection: passageIn(sourceMarkdown, range),
 				range,
 			},
 		});

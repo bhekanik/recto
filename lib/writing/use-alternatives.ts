@@ -350,17 +350,11 @@ export function useAlternatives({
 					text,
 					place.article,
 				);
-			return choice
-				? {
-						state: choice.state,
-						text:
-							text.slice(0, choice.from) + choice.text + text.slice(choice.to),
-					}
-				: null;
+			return choice || null;
 		};
 		const chosen = chosenIn(markdown);
 		if (chosen) {
-			commit(chosen.state, chosen.text);
+			commit(chosen.state, chosen.markdown);
 			return;
 		}
 		if (!isShown) {
@@ -368,7 +362,7 @@ export function useAlternatives({
 			const kept = groupIn(typedOver, shown.groupId);
 			const newer = chosenIn(under);
 			const state = newer
-				? followWritingState(newer.state, newer.text, live)
+				? followWritingState(newer.state, newer.markdown, live)
 				: writingStateFor(live, controller);
 			const merged =
 				kept &&
@@ -416,13 +410,11 @@ export function useAlternatives({
 				groupId,
 				shown.base,
 			);
-			if (!choice) return;
-			target.handle.seed(
-				shown.base.slice(0, choice.from) +
-					choice.text +
-					shown.base.slice(choice.to),
-				{ programmatic: true },
-			);
+			if (!choice) {
+				toast(SELECTION_NOT_FOUND, "info");
+				return;
+			}
+			target.handle.seed(choice.markdown, { programmatic: true });
 			const next: Preview = {
 				...shown,
 				groupId,
@@ -454,12 +446,7 @@ export function useAlternatives({
 					article,
 				);
 				if (!fixed) return;
-				target.handle.seed(
-					current.base.slice(0, fixed.from) +
-						fixed.text +
-						current.base.slice(fixed.to),
-					{ programmatic: true },
-				);
+				target.handle.seed(fixed.markdown, { programmatic: true });
 				const withArticle: Preview = {
 					...current,
 					article,
