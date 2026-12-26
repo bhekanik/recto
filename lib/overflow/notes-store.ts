@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod/v4-mini";
 import type { Id } from "@/convex/_generated/dataModel";
 import { classifyRefusal } from "@/lib/sync/refusal";
 import {
@@ -48,8 +48,8 @@ const recoverySchema = z.object({
 	/** The server revision this text was edited from. */
 	revision: z.number(),
 	/** Text of a save that had not been answered when this was written. */
-	sent: z.string().optional(),
-	updatedAt: z.number().default(0),
+	sent: z.optional(z.string()),
+	updatedAt: z._default(z.number(), 0),
 });
 
 type Recovery = z.infer<typeof recoverySchema>;
