@@ -13,7 +13,7 @@ final class CloudDocumentModel {
     let localId: String
     let storage: RectoTextStorage
     private(set) var state: DocumentState
-    var errorMessage: String? { actionError ?? saveError }
+    var errorMessage: String? { saveError ?? actionError }
     private var actionError: String?
     private var saveError: String?
     private(set) var isEditable = true
@@ -451,6 +451,7 @@ final class CloudDocumentModel {
             do {
                 result = .success(try await session.applyRewrite(
                     expectedMarkdown: markdown, with: next, origin: origin))
+                actionError = nil
             } catch {
                 result = .failure(error)
             }
@@ -552,7 +553,7 @@ final class CloudDocumentModel {
     /// which Observation does not track, so a view that shows the count has to
     /// subscribe rather than read it in `body`.
     var pendingEditCounts: Published<Int>.Publisher { edits.$pendingCount }
-    var editError: String? { edits.lastError ?? edits.lastTitleError ?? errorMessage }
+    var editError: String? { edits.lastError ?? saveError ?? edits.lastTitleError ?? actionError }
 
     func accept(_ markdown: String) {
         accept(RectoEditorEdit(markdown: markdown, structural: false))
@@ -578,6 +579,7 @@ final class CloudDocumentModel {
             guard !(edit.markdown as NSString).isEqual(to: heldEdits.last?.edit.markdown ?? shown) else { return true }
             for sibling in allStorages where sibling !== source { sibling.markdown = edit.markdown }
             heldEdits.append((edit, origin))
+            if actionError != nil { actionError = nil }
             return true
         }
         let markdown = edit.markdown
@@ -593,6 +595,7 @@ final class CloudDocumentModel {
             showAcceptedText()
             return false
         }
+        if actionError != nil { actionError = nil }
         return true
     }
 
@@ -704,7 +707,7 @@ final class CloudDocumentModel {
         do {
             try await session.flush()
         } catch {
-            actionError = writerMessage(
+            saveError = writerMessage(
                 error, otherwise: "Recto couldn’t save this document. Copy your text to keep it safe.")
         }
         if let ingressId {
