@@ -20,14 +20,24 @@ import { bodyOf } from "./frontmatter";
 import { readTree } from "./parse";
 import { charactersIn, textOf } from "./visible-text";
 
-type Block = Range & { kind: string; start: number };
+type Block = Range & { kind: string; start: number; code: string | null };
+type Unit = Range & {
+	isList: boolean;
+	endOfFirst: number;
+	startOfLast: number;
+};
 type Shown = Range & {
 	text: string;
 	marks: string;
 	kind: string;
 	isObject: boolean;
 };
-type Reading = { root: Readonly<Root>; blocks: Block[]; shown: Shown[] };
+type Reading = {
+	markdown: string;
+	root: Readonly<Root>;
+	blocks: Block[];
+	shown: Shown[];
+};
 type Splice = {
 	markdown: string;
 	edits: Edit[];
@@ -35,6 +45,7 @@ type Splice = {
 };
 
 const DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m;
+const BLANK_LINE = /\n[ \t]*\r?\n/;
 const BLANK_LINE_AT_END = /\n[ \t]*\r?\n$/;
 const TEXT_BLOCKS = new Set(["paragraph", "heading", "tableCell", "code"]);
 const OBJECTS = new Set([
@@ -61,7 +72,12 @@ function read(markdown: string): Reading {
 		}${"checked" in node ? node.checked : ""}`;
 		const [first = node] = "children" in node ? node.children : [];
 		if (TEXT_BLOCKS.has(node.type))
-			blocks.push({ ...range, kind, start: rangeOf(first).from });
+			blocks.push({
+				...range,
+				kind,
+				start: rangeOf(first).from,
+				code: node.type === "code" ? node.value : null,
+			});
 		const isLink = node.type === "link" || node.type === "linkReference";
 		if (OBJECTS.has(node.type) || (isLink && !showsAnything(node)))
 			objects.push({
@@ -84,7 +100,7 @@ function read(markdown: string): Reading {
 	});
 	const shown = [...characters, ...objects];
 	if (objects.length) shown.sort((one, other) => one.from - other.from);
-	return { root, blocks, shown };
+	return { markdown, root, blocks, shown };
 }
 
 function textIn(shown: readonly Pick<Shown, "text">[]): string {
@@ -104,24 +120,57 @@ function readingsOf(
 	const readings = [
 		after("x\n\n", text),
 		after("x ", text),
+		after("1. x ", text),
 		after("x ", text.replace(/\n[ \t>]+/g, "\n")),
 	];
 	const code = [{ text: text.replace(/\s/g, ""), marks: "" }];
 	return isInCode ? [...readings, code] : readings;
 }
 
+function typeOf(kind: string): string {
+	return kind.slice(kind.lastIndexOf("/"));
+}
+
+function keepsBlocks(
+	old: Reading,
+	now: Reading,
+	range: Range,
+	text: string,
+): boolean {
+	const isInLine = (from: number, to: number) =>
+		!old.markdown.slice(from, to).includes("\n");
+	const isLineStart = range.from === 0 || old.markdown[range.from - 1] === "\n";
+	const idOf = ({ kind, code, start, to }: Block, shift = 0) =>
+		[typeOf(kind), code ?? start + shift, to + shift].join(" ");
+	const written = new Set(now.blocks.map((block) => idOf(block)));
+	const growth = now.markdown.length - old.markdown.length;
+	return old.blocks.every((block) => {
+		const isBefore = block.to <= range.from;
+		if (!isBefore && block.from < range.to) return true;
+		const mayJoin = isBefore
+			? text || isInLine(block.to, range.from)
+			: text || (!isLineStart && isInLine(range.to, block.from));
+		return (
+			(block.code === null && mayJoin) ||
+			written.has(idOf(block, isBefore ? 0 : growth))
+		);
+	});
+}
+
 function isSound(
 	old: Reading,
-	now: readonly Shown[],
+	written: Reading,
 	range: Range,
 	text: string,
 	isInText: boolean,
 	readings: ReturnType<typeof readingsOf>,
 ): boolean {
+	const now = written.shown;
 	const before = old.shown.filter(({ to }) => to <= range.from);
 	const after = old.shown.filter(({ from }) => from >= range.to);
 	const start = now.length - after.length;
-	if (start < before.length) return false;
+	if (start < before.length || !keepsBlocks(old, written, range, text))
+		return false;
 
 	const isInOneBlock =
 		!text.includes("\n") &&
@@ -129,7 +178,6 @@ function isSound(
 	const joined = old.blocks.find(
 		({ from, to }) => from <= range.to && range.to <= to,
 	);
-	const typeOf = (kind: string) => kind.slice(kind.lastIndexOf("/"));
 	const targetless = (marks: string) =>
 		marks.replace(/<link [^>]*>/g, "<link>");
 	const isSame = (one: Shown, other: Shown | undefined) =>
@@ -250,9 +298,7 @@ function spliceIn(
 					const written = applied(plain, joins);
 					if (tried.has(written)) continue;
 					tried.add(written);
-					if (
-						isSound(old, read(written).shown, range, text, isInText, readings)
-					)
+					if (isSound(old, read(written), range, text, isInText, readings))
 						return {
 							markdown: written,
 							edits: [...edits, ...joins],
@@ -286,13 +332,33 @@ function labelled(text: string): string {
 	return text.toLowerCase().replace(/\s+/g, " ");
 }
 
-function isApart(markdown: string, one?: Range, other?: Range): boolean {
+function isApart(markdown: string, one: Range, other: Range): boolean {
 	return (
-		!one ||
-		!other ||
-		(BLANK_LINE_AT_END.test(markdown.slice(one.to, other.from)) &&
-			!/\s/.test(markdown[other.from] ?? ""))
+		BLANK_LINE_AT_END.test(markdown.slice(one.to, other.from)) &&
+		!/\s/.test(markdown[other.from] ?? "")
 	);
+}
+
+function unitsIn(root: Readonly<Root>, markdown: string): Unit[] {
+	const placeOf = (node: Nodes): Range => {
+		const { from, to } = rangeOf(node);
+		return { from: markdown.lastIndexOf("\n", from - 1) + 1, to };
+	};
+	const units = root.children.flatMap((node): Unit[] => {
+		const place = placeOf(node);
+		const isList = node.type === "list" || node.type === "footnoteDefinition";
+		const items = node.type === "list" ? node.children.map(placeOf) : [place];
+		const isTight = !BLANK_LINE.test(markdown.slice(place.from, place.to));
+		return (isTight ? items : [place]).map((unit) => ({
+			...unit,
+			isList,
+			endOfFirst: isTight ? unit.to : (items[0] ?? unit).to,
+			startOfLast: isTight ? unit.from : (items.at(-1) ?? unit).from,
+		}));
+	});
+	const last = units.at(-1);
+	if (last) last.to = markdown.length;
+	return units;
 }
 
 function splice(
@@ -302,22 +368,16 @@ function splice(
 	isVerbatim: boolean,
 ): Splice | null {
 	const root = bodyOf(readTree(markdown), markdown);
-	const blocks = root.children
-		.flatMap((node) => (node.type === "list" ? node.children : node))
-		.map((node) => {
-			const { from, to } = rangeOf(node);
-			return { from: markdown.lastIndexOf("\n", from - 1) + 1, to };
-		});
+	const units = unitsIn(root, markdown);
 	const definitions = definitionsIn(root, markdown);
 	const edits: Edit[] = [];
 	let split = 0;
 	let written = markdown;
 	let pending = [...ranges];
 	for (let range = pending.pop(); range; range = pending.pop()) {
-		const first = blocks.findLastIndex(({ from }) => from <= range.from);
-		const end = blocks.findIndex(({ to }) => to >= range.to);
-		const last = end === -1 ? blocks.length - 1 : end;
-		const [start, stop] = [blocks[first], blocks[last]];
+		const first = units.findLastIndex(({ from }) => from <= range.from);
+		const last = units.findIndex(({ to }) => to >= range.to);
+		const [start, stop] = [units[first], units[last]];
 		const isWide =
 			!start ||
 			!stop ||
@@ -326,19 +386,15 @@ function splice(
 			) ||
 			definitions.some(({ from, to }) => from < stop.to && start.from < to);
 
-		const from = isWide
-			? 0
-			: isApart(written, blocks[first - 1], start)
-				? start.from
-				: (blocks[first - 1]?.from ?? 0);
-		const next = blocks[last + 1];
-		const to = isWide
-			? written.length
-			: isApart(written, stop, next)
-				? end === -1
-					? written.length
-					: stop.to
-				: (next?.to ?? written.length);
+		const [previous, next] = [units[first - 1], units[last + 1]];
+		const isLed =
+			previous &&
+			start &&
+			(previous.isList || !isApart(written, previous, start));
+		const isFollowed =
+			next && stop && (next.isList || !isApart(written, stop, next));
+		const from = isWide ? 0 : isLed ? previous.startOfLast : start.from;
+		const to = isWide ? written.length : isFollowed ? next.endOfFirst : stop.to;
 		const slice = written.slice(from, to);
 		const known = labelled(slice + text);
 		const sources = definitions
@@ -377,14 +433,29 @@ function splice(
 			);
 		}
 		const delta = now.length - slice.length;
-		const joined = { from: start.from, to: stop.to + delta };
-		blocks.splice(first, last - first + 1, joined);
-		for (const block of blocks.slice(first + 1)) {
-			block.from += delta;
-			block.to += delta;
+		for (const unit of units.slice(last + 1)) {
+			unit.from += delta;
+			unit.to += delta;
+			unit.endOfFirst += delta;
+			unit.startOfLast += delta;
 		}
+		const joined = { from: start.from, to: stop.to + delta };
+		const isLeft = written.slice(joined.from, joined.to).trim() !== "";
+		const touched = {
+			...joined,
+			isList: true,
+			endOfFirst: joined.to,
+			startOfLast: joined.from,
+		};
+		units.splice(first, last - first + 1, ...(isLeft ? [touched] : []));
 	}
 	return { markdown: written, edits, split };
+}
+
+function checked(markdown: string, spliced: Splice | null): Splice | null {
+	return spliced && applied(markdown, spliced.edits) === spliced.markdown
+		? spliced
+		: null;
 }
 
 export function spliceMarkdown(
@@ -393,7 +464,7 @@ export function spliceMarkdown(
 	text: string,
 	{ isVerbatim = false } = {},
 ): Splice | null {
-	return splice(markdown, [range], text, isVerbatim);
+	return checked(markdown, splice(markdown, [range], text, isVerbatim));
 }
 
 export function spliceOut(
@@ -401,12 +472,15 @@ export function spliceOut(
 	ranges: readonly Range[],
 ): Splice | null {
 	const apart: Range[] = [];
+	let start = 0;
 	for (const { from, to } of ranges) {
+		if (from < start || to < from || to > markdown.length) return null;
+		start = from;
 		const last = apart.at(-1);
 		if (last && from <= last.to) last.to = Math.max(last.to, to);
 		else apart.push({ from, to });
 	}
-	return splice(markdown, apart, "", true);
+	return checked(markdown, splice(markdown, apart, "", true));
 }
 
 function balanced(markdown: string, selected: Range, split = 0) {

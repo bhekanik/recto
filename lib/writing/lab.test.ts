@@ -45,6 +45,7 @@ describe("the Lab's trim proposal", () => {
 					{ from: 10, to: 20, reason: "" },
 					{ from: 0, to: 4, reason: "" },
 					{ from: 15, to: 25, reason: "" },
+					{ from: 12, to: 14, reason: "" },
 					{ from: 50, to: 99, reason: "" },
 					{ from: 30, to: 30, reason: "" },
 				],
@@ -161,6 +162,33 @@ describe("the Lab's trim proposal", () => {
 			" **xfive six seven**.\n\nTail.\n",
 		],
 	])("keeps the words around cuts that %s", (_, base, words, expected) => {
+		const cuts = words.map((cut) => ({
+			from: base.indexOf(cut),
+			to: base.indexOf(cut) + cut.length,
+		}));
+		expect(cutting(emptyWritingState(), base, cuts)?.markdown).toBe(expected);
+	});
+
+	it.each([
+		["10. zero\n\n9. nine\n\n       **code**\n", "9. nine\n\n"],
+		["1. first\n\n       code\n\n2. second\n", "1. "],
+		["10. zero\n\n- one\n\n      **code**\n", "- one\n\n"],
+		["Zero.\n\n- one\n\n      code\n\n- two\n", "- one\n\n"],
+		["One.\n\n## Two\nThree.\n", "\n## Two\n"],
+	])("refuses a cut in %j that changes a block it does not touch", (base, cut) => {
+		const from = base.indexOf(cut);
+		const range = { from, to: from + cut.length };
+		expect(cutting(emptyWritingState(), base, [range])).toBeNull();
+	});
+
+	it.each([
+		["Keep **bold** and tail.\n", ["Keep **bo", " and tail.\n"], "**ld**"],
+		[
+			"- one\r\n- **two** three\r\n- four\r\n",
+			["**t", " three\r\n- four\r\n"],
+			"- one\r\n- **wo**",
+		],
+	])("keeps the words before a cut to the end of %j", (base, words, expected) => {
 		const cuts = words.map((cut) => ({
 			from: base.indexOf(cut),
 			to: base.indexOf(cut) + cut.length,

@@ -7,9 +7,14 @@ import {
 	ghosting,
 	groupContaining,
 	removing,
+	removingRanges,
 	reviving,
 } from "./edits";
-import { emptyWritingState, validateWritingState } from "./state";
+import {
+	emptyWritingState,
+	validateWritingState,
+	type WritingState,
+} from "./state";
 
 describe("ghost edits on the web", () => {
 	it("ghosts a range, joins touching ghosts, finds and revives them", () => {
@@ -186,6 +191,58 @@ describe("alternative edits on the web, as on the Mac", () => {
 			const back = choosing(there.state, original.id, group.id, there.markdown);
 			expect(back?.markdown).toBe(markdown);
 		}
+	});
+
+	it.each([
+		[
+			"a joined mark",
+			"One **two** **three** **four** five.",
+			" **three** ",
+			["**two**", "two"],
+			["**four**", null],
+		],
+		[
+			"a mark closed before a space",
+			"One **two three** four.",
+			"three",
+			["two ", "two"],
+			["two ", "One **new**  four."],
+		],
+	] as const)("leaves no half mark in a ghost or a passage after %s", (_, base, cut, [
+		ghost,
+		ghostLeft,
+	], [passage, chosen]) => {
+		const at = (words: string) => ({
+			location: base.indexOf(words),
+			length: words.length,
+		});
+		const state: WritingState = {
+			version: 1,
+			ghosts: [{ id: "ghost", ...at(ghost) }],
+			alternatives: [
+				{
+					id: "group",
+					scope: "word",
+					...at(passage),
+					candidates: [
+						{ id: "old", text: passage, author: "human" },
+						{ id: "new", text: "new ", author: "human" },
+					],
+					activeId: "old",
+					detached: false,
+				},
+			],
+		};
+		const from = base.indexOf(cut);
+		const range = { from, to: from + cut.length };
+		const left = removingRanges(state, base, [range]);
+		if (!left) throw new Error("refused");
+		const [{ location, length } = { location: 0, length: 0 }] =
+			left.state.ghosts;
+		expect(left.markdown.slice(location, location + length)).toBe(ghostLeft);
+		expect(left.state.alternatives[0]?.detached).toBe(chosen === null);
+		const next = choosing(left.state, "new", "group", left.markdown);
+		expect(next?.markdown ?? null).toBe(chosen);
 	});
 
 	it("makes one mark again when the words around the passage changed", () => {

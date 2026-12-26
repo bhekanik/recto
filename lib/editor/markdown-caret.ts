@@ -1,4 +1,7 @@
+import { bodyOf } from "@/lib/markdown/frontmatter";
+import { readTree } from "@/lib/markdown/parse";
 import { rangeFinder } from "@/lib/markdown/same-range";
+import { readVisible, type VisibleText } from "@/lib/markdown/visible-text";
 
 function partsAt(text: string, sentinel: string): string[] | null {
 	const code = sentinel.charCodeAt(0).toString(16).toUpperCase();
@@ -20,6 +23,8 @@ const isPadding = (character: string | undefined): boolean =>
  * The sentinel's place as an offset into `markdown`, or null if lost. In a
  * table the sentinel can widen its column, so `marked` may hold more padding
  * than `markdown`: everything else is counted, then the padding at the caret.
+ * The sentinel can also change how the character before it is written, so the
+ * result is never inside an entity or an escape of `markdown`.
  */
 export function caretOffsetIn(
 	marked: string,
@@ -27,13 +32,39 @@ export function caretOffsetIn(
 	markdown: string,
 ): number | null {
 	const [before, after] = partsAt(marked, sentinel) ?? [];
-	if (before === undefined) return null;
-	if (markdown.startsWith(before) && !/[&\\]$/.test(before))
-		return before.length;
+	if (before === undefined || after === undefined) return null;
+	const plain = before + sentinel + after;
+	const target = visibleIn(markdown);
 	const place = { from: before.length, to: before.length };
-	const found = rangeFinder(before + after, markdown)(place);
-	if (found) return found.from;
+	const found = markdown.startsWith(before)
+		? place
+		: rangeFinder(before + after, markdown)(place);
+	const offset =
+		found?.from ??
+		endOfCharacterBefore(visibleIn(plain).text, sentinel, target) ??
+		placeByCount(before, markdown);
+	const split = target.places.find(
+		({ from, to }) => from < offset && offset < to,
+	);
+	return split?.to ?? offset;
+}
 
+function visibleIn(markdown: string): VisibleText {
+	const body = bodyOf(readTree(markdown), markdown);
+	return readVisible(markdown, markdown, body);
+}
+
+function endOfCharacterBefore(
+	marked: string,
+	sentinel: string,
+	{ text, places }: VisibleText,
+): number | null {
+	const [before = ""] = marked.split(sentinel);
+	if (!text.startsWith(before) || !/\S$/.test(before)) return null;
+	return places[before.length - 1]?.to ?? null;
+}
+
+function placeByCount(before: string, markdown: string): number {
 	let written = 0;
 	let padding = 0;
 	for (const character of before) {

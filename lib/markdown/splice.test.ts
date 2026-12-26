@@ -12,7 +12,9 @@ import {
 	validateWritingState,
 	type WritingState,
 } from "@/lib/writing/state";
+import { applied } from "./cut-marks";
 import { parseMarkdown } from "./parse";
+import { spliceOut } from "./splice";
 
 const ROUNDS = 150;
 
@@ -97,7 +99,17 @@ function randomDraft(random: (limit: number) => number): Token[] {
 		["1. ", "\n   "],
 		["  - ", "\n    "],
 		["- a\n  - ", "\n    "],
+		["10. ", "\n    "],
+		["9. ", "\n   "],
 	];
+	const indented = (lead: string) => {
+		syntax(`\n\n${lead.replace(/\S/g, " ")}    `);
+		for (const shown of ["", "**ab**", "a  b"][random(3)] || "9. c")
+			tokens.push({ source: shown, shown: shown.trim(), marks: "" });
+	};
+	const definition = "[id]: https://x.example/3";
+	const isDefinedFirst = random(2) === 0;
+	if (isDefinedFirst) syntax(`${definition}\n\n`);
 	for (let left = 1 + random(3); left > 0; left--) {
 		const [lead = "", breaks = ""] = blocks[random(blocks.length)] ?? [];
 		if (lead.includes("a")) {
@@ -106,10 +118,18 @@ function randomDraft(random: (limit: number) => number): Token[] {
 			syntax("\n  - ");
 		} else syntax(lead);
 		inline("", 3, breaks);
-		syntax(/^ *(?:-|1\.) $/.test(lead) && random(2) ? "\n" : "\n\n");
+		const isItem = /^ *(?:-|\d+\.) $/.test(lead);
+		if (isItem && !random(3)) indented(lead);
+		if (left > 1 || !isDefinedFirst)
+			syntax(isItem && random(2) ? "\n" : "\n\n");
 	}
-	syntax("[id]: https://x.example/3\n");
-	return tokens;
+	const end = ["\n", "\n", "\n\n\n", "\n \n"][random(4)] ?? "";
+	syntax(isDefinedFirst ? end : definition + end);
+	if (random(4)) return tokens;
+	return tokens.map((token) => ({
+		...token,
+		source: token.source.replaceAll("\n", "\r\n"),
+	}));
 }
 
 function sourceOf(tokens: readonly Token[]): string {
@@ -146,6 +166,37 @@ function shownIn(markdown: string): string[] {
 	return shown;
 }
 
+function blocksIn(markdown: string, cuts: readonly Cut[] = []): string[] {
+	const blocks: string[] = [];
+	const isOnOneLine = (from: number, to: number) =>
+		!markdown.slice(from, to).includes("\n");
+	const isTouched = (from: number, to: number) =>
+		cuts.some(
+			(cut) =>
+				(cut.from < to && from < cut.to) ||
+				(to <= cut.from && isOnOneLine(to, cut.from)) ||
+				(cut.to <= from &&
+					isOnOneLine(cut.to, from) &&
+					!/(?:^|\n)$/.test(markdown.slice(0, cut.from))),
+		);
+	const walk = (node: Nodes) => {
+		const { start, end } = node.position ?? {};
+		const isWhole = !isTouched(start?.offset ?? 0, end?.offset ?? 0);
+		const isBlock = !["root", "list"].includes(node.type);
+		if (isBlock && isWhole)
+			blocks.push(
+				JSON.stringify(node, (key, value) =>
+					key === "position" || key === "spread" ? undefined : value,
+				),
+			);
+		if (isBlock && isWhole && cuts.length) return;
+		if (["paragraph", "heading"].includes(node.type)) return;
+		if ("children" in node) node.children.forEach(walk);
+	};
+	walk(parseMarkdown(markdown));
+	return blocks;
+}
+
 function randomRanges(
 	tokens: readonly Token[],
 	random: (limit: number) => number,
@@ -161,7 +212,7 @@ function randomRanges(
 		const isFree = (index: number) =>
 			index >= next &&
 			tokens[index]?.shown === "" &&
-			!/^\s*(?:$|[#>-]|1\.)/.test(tokens[index]?.source ?? "");
+			!/^\s*(?:$|[#>-]|\d+\.)/.test(tokens[index]?.source ?? "");
 		while (random(2) && isFree(first - 1)) first--;
 		while (random(2) && isFree(last + 1)) last++;
 		const from = sourceOf(tokens.slice(0, first)).length;
@@ -202,6 +253,11 @@ function crowdedRanges(
 			seen[start + 1 + random(12)] ?? tokens.length,
 		];
 		first = next[random(4)] ?? tokens.length;
+	}
+	const reached = ranges.at(-1);
+	if (reached && !random(4) && !tokens.at(-1)?.source.includes("[id]")) {
+		reached.last = tokens.length - 1;
+		reached.to = offsetOf(tokens.length);
 	}
 	return ranges.sort((one, other) => one.from - other.from);
 }
@@ -244,6 +300,12 @@ function expectOnlyCut(
 ) {
 	const left = tokens.filter((_, index) => !isCutBy(ranges, index));
 	expect(shownIn(cut.markdown), cause).toEqual(shownBy(left));
+	const blocks = blocksIn(cut.markdown);
+	for (const block of blocksIn(sourceOf(tokens), ranges)) {
+		const at = blocks.indexOf(block);
+		expect(at, `${block} ${cause}`).not.toBe(-1);
+		blocks.splice(0, at + 1);
+	}
 	const kept = (from: WritingState, draft: string) =>
 		[...from.ghosts, ...from.alternatives].map(({ location, length }) =>
 			draft.slice(location, location + length),
@@ -268,6 +330,24 @@ function draftsFrom(seed: number, rounds: number) {
 	}
 	return { random, drafts };
 }
+
+it.each(["11-17 0-6", "10-5", "6-50"])("refuses the ranges %s", (written) => {
+	const ranges = written.split(" ").map((range) => {
+		const [from = 0, to = 0] = range.split("-").map(Number);
+		return { from, to };
+	});
+	expect(spliceOut("Alpha beta gamma delta.\n", ranges)).toBeNull();
+});
+
+it("gives the draft that its edits make after a cut to the end", () => {
+	const draft = "- one\n- two\n- three\n\n\n";
+	const spliced = spliceOut(draft, [
+		{ from: 8, to: 11 },
+		{ from: 12, to: draft.length },
+	]);
+	expect(spliced?.markdown).toBe("- one\n- \n");
+	expect(applied(draft, spliced?.edits ?? [])).toBe(spliced?.markdown);
+});
 
 it.each([1, 2, 3])("cuts only the marked words (seed %i)", (seed) => {
 	const { random, drafts } = draftsFrom(seed, ROUNDS);
@@ -299,7 +379,7 @@ it.each([1, 2, 3])("cuts only the marked words (seed %i)", (seed) => {
 		}
 		expectOnlyCut(tokens, ranges, state, cut, cause);
 	}
-	expect(refused).toBeLessThan(15);
+	expect(refused).toBeLessThan(30);
 });
 
 it.each([

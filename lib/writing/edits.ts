@@ -1,3 +1,4 @@
+import { wholeMarksFinder } from "../markdown/same-range";
 import { spliceMarkdown, spliceOut, wordingIn } from "../markdown/splice";
 import type {
 	AlternativeCandidate,
@@ -6,6 +7,8 @@ import type {
 	WritingState,
 } from "./state";
 import { mapWritingState } from "./state";
+
+type Place = { location: number; length: number };
 
 /** The ghost under `location`, edges included (`WritingState.ghost(containing:)`). */
 export function ghostContaining(
@@ -170,7 +173,8 @@ function mappedThrough(
 	state: WritingState,
 	markdown: string,
 	edits: readonly { from: number; to: number; insert: string }[],
-): { state: WritingState; markdown: string } {
+	chosenId?: string,
+) {
 	let next = state;
 	let written = markdown;
 	for (const edit of edits) {
@@ -178,7 +182,60 @@ function mappedThrough(
 			written.slice(0, edit.from) + edit.insert + written.slice(edit.to);
 		next = mapWritingState(next, edit, written);
 	}
-	return { state: next, markdown: written };
+	return {
+		state: withWholeMarks(state, markdown, next, written, chosenId),
+		markdown: written,
+	};
+}
+
+function withWholeMarks(
+	state: WritingState,
+	markdown: string,
+	next: WritingState,
+	written: string,
+	chosenId: string | undefined,
+): WritingState {
+	const finders = new Map<string, ReturnType<typeof wholeMarksFinder>>();
+	const wholeIn = (draft: string, { location, length }: Place) => {
+		const find = finders.get(draft) ?? wholeMarksFinder(draft);
+		finders.set(draft, find);
+		const [from, to] = [location, location + length];
+		const whole = find({ from, to });
+		const isWhole =
+			!whole ||
+			!(draft.slice(from, whole.from) + draft.slice(whole.to, to)).trim();
+		return { whole, isWhole };
+	};
+	const textAt = (draft: string, { location, length }: Place) =>
+		draft.slice(location, location + length);
+	const wholeOf = (old: Place | undefined, place: Place) => {
+		if (!old || textAt(markdown, old) === textAt(written, place)) return null;
+		const { whole, isWhole } = wholeIn(written, place);
+		return !isWhole && whole && wholeIn(markdown, old).isWhole
+			? { location: whole.from, length: whole.to - whole.from }
+			: null;
+	};
+	const ghosts = next.ghosts.map((ghost) => ({
+		...ghost,
+		...wholeOf(
+			state.ghosts.find(({ id }) => id === ghost.id),
+			ghost,
+		),
+	}));
+	const alternatives = next.alternatives.map((group) => {
+		const old = state.alternatives.find(({ id }) => id === group.id);
+		const isExempt = group.detached || group.id === chosenId;
+		const place = isExempt ? null : wholeOf(old, group);
+		if (!old || !place) return group;
+		if (textAt(written, place) !== textAt(markdown, old).trim())
+			return { ...group, detached: true };
+		const candidates = old.candidates.map((candidate) => ({
+			...candidate,
+			text: candidate.text.trim(),
+		}));
+		return { ...group, ...place, candidates };
+	});
+	return { ...next, alternatives, ghosts };
 }
 
 /**
@@ -231,7 +288,12 @@ export function choosing(
 		);
 		const alternatives = [...state.alternatives];
 		alternatives[index] = { ...group, candidates, activeId: candidateId };
-		chosen = mappedThrough({ ...state, alternatives }, markdown, splice.edits);
+		chosen = mappedThrough(
+			{ ...state, alternatives },
+			markdown,
+			splice.edits,
+			groupId,
+		);
 	}
 	return article
 		? replacing(chosen.state, chosen.markdown, article, article.text)

@@ -185,6 +185,9 @@ it.each([
 	["R&amp;D is great.\n", "&", "&amp;"],
 	["One &amp;\n", "&", "&amp;"],
 	["A \\\\\\* b.\n", "\\", "\\\\"],
+	["A **\\\\**b.\n", "\\", "\\\\"],
+	["A &#x5C;*b*.\n", "\\", "&#x5C;"],
+	["* One &copy; \\\\_b_ __two__\n", "\\", "\\\\"],
 ])("keeps the character before the caret whole in %j", async (markdown, character, written) => {
 	const { handle, show, placeOf } = await open();
 	show(markdown);
