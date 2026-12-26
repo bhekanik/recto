@@ -4,8 +4,6 @@
  * imports. Mirrors lib/history/{patch,materialize}.ts — both are pure.
  */
 
-import { diffWordsWithSpace, diffLines as jsDiffLines } from "diff";
-
 export type ServerNode = {
 	nodeId: string;
 	parentNodeId: string | null;
@@ -62,7 +60,8 @@ export function applyPatch(parentMarkdown: string, patchRaw: string): string {
 
 /**
  * Reconstruct the canonical Markdown at a node: walk up to the nearest ancestor
- * with a snapshot (the root always has one), then replay patches forward.
+ * with a snapshot (the root always has one), then replay patches forward. Throws
+ * when an ancestor is missing: text rebuilt without it would be wrong.
  */
 export function materialize(targetNodeId: string, nodes: ServerNode[]): string {
 	const byId = new Map(nodes.map((n) => [n.nodeId, n]));
@@ -79,6 +78,9 @@ export function materialize(targetNodeId: string, nodes: ServerNode[]): string {
 
 	const base = chain[0];
 	if (!base) throw new Error("Empty materialization chain");
+	if (base.snapshot == null && base.parentNodeId != null) {
+		throw new Error(`Missing ancestor: ${base.parentNodeId}`);
+	}
 
 	let markdown = base.snapshot ?? "";
 	for (let i = 1; i < chain.length; i++) {
@@ -92,9 +94,8 @@ export function materialize(targetNodeId: string, nodes: ServerNode[]): string {
 // Per-hunk diff partitioning (plan: per-hunk accept/reject)
 //
 // MUST stay in sync with lib/history/diff.ts (`DiffRun` / `groupHunks` /
-// `applyAcceptedHunks`). Convex modules can't import from lib/ (the bundle is
-// self-contained), so the run computation + grouping is duplicated here. Both
-// sides diff with the SAME `diff` package over the SAME (current, branch,
+// `applyAcceptedHunks`): the grouping is duplicated here. The runs come from
+// lib/review/merge.ts `previewRuns` on both sides, over the SAME (current, merged,
 // granularity) inputs, so the hunk `index` the owner picks in the UI maps to the
 // same hunk the server reconstructs — this is the contract that lets per-hunk
 // accept be SERVER-AUTHORITATIVE (the client sends hunk indices, never markdown).
@@ -102,27 +103,6 @@ export function materialize(targetNodeId: string, nodes: ServerNode[]): string {
 
 /** One inline diff run (mirrors lib/history/diff.ts `DiffRun`). */
 export type DiffRun = { type: "add" | "del" | "same"; text: string };
-
-/** Diff granularity the owner chose in the review surface. */
-export type DiffGranularity = "word" | "line";
-
-/**
- * Token/line diff of `a → b` (mirrors lib/history/diff.ts `diffRuns`). "word" uses
- * `diffWordsWithSpace` (whitespace-preserving, prose-friendly); "line" uses
- * `diffLines`. Pure.
- */
-export function diffRuns(
-	a: string,
-	b: string,
-	granularity: DiffGranularity = "word",
-): DiffRun[] {
-	const changes =
-		granularity === "word" ? diffWordsWithSpace(a, b) : jsDiffLines(a, b);
-	return changes.map((c) => ({
-		type: c.added ? "add" : c.removed ? "del" : "same",
-		text: c.value,
-	}));
-}
 
 /** A reviewable hunk: its stable left-to-right `index` + the run positions it spans. */
 export type DiffHunk = { index: number; runIndices: number[] };

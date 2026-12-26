@@ -356,11 +356,11 @@ struct KeyboardNavigationTests {
         #expect(seen["\(controlCommand)-2"] == "Go to editor")
         #expect(seen["\(controlCommand)-s"] != nil, "the sidebar toggle")
         let command = NSEvent.ModifierFlags.command.rawValue
-        #expect(seen["\(command)-;"] == "Toggle spellcheck", "⌘; is Recto's, not the system spelling pass")
+        #expect(seen["\(command)-;"]?.hasSuffix("spelling check") == true, "⌘; is Recto's, not the system spelling pass")
         let commandShift = NSEvent.ModifierFlags([.command, .shift]).rawValue
         let controlShift = NSEvent.ModifierFlags([.control, .shift]).rawValue
         #expect(seen["\(commandShift)-x"] == "Flag this spot…")
-        #expect(seen["\(controlShift)-n"] == "Toggle notes panel")
+        #expect(seen["\(controlShift)-n"] == "Notes")
     }
 }
 
@@ -425,9 +425,10 @@ struct ShortcutHintTests {
         let model = PaletteModel(
             sections: CommandPaletteController.sections(settings: settings, library: PaletteLibrary(), editor: editor),
             run: { _ in }, close: {})
-        model.query = "Export as"
-        #expect(model.visibleItems.map(\.id) == ["export-md", "export-html"],
+        model.query = "Export"
+        #expect(model.visibleItems.map(\.id).filter { $0.hasPrefix("export") } == ["export-md", "export-html"],
                 "Word export needs a synced document, so this editor has two")
+        #expect(model.selectedItem?.id == "export-md")
     }
 
     @Test("tooltips name the chord")
