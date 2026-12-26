@@ -1,9 +1,21 @@
 const KEY = "recto:device-origin";
 const SUGGESTION_ORIGIN = /^(review:.*|ai:review:\S+)$/;
+const RESERVED_ORIGIN = /^(ai:)?(?=review:)|^(?=server$)/;
 let cached: string | null = null;
 
 export function isSuggestionOrigin(origin: string | undefined): boolean {
 	return origin !== undefined && SUGGESTION_ORIGIN.test(origin);
+}
+
+export function isKeptDraft(node: {
+	origin?: string;
+	parentNodeId: string | null;
+}): boolean {
+	return node.origin === "server" && node.parentNodeId !== null;
+}
+
+export function ownerOrigin(origin: string): string {
+	return origin.replace(RESERVED_ORIGIN, "$& ");
 }
 
 /**

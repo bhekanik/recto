@@ -284,32 +284,93 @@ describe("a traced review", () => {
 });
 
 describe("a rewrite the provider breaks off", () => {
-	it("is not kept as the finished text", async () => {
-		const t = convexTest(schema, modules);
-		registerRateLimiter(t);
-		const documentId = await seedDocument(t);
+	function stubStream(content: string, finishReason: string) {
+		const event = (value: object) => `data: ${JSON.stringify(value)}\n\n`;
 		const chunk = (content: string, finish_reason: string | null) =>
-			`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason }] })}\n\n`;
-		vi.stubGlobal("fetch", async () => {
-			const body = `${chunk("Half a sent", null)}${chunk("", "error")}data: [DONE]\n\n`;
-			return new Response(body, {
-				headers: { "Content-Type": "text/event-stream" },
-			});
-		});
+			event({ choices: [{ index: 0, delta: { content }, finish_reason }] });
+		const body = [
+			chunk(content, null),
+			chunk("", finishReason),
+			event({ choices: [], usage: USAGE_PER_CALL }),
+			"data: [DONE]\n\n",
+		].join("");
+		const provider = vi.fn(
+			async (_input: RequestInfo | URL, _init?: RequestInit) =>
+				new Response(body, {
+					headers: { "Content-Type": "text/event-stream" },
+				}),
+		);
+		vi.stubGlobal("fetch", provider);
+		return provider;
+	}
 
-		const rewrite = t
+	async function rewrite(
+		t: Harness,
+		documentId: Id<"documents">,
+		requestId: string,
+		selection = SOURCE,
+	) {
+		return await t
 			.withIdentity({ subject: USER })
 			.action(api.ai.transform.run, {
-				requestId: "broken-off",
+				requestId,
 				documentId,
 				sourceNodeId: "source",
 				sourceHash: await sha256(SOURCE),
 				instruction: "Tighten",
-				selection: SOURCE,
+				selection,
 				platform: "web",
 				traceContent: false,
 			});
-		await expect(rewrite).rejects.toThrow("stopped before");
+	}
+
+	it("is refused at the token limit, paid for, and can be asked for again", async () => {
+		const t = convexTest(schema, modules);
+		registerRateLimiter(t);
+		const documentId = await seedDocument(t);
+		stubStream("Half a sent", "length");
+		await expect(rewrite(t, documentId, "cut")).rejects.toMatchObject({
+			data: { code: "ai_text_too_long" },
+		});
+		const { runs, usage } = await t.run(async (ctx) => ({
+			runs: await ctx.db.query("aiRuns").collect(),
+			usage: await ctx.db.query("aiUsage").collect(),
+		}));
+		expect(runs).toMatchObject([
+			{ status: "failed", errorCode: "ai_text_too_long" },
+		]);
+		expect(runs[0]?.output).toBeUndefined();
+		expect(usage).toMatchObject([{ costMicros: 21 }]);
+
+		stubStream("A whole sentence.", "stop");
+		expect(await rewrite(t, documentId, "again")).toMatchObject({
+			kind: "generated",
+		});
+	});
+
+	it("is never sent when the selection cannot fit in one reply", async () => {
+		const t = convexTest(schema, modules);
+		registerRateLimiter(t);
+		const documentId = await seedDocument(t);
+		const provider = stubStream("Text", "stop");
+		const limitOf = (call: number) =>
+			JSON.parse(String(provider.mock.calls[call]?.[1]?.body)).max_tokens;
+		await rewrite(t, documentId, "long", "word ".repeat(2_000));
+		expect(limitOf(0)).toBeGreaterThan(5_000);
+		await expect(
+			rewrite(t, documentId, "too-long", "word ".repeat(10_000)),
+		).rejects.toMatchObject({ data: { code: "ai_text_too_long" } });
+		expect(provider).toHaveBeenCalledTimes(1);
+	});
+
+	it("is not kept as the finished text", async () => {
+		const t = convexTest(schema, modules);
+		registerRateLimiter(t);
+		const documentId = await seedDocument(t);
+		stubStream("Half a sent", "error");
+		await expect(rewrite(t, documentId, "broken-off")).rejects.toThrow(
+			"stopped before",
+		);
 		const runs = await t.run((ctx) => ctx.db.query("aiRuns").collect());
 		expect(runs).toMatchObject([{ status: "outcome_unknown" }]);
 		expect(runs[0]?.output).toBeUndefined();

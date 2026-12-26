@@ -117,9 +117,11 @@ const FOCUS_WITHOUT_RING: FocusOptions & { focusVisible: boolean } = {
 	focusVisible: false,
 };
 
-function focusEditor(handle: EditorHandle): void {
+function focusEditor(handle: EditorHandle, isStillActive: () => boolean): void {
 	handle.focus();
-	requestAnimationFrame(() => handle.focus());
+	requestAnimationFrame(() => {
+		if (isStillActive()) handle.focus();
+	});
 }
 
 function isTextFieldOutside(
@@ -677,11 +679,13 @@ export function PaneEditor({
 				}
 			}
 
-			if (isActive) focusEditor(handle);
+			if (isActive) focusEditor(handle, () => isActiveRef.current);
 			lastModeRef.current = leaf.mode;
 			if (isSearchWaitingRef.current && leaf.mode !== "rich") {
 				isSearchWaitingRef.current = false;
-				requestAnimationFrame(() => cmRef.current?.openSearch());
+				requestAnimationFrame(() => {
+					if (isActiveRef.current) cmRef.current?.openSearch();
+				});
 			}
 			return true;
 		};
@@ -875,13 +879,13 @@ export function PaneEditor({
 		const onFocusEditor = () => {
 			if (leaf.mode === "preview") {
 				focusPreview();
-				requestAnimationFrame(focusPreview);
+				requestAnimationFrame(() => {
+					if (isActiveRef.current) focusPreview();
+				});
 				return;
 			}
 			const handle = leaf.mode === "rich" ? richRef.current : cmRef.current;
-			if (!handle) return;
-			handle.focus();
-			requestAnimationFrame(() => handle.focus());
+			if (handle) focusEditor(handle, () => isActiveRef.current);
 		};
 		window.addEventListener(FOCUS_EDITOR_EVENT, onFocusEditor);
 		return () => window.removeEventListener(FOCUS_EDITOR_EVENT, onFocusEditor);

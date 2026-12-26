@@ -300,6 +300,31 @@ describe("plan 014 — retention × review-branch integrity", () => {
 		);
 	});
 
+	it("counts the age of a draft that the server kept from when it was stored", async () => {
+		const t = convexTest(schema, modules);
+		const owner = t.withIdentity(OWNER);
+		const { documentId, rootNodeId } = await owner.mutation(
+			api.documents.create,
+			{ title: "Kept draft" },
+		);
+		const insertOld = (nodeId: string, origin: string) =>
+			insertNode(t, {
+				documentId,
+				nodeId,
+				parentNodeId: rootNodeId,
+				patch: { from: 0, to: 0, insert: nodeId },
+				origin,
+				createdAt: OLD,
+			});
+		await insertOld("kept", "server");
+		await insertOld("abandoned", "owner-device");
+
+		await sweep(t);
+		expect(await listNodeIds(t, documentId)).toEqual(
+			["kept", rootNodeId].sort(),
+		);
+	});
+
 	it("prunes an abandoned branch longer than one delete batch", async () => {
 		const t = convexTest(schema, modules);
 		const owner = t.withIdentity(OWNER);
@@ -402,5 +427,40 @@ describe("plan 014 — retention × review-branch integrity", () => {
 
 		expect(errors).not.toHaveBeenCalled();
 		expect(await listNodeIds(t, documentId)).toEqual([rootNodeId]);
+	});
+
+	it("goes on to the next draft when one has too many large versions to read", async () => {
+		const t = convexTest({ schema, modules, transactionLimits: true });
+		const owner = t.withIdentity(OWNER);
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const first = await owner.mutation(api.documents.create, { title: "Old" });
+		const second = await owner.mutation(api.documents.create, {
+			title: "Next",
+		});
+		for (let index = 0; index < 20; index += 1) {
+			await t.run((ctx) =>
+				ctx.db.insert("versions", {
+					documentId: first.documentId,
+					nodeId: first.rootNodeId,
+					label: "x".repeat(1_000_000),
+					kind: "manual",
+					createdAt: OLD,
+				}),
+			);
+		}
+		await insertNode(t, {
+			documentId: second.documentId,
+			nodeId: "abandoned-old",
+			parentNodeId: second.rootNodeId,
+			patch: { from: 0, to: 0, insert: "dead end" },
+			origin: "owner-device",
+			createdAt: OLD,
+		});
+
+		await sweep(t);
+
+		expect(await listNodeIds(t, second.documentId)).toEqual([
+			second.rootNodeId,
+		]);
 	});
 });

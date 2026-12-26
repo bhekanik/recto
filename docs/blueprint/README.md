@@ -179,9 +179,10 @@ blobRefs: {                 // counted aggregate per storage token + owner
 
 accountDeletions: {         // an in-flight or just-finished deletion (ADR-21)
   userId: string,           // while this row exists, every user mutation refuses
+                            // and reviewers cannot open the user's documents
   phase: "blobs" | "rows" | "identity" | "purged",
   expiresAt?: number,       // set on completion; swept 24h later
-}                            // indexes: by_user (userId), by_expires (expiresAt)
+}                            // indexes: by_user (userId), by_expires_updated
 
 legacyUploadGrants: {       // one-hour upload capabilities for old browser tabs
   token: string,

@@ -96,6 +96,16 @@ describe("analyze", () => {
 		expect(await analyze(text, ALL)).toEqual([]);
 	});
 
+	it("checks a first passage between two rules, but not front matter", async () => {
+		const passage = "The door was opened.";
+		const texts = async (md: string) =>
+			(await analyze(md, ALL)).map(({ text }) => text);
+		expect(await texts(`---\n\n${passage}\n\n---\n\nBody.\n`)).toContain(
+			"opened",
+		);
+		expect(await texts(`---\ntitle: ${passage}\n---\n\nBody.\n`)).toEqual([]);
+	});
+
 	it("does not let a link URL make a short sentence hard to read", async () => {
 		const text =
 			"See [the docs](https://example.com/extraordinarily/convoluted/documentation/path/internationalization) now.";

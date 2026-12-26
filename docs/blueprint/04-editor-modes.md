@@ -116,9 +116,17 @@ The raw Markdown mode is **CodeMirror 6** (CM6) (D4, README §6). CM6 is the mod
 
 ### 3.2 What it edits
 
-Raw Markdown edits the **serialized canonical Markdown string directly** — character for character, this is the same string that is persisted to Convex as `documents.markdown` (README §7) and the same string CodeMirror's Vim mode (§4) edits. The writer sees and manipulates the literal Markdown source: `# Heading`, `**bold**`, `| a | b |` table pipes, `[^1]` footnote references, the YAML frontmatter block, and so on.
+Raw Markdown opens with the **serialized canonical Markdown string** that is persisted to Convex as `documents.markdown` (README §7). CodeMirror's Vim mode (§4) opens with the same string. From the first key, the editor holds the text **as typed**, and the stored string is that text after `normalizeMarkdown`. The two can differ while the writer works: `* one` is stored as `- one`, and extra blank lines are not stored. The writer sees and manipulates the literal Markdown source: `# Heading`, `**bold**`, `| a | b |` table pipes, `[^1]` footnote references, the YAML frontmatter block, and so on.
 
-Syntax highlighting (via `@codemirror/lang-markdown`) colors the Markdown tokens so structure is legible without rendering, but **nothing is hidden or transformed** — what you type is what is stored. There is no WYSIWYG layer in this mode; that is the point of having it.
+Syntax highlighting (via `@codemirror/lang-markdown`) colors the Markdown tokens so structure is legible without rendering, but **nothing is hidden** in the editor. There is no WYSIWYG layer in this mode; that is the point of having it.
+
+**A position on screen is not a position in the stored text.** A command that acts on the selection reads `getMarkdownSelection()` from the editor handle, which gives the range in the canonical Markdown, exact at both ends. Rich text finds the range from a sentinel at each end of its own selection, and never searches for the selected words, which can occur twice. When the handle returns null, the command refuses with `SELECTION_NOT_FOUND` and changes nothing. Marks and jumps go the other way: `showRange`, `setWritingMarks` and `setCommentHighlights` take canonical positions and the handle finds them in the text on screen. Commands that only change the text on screen, such as find and the style checks, stay in that text's positions.
+
+**A command that replaces a range keeps the text around it.** Rewrite, wordings, Trim and the Raw and Vim stash use `spliceMarkdown()` in `lib/markdown/splice.ts`. When the range cuts bold, italic, strikethrough, a link or inline code, the mark is closed before the new text and opened again after it. When the new text puts two equal marks side by side, they become one mark. Cuts that touch or overlap are made as one cut. A cut is also refused when a paragraph, heading or code block that it does not touch would change, or would move to another kind of list or quote. When a cut leaves half of a mark in a ghost, the ghost keeps the longer side of it. A wording passage does the same when it lost only a space; otherwise it detaches. The command refuses when the words, marks, link targets or kind of block around the range would change, or when the range ends inside an entity or an escape.
+
+Each replacement reads only the blocks it touches, and the whole draft only when it changes a definition. Trim cuts from the last range to the first, and carries the ranges, ghosts and wordings that are left through the small edits of each cut.
+
+**A wording that goes out of the text keeps the marks that its passage cut.** `One **two three** four` with the passage `**two` keeps `**two**`. When the cut is at a space, the kept text gets one more space for each mark it cut, at that end. The space does not show, and it tells `choosing()` to make one mark again when the wording goes back. Without it, two marks with one space between them stay two marks.
 
 Because raw mode edits the serialized string while the canonical model is the MDAST, edits made in raw mode flow back into the MDAST (and out to any other live pane on the same document) through the bridge in [`./05-lossless-bridge.md`](./05-lossless-bridge.md).
 
@@ -128,7 +136,7 @@ Because raw mode edits the serialized string while the canonical model is the MD
 
 ### 4.1 Engine
 
-Vim mode is the **same CodeMirror 6 editor as raw Markdown**, with the **`@replit/codemirror-vim`** extension layered on (D4, README §6). `@replit/codemirror-vim` is **the maintained CM6 Vim package** — it provides **normal**, **insert**, and **visual** modes (reference: <https://github.com/replit/codemirror-vim>). It edits the **same serialized canonical Markdown string** as raw mode (§3.2); the only difference between raw and Vim is the keybinding layer and the modal cursor behavior.
+Vim mode is the **same CodeMirror 6 editor as raw Markdown**, with the **`@replit/codemirror-vim`** extension layered on (D4, README §6). `@replit/codemirror-vim` is **the maintained CM6 Vim package** — it provides **normal**, **insert**, and **visual** modes (reference: <https://github.com/replit/codemirror-vim>). It edits the **same Markdown source** as raw mode (§3.2); the only difference between raw and Vim is the keybinding layer and the modal cursor behavior.
 
 CM6 being Obsidian's editor core (README §6) means this is the same lineage of "real Vim in a real text editor in the browser" that experienced Markdown writers already expect.
 

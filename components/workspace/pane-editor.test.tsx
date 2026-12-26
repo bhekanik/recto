@@ -156,7 +156,7 @@ vi.mock("@/lib/workspace/workspace-context", async () => {
 
 const { PaneEditor } = await import("./pane-editor");
 await (await import("@/lib/editor/load")).loadEditors();
-const { SWITCH_MODE_EVENT } = await import("@/lib/events");
+const { FOCUS_EDITOR_EVENT, SWITCH_MODE_EVENT } = await import("@/lib/events");
 
 let root: Root;
 let modes: Mode[];
@@ -379,6 +379,38 @@ it("does not render the hidden preview while the writer types", async () => {
 	commit();
 	await render();
 	expect(studio.previewed.slice(shown)).not.toContain("One two three.\n");
+});
+
+it("does not take the focus back once the writer has left the pane", async () => {
+	const frames: FrameRequestCallback[] = [];
+	vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
+		frames.push(frame),
+	);
+	const { rich } = await open("One.\n", "rich", "rich");
+	const focused = rich(0).focused;
+	await activate("2");
+	for (const frame of frames.splice(0)) frame(0);
+	vi.unstubAllGlobals();
+	expect(focused).toBeGreaterThan(0);
+	expect(rich(0).focused).toBe(focused);
+});
+
+it.each([
+	"rich",
+	"raw",
+] as const)("does not take the focus back to %s when another pane gets it in the same frame", async (mode) => {
+	const { rich, raw } = await open("One.\n", mode, "rich");
+	const editor = mode === "rich" ? rich(0) : raw(0);
+	const frames: FrameRequestCallback[] = [];
+	vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
+		frames.push(frame),
+	);
+	window.dispatchEvent(new Event(FOCUS_EDITOR_EVENT));
+	const { focused } = editor;
+	await activate("2");
+	for (const frame of frames.splice(0)) frame(0);
+	vi.unstubAllGlobals();
+	expect(editor.focused).toBe(focused);
 });
 
 it("opens at the top when no place is saved", async () => {
