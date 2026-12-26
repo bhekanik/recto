@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 
 import { loadBundle, parseKeys, type RectoVimApi, TestHost } from "./harness";
 
@@ -112,6 +112,7 @@ test.each([
 	["visual mode", "vll"],
 	["a waiting operator", '"a2d'],
 	["a failed search's message", "/absent<CR>"],
+	["a replace that asks first", ":%s/secret/LEAK/gc<CR>"],
 ])("clearing ends %s", (_, keys) => {
 	const host = new TestHost(api);
 	api.init("secret one\nsecret two\n", host);
@@ -124,6 +125,7 @@ test.each([
 	const state = JSON.parse(api.getState());
 	expect(state.mode).toBe("normal");
 	expect(state.prompt).toBeNull();
+	expect(state.selections[0].anchor).toBe(state.selections[0].head);
 	expect(cleared.status ?? "").toBe("");
 	expect(cleared.notification ?? null).toBeNull();
 
@@ -132,6 +134,17 @@ test.each([
 	expect(JSON.parse(api.saveState())).toEqual({ registers: {}, marks: {} });
 	press("ix<Esc>", host);
 	expect(api.getText()).toHaveLength(before.length + 1);
+});
+
+test("a search that was still being typed does not come back after clearing", () => {
+	jest.useFakeTimers();
+	const host = new TestHost(api);
+	api.init("secret one\nsecret two\n", host);
+	press("/secret<CR>", host);
+	api.clearState();
+	jest.advanceTimersByTime(60);
+	jest.useRealTimers();
+	expect(JSON.parse(api.handleKey("j", 0)).search ?? null).toBeNull();
 });
 
 test("clearing leaves no selection for gv and no last insert for gi", () => {
