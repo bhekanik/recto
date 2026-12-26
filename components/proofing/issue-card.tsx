@@ -164,7 +164,10 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 		<Popover
 			open
 			onOpenChange={(next, details) => {
-				if (next) return;
+				const { target } = details.event;
+				const isAnswer =
+					target instanceof Element && target.closest("[role=alertdialog]");
+				if (next || isAnswer) return;
 				closeIssue();
 				if (details.reason === "escape-key") dispatchFocusEditor();
 			}}
