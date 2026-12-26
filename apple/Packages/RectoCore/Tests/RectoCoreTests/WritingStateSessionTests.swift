@@ -140,4 +140,57 @@ struct WritingStateSessionTests {
     #expect((state.markdown as NSString).substring(with: group.range) == "tension")
     #expect(group.candidates.map(\.text) == added.alternatives[0].candidates.map(\.text))
   }
+
+  @Test("keeping this Mac's text in a conflict keeps its ghosts and alternatives, not the other side's",
+    arguments: [true, false])
+  func keptTextKeepsItsWriting(withDraft: Bool) async throws {
+    let server = InMemoryTransport()
+    let seeded = await server.seedDocument(title: "Draft")
+    let base = try await server.commitFromOtherClient(
+      documentId: seeded.documentId, parentNodeId: seeded.rootNodeId, markdown: draft)
+    let directory = Harness.makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let mac = try Harness(directory: directory, transport: server, origin: "mac")
+    try await mac.sync.mirrorLibrary(await server.summaries())
+    let localId = try #require(try await mac.store.documents().first?.localId)
+    let session = DocumentSession(
+      documentLocalId: localId, store: mac.store, sync: mac.sync, origin: "mac",
+      schedulesTimers: false)
+    try await session.open()
+
+    let theirs = try #require(
+      WritingState().ghosting(NSRange(location: 0, length: 4), newId: { "theirs" }))
+    _ = try await server.commitEdit(
+      CommitEditRequest(
+        documentId: seeded.documentId, nodeId: ulid(), parentNodeId: base,
+        patch: computePatch(draft, draft + " Web.").encoded, snapshot: nil, selection: nil,
+        origin: "web", createdAt: 1, markdown: draft + " Web.", wordCount: 7,
+        expectedHeadNodeId: base, clientMutationId: ulid(), writing: theirs.encoded))
+    let tension = (draft as NSString).range(of: "tension")
+    let mine = try #require(
+      WritingState().ghosting((draft as NSString).range(of: "design"), newId: { "mine" })?
+        .adding("pressure", author: .human, scope: .word, at: tension, in: draft, newId: ids()))
+    #expect(try await session.applyWriting(expectedMarkdown: draft, writing: mine))
+    await mac.sync.drainNow()
+    try #require(try await mac.store.document(localId: localId)?.syncState == .diverged)
+    if withDraft {
+      try await session.applyLocalChange(markdown: "So " + draft, selection: nil)
+      try await session.applyLocalChange(markdown: "So " + draft + " Yes.", selection: nil)
+    }
+    let kept = try #require(await session.currentState)
+
+    try await session.resolveDivergenceKeepingLocal()
+    await mac.sync.drainNow()
+
+    let after = try #require(await session.currentState)
+    #expect(after.markdown == kept.markdown)
+    #expect(after.writing == kept.writing)
+    #expect(after.writing.ghosts.map(\.id) == ["mine"])
+    #expect(after.writing.alternatives.first?.detached == false)
+    let remote = try #require(await server.documents[seeded.documentId])
+    #expect(remote.markdown == kept.markdown)
+    let nodes = try #require(await server.nodes[seeded.documentId])
+    let index = indexNodes(nodes.map { $0.record(documentLocalId: "").docNode })
+    #expect(try materializeWriting(remote.currentNodeId, index) == kept.writing)
+  }
 }

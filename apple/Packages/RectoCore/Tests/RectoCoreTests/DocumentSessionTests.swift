@@ -3,6 +3,7 @@ import RectoHistory
 import RectoStore
 import RectoSync
 import RectoSyncTesting
+import Synchronization
 import Testing
 
 @testable import RectoCore
@@ -31,6 +32,50 @@ struct DocumentSessionTests {
     #expect(nodes.last?.nodeId == document.localHeadNodeId)
     // createDocument + commitEdit
     #expect(try await harness.store.pendingJobs(documentLocalId: localId).count == 2)
+  }
+
+  @Test("text typed while a head move is prepared stays, and the move gives way",
+    arguments: ["undo", "redo", "jump"])
+  func typingBeatsAHeadMove(_ move: String) async throws {
+    let harness = try Harness(directory: Harness.makeDirectory(), transport: InMemoryTransport())
+    let localId = try await harness.createLocalDocument()
+    let typing = Mutex(false)
+    let store = harness.store
+    let session = DocumentSession(
+      documentLocalId: localId, store: store, sync: nil, origin: "test",
+      countWords: { text in
+        if text == "target", typing.withLock({ defer { $0 = false }; return $0 }) {
+          _ = try? store.saveEditorIngressSynchronously(
+            documentLocalId: localId, markdown: "typed in the gap", selection: nil, wordCount: 4,
+            clientMutationId: ulid(),
+            draftPayload: OutboxPayload(markdown: "typed in the gap", wordCount: 4).encoded)
+        }
+        return RectoWordCount.plainText(text)
+      },
+      schedulesTimers: false)
+    try await session.open()
+    try await session.applyLocalChange(markdown: "before", selection: nil, structural: true)
+    try await session.applyLocalChange(markdown: "target", selection: nil, structural: true)
+    let target = try #require(await session.currentState?.head)
+    if move == "redo" {
+      #expect(try await session.undo())
+    } else {
+      try await session.applyLocalChange(markdown: "after", selection: nil, structural: true)
+    }
+    let head = try #require(await session.currentState?.head)
+
+    typing.withLock { $0 = true }
+    switch move {
+    case "undo": _ = try await session.undo()
+    case "redo": _ = try await session.redo()
+    default: _ = try await session.navigate(to: target)
+    }
+    #expect(await session.currentState?.markdown == "typed in the gap")
+    let document = try #require(try await store.document(localId: localId))
+    #expect(document.draftMarkdown == "typed in the gap")
+    #expect(document.localHeadNodeId == head)
+    try await session.flush()
+    #expect(try await store.document(localId: localId)?.markdown == "typed in the gap")
   }
 
   @Test("fast typing coalesces into one node; a pause opens the next")
