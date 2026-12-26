@@ -305,11 +305,14 @@ export function isShownAs(
 	{ from, to }: Range,
 	selected: string,
 ): boolean {
-	const text = charactersShown(markdown)
-		.filter((character) => from <= character.from && character.to <= to)
-		.map(({ text }) => text)
-		.join("");
-	return text === selected.replace(/\s/g, "");
+	const touched = charactersShown(markdown).filter(
+		(character) => from < character.to && character.from < to,
+	);
+	const text = touched.map(({ text }) => text).join("");
+	return (
+		touched.every((shown) => from <= shown.from && shown.to <= to) &&
+		text === selected.replace(/\s/g, "")
+	);
 }
 
 export function rangeOfShown(

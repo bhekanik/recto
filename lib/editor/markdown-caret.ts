@@ -26,9 +26,12 @@ export function caretOffsetIn(
 	sentinel: string,
 	markdown: string,
 ): number | null {
-	const [before] = partsAt(marked, sentinel) ?? [];
+	const [before, after] = partsAt(marked, sentinel) ?? [];
 	if (before === undefined) return null;
 	if (markdown.startsWith(before)) return before.length;
+	const place = { from: before.length, to: before.length };
+	const found = rangeFinder(before + after, markdown)(place);
+	if (found) return found.from;
 
 	let written = 0;
 	let padding = 0;

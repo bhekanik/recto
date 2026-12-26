@@ -130,6 +130,53 @@ describe("applyTransform (plan 009 — patch-from-AI path)", () => {
 	});
 });
 
+describe("applyTransform leaves the rest of the draft as it shows", () => {
+	const at = (doc: string, words: string) => ({
+		from: doc.indexOf(words),
+		to: doc.indexOf(words) + words.length,
+	});
+
+	it.each([
+		["a note's label", "Word[^1] here.\n\n[^1]: Body.\n", "1]:", "2]:"],
+		[
+			"a link's label",
+			"Go [home][id].\n\n[id]: https://x.example\n",
+			"id]:",
+			"no]:",
+		],
+		["part of an entity", "One &amp; two.\n", "amp", "**x**"],
+		["part of an escape", "One \\*two\\* three.\n", "*two\\*", "**x**"],
+	])("refuses to change %s", (_, doc, words, text) => {
+		expect(() => applyTransform(doc, at(doc, words), text)).toThrow();
+	});
+
+	it.each([
+		[
+			"a rule under a line",
+			"First line\nsecond line\n",
+			"second line",
+			"---",
+			"First line\n&#x2D;--\n",
+		],
+		[
+			"a link without words",
+			"One [home](https://x.example) two.\n",
+			"home",
+			"",
+			"One  two.\n",
+		],
+		[
+			"a reference without words",
+			"One [**home**][id] two.\n\n[id]: https://x.example\n",
+			"home",
+			"",
+			"One  two.\n\n[id]: https://x.example\n",
+		],
+	])("does not leave %s", (_, doc, words, text, expected) => {
+		expect(applyTransform(doc, at(doc, words), text)).toBe(expected);
+	});
+});
+
 describe("applyTransform → patch round-trip (the AI result becomes a valid node)", () => {
 	// Proves: applyPatch(doc, encodePatch(computePatch(doc, applyTransform(...)))) === applyTransform(...)
 	const doc = "# Title\n\nThe quick brown fox jumps over the lazy dog.\n";

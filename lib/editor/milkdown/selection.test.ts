@@ -93,6 +93,8 @@ const MARKED = [
 	["escaped letters", "Set max⟦\\_retry⟧\\_count and retry.\n"],
 	["text after an escaped backslash", "Path a\\\\⟦b⟧ and b.\n"],
 	["an escaped backslash", "Path a⟦\\\\⟧b and b.\n"],
+	["the first of two escaped backslashes", "Two ⟦\\\\⟧\\\\ slashes.\n"],
+	["the last of two escaped backslashes", "Two \\\\⟦\\\\⟧ slashes.\n"],
 	["text after a backslash in code", "Use `a\\\\b\\_⟦c⟧` and c.\n"],
 	["a backtick in code", "Press `` a ⟦`⟧ b `` now.\n"],
 	["a backtick at the start of code", "Press `` ⟦`a⟧ b `` now.\n"],
@@ -164,6 +166,18 @@ it("finds the caret after a private-use character that the draft holds", async (
 	expect(handle.getMarkdownCaret?.()).toBe(markdown.indexOf("target"));
 	act(() => handle.importMarkdownCaret?.(markdown, markdown.indexOf("word")));
 	expect(handle.exportCaret().head).toBe(placeOf("word"));
+});
+
+it.each([
+	"One &amp; target.\n",
+	"Before &#xE000; and target.\n",
+	"* One &copy; __two__\n* target.\n",
+])("finds the caret after text that is written another way in %j", async (markdown) => {
+	const { handle, show, placeOf } = await open();
+	show(markdown);
+	const offset = placeOf("target");
+	act(() => handle.importCaret({ offset, anchor: offset, head: offset }));
+	expect(handle.getMarkdownCaret?.()).toBe(markdown.indexOf("target"));
 });
 
 it.each([

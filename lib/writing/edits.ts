@@ -1,4 +1,4 @@
-import { passageIn, spliceMarkdown, spliceOut } from "../markdown/splice";
+import { spliceMarkdown, spliceOut, wordingIn } from "../markdown/splice";
 import type {
 	AlternativeCandidate,
 	AlternativeGroup,
@@ -173,7 +173,7 @@ function mappedThrough(
 ): { state: WritingState; markdown: string } {
 	let next = state;
 	let written = markdown;
-	for (const edit of edits.toReversed()) {
+	for (const edit of edits) {
 		written =
 			written.slice(0, edit.from) + edit.insert + written.slice(edit.to);
 		next = mapWritingState(next, edit, written);
@@ -183,23 +183,15 @@ function mappedThrough(
 
 /**
  * Remove `ranges`, which must be ordered and disjoint, and carry `state` along.
- * They go together where they can, since each step reads the whole draft.
+ * Null when the words around one of them would not stay the same.
  */
 export function removingRanges(
 	state: WritingState,
 	markdown: string,
 	ranges: readonly { from: number; to: number }[],
 ): { state: WritingState; markdown: string } | null {
-	const [first] = ranges;
-	if (!first) return { state, markdown };
-	if (ranges.length === 1) return replacing(state, markdown, first, "");
 	const splice = spliceOut(markdown, ranges);
-	if (splice) return mappedThrough(state, markdown, splice.edits);
-	const middle = Math.floor(ranges.length / 2);
-	const last = removingRanges(state, markdown, ranges.slice(middle));
-	return (
-		last && removingRanges(last.state, last.markdown, ranges.slice(0, middle))
-	);
+	return splice && mappedThrough(state, markdown, splice.edits);
 }
 
 /**
@@ -222,24 +214,26 @@ export function choosing(
 	if (!group || !candidate || group.location + group.length > markdown.length)
 		return null;
 	if (article && article.to > group.location) return null;
-	const isShown = candidateId === group.activeId;
 	const passage = {
 		from: group.location,
 		to: group.location + group.length,
 	};
-	const candidates = isShown
-		? group.candidates
-		: group.candidates.map((c) =>
-				c.id === group.activeId
-					? { ...c, text: passageIn(markdown, passage) }
-					: c,
-			);
-	const alternatives = [...state.alternatives];
-	alternatives[index] = { ...group, candidates, activeId: candidateId };
-	const chosen = isShown
-		? { state, markdown }
-		: replacing({ ...state, alternatives }, markdown, passage, candidate.text);
-	return chosen && article
+	let chosen = { state, markdown };
+	if (candidateId !== group.activeId) {
+		const splice = spliceMarkdown(markdown, passage, candidate.text, {
+			isVerbatim: true,
+		});
+		if (!splice) return null;
+		const candidates = group.candidates.map((c) =>
+			c.id === group.activeId
+				? { ...c, text: wordingIn(markdown, passage, splice.split) }
+				: c,
+		);
+		const alternatives = [...state.alternatives];
+		alternatives[index] = { ...group, candidates, activeId: candidateId };
+		chosen = mappedThrough({ ...state, alternatives }, markdown, splice.edits);
+	}
+	return article
 		? replacing(chosen.state, chosen.markdown, article, article.text)
 		: chosen;
 }
