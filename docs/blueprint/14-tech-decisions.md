@@ -1459,7 +1459,7 @@ The studio page loaded both editors, the preview, the HTML export and the prose 
 2. **A mode switch waits for its view.** Until the code is there, the writer stays in the current editor and every key goes there. The switch then takes the newest text. Find waits in the same way.
 3. **A failed load can always be tried again.** `lazyModule` (`lib/loading/lazy-module.ts`) forgets a failed import. A failed switch leaves the writer where they were and says so. A failed first load shows a message with a button, never an empty editor.
 4. **An editor module is imported only through `lib/editor/load.ts`.** One static import, even of a small helper in the same file, puts the whole editor back into the page. Use `import type` for types.
-5. **The lint worker says when it has started.** If it does not within 10 s, the main thread checks the text, in short parts and only when idle. Webpack resolves the worker's packages with the `worker` condition, because their browser builds need a `document`.
+5. **The writing check worker says when it has started.** If it does not within 10 s, the main thread checks the text, in short parts and only when idle. Webpack resolves the worker's packages with the `worker` condition, because their browser builds need a `document`.
 
 ### Alternatives rejected
 
@@ -1592,7 +1592,7 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 ### Decision
 
 - **[Harper](https://github.com/automattic/harper) (`harper.js`, Apache-2.0) does spelling, grammar and punctuation.** It is WebAssembly and runs in the browser, so a draft does not leave the device. The slim file is 20 MB, about 8 MB compressed. It loads when the writer first turns on a check.
-- **One worker serves all panes** (`lib/proofing/client.ts`) and stops when no pane uses it. While Harper loads, the worker sends style results first.
+- **One worker serves all panes** (`lib/proofing/client.ts`) and stops when no pane uses it. If it does not start within 10 s, the main thread runs the style checks in short parts while the page is idle. While Harper loads, the worker sends style results first.
 - **Our rules do style and readability** (`style.ts`, `simpler-wording.ts`, `readability.ts`). A sentence is graded with the Automated Readability Index, in each paragraph on its own. Sentences with fewer than 14 words are never hard.
 - **`spellcheck` now means spelling and grammar; `lint` means style and readability.** Both stay off by default.
 - **Positions are exact.** Each editor gives the text it wants checked and keeps the map back to its own positions. Rich mode no longer searches the document for the words, which could mark the wrong copy. A correction applies only if the words are unchanged.
@@ -1614,7 +1614,7 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 
 Both came from dependencies, and both stopped the earlier style check in production builds.
 
-- `decode-named-character-reference` resolves to a build that needs `document`, so the worker failed when it started and the checks ran on the main thread. `next.config.ts` points both bundlers to its DOM-free file.
+- `decode-named-character-reference` resolves to a build that needs `document`, so the worker failed when it started and the checks ran on the main thread. `next.config.ts` gives the worker its own webpack layer that resolves packages with the `worker` condition. Turbopack uses an alias to the DOM-free file.
 - The production minifier corrupted the pattern in `adverb-where`, so every style check threw an error. `patches/adverb-where@0.2.6.patch` builds the same pattern another way. Webpack caches packages by version: delete `.next/cache` after you change a patch.
 
 ### Alternatives rejected
