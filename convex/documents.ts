@@ -51,6 +51,16 @@ export function nextDocumentUpdatedAt(previous: number): number {
  */
 const MAX_ID_LENGTH = 64;
 
+const MAX_LABEL_LENGTH = 1_000;
+
+export function shortLabel(
+	value: string | undefined,
+	fallback: string,
+): string {
+	const label = (value ?? "").trim().slice(0, MAX_LABEL_LENGTH);
+	return label.replace(/[\uD800-\uDBFF]$/, "") || fallback;
+}
+
 export function refuse(code: RefusalCode, message: string): never {
 	throw new ConvexError({ code, message });
 }
@@ -271,7 +281,7 @@ export const create = mutation({
 
 		const now = Date.now();
 		const rootNodeId = crypto.randomUUID();
-		const title = args.title?.trim() || "Untitled";
+		const title = shortLabel(args.title, "Untitled");
 
 		const documentId = await ctx.db.insert("documents", {
 			userId,
@@ -424,7 +434,7 @@ export const updateCurrentNodeId = mutation({
 		await ctx.db.patch(
 			args.documentId,
 			doc.titleMode === "derived" && args.title !== undefined
-				? { ...patch, title: args.title.trim() || "Untitled" }
+				? { ...patch, title: shortLabel(args.title, "Untitled") }
 				: patch,
 		);
 		await syncBlobReferences(ctx, doc.userId, "document", args.documentId, [
@@ -618,7 +628,7 @@ export const commitEdit = mutation({
 		await ctx.db.patch(
 			args.documentId,
 			doc.titleMode === "derived" && args.title !== undefined
-				? { ...patch, title: args.title.trim() || "Untitled" }
+				? { ...patch, title: shortLabel(args.title, "Untitled") }
 				: patch,
 		);
 		await syncBlobReferences(ctx, doc.userId, "document", args.documentId, [
@@ -644,7 +654,7 @@ export const rename = mutation({
 	handler: async (ctx, args) => {
 		const doc = await requireOwnedDocument(ctx, args.documentId);
 		await ctx.db.patch(args.documentId, {
-			title: args.title.trim() || "Untitled",
+			title: shortLabel(args.title, "Untitled"),
 			titleMode: "manual",
 			updatedAt: nextDocumentUpdatedAt(doc.updatedAt),
 		});
@@ -716,7 +726,7 @@ export const updateMarkdown = mutation({
 			markdownHeadNodeId: args.expectedHeadNodeId,
 		};
 		if (doc.titleMode === "derived" && args.title !== undefined) {
-			patch.title = args.title.trim() || "Untitled";
+			patch.title = shortLabel(args.title, "Untitled");
 		}
 
 		await ctx.db.patch(args.documentId, patch);

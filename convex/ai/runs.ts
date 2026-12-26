@@ -13,6 +13,7 @@ import {
 	startDocumentCleanup as enqueueDocumentCleanup,
 } from "../documentCleanup";
 import { requireOwnedDocument, requireUserId } from "../documents";
+import { hasReadRoom } from "../readRoom";
 import { AI_CONSENT_VERSION } from "./consent";
 import { aiError, errorCode, errorMessage } from "./errors";
 import { AI_RUN_LIFETIME_MS, aiRateLimiter } from "./limits";
@@ -27,6 +28,8 @@ const kindValidator = v.union(
 	v.literal("embed"),
 );
 const keySourceValidator = v.union(v.literal("byok"), v.literal("house"));
+const RECENT_RUNS = 32;
+const RECENT_RUNS_RESERVE = 6 * 1024 * 1024;
 type DurableRunKind = "transform" | "review" | "lab";
 
 function isDurableRunKind(
@@ -245,6 +248,14 @@ async function runApplicableNow(
 	);
 }
 
+function isSpentEmbed(run: Doc<"aiRuns">): boolean {
+	return (
+		run.kind === "embed" &&
+		run.status === "succeeded" &&
+		run.output === undefined
+	);
+}
+
 async function newestAttempt(
 	ctx: MutationCtx,
 	args: Pick<
@@ -264,6 +275,7 @@ async function newestAttempt(
 			.unique();
 		if (!run) {
 			return newest &&
+				!isSpentEmbed(newest) &&
 				(newest.status === "reserved" ||
 					!isUnsettledRun(newest) ||
 					mayStillSettle(newest))
@@ -285,6 +297,32 @@ async function newestAttempt(
 	}
 }
 
+async function* recentRuns(
+	ctx: QueryCtx | MutationCtx,
+	args: {
+		userId: string;
+		documentId: Id<"documents">;
+		kind: DurableRunKind;
+		sourceNodeId: string;
+	},
+): AsyncGenerator<Doc<"aiRuns">> {
+	let left = RECENT_RUNS;
+	for await (const run of ctx.db
+		.query("aiRuns")
+		.withIndex("by_user_document_kind_source_updated", (q) =>
+			q
+				.eq("userId", args.userId)
+				.eq("documentId", args.documentId)
+				.eq("kind", args.kind)
+				.eq("sourceNodeId", args.sourceNodeId),
+		)
+		.order("desc")) {
+		yield run;
+		left -= 1;
+		if (left === 0 || !(await hasReadRoom(ctx, RECENT_RUNS_RESERVE))) return;
+	}
+}
+
 async function claimSource(
 	ctx: MutationCtx,
 	args: {
@@ -302,18 +340,7 @@ async function claimSource(
 	const active = await activeRunRow(ctx, args);
 	if (await recoverableActiveRun(ctx, active, args)) refuse();
 	if (active) await removeUnrecoverableActiveRun(ctx, active);
-	const recent = await ctx.db
-		.query("aiRuns")
-		.withIndex("by_user_document_kind_source_updated", (q) =>
-			q
-				.eq("userId", args.userId)
-				.eq("documentId", args.documentId)
-				.eq("kind", args.kind)
-				.eq("sourceNodeId", args.sourceNodeId),
-		)
-		.order("desc")
-		.take(32);
-	for (const run of recent) {
+	for await (const run of recentRuns(ctx, args)) {
 		if (
 			isRecoverableRun(run) &&
 			(run.status !== "succeeded" || (await runApplicableNow(ctx, run)))
@@ -831,18 +858,11 @@ export const latestRecoverable = query({
 		) {
 			return activeRun;
 		}
-		const recent = await ctx.db
-			.query("aiRuns")
-			.withIndex("by_user_document_kind_source_updated", (q) =>
-				q
-					.eq("userId", userId)
-					.eq("documentId", args.documentId)
-					.eq("kind", args.kind)
-					.eq("sourceNodeId", document.currentNodeId),
-			)
-			.order("desc")
-			.take(32);
-		for (const run of recent) {
+		for await (const run of recentRuns(ctx, {
+			userId,
+			...args,
+			sourceNodeId: document.currentNodeId,
+		})) {
 			if (
 				isRecoverableRun(run) &&
 				(run.status !== "succeeded" || (await runApplicableNow(ctx, run)))
