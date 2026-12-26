@@ -14,18 +14,24 @@ import { toast } from "@/lib/ui/toast";
 type AssistKeyDialogProps = {
 	open: boolean;
 	savedLast4: string | null;
+	returnFocus: () => HTMLElement | null;
 	onOpenChange: (open: boolean) => void;
 };
 
 export function AssistKeyDialog({
 	open,
 	savedLast4,
+	returnFocus,
 	onOpenChange,
 }: AssistKeyDialogProps) {
 	const inputRef = useRef<HTMLInputElement>(null);
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent initialFocus={inputRef} className="sm:max-w-md">
+			<DialogContent
+				initialFocus={inputRef}
+				finalFocus={() => returnFocus() ?? true}
+				className="sm:max-w-md"
+			>
 				<div className="pr-[var(--space-6)]">
 					<DialogTitle className="leading-snug text-balance">
 						{savedLast4 ? "Your OpenRouter key" : "Add your OpenRouter key"}

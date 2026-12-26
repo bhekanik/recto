@@ -7,6 +7,9 @@ import { Switch } from "@/components/ui/switch";
 import type { ActionId } from "@/lib/keyboard/actions";
 import { REVIEW_PASSES, TRIM_PRESETS } from "@/lib/writing/lab";
 
+/** Where focus returns when the key dialog closes over this panel. */
+export const ASSIST_FOCUS_ID = "assist-focus";
+
 export type AssistView = "menu" | "review" | "related";
 export type AssistAvailability = "ready" | "off" | "shared" | "not-owned";
 
@@ -80,6 +83,7 @@ export function AssistPanel({
 		return (
 			<div className={body}>
 				<Button
+					id={ASSIST_FOCUS_ID}
 					variant="ghost"
 					size="sm"
 					className="-ml-2 self-start"
@@ -145,6 +149,7 @@ export function AssistPanel({
 			</div>
 			<div className="flex flex-col gap-[var(--space-1)]">
 				<Button
+					id={ASSIST_FOCUS_ID}
 					variant="ghost"
 					size="sm"
 					className="-ml-2 self-start text-[var(--color-ink-tertiary)]"

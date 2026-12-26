@@ -15,7 +15,7 @@ import { AiConsentDialog } from "@/components/ai/ai-consent-dialog";
 import { AiReviewPanel } from "@/components/ai/ai-review-panel";
 import { AiTransformPopover } from "@/components/ai/ai-transform-popover";
 import { AssistKeyDialog } from "@/components/ai/assist-key-dialog";
-import { AssistPanel } from "@/components/ai/assist-panel";
+import { ASSIST_FOCUS_ID, AssistPanel } from "@/components/ai/assist-panel";
 import { RelatedPassagesPanel } from "@/components/ai/related-passages-panel";
 import { AskHost } from "@/components/ask-host";
 import { CommandPalette, type Unavailable } from "@/components/command-palette";
@@ -1582,9 +1582,14 @@ function StudioWorkspace() {
 				<AssistKeyDialog
 					open={assistKeyOpen}
 					savedLast4={savedKeyLast4}
+					returnFocus={() =>
+						aiPopover.open ? null : document.getElementById(ASSIST_FOCUS_ID)
+					}
 					onOpenChange={(open) => {
 						setAssistKeyOpen(open);
-						if (!open && !aiPopover.open) dispatchFocusEditor();
+						if (!open && !aiPopover.open && sideTool !== "assist") {
+							dispatchFocusEditor();
+						}
 					}}
 				/>
 			</div>

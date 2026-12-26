@@ -134,9 +134,8 @@ export function AiTransformPopover({
 		>
 			<DialogContent
 				showCloseButton={false}
-				overlayClassName="z-[100]"
 				ref={popupRef}
-				className="recto-panel fixed top-[min(18vh,7rem)] left-1/2 z-[101] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 overflow-hidden outline-none"
+				className="recto-panel top-[min(18vh,7rem)] block translate-y-0 overflow-hidden p-0 ring-0 sm:max-w-lg"
 				initialFocus={() =>
 					popupRef.current?.querySelector<HTMLElement>(
 						"[data-ai-initial-focus]",
