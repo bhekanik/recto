@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
+import { asQueryResult } from "@/lib/live-query/fake-server";
 import { createMemoryStorage } from "@/lib/sync/memory-storage";
 import { openDocumentIdsFromTree } from "./queries";
 import type { PaneLeaf } from "./types";
@@ -59,20 +60,15 @@ vi.mock("@clerk/nextjs", () => ({
 	useAuth: () => ({ userId: reviewer.userId }),
 }));
 vi.mock("convex/react", () => ({
-	useQuery: (query: Parameters<typeof getFunctionName>[0], args: unknown) =>
-		args === "skip" ? undefined : answers[getFunctionName(query)],
 	useQuery_experimental: (request: {
 		query: Parameters<typeof getFunctionName>[0];
 		args: unknown;
-	}) => {
-		const data = answers[getFunctionName(request.query)];
-		if (request.args === "skip" || data === undefined) {
-			return { status: "pending" };
-		}
-		return data instanceof Error
-			? { status: "error", error: data }
-			: { status: "success", data };
-	},
+	}) =>
+		asQueryResult(
+			request.args === "skip"
+				? undefined
+				: answers[getFunctionName(request.query)],
+		),
 	useMutation:
 		(mutation: Parameters<typeof getFunctionName>[0]) =>
 		async (args: { patch: string }) => {
@@ -465,6 +461,7 @@ describe("a draft whose share ends", () => {
 		expect(failed?.markdown).toBeNull();
 		Object.assign(answers, answersAtStart);
 		await act(async () => failed?.retryOpen?.());
+		await wait(5);
 		await render();
 		expect(context().getDocumentSync(DOC_ID)).toMatchObject({
 			markdown: SHARED,

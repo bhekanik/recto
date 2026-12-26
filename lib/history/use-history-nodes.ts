@@ -2,9 +2,17 @@
 
 import { type RequestForQueries, useQueries } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import {
+	askAgain,
+	isStuck,
+	reportAnswer,
+	reportFailure,
+	useAsking,
+} from "@/lib/live-query/reask";
+import { isRefusal } from "@/lib/live-query/use-live-query";
 import {
 	coverHistory,
 	type HistoryRange,
@@ -22,9 +30,17 @@ type Loading = {
 
 const NEWEST = "newest";
 
-function settled<Value>(result: Value | Error | undefined): Value | undefined {
-	if (result instanceof Error) throw result;
-	return result;
+function answered<Value>(result: Value | Error | undefined): Value | undefined {
+	return result instanceof Error ? undefined : result;
+}
+
+const historyKey = (documentId: Id<"documents">) => `history:${documentId}`;
+
+export function useHistoryFailure(documentId: Id<"documents">) {
+	const key = historyKey(documentId);
+	const asking = useAsking(key);
+	const retry = useCallback(() => askAgain(key), [key]);
+	return { error: asking.error, isStuck: isStuck(asking), retry };
 }
 
 export function useHistoryNodes(
@@ -40,6 +56,9 @@ export function useHistoryNodes(
 			? stored
 			: { documentId, ranges: OPENING_RANGES, opened: false };
 	const { ranges, opened } = loading;
+	const key = documentId === null ? null : historyKey(documentId);
+	const { isResting } = useAsking(key);
+	const failedRef = useRef<string[]>([]);
 
 	const queries = useMemo(() => {
 		const requests: RequestForQueries = {};
@@ -56,15 +75,25 @@ export function useHistoryNodes(
 				args: { documentId, ...range },
 			};
 		}
+		if (isResting) for (const id of failedRef.current) delete requests[id];
 		return requests;
-	}, [documentId, opened, ranges]);
-	const results = useQueries(queries);
+	}, [documentId, opened, ranges, isResting]);
+	const results: Record<string, Page | number | Error | undefined> =
+		useQueries(queries);
+
+	const failures = Object.entries(results).flatMap(([id, result]) =>
+		result instanceof Error ? [{ id, error: result }] : [],
+	);
+	const refused = failures.find(({ error }) => isRefusal(error));
+	if (refused) throw refused.error;
+	const [failure] = failures;
+	if (failure) failedRef.current = failures.map(({ id }) => id);
 
 	const covered = useMemo(() => {
 		const { nodes, ranges: next } = coverHistory(
 			ranges,
-			(range) => settled<Page>(results[rangeKey(range)]),
-			opened ? 0 : settled<number>(results[NEWEST]),
+			(range) => answered(results[rangeKey(range)] as Page | Error | undefined),
+			opened ? 0 : answered(results[NEWEST] as number | Error | undefined),
 		);
 		return {
 			ranges: next,
@@ -79,6 +108,17 @@ export function useHistoryNodes(
 	if (documentId !== null && covered.nodes) {
 		lastComplete.current = covered.nodes;
 	}
+
+	const errorRef = useRef(failure?.error);
+	errorRef.current = failure?.error;
+	const hasFailed = failure !== undefined;
+	const isWhole = covered.nodes !== null;
+	useEffect(() => {
+		if (key === null || isResting) return;
+		if (hasFailed && errorRef.current) {
+			reportFailure(key, errorRef.current, false);
+		} else if (isWhole) reportAnswer(key);
+	}, [key, isResting, hasFailed, isWhole]);
 
 	const nextOpened = opened || (documentId !== null && covered.nodes !== null);
 	if (

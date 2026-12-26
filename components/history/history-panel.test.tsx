@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
+import { asQueryResult } from "@/lib/live-query/fake-server";
 
 const navigateTo = vi.fn();
 const convex = vi.hoisted(() => ({
@@ -12,12 +13,20 @@ const convex = vi.hoisted(() => ({
 vi.mock("convex/react", async () => {
 	const { getFunctionName } = await import("convex/server");
 	return {
-		useQuery: (ref: Parameters<typeof getFunctionName>[0], args: unknown) =>
-			args === "skip"
-				? undefined
-				: getFunctionName(ref) === "review:listOpenBranches"
-					? convex.branches
-					: [],
+		useQuery_experimental: ({
+			query,
+			args,
+		}: {
+			query: Parameters<typeof getFunctionName>[0];
+			args: unknown;
+		}) =>
+			asQueryResult(
+				args === "skip"
+					? undefined
+					: getFunctionName(query) === "review:listOpenBranches"
+						? convex.branches
+						: [],
+			),
 		useMutation: () => vi.fn(),
 	};
 });

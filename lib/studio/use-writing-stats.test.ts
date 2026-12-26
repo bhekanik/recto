@@ -3,9 +3,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
+import { asQueryResult } from "@/lib/live-query/fake-server";
 
 const server = vi.hoisted(() => ({
-	rows: [] as { date: string; words: number }[],
+	rows: [] as { date: string; words: number }[] | Error,
 	sent: [] as { date: string; words: number }[],
 }));
 const record = async (row: { date: string; words: number }) => {
@@ -13,7 +14,7 @@ const record = async (row: { date: string; words: number }) => {
 };
 vi.mock("convex/react", () => ({
 	useMutation: () => record,
-	useQuery: () => server.rows,
+	useQuery_experimental: () => asQueryResult(server.rows),
 }));
 
 import {
@@ -91,6 +92,26 @@ describe("writing stats", () => {
 		await studio.show({ doc: "a", words: 600 });
 		await studio.wait(31_000);
 		expect(server.sent).toEqual([{ date: "2026-06-01", words: 590 }]);
+		await studio.close();
+	});
+
+	it("does not count or record a day whose earlier words are not known yet", async () => {
+		server.rows = new Error("Function execution timed out");
+		const studio = await open({ doc: "a", words: 2000 });
+		await studio.show({ doc: "a", words: 2010 });
+		await studio.wait(31_000);
+		expect(studio.stats()).toMatchObject({
+			todayWords: null,
+			streakDays: null,
+			goalLabel: "",
+		});
+		expect(server.sent).toEqual([]);
+
+		server.rows = [{ date: "2026-06-01", words: 40 }];
+		await studio.show({ doc: "a", words: 2010 });
+		expect(studio.stats().todayWords).toBe(50);
+		await studio.wait(31_000);
+		expect(server.sent).toEqual([{ date: "2026-06-01", words: 50 }]);
 		await studio.close();
 	});
 });

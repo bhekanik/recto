@@ -9,6 +9,7 @@ import {
 	onTestFinished,
 	vi,
 } from "vitest";
+import { asQueryResult } from "@/lib/live-query/fake-server";
 
 /**
  * The migration from the single shared `workspaces` row to per-device rows is
@@ -45,14 +46,19 @@ vi.mock("convex/react", async () => {
 	// getFunctionName is the supported way to identify one.
 	const { getFunctionName } = await import("convex/server");
 	return {
-		useQuery: (
-			reference: Parameters<typeof getFunctionName>[0],
-			args: unknown,
-		) => {
-			const name = getFunctionName(reference);
+		useQuery_experimental: ({
+			query,
+			args,
+		}: {
+			query: Parameters<typeof getFunctionName>[0];
+			args: unknown;
+		}) => {
+			const name = getFunctionName(query);
 			queryCalls.push({ name, args });
-			if (args === "skip") return undefined;
-			return name.includes("getForDevice") ? state.device : state.legacy;
+			if (args === "skip") return asQueryResult(undefined);
+			return asQueryResult(
+				name.includes("getForDevice") ? state.device : state.legacy,
+			);
 		},
 		useMutation: () => saveMock,
 	};

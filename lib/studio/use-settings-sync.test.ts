@@ -1,7 +1,7 @@
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
+import { asQueryResult } from "@/lib/live-query/fake-server";
 import { dismissIssues } from "@/lib/proofing/dismissed";
 import {
 	accountSettingsKey,
@@ -60,8 +60,8 @@ vi.mock("convex/react", () => ({
 		isAuthenticated: state.isAuthenticated,
 		isLoading: false,
 	}),
-	useQuery: (_reference: unknown, args: unknown) =>
-		args === "skip" ? undefined : state.remote,
+	useQuery_experimental: ({ args }: { args: unknown }) =>
+		asQueryResult(args === "skip" ? undefined : state.remote),
 	useMutation: () => saveMock,
 }));
 
@@ -284,7 +284,7 @@ describe("useSettingsSync", () => {
 			json: serializeSynced({ ...DEFAULTS, readingFont: "serif" }),
 			updatedAt: 20,
 		};
-		// Re-render so the mocked `useQuery` is read again with the new state.
+		// Re-render so the mocked query is read again with the new state.
 		render(DEFAULTS);
 
 		expect(latest.readingFont).toBe("serif");
@@ -308,7 +308,7 @@ describe("useSettingsSync", () => {
 			json: serializeSynced({ ...DEFAULTS, theme: "aurora" }),
 			updatedAt: 30,
 		};
-		// Re-render so the mocked `useQuery` is read again with the new state.
+		// Re-render so the mocked query is read again with the new state.
 		render(DEFAULTS);
 		flushDebounce();
 

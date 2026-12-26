@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
+import { asQueryResult } from "@/lib/live-query/fake-server";
 import { ReviewSurface } from "./review-surface";
 
 const convex = vi.hoisted(() => ({
@@ -15,10 +16,16 @@ const convex = vi.hoisted(() => ({
 vi.mock("convex/react", async () => {
 	const { getFunctionName } = await import("convex/server");
 	return {
-		useQuery: (ref: Parameters<typeof getFunctionName>[0]) =>
-			getFunctionName(ref) === "review:getBranchDiff"
-				? convex.diff
-				: convex.branches,
+		useQuery_experimental: ({
+			query,
+		}: {
+			query: Parameters<typeof getFunctionName>[0];
+		}) =>
+			asQueryResult(
+				getFunctionName(query) === "review:getBranchDiff"
+					? convex.diff
+					: convex.branches,
+			),
 		useMutation: (ref: Parameters<typeof getFunctionName>[0]) => {
 			const name = getFunctionName(ref);
 			return (args: unknown) => convex.mutate(name, args);

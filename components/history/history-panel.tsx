@@ -1,10 +1,11 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import { GitBranch, History } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { QueryFailed } from "@/components/query-failed";
 import {
 	DiffRunsBody,
 	DiffRunsToggle,
@@ -17,6 +18,7 @@ import { diffRuns, withoutUnchangedFrontmatter } from "@/lib/history/diff";
 import { isSuggestionOrigin } from "@/lib/history/origin";
 import { saveVersion } from "@/lib/history/save-version";
 import type { HistoryNode } from "@/lib/history/use-document-history";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { askConfirm, askText } from "@/lib/ui/ask";
 import { toast } from "@/lib/ui/toast";
@@ -76,9 +78,8 @@ export function HistoryPanel({
 		toggleDiffGranularity,
 		toggleDiffLayout,
 	} = useStudioSettingsContext();
-	const versions = useQuery(api.versions.list, { documentId }) as
-		| Version[]
-		| undefined;
+	const versionList = useLiveQuery(api.versions.list, { documentId });
+	const versions: Version[] | undefined = versionList.data;
 	const removeVersion = useMutation(api.versions.remove);
 	const renameVersion = useMutation(api.versions.rename);
 
@@ -86,10 +87,11 @@ export function HistoryPanel({
 	const [shownInTree, setSuggestionId] = useState<string | null>(null);
 	const suggestionId = view === "tree" ? shownInTree : null;
 	const [isReviewing, setIsReviewing] = useState(false);
-	const openBranches = useQuery(
+	const branchList = useLiveQuery(
 		api.review.listOpenBranches,
 		suggestionId ? { documentId } : "skip",
 	);
+	const { data: openBranches } = branchList;
 	const currentNodeId = history?.currentNodeId;
 	const [compareSel, setCompareSel] = useState<string[]>(() =>
 		compareWith && currentNodeId ? [compareWith, currentNodeId] : [],
@@ -117,7 +119,8 @@ export function HistoryPanel({
 		[suggestionId, openBranches, nodes],
 	);
 
-	const isSettled = openBranches !== undefined && !isWaiting;
+	const isUnchecked = !isWaiting && branchList.error !== null;
+	const isSettled = openBranches !== undefined && !isWaiting && !isUnchecked;
 
 	const compareTexts = useMemo(() => {
 		if (!compare || !history) return null;
@@ -326,12 +329,19 @@ export function HistoryPanel({
 									</li>
 								);
 							})}
-							{versions === undefined && (
+							{!versions?.length && versionList.error && (
+								<li>
+									<QueryFailed onRetry={versionList.retry}>
+										The versions did not load.
+									</QueryFailed>
+								</li>
+							)}
+							{versions === undefined && !versionList.error && (
 								<li className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 									Loading…
 								</li>
 							)}
-							{versions?.length === 0 && (
+							{versions?.length === 0 && !versionList.error && (
 								<li className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 									No versions yet. Save one before a big change.
 								</li>
@@ -360,6 +370,13 @@ export function HistoryPanel({
 							</Button>
 						)}
 					</div>
+					{isUnchecked && (
+						<div className="px-[var(--space-3)] pb-[var(--space-2)]">
+							<QueryFailed onRetry={branchList.retry}>
+								Recto could not check if this suggestion is still open.
+							</QueryFailed>
+						</div>
+					)}
 					<section
 						aria-label="Suggested text"
 						// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs keyboard focus

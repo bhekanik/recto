@@ -1,11 +1,12 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDebouncedCallback } from "use-debounce";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import {
 	currentStreak,
 	type GoalKind,
@@ -28,8 +29,9 @@ type UseWritingStatsArgs = {
 
 export type UseWritingStatsResult = {
 	sessionWords: number;
-	todayWords: number;
-	streakDays: number;
+	/** Null when the words of earlier today could not be read. */
+	todayWords: number | null;
+	streakDays: number | null;
 	goalProgressValue: GoalProgress;
 	goalTarget: number;
 	goalLabel: string;
@@ -51,7 +53,10 @@ export function useWritingStats({
 	const sentRef = useRef(new Map<string, number>());
 	const [counts, setCounts] = useState({ session: 0, today: 0 });
 
-	const dailyStats = useQuery(api.writingStats.list, {});
+	const { data: dailyStats, error } = useLiveQuery(api.writingStats.list, {});
+	const isUnread = dailyStats === undefined && error !== null;
+	const isUnreadRef = useRef(isUnread);
+	isUnreadRef.current = isUnread;
 	const today = localDateKey();
 	const recordStats = useMutation(api.writingStats.record);
 
@@ -72,14 +77,17 @@ export function useWritingStats({
 			});
 		}
 	}, [recordStats, totalFor, written]);
-	const flushSoon = useDebouncedCallback(flush, FLUSH_DELAY_MS);
+	const flushSoon = useDebouncedCallback(() => {
+		if (!isUnreadRef.current) flush();
+	}, FLUSH_DELAY_MS);
 
 	useEffect(() => {
 		for (const row of dailyStats ?? []) {
 			if (sentRef.current.has(row.date)) continue;
 			recordedBeforeRef.current.set(row.date, row.words);
 		}
-	}, [dailyStats]);
+		if (dailyStats && written.days().length > 0) flushSoon();
+	}, [dailyStats, written, flushSoon]);
 
 	useEffect(() => {
 		if (!activeDocId || !countReady) {
@@ -122,7 +130,8 @@ export function useWritingStats({
 		: 0;
 
 	const goalWords = goalScope === "daily" ? todayWords : activeWordCount;
-	const goalTarget = goalScope === "daily" ? dailyGoalTarget : wordGoalTarget;
+	const dailyTarget = isUnread ? 0 : dailyGoalTarget;
+	const goalTarget = goalScope === "daily" ? dailyTarget : wordGoalTarget;
 	const goalProgressValue = useMemo(
 		() => goalProgress(goalWords, goalTarget, wordGoalKind),
 		[goalWords, goalTarget, wordGoalKind],
@@ -134,8 +143,8 @@ export function useWritingStats({
 
 	return {
 		sessionWords: counts.session,
-		todayWords,
-		streakDays,
+		todayWords: isUnread ? null : todayWords,
+		streakDays: isUnread ? null : streakDays,
 		goalProgressValue,
 		goalTarget,
 		goalLabel,

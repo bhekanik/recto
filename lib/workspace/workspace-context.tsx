@@ -1,7 +1,6 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { useQuery } from "convex/react";
 import {
 	createContext,
 	type ReactNode,
@@ -27,6 +26,12 @@ import {
 	type HistoryController,
 	useDocumentHistory,
 } from "@/lib/history/use-document-history";
+import { useHistoryFailure } from "@/lib/history/use-history-nodes";
+import {
+	isRefusal,
+	type LiveQuery,
+	useLiveQuery,
+} from "@/lib/live-query/use-live-query";
 import { useLazyModule } from "@/lib/loading/lazy-module";
 import {
 	type OpenedSuggestions,
@@ -122,6 +127,7 @@ type SyncHostProps = {
 	documentId: Id<"documents">;
 	activePaneId: string;
 	registry: DocumentModelRegistry;
+	isOnlyDocument: boolean;
 	onSyncUpdate: (documentId: Id<"documents">, state: DocumentSyncState) => void;
 	onHistoryUpdate: (
 		documentId: Id<"documents">,
@@ -143,16 +149,23 @@ type SyncHostProps = {
  *
  * The branch decision keys on `review.documentShareState`: a non-null `role`
  * other than "owner" means the caller opened a shared-with-me doc. It stays that
- * way when the share ends, so the reviewer's text stays on screen.
+ * way when the share ends, so the reviewer's text stays on screen. When the
+ * role could not be read, the list of shared documents gives it. Failing that,
+ * `documents.get` opens the text for its owner and for nobody else.
  */
-function DocumentSyncHost(props: SyncHostProps) {
-	const shareState = useQuery(api.review.documentShareState, {
+function DocumentSyncHost({
+	listedRole,
+	...props
+}: SyncHostProps & { listedRole: GranteeRole | undefined }) {
+	const access = useLiveQuery(api.review.documentShareState, {
 		documentId: props.documentId,
 	});
+	const { data: shareState } = access;
+	const isUnread = shareState === undefined && access.error !== null;
 
 	const [grantedRole, setGrantedRole] = useState<GranteeRole | null>(null);
 	const [openedAs, setOpenedAs] = useState<GranteeRole | null>(null);
-	const role = shareState?.role;
+	const role = isUnread ? listedRole : shareState?.role;
 	if (role && role !== "owner") {
 		if (role !== grantedRole) setGrantedRole(role);
 		if (role !== openedAs && openedAs !== "suggester") setOpenedAs(role);
@@ -170,8 +183,8 @@ function DocumentSyncHost(props: SyncHostProps) {
 	}
 	// Loading: render nothing rather than briefly mounting the owner path for a
 	// doc that may turn out to be shared-with-me (which would risk an owner write).
-	if (shareState === undefined) return null;
-	return <OwnerSyncHost {...props} />;
+	if (shareState === undefined && !isUnread) return null;
+	return <OwnerSyncHost {...props} unreadAccess={isUnread ? access : null} />;
 }
 
 function deriveTitle(markdown: string): string {
@@ -182,10 +195,14 @@ function OwnerSyncHost({
 	documentId,
 	activePaneId,
 	registry,
+	isOnlyDocument,
 	onSyncUpdate,
 	onHistoryUpdate,
-}: SyncHostProps) {
-	const document = useQuery(api.documents.get, { documentId });
+	unreadAccess,
+}: SyncHostProps & { unreadAccess: LiveQuery<unknown> | null }) {
+	const row = useLiveQuery(api.documents.get, { documentId });
+	const { data: document } = row;
+	const historyRead = useHistoryFailure(documentId);
 	const [editorReady, setEditorReady] = useState(false);
 
 	const getEditorHandle = useCallback(
@@ -370,6 +387,21 @@ function OwnerSyncHost({
 		setEditorReady(false);
 	}, [document]);
 
+	const isUnowned = document === null && unreadAccess !== null;
+	const failedRead =
+		document === undefined
+			? row
+			: projectedMarkdown !== null
+				? null
+				: isUnowned
+					? unreadAccess
+					: historyRead;
+	const openFailure = failedRead?.isStuck ? failedRead : null;
+	if (openFailure?.error && (isOnlyDocument || isRefusal(openFailure.error))) {
+		throw openFailure.error;
+	}
+	const retryOpen = openFailure?.retry ?? history.retryOpen;
+
 	// Keep the latest sync bundle (including fresh function refs) in a ref so we
 	// can push it up without depending on the unstable `sync` object identity.
 	const stateRef = useRef<DocumentSyncState | null>(null);
@@ -389,7 +421,7 @@ function OwnerSyncHost({
 		recordHistory: history.recordChange,
 		flushHistory: history.flush,
 		hasUnstoredWork: sync.hasUnstoredWork,
-		retryOpen: history.retryOpen,
+		retryOpen,
 		share: null,
 	};
 
@@ -408,7 +440,7 @@ function OwnerSyncHost({
 		sync.draftConflict,
 		history.hasPendingWrites,
 		history.blockedWrite,
-		history.retryOpen,
+		retryOpen,
 		// The PROJECTION, not documents.markdown: a change that only moves what
 		// the panes should render — an undo, a branch switch, a remote projection
 		// at the same word count — never touched the raw field, so it never
@@ -469,19 +501,18 @@ function ReviewerSyncHost({
 	const [draftConflict, setDraftConflict] = useState<DraftConflict | null>(
 		null,
 	);
-	const [isRetrying, setIsRetrying] = useState(false);
-	const live = useAccessQuery(
+	const {
+		data: live,
+		error,
+		retry: retryOpen,
+	} = useAccessQuery(
 		api.review.getReviewerDocument,
-		opened || isRetrying ? "skip" : { documentId },
+		opened ? "skip" : { documentId },
 	);
-	useEffect(() => {
-		if (isRetrying) setIsRetrying(false);
-	}, [isRetrying]);
-	const hasFailed = !opened && (isRetrying || live instanceof Error);
-	const retryOpen = useCallback(() => setIsRetrying(true), []);
+	const hasFailed = !opened && !live && error !== null;
 	const [hostId] = useState(newProjectionId);
 	useEffect(() => {
-		if (opened || !live || live instanceof Error) return;
+		if (opened || !live) return;
 		const { title, markdown, baseNodeId, suggestions } = live;
 		const server = suggestions ?? {
 			markdown,
@@ -626,8 +657,11 @@ export function WorkspaceProvider({
 	children: ReactNode;
 }) {
 	const { userId } = useAuth();
-	const documents = useQuery(api.documents.list, enabled ? {} : "skip");
-	const sharedWithMe = useQuery(
+	const { data: documents, error: documentsError } = useLiveQuery(
+		api.documents.list,
+		enabled ? {} : "skip",
+	);
+	const { data: sharedWithMe, error: sharedError } = useLiveQuery(
 		api.review.listSharedWithMe,
 		enabled ? {} : "skip",
 	);
@@ -655,6 +689,7 @@ export function WorkspaceProvider({
 		enabled,
 		userId: userId ?? null,
 		validDocumentIds,
+		canOpenUnlisted: documentsError !== null || sharedError !== null,
 	});
 
 	const sharedTitlesRef = useRef(new Map<string, string>());
@@ -672,7 +707,11 @@ export function WorkspaceProvider({
 		);
 	}, [storedWorkspace, validDocumentIds]);
 	useEffect(() => {
-		for (const id of validDocumentIds ?? []) {
+		const openedUnlisted =
+			!validDocumentIds && storedWorkspace
+				? openDocumentIdsFromTree(storedWorkspace.paneTree)
+				: [];
+		for (const id of validDocumentIds ?? openedUnlisted) {
 			knownDocumentIdsRef.current.add(id);
 		}
 		for (const { _id, title } of sharedWithMe ?? []) {
@@ -809,6 +848,8 @@ export function WorkspaceProvider({
 					documentId={documentId}
 					activePaneId={workspace?.activePaneId ?? ""}
 					registry={registry}
+					isOnlyDocument={openDocumentIds.length === 1}
+					listedRole={sharedWithMe?.find(({ _id }) => _id === documentId)?.role}
 					onSyncUpdate={onSyncUpdate}
 					onHistoryUpdate={onHistoryUpdate}
 				/>

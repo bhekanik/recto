@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { useConvexAuth, useMutation, useQuery } from "convex/react";
+import { useConvexAuth, useMutation } from "convex/react";
 import {
 	type Dispatch,
 	type SetStateAction,
@@ -13,6 +13,7 @@ import {
 import { useDebouncedCallback } from "use-debounce";
 
 import { api } from "@/convex/_generated/api";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import {
 	readAccountSettings,
 	takeUnsentWithoutAccount,
@@ -96,7 +97,10 @@ export function useSettingsSync(
 ): void {
 	const { isAuthenticated } = useConvexAuth();
 	const { userId } = useAuth();
-	const remote = useQuery(api.settings.get, isAuthenticated ? {} : "skip");
+	const { data: remote } = useLiveQuery(
+		api.settings.get,
+		isAuthenticated ? {} : "skip",
+	);
 	const save = useMutation(api.settings.save);
 
 	/**

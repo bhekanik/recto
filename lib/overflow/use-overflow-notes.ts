@@ -1,9 +1,10 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import {
 	editNotes,
 	flushNotes,
@@ -30,10 +31,11 @@ export type { OverflowStatus } from "./notes-store";
  * and switching document saves at once.
  */
 export function useOverflowNotes(documentId: Id<"documents"> | null) {
-	const remote = useQuery(
-		api.overflow.get,
-		documentId ? { documentId } : "skip",
-	);
+	const {
+		data: remote,
+		error,
+		retry,
+	} = useLiveQuery(api.overflow.get, documentId ? { documentId } : "skip");
 	const save = useMutation(api.overflow.save);
 
 	const subscribe = useCallback(
@@ -83,6 +85,8 @@ export function useOverflowNotes(documentId: Id<"documents"> | null) {
 		flush,
 		replaceAndSave,
 		resolve,
+		/** Set when the notes did not load and there is no copy to show. */
+		retryLoad: error && view.status === "loading" ? retry : null,
 		/** The text as the latest edit left it, for actions outside React's render. */
 		currentText: () => (documentId ? notesView(documentId).text : ""),
 	};

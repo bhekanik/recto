@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import {
 	type Dispatch,
 	type SetStateAction,
@@ -15,6 +15,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { FOCUS_PANE_EVENT } from "@/lib/events";
 import { isDocumentListLink } from "@/lib/handoff/document-link";
+import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import type { Mode } from "@/lib/modes/types";
 import { writeAccountItem } from "@/lib/studio/account-storage";
 import { createDefaultWorkspace } from "./defaults";
@@ -82,6 +83,8 @@ type UseWorkspacePersistenceArgs = {
 	userId: string | null;
 	/** Own and shared documents; null until both lists have loaded. */
 	validDocumentIds: Set<string> | null;
+	/** A list failed, so the stored panes open without a check against it. */
+	canOpenUnlisted?: boolean;
 };
 
 /** The stored layout, whichever row it came from. */
@@ -122,6 +125,7 @@ export function useWorkspacePersistence({
 	enabled,
 	userId,
 	validDocumentIds,
+	canOpenUnlisted = false,
 }: UseWorkspacePersistenceArgs) {
 	// Read on mount, not at module scope: this hook renders on the server first,
 	// where there is no localStorage to mint an id in.
@@ -130,16 +134,24 @@ export function useWorkspacePersistence({
 		setDeviceId(getDeviceId());
 	}, []);
 
-	const deviceWorkspace = useQuery(
+	const deviceRow = useLiveQuery(
 		api.workspaces.getForDevice,
 		enabled && deviceId ? { deviceId } : "skip",
 	);
+	const { data: deviceWorkspace } = deviceRow;
 	// One-time migration read: only when this device has no row of its own does
 	// the old shared row matter, and only to seed from. Nothing writes it back.
-	const legacyWorkspace = useQuery(
+	const legacyRow = useLiveQuery(
 		api.workspaces.get,
 		enabled && deviceWorkspace === null ? {} : "skip",
 	);
+	const { data: legacyWorkspace } = legacyRow;
+	const isLayoutUnread =
+		deviceWorkspace === undefined ||
+		(deviceWorkspace === null && legacyWorkspace === undefined);
+	const isLayoutStuck = deviceRow.isStuck || legacyRow.isStuck;
+	const isLayoutUnreadRef = useRef(isLayoutUnread);
+	isLayoutUnreadRef.current = isLayoutUnread;
 	const saveWorkspace = useMutation(api.workspaces.saveForDevice);
 
 	const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
@@ -153,7 +165,7 @@ export function useWorkspacePersistence({
 	const persist = useCallback(
 		async (state: WorkspaceState) => {
 			const currentDeviceId = deviceIdRef.current;
-			if (!currentDeviceId) return;
+			if (!currentDeviceId || isLayoutUnreadRef.current) return;
 			const json = layoutJson(state);
 			await saveWorkspace({
 				deviceId: currentDeviceId,
@@ -179,7 +191,7 @@ export function useWorkspacePersistence({
 
 	const scheduleSave = useCallback(
 		(state: WorkspaceState, kind: "structure" | "viewState" = "structure") => {
-			if (userId)
+			if (userId && !isLayoutUnreadRef.current)
 				writeAccountItem(userId, unsavedLayoutKey(userId), layoutJson(state));
 			if (kind === "viewState") {
 				debouncedViewStatePersist(state);
@@ -199,10 +211,11 @@ export function useWorkspacePersistence({
 	}, [debouncedPersist, debouncedViewStatePersist, persist]);
 
 	useEffect(() => {
-		if (!enabled || deviceWorkspace === undefined || !validDocumentIds) return;
-		// Still waiting on the legacy row this device would migrate from.
-		if (deviceWorkspace === null && legacyWorkspace === undefined) return;
-		if (hydratedRef.current) return;
+		if (!enabled || hydratedRef.current) return;
+		if (!validDocumentIds && !canOpenUnlisted) return;
+		// Still waiting on this device's row, or on the legacy row it would
+		// migrate from.
+		if (isLayoutUnread && !isLayoutStuck) return;
 
 		const isAtList = isDocumentListLink();
 
@@ -210,7 +223,7 @@ export function useWorkspacePersistence({
 		const kept = unsaved === null ? null : parseStoredLayout(unsaved);
 		const stored: StoredLayout | null =
 			kept ??
-			(deviceWorkspace !== null
+			(deviceWorkspace
 				? parseStoredLayout(deviceWorkspace.json)
 				: (legacyWorkspace ?? null));
 
@@ -242,7 +255,7 @@ export function useWorkspacePersistence({
 			// paneTree wins; ignore malformed view state
 		}
 
-		tree = reconcileDanglingDocs(tree, validDocumentIds);
+		if (validDocumentIds) tree = reconcileDanglingDocs(tree, validDocumentIds);
 
 		const leaves = collectLeaves(tree);
 		const activePaneId = leaves.some((l) => l.paneId === stored.activePaneId)
@@ -255,7 +268,10 @@ export function useWorkspacePersistence({
 		userId,
 		deviceWorkspace,
 		legacyWorkspace,
+		isLayoutUnread,
+		isLayoutStuck,
 		validDocumentIds,
+		canOpenUnlisted,
 		scheduleSave,
 	]);
 
@@ -289,7 +305,7 @@ export function useWorkspacePersistence({
 		scheduleSave,
 		flushSave,
 		isHydrated: hydrated,
-		loading: enabled && (deviceWorkspace === undefined || !hydrated),
+		loading: enabled && !hydrated,
 	};
 }
 
