@@ -10,6 +10,7 @@ import {
 	AI_CHAT_MODEL,
 	createProvider,
 	flushProvider,
+	nameRefusal,
 	ProviderUsageSettlementError,
 	parseProviderUsage,
 	providerOutcomeIsUnknown,
@@ -282,13 +283,14 @@ export async function executePreparedTransform(
 	} catch (error) {
 		const failure =
 			error instanceof Error ? error : new Error("AI provider failed");
+		const reported = nameRefusal(failure);
 		await ctx.runMutation(internal.ai.runs.finishError, {
 			runId,
 			userId,
-			errorCode: errorCode(failure),
+			errorCode: errorCode(reported),
 			outcomeUnknown: providerOutcomeIsUnknown(failure),
 		});
-		throw error;
+		throw reported;
 	} finally {
 		await flushProvider(provider);
 	}

@@ -18,6 +18,15 @@ export function explainAiCode(code: string | undefined): string {
 		case "ai_credential_required":
 			window.dispatchEvent(new Event(ASSIST_KEY_NEEDED_EVENT));
 			return "Assist needs your OpenRouter key. Add it, then try again.";
+		case "ai_credential_refused":
+			window.dispatchEvent(new Event(ASSIST_KEY_NEEDED_EVENT));
+			return "OpenRouter refused your key. Replace it, then try again.";
+		case "ai_credit_required":
+			return "Your OpenRouter account has no credit left. Add credit there, then try again.";
+		case "ai_provider_unavailable":
+			return "OpenRouter could not answer. Try again in a minute.";
+		case "ai_request_refused":
+			return "OpenRouter blocked this request. Your key may be over its limit, or the text may break a content rule.";
 		case "ai_credential_unreadable":
 			window.dispatchEvent(new Event(ASSIST_KEY_NEEDED_EVENT));
 			return "Your saved OpenRouter key can no longer be read. Add it again, then try again.";

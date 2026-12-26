@@ -1,7 +1,9 @@
+import { ConvexError } from "convex/values";
 import { Client } from "langsmith";
 import { wrapOpenAI } from "langsmith/wrappers/openai";
 import OpenAI from "openai";
 import { z } from "zod";
+import type { AiErrorCode } from "./errors";
 
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 export const AI_CHAT_MODEL = "z-ai/glm-5.2";
@@ -54,6 +56,50 @@ export function providerOutcomeIsUnknown(error: Error): boolean {
 		PROVIDER_REFUSAL_STATUSES.has(error.status) ||
 		(error.status >= 400 && error.status < 500 && error.status !== 408);
 	return !refused;
+}
+
+type Refusal = { code: AiErrorCode; message: string };
+
+function refusal(status: number): Refusal {
+	switch (status) {
+		case 401:
+			return {
+				code: "ai_credential_refused",
+				message: "OpenRouter refused the key. Replace it, then try again.",
+			};
+		case 402:
+			return {
+				code: "ai_credit_required",
+				message: "OpenRouter has no credit left. Add credit, then try again.",
+			};
+		case 403:
+			return {
+				code: "ai_request_refused",
+				message:
+					"OpenRouter blocked this request. The key may be over its limit, or the text may break a content rule.",
+			};
+		case 429:
+			return {
+				code: "ai_rate_limited",
+				message: "Too many requests. Wait a minute and try again.",
+			};
+		default:
+			return {
+				code: "ai_provider_unavailable",
+				message: "OpenRouter could not answer. Try again in a minute.",
+			};
+	}
+}
+
+/**
+ * A refusal with a code the apps can explain. Convex hides every error that is
+ * not a `ConvexError`. An error whose outcome is unknown stays as it is.
+ */
+export function nameRefusal(error: Error): Error {
+	if (!(error instanceof OpenAI.APIError) || providerOutcomeIsUnknown(error)) {
+		return error;
+	}
+	return new ConvexError(refusal(error.status));
 }
 
 export class ProviderUsageSettlementError extends Error {
