@@ -34,9 +34,8 @@ vi.mock("@/lib/studio/settings-context", () => ({
 	useStudioSettingsContext: () => ({}),
 }));
 vi.mock("@/lib/editor/preview", () => ({ PreviewPane: () => null }));
-vi.mock("@/lib/editor/codemirror", () => ({
+vi.mock("@/lib/editor/codemirror/editor", () => ({
 	CodeMirrorEditor: () => null,
-	SEARCH_EVENT: "search",
 }));
 vi.mock("@/lib/workspace/workspace-context", async () => {
 	const { DocumentModelRegistry } = await import(
@@ -122,6 +121,7 @@ vi.mock("@/lib/editor/milkdown", () => ({
 }));
 
 const { PaneEditor } = await import("./pane-editor");
+await (await import("@/lib/editor/load")).loadEditors();
 const { SWITCH_MODE_EVENT } = await import("@/lib/events");
 
 describe("typing in a pane", () => {
