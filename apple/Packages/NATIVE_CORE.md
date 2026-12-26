@@ -60,11 +60,11 @@ await registry.release(documentLocalId)                          // flushes when
 |---|---|
 | `applyLocalChange(markdown:selection:structural:)` | Feed canonical Markdown after every change. Grouping decides whether a node closes. Pass `structural: true` for a paste, a block change or a mode switch. |
 | `tickIdle()` | The 500 ms idle boundary. Called for you unless `schedulesTimers: false`. |
-| `undo()` / `redo()` | Pointer moves. `redo` takes the most recently created child (vim's rule, and the web's). Return `false` at the ends. |
-| `navigate(to:)` | Jump anywhere in the DAG. Flushes the pending draft first so you branch from a real node. |
+| `undo()` / `redo()` | Pointer moves. `undo` takes the nearest ancestor that is not a suggestion. `redo` takes the most recently created child (vim's rule, and the web's) that is not a suggestion, and does not move from a suggestion or below one. Return `false` at the ends, and when text was typed while the move was prepared: the text stays. |
+| `navigate(to:)` | Jump anywhere in the DAG. Flushes the pending draft first so you branch from a real node. Returns `false` when text was typed while the jump was prepared: the text stays. A node the server refused is committed again as a copy, because the server cannot point at it. |
 | `selection(at:)` | The caret stored on a node, to restore after a navigation. |
 | `flush()` | Commit the pending draft and push the queue. Call on background, window close, scene disconnect and mode switch. |
-| `resolveDivergenceKeepingLocal()` / `…KeepingRemote()` | The two non-manual outcomes of the compare sheet. Neither deletes anything. |
+| `resolveDivergenceKeepingLocal()` / `…KeepingRemote()` | The two non-manual outcomes of the compare sheet. Neither deletes anything: a pending draft becomes a node first. Both throw `StoreError.resolutionRaced` when the text or the divergence moved during the choice. Then the draft, the queue and the divergence are as they were. Show its `localizedDescription` and keep the sheet open. |
 
 Every one of these is **serialized**: actor isolation does not prevent
 reentrancy, so a navigation that suspends while materializing would otherwise be
@@ -142,7 +142,9 @@ advanced — would be told `diverged` instead of getting its original answer.
   drainable documents, so backgrounding the app cannot drop it and let the
   pointer move queued behind a conflict drain on the next launch.
 - **A barrier is either durable or provisional** (`QueueBlockReason`). `diverged`
-  and `removed` wait for a person. `commit-rejected`, `pointer-move-rejected`
+  waits for a person. `resolving` lasts as long as one conflict
+  choice; one that no choice in this process owns becomes `diverged` again, or
+  provisional when the conflict is already gone. `commit-rejected`, `pointer-move-rejected`
   and `draft-head-moved` are **provisional**: they exist only so the tail cannot
   drain while the reconciliation that follows classifies the situation, and that
   reconciliation must promote them to a divergence or release them. A
@@ -150,7 +152,19 @@ advanced — would be told `diverged` instead of getting its original answer.
   drain, so the document can never become idle, so the adoption that was
   deferred *because* work was pending never happens, and every later pass reads
   the remote ancestor as server lag. `SyncEngine.start()` sweeps any a crash
-  abandoned (`reconcileAbandonedBarriers()`).
+  abandoned (`reconcileAbandonedBarriers()`), and a reconciliation that fails
+  schedules the same sweep with a backoff.
+- **An empty queue settles its document.** When the last job of a document goes,
+  the engine reconciles and then calls `RectoStore.markSyncedIfSettled`, also for
+  a document that an earlier attempt marked `failed`. The store refuses while a
+  job is queued or parked, a barrier holds the queue, the heads differ, or
+  `DocumentRecord.holdsUnsentText` is true. That last one means a local draft
+  that differs from the head and that the server did not acknowledge as a draft.
+  `start()` also settles a document that an earlier build left `failed`.
+- **A removal takes the whole queue with it.** After `documents.remove`,
+  `RectoStore.deleteDocumentRow` deletes the row and all its jobs, parked ones
+  included, in one transaction. A queue whose document row is already gone is
+  deleted on the next drain. A row goes only when the server has no such document.
 - **A deferred adoption does not spend the ordering signal.** `pointerRevision`
   is recorded only by the adoption that actually happens; recording it while
   deferring turns "newer" into "equal" and the remote undo reads as lag.
@@ -170,6 +184,31 @@ advanced — would be told `diverged` instead of getting its original answer.
   `currentNodeId` to `""`. A row that cannot be sent goes to a terminal state
   (`RectoStore.parkedJobs()`) with its reason, and the UI is told via
   `.jobUnsendable` so it can offer an export. It is never deleted.
+- **A `too_large` refusal does not hold later text.** While the refused node is
+  what the document shows, its job stays parked. When the head moves on, each
+  queued reference to the node becomes its parent, and the queue drains in the
+  same order (`RectoStore.rewriteRefusedQueue`). The node stays in local history.
+  A refused draft goes when newer text is queued. After a refused pointer move
+  the next commit becomes `appendNode` plus a new `pointerMove`. A rename or a
+  delete goes past any refused job. A node over 950,000 bytes is refused here,
+  before `docNodes.append`, which has no size check of its own.
+- **A `diverged` answer without a head is a failed call.** The commit stays
+  queued and is retried.
+- **A `diverged` answer can be a success.** When the server's head descends from
+  the node we sent, an earlier attempt landed and its reply was lost. The job
+  completes and the document reconciles. The pointer revision is not recorded,
+  so a queued undo cannot overwrite the edit we have not seen.
+- **A repeated pointer move gets its first answer.** The move carries the job's
+  `clientMutationId`, and the server keeps the last one it applied
+  (`documents.lastPointerMove`). The position alone proves nothing: another
+  device can make the same undo.
+- **A queued move keeps the revision it was made on.** If the heads match but the
+  outbox still has jobs, the store does not record the server's newer revision or
+  time (`recordServerCopy`, `recordReconciledHead`). Otherwise a queued move passes
+  the server's check and overwrites a draft that the Mac has not taken in.
+- **A queued draft goes with its text.** A `draftSave` is a snapshot of text that
+  has no node. `saveDraft` and `moveHead` delete it when that text is replaced or
+  gone, or the retry writes deleted text over the server's.
 - **Job kinds.** `commitEdit` sends node + head together; `appendNode` sends the
   node ALONE through `docNodes.append` — what a commit becomes when its branch
   loses a divergence, so the text is preserved without contesting the pointer.
@@ -177,7 +216,7 @@ advanced — would be told `diverged` instead of getting its original answer.
   when the server answers `applied: false`. `draftSave` sends
   `expectedHeadNodeId`; a `headMoved` answer is reconciled, never retried, and a
   `stale: true, headMoved: false` answer means the server **wrote nothing** — the
-  refreshed `updatedAt` is stored as the next CAS's baseline and the same job is
+  refreshed `updatedAt` is the next CAS's baseline and the same job is
   retried with a capped backoff (`RectoStore.deferJob`, which records no
   `lastError`, because a lost CAS is not a stuck queue). Completing it there
   treated a rejection as an acknowledgement and deleted the only retry, so the
@@ -186,10 +225,37 @@ advanced — would be told `diverged` instead of getting its original answer.
 Nothing reaches the network until `SyncEngine.start()`. `requestDrain()` and
 `openDocument(_:)` on a stopped engine record the intent and return — `start()`
 then opens the library subscription, the node subscription for every open
-document, and the drain loop. `drainNow()` drains synchronously (tests and
-`flush()`). `stop()` drops every socket but keeps the open-document set and the
-outbox, so `resume()` (foreground, network change, reconnect) brings the same
-documents back up.
+document, and the drain loop. `drainNow()` returns when the queue is empty or
+stuck; the tests use it. `stop()` drops every socket but keeps the open-document
+set and the outbox, so `resume()` (foreground, network change, reconnect) brings
+the same documents back up. A second `start()` only asks for a drain.
+
+**A stop and a login leave nothing running beside them.** While a `stop()` or a
+login runs, no socket opens and no drain, sweep or direct call starts. Work that
+is asked for in that time runs when the last of them ends, if the engine is
+started. A login waits for the subscriptions and for direct calls such as
+`reconcileHead(localId:)`. A `stop()` waits for these, for the drain, for a login
+the drain started, and for any other `stop()`. A direct call that waited through
+a `stop()`, and any direct call or `drainNow()` on a stopped engine, does nothing. Only the drain starts a
+login, so there is never more than one. The engine's own tasks call the private
+variants that take a `generation`: a public direct call from one of them would
+wait for a login that waits for that task.
+
+A failed send checks the lifecycle after the login and before each write. A
+stopped engine marks no job, reports no state and schedules no retry.
+
+A subscription that ends reopens after a backoff while the engine runs, and
+never after `stop()`. A read that fails is retried alone: the other documents in
+the same library list still update. A document that a list lacks is deleted only
+when `documents.get` also returns `null`, because a list can be older than the
+document. A read that ends without a value throws: it is not a `null`.
+
+**A decision is checked again where it is written.** `reconcileHead` reads the
+row, waits for the server, and decides. `RectoStore.recordReconciledHead` writes
+the result only when the local head, the pointer revision, the divergence and the
+barrier are still the ones it read; otherwise the engine reads and decides again.
+`setSyncState` keeps a divergence and ignores a server position older than the
+row's.
 
 ---
 
@@ -203,8 +269,8 @@ The client treats it as the only trustworthy signal:
 
 | Server state | What the client does |
 |---|---|
-| stamp == `currentNodeId`, `updatedAt` newer than our baseline | adopt the body as a **pending draft** — it is another device's unsaved text and must be shown |
-| stamp missing | untrusted: keep the DAG materialization, record only the timestamps |
+| stamp == `currentNodeId`, `updatedAt` newer than `serverBodySeenAt` | adopt the body as a **server draft** — it is another device's unsaved text and must be shown |
+| stamp missing | untrusted: keep the DAG materialization, mark the body as seen |
 | stamp names another node | the body belongs to a branch that is not the head: same as missing |
 
 Hydration takes the same line: if the head cannot be materialized from the DAG,
@@ -213,9 +279,22 @@ would promote a body of unknown provenance into the head — the one thing the
 stamp exists to prevent — so the row is left absent and pulled again next pass.
 
 `documents.list` carries no body, so a newer `updatedAt` on a document we already
-have triggers a `get` — bumping the timestamp and moving on is how another
-device's draft stayed invisible forever. A local draft always wins; the server's
-copy never replaces one.
+have triggers a `get`. A local draft always wins; the server's copy never
+replaces one.
+
+**Two times, two jobs.** `remoteUpdatedAt` is only the value that `updateMarkdown`
+compares. `serverBodySeenAt` is the time of the newest server text that this Mac
+took in, replaced, or found to belong to another node. If a draft or a queued job
+is in the way, `serverBodySeenAt` does not move, so the next check looks at the
+same text again. The text and its time are recorded in one transaction
+(`recordServerCopy`, `recordReconciledHead`). When one value did both jobs, a
+check could record the time without the text, and the draft stayed invisible.
+
+**A server draft is not local work** (`DocumentRecord.holdsServerDraft`,
+[ADR-45](../../docs/blueprint/14-tech-decisions.md#adr-45--the-mac-tells-its-own-text-from-the-servers)).
+A newer body replaces it, close and flush do not commit it, and sign-out does not
+count it. The first local edit makes the draft local. Undo, a jump and a conflict
+choice commit it first, so its text stays in the history.
 
 ## Conflict states (plan 023 §4.4)
 
@@ -230,11 +309,26 @@ its answer:
 | `adoptRemote(headNodeId:whenIdle:)` (remote head is an ancestor **and** `pointerRevision` advanced) | a remote **undo**: they moved back deliberately, after everything we sent. Ancestry alone cannot tell this from server lag — the revision counter can |
 | `adoptRemote(headNodeId:whenIdle:)` | someone built on our work | adopts when idle, keeping the caret; defers while there is pending local work. The adopt itself is a CAS inside one transaction (`RectoStore.adoptRemoteHead`) on the observed head plus "still no draft and no queued job", because materializing the target suspends and a keystroke can land in that gap |
 | `diverged(local:remote:)` | neither head reaches the other | keeps **both** branches, sets `divergedRemoteHeadNodeId`, emits `.diverged` |
-| `awaitingNodes(remoteHeadNodeId:)` | their head is not in our DAG yet | pulls the branch with `docNodes.listSince` and re-resolves once — it does **not** wait for the subscription to deliver it, because a Convex subscription that hit a server error never returns |
+| `awaitingNodes(remoteHeadNodeId:)` | their head is not in our DAG yet | pulls the branch with `docNodes.listSince` and re-resolves once — it does **not** wait for the subscription to deliver it, because one that hit a server error is closed until its backoff ends |
+
+A user can also end a divergence from History, by going to the other branch.
+`navigate(to:)` then makes the same choice as "keep remote", with the same checks.
+If an older build left the document on the other branch with the divergence open,
+the next check ends it the same way and keeps a draft typed there. "Keep local"
+with equal heads and no typed text also keeps the remote branch. A `diverged`
+answer that arrives after the choice does not open the divergence again.
+"Keep remote" may add moved text back to Overflow, but never removes any: the
+remote branch may never have held it.
+
+"Keep remote" also sets `remotePointerRevision` to one below the revision seen.
+The remote branch can hold a draft that this device has not shown yet. The server
+then refuses an undo sent right after the choice, and the next check shows the
+draft. A choice made in History returns `false` when a newer remote head took its
+place during the wait.
 
 Both resolvers take a `ResolutionExpectation` — expected local head, expected
-divergent remote head, expected remote pointer revision — checked inside the
-transaction. The user chooses against a snapshot and the sheet then suspends
+draft revision, expected divergent remote head, expected remote pointer revision
+— checked inside the transaction, before the pending draft becomes a node there. The user chooses against a snapshot and the sheet then suspends
 while materializing; without the CAS a resolution can adopt a stale head *and*
 clear a divergence nobody ever saw. `resolveDivergenceKeepingLocal()` also
 demotes the old branch's commits to `appendNode` and queues the rebased commit
@@ -271,7 +365,7 @@ failure this design exists to avoid.
 `signOut()` freezes and flushes every open session, stops sync, and only THEN
 counts unsynced work — immediately before the purge. Checking first and purging
 after two awaits let an open document write into the gap and lose that text.
-It **refuses** by default while the outbox or a draft row holds text, throwing
+It **refuses** by default while the outbox or a local draft holds text, throwing
 `RectoAuthError.unsyncedWork(count:)`, and puts the app back the way it was. Offline commits are not
 re-derivable from Convex — they are the user's only copy — so signing out on a
 train would delete them silently. Ask first with `unsyncedWork()`, then either
@@ -350,7 +444,7 @@ foreground resume rebuilds sockets and does **not** log in again: `loginFromCach
 swaps the FFI callback while the Rust worker may still be executing the previous
 one (convex-swift #26), and the existing bridge refreshes an expired token by
 itself. The one path that must replace it — auth-error recovery — stops every
-subscription first and awaits them.
+subscription first and awaits them, and nothing new starts until it ends.
 
 **`RectoAuth` is the only thing that changes the Convex identity**, and it does
 so in exactly one order: freeze editing → stop and **await** every socket →
@@ -389,11 +483,11 @@ also carries a lifecycle generation it re-checks after every external await.
 ## Tests
 
 ```
-swift test --package-path apple/Packages/RectoHistory   # 39 — web parity
-swift test --package-path apple/Packages/RectoStore     # 34 — incl. v1→v4 and v3→v4 upgrades
-swift test --package-path apple/Packages/RectoAuth      # 30
-swift test --package-path apple/Packages/RectoSync      # 45 — server contract + live flows
-swift test --package-path apple/Packages/RectoCore      # 56 — acceptance, provenance, repros
+swift test --package-path apple/Packages/RectoHistory   # 52 — web parity
+swift test --package-path apple/Packages/RectoStore     # 58 — incl. an upgrade from every schema since v1
+swift test --package-path apple/Packages/RectoAuth      # 51
+swift test --package-path apple/Packages/RectoSync      # 90 — server contract + live flows
+swift test --package-path apple/Packages/RectoCore      # 115 — acceptance, provenance, repros
 ```
 
 SwiftPM has served a **stale cross-package module** here more than once: editing

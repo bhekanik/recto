@@ -3,9 +3,10 @@
 import { MessageSquarePlus, PenLine } from "lucide-react";
 
 import { SELECTION_ACTIONS } from "@/components/format-actions";
-import { dispatchAiTransform, isAiEnabled } from "@/lib/ai/summon";
+import { assistFlag, dispatchAiTransform } from "@/lib/ai/summon";
 import { dispatchFormat } from "@/lib/editor/format";
-import { dispatchAddComment, isCommentingEnabled } from "@/lib/review/summon";
+import { useSharedFlag } from "@/lib/editor/shared-flag";
+import { commentingFlag, dispatchAddComment } from "@/lib/review/summon";
 
 /**
  * The floating action bar shown above a non-empty selection in rich mode.
@@ -13,9 +14,8 @@ import { dispatchAddComment, isCommentingEnabled } from "@/lib/review/summon";
  * (the tooltip provider then keeps the bar visible while the command applies).
  */
 export function SelectionToolbar() {
-	// Read the module mirrors (this bar mounts outside the React settings provider).
-	const aiEnabled = isAiEnabled();
-	const commentingEnabled = isCommentingEnabled();
+	const aiEnabled = useSharedFlag(assistFlag);
+	const commentingEnabled = useSharedFlag(commentingFlag);
 	return (
 		<div
 			role="toolbar"

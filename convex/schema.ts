@@ -46,6 +46,17 @@ export default defineSchema({
 				pointerRevision: v.optional(v.number()),
 			}),
 		),
+		// The most recent pointer move that carried a clientMutationId, for the
+		// same reason: a move that landed and lost its answer must not look like
+		// another device's move.
+		lastPointerMove: v.optional(
+			v.object({
+				clientMutationId: v.string(),
+				currentNodeId: v.string(),
+				updatedAt: v.number(),
+				pointerRevision: v.number(),
+			}),
+		),
 		// Client-chosen idempotency key for creation. An offline client mints the
 		// document locally and only later reaches `documents.create`; without a key
 		// a retried create makes a second document holding the same text. Optional:
@@ -365,6 +376,7 @@ export default defineSchema({
 		.index("by_document", ["documentId"])
 		.index("by_document_node", ["documentId", "nodeId"])
 		.index("by_document_parent", ["documentId", "parentNodeId"])
+		.index("by_document_writing", ["documentId", "writing"])
 		.index("by_author_document", ["authorUserId", "documentId"]),
 
 	// Tagged versions — named references into docNodes (blueprint 03 §2, 08).
@@ -401,6 +413,11 @@ export default defineSchema({
 		reviewerUserId: v.string(),
 		baseNodeId: v.string(), // owner's currentNodeId when the branch opened
 		headNodeId: v.string(), // latest reviewer node on this branch
+		// The owner's version under the head, and what the branch holds (ADR-49).
+		// Absent on rows from before these fields; the next suggestion fills them.
+		forkNodeId: v.optional(v.string()),
+		nodeCount: v.optional(v.number()),
+		byteCount: v.optional(v.number()),
 		// The owner's version this branch last started from while it was current.
 		shownNodeId: v.optional(v.string()),
 		status: v.union(

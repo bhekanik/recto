@@ -223,6 +223,7 @@ describe("plan 013 — document delete GC", () => {
 	});
 
 	it("account deletion finishes an already-hidden document cleanup job", async () => {
+		vi.useFakeTimers();
 		const t = convexTest(schema, modules);
 		const owner = t.withIdentity(OWNER);
 		const { documentId } = await owner.mutation(api.documents.create, {

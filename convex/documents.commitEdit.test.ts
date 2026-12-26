@@ -616,6 +616,52 @@ describe("documents.commitEdit", () => {
 		).toBe("node-1");
 	});
 
+	it("a repeated pointer move gets its first answer and moves nothing", async () => {
+		const t = convexTest(schema, modules);
+		const { owner, documentId, rootNodeId } = await newDocument(t);
+		const committed = await owner.mutation(api.documents.commitEdit, {
+			documentId,
+			node: nodeFor("node-1", rootNodeId, "", "one"),
+			markdown: "one",
+			wordCount: 1,
+			expectedHeadNodeId: rootNodeId,
+			clientMutationId: "commit-1",
+		});
+		if (!committed.committed) throw new Error("commit failed");
+		const undo = {
+			documentId,
+			currentNodeId: rootNodeId,
+			markdown: "",
+			wordCount: 0,
+			updatedAt: 0,
+			expectedPointerRevision: committed.pointerRevision,
+			clientMutationId: "undo-1",
+		};
+		const first = await owner.mutation(api.documents.updateCurrentNodeId, undo);
+		expect(first.applied).toBe(true);
+		await owner.mutation(api.documents.updateCurrentNodeId, {
+			...undo,
+			currentNodeId: "node-1",
+			markdown: "one",
+			expectedPointerRevision: first.pointerRevision,
+			clientMutationId: undefined,
+		});
+
+		expect(
+			await owner.mutation(api.documents.updateCurrentNodeId, undo),
+		).toEqual(first);
+		expect(
+			await owner.mutation(api.documents.updateCurrentNodeId, {
+				...undo,
+				clientMutationId: "undo-2",
+			}),
+		).toMatchObject({ applied: false, currentNodeId: "node-1" });
+		expect(await owner.query(api.documents.get, { documentId })).toMatchObject({
+			currentNodeId: "node-1",
+			markdown: "one",
+		});
+	});
+
 	it("a review accept bumps the pointer revision, so a pre-accept CAS move is rejected", async () => {
 		const t = convexTest(schema, modules);
 		const { owner, documentId, rootNodeId } = await newDocument(t);

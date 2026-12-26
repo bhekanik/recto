@@ -57,7 +57,7 @@ owning plan is the contract:
 | `writingStats` | Per-user, per-day writing activity for goals/streaks. | [`plans/002-writing-goals-and-streaks.md`](../../plans/002-writing-goals-and-streaks.md) |
 | `docChunks` | Paragraph-window embeddings for RAG over own drafts (vector index). | [`plans/009-ai-reversible-assist.md`](../../plans/009-ai-reversible-assist.md) (Phase C) |
 | `documentShares` | Per-document share grants (commenter/suggester roles). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
-| `reviewBranches` | Index over reviewer suggestion branches in the undo DAG (status drives accept/reject). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
+| `reviewBranches` | Index over reviewer suggestion branches in the undo DAG (status drives accept/reject). Holds its fork and running totals, with a limit: [ADR-49](./14-tech-decisions.md#adr-49--a-review-reads-only-the-versions-it-needs-and-one-open-review-has-a-limit). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
 | `comments` | Anchored review comments (human and AI reviewers). | [`plans/010-review-collaboration.md`](../../plans/010-review-collaboration.md) |
 | `settings` | The writer's synced preferences, one opaque JSON object per user. | [`plans/023-native-apple-apps.md`](../../plans/023-native-apple-apps.md) §4.1, ADR-21 |
 | `blobs` | Ownership for stored files: `storageId → {ownerUserId, kind}`. `_storage` carries no owner. | ADR-21 |
@@ -125,7 +125,8 @@ export default defineSchema({
     .index("by_document", ["documentId"])
     // Direct lookup of a specific node within a document (materialization, restore).
     .index("by_document_node", ["documentId", "nodeId"])
-    .index("by_document_parent", ["documentId", "parentNodeId"]),
+    .index("by_document_parent", ["documentId", "parentNodeId"])
+    .index("by_document_writing", ["documentId", "writing"]),
 
   versions: defineTable({
     documentId: v.id("documents"),
@@ -171,7 +172,8 @@ export default defineSchema({
 | `documentSummaries` | `by_user_updated` | `["userId", "updatedAt"]` | document list ordered by recency |
 | `docNodes` | `by_document` | `["documentId"]` | load/replay a document's DAG; `listRange`; `listSince`; pruning |
 | `docNodes` | `by_document_node` | `["documentId", "nodeId"]` | resolve a single node for materialization/restore |
-| `docNodes` | `by_document_parent` | `["documentId", "parentNodeId"]` | stop retention deleting a node that has gained a child |
+| `docNodes` | `by_document_parent` | `["documentId", "parentNodeId"]` | stop retention deleting a node that has gained a child; find the owner's next version after a fork |
+| `docNodes` | `by_document_writing` | `["documentId", "writing"]` | tell whether a draft has ghosts or alternatives at all |
 | `versions` | `by_document` | `["documentId"]` | list tags for a document |
 | `workspaces` | `by_user` | `["userId"]` | the single workspace row per user |
 

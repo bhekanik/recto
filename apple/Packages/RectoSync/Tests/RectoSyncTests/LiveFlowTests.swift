@@ -2,6 +2,7 @@ import Foundation
 import RectoHistory
 import RectoStore
 import RectoSyncTesting
+import Synchronization
 import Testing
 
 @testable import RectoSync
@@ -79,8 +80,8 @@ struct LiveFlowTests {
     await engine.openDocument(localId: localId)
     try await waitFor("subscriptions") { await transport.liveSubscriptionCount >= 2 }
 
-    // Convex terminates a subscription permanently on a server error; nothing
-    // recovers on its own.
+    // Convex terminates a subscription permanently on a server error. Resume
+    // must not wait for the engine's own resubscribe backoff.
     await transport.failAllSubscriptions()
     try await waitFor("the streams to end") { await transport.liveSubscriptionCount == 0 }
 
@@ -97,6 +98,120 @@ struct LiveFlowTests {
     // (convex-swift #26); the existing bridge refreshes an expired token by
     // itself, so a foreground resume needs sockets, not credentials.
     #expect(await transport.loginCount == 0, "resume must not replace the auth bridge")
+    await engine.stop()
+  }
+
+  @Test("a library list from before a document existed does not delete it")
+  func staleListDeletesNothing() async throws {
+    let transport = InMemoryTransport()
+    let store = try RectoStore.inMemory()
+    let engine = SyncEngine(store: store, transport: transport, origin: "mac")
+    let stale = await transport.summaries()
+    let seeded = await transport.seedDocument(title: "newer than the list")
+    try await engine.mirrorLibrary(await transport.summaries())
+    let localId = try #require(try await store.documents().first?.localId)
+
+    try await engine.mirrorLibrary(stale)
+    #expect(try await store.documents().map(\.localId) == [localId])
+
+    try await transport.remove(documentId: seeded.documentId)
+    try await engine.mirrorLibrary(await transport.summaries())
+    #expect(try await store.documents().isEmpty, "a real removal still arrives")
+  }
+
+  @Test("a document whose read fails holds up no other document and arrives without a new change")
+  func failedReadIsRetried() async throws {
+    let transport = InMemoryTransport()
+    let first = await transport.seedDocument(title: "first")
+    let second = await transport.seedDocument(title: "second")
+    let store = try RectoStore.inMemory()
+    let engine = SyncEngine(store: store, transport: transport, origin: "mac")
+    try await engine.mirrorLibrary(await transport.summaries())
+    func shown(_ documentId: String) async -> String? {
+      try? await store.documents().first { $0.convexId == documentId }?.markdown
+    }
+
+    for (index, failing) in [first, second].enumerated() {
+      let other = index == 0 ? second : first
+      for seeded in [first, second] {
+        _ = try await transport.commitFromOtherClient(
+          documentId: seeded.documentId,
+          parentNodeId: try #require(await transport.documents[seeded.documentId]?.currentNodeId),
+          markdown: "round \(index)")
+      }
+      await transport.failBodyReads(documentId: failing.documentId, count: 1)
+      await #expect(throws: InMemoryTransport.TransportFault.offline) {
+        try await engine.mirrorLibrary(await transport.summaries())
+      }
+      #expect(await shown(other.documentId) == "round \(index)")
+      try await engine.mirrorLibrary(await transport.summaries())
+    }
+
+    await transport.failBodyReads(documentId: first.documentId, count: 1)
+    _ = try await transport.commitFromOtherClient(
+      documentId: first.documentId,
+      parentNodeId: try #require(await transport.documents[first.documentId]?.currentNodeId),
+      markdown: "arrives by itself")
+    await engine.start()
+    try await waitFor("the failed read to be retried", timeout: .seconds(10)) {
+      await shown(first.documentId) == "arrives by itself"
+    }
+    await engine.stop()
+  }
+
+  @Test("an ended subscription reopens by itself, but never after a stop")
+  func endedSubscriptionsReopen() async throws {
+    let transport = InMemoryTransport()
+    let seeded = await transport.seedDocument(title: "native-spike-reopen")
+    let store = try RectoStore.inMemory()
+    let engine = SyncEngine(store: store, transport: transport, origin: "mac")
+    await engine.start()
+    try await waitFor("hydration") { ((try? await store.documents().count) ?? 0) == 1 }
+    let localId = try #require(try await store.documents().first?.localId)
+    await engine.openDocument(localId: localId)
+    try await waitFor("subscriptions") { await transport.liveSubscriptionCount == 2 }
+
+    await transport.failAllSubscriptions()
+    _ = try await transport.commitFromOtherClient(
+      documentId: seeded.documentId, parentNodeId: seeded.rootNodeId, markdown: "while deaf")
+    try await waitFor("both subscriptions to reopen", timeout: .seconds(10)) {
+      await transport.liveSubscriptionCount == 2
+    }
+    try await waitFor("the missed edit") {
+      ((try? await store.document(localId: localId))?.markdown) == "while deaf"
+    }
+
+    await transport.failAllSubscriptions()
+    await engine.stop()
+    let starts = await transport.documentStreamStarts
+    try await Task.sleep(for: .milliseconds(1_500))
+    #expect(await transport.liveSubscriptionCount == 0)
+    #expect(await transport.documentStreamStarts == starts)
+  }
+
+  @Test("a queue held for a reconcile that failed is released without a relaunch")
+  func failedReconcileReleasesTheQueue() async throws {
+    let transport = InMemoryTransport()
+    let seeded = await transport.seedDocument(title: "native-spike-barrier")
+    let store = try RectoStore.inMemory()
+    let engine = SyncEngine(store: store, transport: transport, origin: "mac")
+    await engine.start()
+    try await waitFor("hydration") { ((try? await store.documents().count) ?? 0) == 1 }
+    let localId = try #require(try await store.documents().first?.localId)
+
+    await transport.failBodyReads(documentId: seeded.documentId, count: 2)
+    _ = try await store.enqueue(
+      OutboxJob(
+        documentLocalId: localId, kind: .draftSave, clientMutationId: ulid(),
+        baseHeadNodeId: "a head the server left",
+        payload: OutboxPayload(markdown: "draft", wordCount: 1).encoded, createdAt: 0))
+    await engine.requestDrain()
+    try await waitFor("the queue to be held") {
+      ((try? await store.document(localId: localId))?.queueBlockedReason) != nil
+    }
+    try await waitFor("the queue to be released", timeout: .seconds(10)) {
+      ((try? await store.document(localId: localId))?.queueBlockedReason) == nil
+    }
     await engine.stop()
   }
 
@@ -117,9 +232,16 @@ struct LiveFlowTests {
       await transport.cancelledBodyReads == 1
     }
 
-    await engine.stop()
+    let returned = Mutex(false)
+    let stopping = Task {
+      await engine.stop()
+      returned.withLock { $0 = true }
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(!returned.withLock { $0 })
     await transport.releaseBodyReads()
     await resuming.value
+    await stopping.value
 
     #expect(await transport.documentStreamStarts == 1)
     #expect(await transport.liveSubscriptionCount == 0)

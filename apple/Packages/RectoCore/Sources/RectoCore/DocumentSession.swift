@@ -56,34 +56,7 @@ public enum RectoWordCount {
   /// anything but JavaScript's `\s`, per code point as a JS regex sees them.
   /// Over-counts Markdown syntax, so it is a stand-in until W8 lands — never the
   /// long-term answer for a number the server stores.
-  ///
-  /// The synced editor calls this on every keystroke, so it walks scalars
-  /// rather than splitting into `Character`s (grapheme breaking, plus an array
-  /// of every word just to count it).
-  public static let plainText: @Sendable (String) -> Int = { text in
-    var count = 0
-    var inWord = false
-    for scalar in text.unicodeScalars {
-      if isJavaScriptWhitespace(scalar) {
-        inWord = false
-      } else if !inWord {
-        inWord = true
-        count += 1
-      }
-    }
-    return count
-  }
-
-  /// ECMAScript `\s`: WhiteSpace plus LineTerminator. Not Unicode's
-  /// White_Space: JS adds U+FEFF and leaves out U+0085.
-  static func isJavaScriptWhitespace(_ scalar: Unicode.Scalar) -> Bool {
-    switch scalar.value {
-    case 0x09...0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
-      true
-    default:
-      false
-    }
-  }
+  public static let plainText: @Sendable (String) -> Int = plainTextWordCount
 }
 
 /// One open document (plan 023 §4.3, D-N2).
@@ -241,7 +214,7 @@ public actor DocumentSession {
     let recoveredIngress = document.editorIngressRevision != nil
     let cleanRecoveredIngress = recoveredIngress
       && document.draftMarkdown.map { ($0 as NSString).isEqual(to: markdown) } == true
-    if let draft = document.draftMarkdown, !cleanRecoveredIngress {
+    if document.hasLocalDraft, let draft = document.draftMarkdown, !cleanRecoveredIngress {
       restored.restorePendingDraft(
         markdown: draft, selection: document.draftSelection, now: now())
     }
@@ -262,12 +235,14 @@ public actor DocumentSession {
     if let sync {
       await sync.openDocument(localId: documentLocalId)
       if repairedRecoveredTitle { await sync.requestDrain() }
+      let events = await sync.events
       eventTask = Task { [weak self] in
-        for await event in await sync.events {
+        for await event in events {
           guard let self else { break }
           await self.handle(event)
         }
       }
+      await performHandle(.documentChanged(localId: documentLocalId))
     }
     didCount = true
     publish()
@@ -310,13 +285,12 @@ public actor DocumentSession {
 
   public var currentState: DocumentState? {
     guard let document else { return nil }
-    let head = nodesById[document.localHeadNodeId]
     return DocumentState(
       localId: document.localId,
       convexId: document.convexId,
       title: document.title,
       titleMode: document.titleMode,
-      markdown: controller?.draft ?? document.displayMarkdown,
+      markdown: shownMarkdown ?? document.displayMarkdown,
       head: document.localHeadNodeId,
       wordCount: document.wordCount,
       syncState: document.syncState,
@@ -327,9 +301,19 @@ public actor DocumentSession {
           baseNodeId: ConflictResolver.commonAncestor(
             document.localHeadNodeId, $0, in: nodesById))
       },
-      canUndo: head?.parentNodeId != nil || controller?.hasPendingDraft == true,
-      canRedo: !children(of: document.localHeadNodeId).isEmpty,
+      canUndo: undoTarget(from: document.localHeadNodeId) != nil || controller?.hasPendingDraft == true
+        || document.holdsServerDraft,
+      canRedo: redoTarget(from: document.localHeadNodeId) != nil,
       writing: liveWriting)
+  }
+
+  private var shownMarkdown: String? {
+    if let document, document.holdsServerDraft { return document.displayMarkdown }
+    return controller?.draft
+  }
+
+  private func shows(_ markdown: String) -> Bool {
+    document.map { Self.sameText($0.displayMarkdown, markdown) } ?? false
   }
 
   private func removeStateContinuation(_ id: UUID) { stateContinuations[id] = nil }
@@ -489,6 +473,11 @@ public actor DocumentSession {
     // Stage the grouping decision in a copy; the live controller is only
     // replaced once every store write for it has succeeded.
     var staged = controller!
+    if document.holdsServerDraft {
+      guard !Self.sameText(document.displayMarkdown, markdown) else { return }
+      staged.restorePendingDraft(
+        markdown: document.displayMarkdown, selection: nil, now: timestamp)
+    }
     let previousWriting = liveWriting
     let previousWritingMarkdown = liveWritingMarkdown
     let commits = staged.record(
@@ -571,7 +560,7 @@ public actor DocumentSession {
       rootNodeId: document.localHeadNodeId,
       rootMarkdown: markdown,
       depthSinceSnapshot: depthSinceSnapshot(document.localHeadNodeId, nodesById))
-    if restoreDraft, let draft = document.draftMarkdown {
+    if restoreDraft, document.hasLocalDraft, let draft = document.draftMarkdown {
       rebuilt.restorePendingDraft(
         markdown: draft, selection: document.draftSelection, now: now())
     }
@@ -616,7 +605,7 @@ public actor DocumentSession {
     try await withTransition { try await performFlush() }
   }
 
-  private func performFlush() async throws {
+  private func performFlush(claimingServerDraft: Bool = false) async throws {
     idleTask?.cancel()
     idleTask = nil
     draftTask?.cancel()
@@ -625,6 +614,10 @@ public actor DocumentSession {
     // Staged, like every other commit path: the controller only advances once
     // the node is on disk.
     var staged = controller
+    if claimingServerDraft, let document, document.holdsServerDraft {
+      staged?.restorePendingDraft(
+        markdown: document.displayMarkdown, selection: nil, now: now())
+    }
     if let document, let commit = staged?.flush() {
       _ = try await persist(
         commit, base: document.localHeadNodeId,
@@ -650,6 +643,26 @@ public actor DocumentSession {
     at timestamp: Double
   ) async throws -> DocumentRecord
   {
+    let staged = try stage(
+      commit, includeDerivedTitle: includeDerivedTitle, origin: origin, live: live, at: timestamp)
+    let persisted = try await store.commit(
+      documentLocalId: documentLocalId, node: staged.draft.node, markdown: commit.markdown,
+      wordCount: staged.words, title: staged.title,
+      preserveQueuedDraftJob: !includeDerivedTitle,
+      retainNewerEditorIngress: retainNewerEditorIngress,
+      expectedHeadNodeId: base, expectedDraftRevision: expectedDraftRevision,
+      overflowMove: overflowMove, job: staged.draft.job, now: timestamp)
+    writingByNode[commit.nodeId] = staged.writing
+    liveWritingHead = commit.nodeId
+    return persisted
+  }
+
+  private func stage(
+    _ commit: GroupCommit, includeDerivedTitle: Bool = true, origin: String? = nil,
+    live: WritingState? = nil, at timestamp: Double
+  ) throws -> (
+    draft: RectoStore.PendingDraft, writing: WritingState, words: Int, title: String?
+  ) {
     let origin = origin ?? self.origin
     let writing = try nodeWriting(for: commit, live: live)
     let words = countWords(commit.markdown)
@@ -674,17 +687,7 @@ public actor DocumentSession {
         title: title, writing: writing.explicit?.encoded
       ).encoded,
       createdAt: timestamp)
-
-    let persisted = try await store.commit(
-      documentLocalId: documentLocalId, node: node, markdown: commit.markdown, wordCount: words,
-      title: title,
-      preserveQueuedDraftJob: !includeDerivedTitle,
-      retainNewerEditorIngress: retainNewerEditorIngress,
-      expectedHeadNodeId: base, expectedDraftRevision: expectedDraftRevision,
-      overflowMove: overflowMove, job: job, now: timestamp)
-    writingByNode[commit.nodeId] = writing.state
-    liveWritingHead = commit.nodeId
-    return persisted
+    return (.init(node: node, markdown: commit.markdown, job: job), writing.state, words, title)
   }
 
   // MARK: - Writing state
@@ -730,7 +733,7 @@ public actor DocumentSession {
       liveWritingMarkdown = ""
       return
     }
-    let display = controller.draft
+    let display = shownMarkdown ?? controller.draft
     guard !Self.sameText(display, liveWritingMarkdown) || liveWritingHead != controller.currentNodeId
     else { return }
     let head = writing(at: controller.currentNodeId)
@@ -753,7 +756,7 @@ public actor DocumentSession {
   ) async throws -> Bool {
     try await withTransition {
       try requireWritable()
-      try await performFlush()
+      try await performFlush(claimingServerDraft: shows(expectedMarkdown))
       guard let document, var staged = controller else { throw SessionError.notOpen }
       guard Self.sameText(document.displayMarkdown, expectedMarkdown) else { return false }
       var next = expectedMarkdown
@@ -832,7 +835,7 @@ public actor DocumentSession {
   ) async throws -> Bool {
     try await withTransition {
       try requireWritable()
-      try await performFlush()
+      try await performFlush(claimingServerDraft: shows(expectedMarkdown))
       guard let document, var staged = controller else { throw SessionError.notOpen }
       guard (document.displayMarkdown as NSString).isEqual(to: expectedMarkdown) else { return false }
       let next = (expectedMarkdown as NSString).replacingCharacters(in: range, with: replacement)
@@ -890,27 +893,13 @@ public actor DocumentSession {
 
   // MARK: - Navigation
 
-  /// Move to the parent node. Returns false at the root.
+  /// Move to the parent node, past any suggestion. Returns false at the root, and
+  /// when new text arrived while the move was prepared: the text stays.
   @discardableResult
   public func undo() async throws -> Bool {
-    try await withTransition {
-      try requireWritable()
-      try await performFlush()
-      guard let document, let parent = nodesById[document.localHeadNodeId]?.parentNodeId,
-        nodesById[parent] != nil
-      else { return false }
-      try await performNavigate(to: parent)
-      return true
-    }
-  }
-
-  /// Move to the most recently created child — vim's behaviour, and the web's.
-  @discardableResult
-  public func redo() async throws -> Bool {
-    try await withTransition {
-      try requireWritable()
-      try await performFlush()
-      guard let document, let target = children(of: document.localHeadNodeId).last else {
+    try await moving {
+      try await performFlush(claimingServerDraft: true)
+      guard let document, let target = undoTarget(from: document.localHeadNodeId) else {
         return false
       }
       try await performNavigate(to: target)
@@ -918,16 +907,87 @@ public actor DocumentSession {
     }
   }
 
-  /// Jump anywhere in the DAG. A pointer move: it never grows the tree.
-  public func navigate(to nodeId: String) async throws {
+  /// Move to the most recently created child that is not a suggestion — vim's
+  /// behaviour, and the web's.
+  @discardableResult
+  public func redo() async throws -> Bool {
+    try await moving {
+      try await performFlush()
+      guard let document, let target = redoTarget(from: document.localHeadNodeId) else {
+        return false
+      }
+      try await performNavigate(to: target)
+      return true
+    }
+  }
+
+  /// Jump anywhere in the DAG. A pointer move: it never grows the tree. Returns
+  /// false when new text arrived while the move was prepared: the text stays.
+  @discardableResult
+  public func navigate(to nodeId: String) async throws -> Bool {
+    try await moving {
+      try await performNavigate(to: nodeId)
+      return true
+    }
+  }
+
+  private func moving(_ move: () async throws -> Bool) async throws -> Bool {
     try await withTransition {
       try requireWritable()
-      try await performNavigate(to: nodeId)
+      try await followStore()
+      if let document, document.hasLocalDraft, let draft = document.draftMarkdown,
+        controller.map({ !Self.sameText($0.draft, draft) }) == true
+      {
+        try await rebuildControllerFromStore()
+      }
+      for _ in 0..<Self.maxMoveAttempts {
+        guard !Task.isCancelled else { return false }
+        let conflict = document?.divergedRemoteHeadNodeId
+        do {
+          return try await move()
+        } catch let error as StoreError {
+          switch error {
+          case .staleGeneration, .headMoved, .parentMismatch, .resolutionRaced: break
+          default: throw error
+          }
+          try await rebuildControllerFromStore()
+          publish()
+          // The writer chose a version that is no longer the other side. Trying
+          // again would be a plain move to it, with the conflict still open.
+          if case .resolutionRaced = error, document?.divergedRemoteHeadNodeId != conflict {
+            return false
+          }
+          if document?.hasLocalDraft == true {
+            armIdleCommitForDraft()
+            return false
+          }
+        }
+      }
+      return false
     }
+  }
+
+  private static let maxMoveAttempts = 5
+
+  private func armIdleCommitForDraft() {
+    guard let document, document.hasLocalDraft else { return }
+    scheduleIdleCommit(generation: document.draftRevision)
   }
 
   private func performNavigate(to nodeId: String) async throws {
     guard controller != nil, nodesById[nodeId] != nil else { return }
+    // Going to the other branch of a conflict is the choice to keep it. A plain
+    // move would leave the conflict open, with the queue held behind it.
+    if document?.divergedRemoteHeadNodeId == nodeId {
+      if try await performResolve(keepingLocal: false, navigatingTo: nodeId) { return }
+      if document?.divergedRemoteHeadNodeId != nil {
+        throw StoreError.resolutionRaced(documentLocalId)
+      }
+    }
+    // The second click of a double click. A move to the node we are on would only
+    // overwrite the server's draft there.
+    if document?.localHeadNodeId == nodeId, controller?.hasPendingDraft != true { return }
+    if document?.holdsServerDraft == true { try await performFlush(claimingServerDraft: true) }
     isRepositioning = true
     defer { isRepositioning = false }
 
@@ -941,10 +1001,15 @@ public actor DocumentSession {
       try await reload()
       editorTitleLaneOwnsDraft = self.document?.editorIngressRevision != nil
     }
-    guard let base = document?.localHeadNodeId else { return }
+    guard let base = document?.localHeadNodeId, let draftRevision = document?.draftRevision
+    else { return }
 
     let markdown = try await store.materializedMarkdown(
       documentLocalId: documentLocalId, nodeId: nodeId)
+    if try await isOnlyInLocalHistory(nodeId) {
+      try await commitCopy(of: nodeId, markdown: markdown, base: base)
+      return
+    }
     let words = countWords(markdown)
     let title = derivedTitle(for: markdown)
     let timestamp = now()
@@ -960,18 +1025,44 @@ public actor DocumentSession {
       ).encoded,
       createdAt: timestamp)
 
-    // Materializing suspended. If the head moved in that window the move is
-    // stale, and applying it would strand the newer node's queued commit.
+    // Materializing suspended. If the head or the draft changed in that window the
+    // move is stale: applying it would strand the newer node's queued commit, or
+    // delete text the user typed after asking for it.
     let path = overflowPath(from: base, to: nodeId)
     let moved = try await store.moveHead(
       documentLocalId: documentLocalId, to: nodeId, markdown: markdown, wordCount: words,
       title: title,
-      expectedHeadNodeId: base, job: job,
+      expectedHeadNodeId: base, expectedDraftRevision: draftRevision, job: job,
       overflowLeaving: path.leaving, overflowEntering: path.entering, now: timestamp)
     lastOrderedIngressGeneration = max(lastOrderedIngressGeneration, moved.draftRevision)
     controller?.setCurrent(
       nodeId: nodeId, markdown: markdown,
       depthSinceSnapshot: depthSinceSnapshot(nodeId, nodesById))
+    try await reload()
+    publish()
+    await sync?.requestDrain()
+  }
+
+  private func isOnlyInLocalHistory(_ nodeId: String) async throws -> Bool {
+    guard let node = try await store.node(documentLocalId: documentLocalId, nodeId: nodeId),
+      !node.synced, node.parentNodeId != nil
+    else { return false }
+    return try await !store.pendingJobs(documentLocalId: documentLocalId).contains { job in
+      (job.kind == .commitEdit || job.kind == .appendNode)
+        && (try? OutboxPayload.decode(job.payload))?.nodeId == nodeId
+    }
+  }
+
+  private func commitCopy(of nodeId: String, markdown: String, base: String) async throws {
+    guard nodeId != base, let document, var staged = controller else { return }
+    let state = writing(at: nodeId)
+    let commits = staged.record(
+      markdown: markdown, selection: nodesById[nodeId]?.selection, structural: true, now: now())
+    for commit in commits {
+      _ = try await persist(
+        commit, base: base, expectedDraftRevision: document.draftRevision, live: state, at: now())
+    }
+    controller = staged
     try await reload()
     publish()
     await sync?.requestDrain()
@@ -1024,40 +1115,74 @@ public actor DocumentSession {
     }
   }
 
-  private func performResolve(keepingLocal: Bool) async throws {
+  @discardableResult
+  private func performResolve(keepingLocal: Bool, navigatingTo target: String? = nil) async throws
+    -> Bool
+  {
     // The divergence is written by the sync engine on its own actor; the session
     // hears about it through an event that may not have arrived yet.
     try await reload()
-    guard let document, let remoteHead = document.divergedRemoteHeadNodeId,
-      nodesById[remoteHead] != nil
-    else { return }
+    guard let chosen = document, let remoteHead = chosen.divergedRemoteHeadNodeId,
+      nodesById[remoteHead] != nil, target == nil || target == remoteHead
+    else { return false }
+    let wasRepositioning = isRepositioning
+    isRepositioning = true
+    defer { isRepositioning = wasRepositioning }
 
-    // Everything the choice was made against. Materializing suspends, and
-    // another client can advance to a different head in that window; applying
-    // the stale choice would adopt the wrong branch AND clear a divergence the
-    // user never saw.
-    let expectation = RectoStore.ResolutionExpectation(
-      localHeadNodeId: document.localHeadNodeId,
-      divergedRemoteHeadNodeId: remoteHead,
-      remotePointerRevision: document.remotePointerRevision)
-
-    let remoteMarkdown = try await store.materializedMarkdown(
-      documentLocalId: documentLocalId, nodeId: remoteHead)
-    let remoteWords = countWords(remoteMarkdown)
-
-    // Hold the queue so the transaction cannot rewrite a row that is in flight.
-    let shouldRelease = await sync?.beginExclusiveQueue(localId: documentLocalId) ?? false
     do {
-      if keepingLocal {
-        let localMarkdown = try await store.materializedMarkdown(
-          documentLocalId: documentLocalId, nodeId: document.localHeadNodeId)
+      // Hold the queue so the transaction cannot rewrite a row that is in flight.
+      try await sync?.beginExclusiveQueue(localId: documentLocalId)
+      try await rebuildControllerFromStore()
+      guard let document, var staged = controller else {
+        throw StoreError.documentNotFound(documentLocalId)
+      }
+      if document.holdsServerDraft {
+        staged.restorePendingDraft(markdown: document.displayMarkdown, selection: nil, now: now())
+      }
+      if liveWritingHead == staged.currentNodeId {
+        advanceLiveWriting(to: staged.draft)
+      } else {
+        syncLiveWriting()
+      }
+      let pending = staged.flush()
+      let stagedDraft = try pending.map { try stage($0, at: now()) }
+      let draft = stagedDraft?.draft
+      let localWriting = stagedDraft?.writing ?? writing(at: document.localHeadNodeId)
+
+      // Everything the choice was made against. Materializing suspends, and
+      // another client can advance to a different head in that window; applying
+      // the stale choice would adopt the wrong branch AND clear a divergence the
+      // user never saw.
+      let expectation = RectoStore.ResolutionExpectation(
+        localHeadNodeId: document.localHeadNodeId,
+        draftRevision: document.draftRevision,
+        divergedRemoteHeadNodeId: remoteHead,
+        remotePointerRevision: chosen.remotePointerRevision)
+      let remoteMarkdown = try await store.materializedMarkdown(
+        documentLocalId: documentLocalId, nodeId: remoteHead)
+      let remoteWords = countWords(remoteMarkdown)
+
+      // With both heads equal and nothing typed, there is no local version to keep:
+      // an empty commit would only overwrite a server draft not taken in yet.
+      if keepingLocal, pending != nil || document.localHeadNodeId != remoteHead {
+        let localMarkdown =
+          if let pending { pending.markdown } else {
+            try await store.materializedMarkdown(
+              documentLocalId: documentLocalId, nodeId: document.localHeadNodeId)
+          }
         let timestamp = now()
         let nodeId = ulid()
         let patch = computePatch(remoteMarkdown, localMarkdown)
+        let writing = try nodeWriting(
+          for: GroupCommit(
+            nodeId: nodeId, parentNodeId: remoteHead, patch: patch.encoded, snapshot: nil,
+            selection: nil, markdown: localMarkdown),
+          live: localWriting
+        ).explicit?.encoded
         let node = DocNodeRecord(
           documentLocalId: documentLocalId, nodeId: nodeId, parentNodeId: remoteHead,
           patch: patch.encoded, snapshot: nil, selection: nil, origin: origin,
-          createdAt: timestamp)
+          createdAt: timestamp, writing: writing)
         let words = countWords(localMarkdown)
         let title = derivedTitle(for: localMarkdown)
         let job = OutboxJob(
@@ -1067,39 +1192,39 @@ public actor DocumentSession {
             title: title, nodeId: nodeId,
             parentNodeId: remoteHead, patch: patch.encoded, snapshot: nil,
             selection: nil, origin: origin, createdAt: timestamp, markdown: localMarkdown,
-            wordCount: words
+            wordCount: words, writing: writing
           ).encoded,
           createdAt: timestamp)
 
         try await store.resolveKeepingLocal(
-          documentLocalId: documentLocalId, expecting: expectation,
+          documentLocalId: documentLocalId, expecting: expectation, draft: draft,
           remoteMarkdown: remoteMarkdown, remoteWordCount: remoteWords,
           rebasedNode: node, rebasedMarkdown: localMarkdown, rebasedWordCount: words,
           title: title,
           rebasedJob: job, now: timestamp)
       } else {
+        let path = overflowPath(from: document.localHeadNodeId, to: remoteHead)
         try await store.resolveKeepingRemote(
-          documentLocalId: documentLocalId, expecting: expectation,
+          documentLocalId: documentLocalId, expecting: expectation, draft: draft,
           markdown: remoteMarkdown, wordCount: remoteWords,
-          title: derivedTitle(for: remoteMarkdown), now: now())
+          title: derivedTitle(for: remoteMarkdown),
+          overflowLeaving: path.leaving, overflowEntering: path.entering, now: now())
       }
     } catch {
-      await sync?.endExclusiveQueue(localId: documentLocalId, release: shouldRelease)
+      await sync?.endExclusiveQueue(localId: documentLocalId)
+      try? await rebuildControllerFromStore()
+      publish()
+      armIdleCommitForDraft()
       throw error
     }
-    await sync?.endExclusiveQueue(localId: documentLocalId, release: shouldRelease)
-
-    try await reload()
-    if let settled = self.document {
-      let markdown = try await store.materializedMarkdown(
-        documentLocalId: documentLocalId, nodeId: settled.localHeadNodeId)
-      controller?.setCurrent(
-        nodeId: settled.localHeadNodeId, markdown: markdown,
-        depthSinceSnapshot: depthSinceSnapshot(settled.localHeadNodeId, nodesById))
-    }
-    await sync?.releaseDocument(localId: documentLocalId)
+    await sync?.endExclusiveQueue(localId: documentLocalId)
+    idleTask?.cancel()
+    draftTask?.cancel()
+    try await rebuildControllerFromStore()
     publish()
+    armIdleCommitForDraft()
     await sync?.requestDrain()
+    return true
   }
 
   // MARK: - Private
@@ -1118,12 +1243,17 @@ public actor DocumentSession {
       return
     }
     do {
-      try await reload()
+      try await followStore()
     } catch {
       logger.error(
         "reload after a sync event failed: \(error.localizedDescription, privacy: .public)")
       return
     }
+    publish()
+  }
+
+  private func followStore() async throws {
+    try await reload()
     // A remote head adoption re-materialized the head under us; the controller
     // has to be repositioned or the next commit would patch against stale text.
     if !isRepositioning, let document, controller?.currentNodeId != document.localHeadNodeId,
@@ -1136,7 +1266,6 @@ public actor DocumentSession {
         nodeId: document.localHeadNodeId, markdown: markdown,
         depthSinceSnapshot: depthSinceSnapshot(document.localHeadNodeId, nodesById))
     }
-    publish()
   }
 
   private func reload() async throws {
@@ -1168,11 +1297,27 @@ public actor DocumentSession {
       job: job)
   }
 
-  private func children(of nodeId: String) -> [String] {
-    nodesById.values
-      .filter { $0.parentNodeId == nodeId }
-      .sorted { ($0.createdAt, $0.nodeId) < ($1.createdAt, $1.nodeId) }
-      .map(\.nodeId)
+  private func undoTarget(from nodeId: String) -> String? {
+    var visited: Set = [nodeId]
+    var parent = nodesById[nodeId]?.parentNodeId
+    while let id = parent, let node = nodesById[id], visited.insert(id).inserted {
+      if !isSuggestion(id) { return id }
+      parent = node.parentNodeId
+    }
+    return nil
+  }
+
+  private func redoTarget(from nodeId: String) -> String? {
+    guard !ancestorChain(nodeId, nodesById).contains(where: isSuggestion) else { return nil }
+    return nodesById.values
+      .filter { $0.parentNodeId == nodeId && !isSuggestion($0.nodeId) }
+      .max { ($0.createdAt, $0.nodeId) < ($1.createdAt, $1.nodeId) }?
+      .nodeId
+  }
+
+  private func isSuggestion(_ nodeId: String) -> Bool {
+    guard let origin = nodesById[nodeId]?.origin else { return false }
+    return origin.hasPrefix("review:") || origin.hasPrefix("ai:review:")
   }
 
   private func scheduleIdleCommit(generation: Int) {
