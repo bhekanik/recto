@@ -90,6 +90,8 @@ export type HistoryController = {
 	 * the version was still uncreated.
 	 */
 	hasPendingWrites: boolean;
+	/** The write queue read now; `hasPendingWrites` is as of the last render. */
+	hasQueuedWrites: () => boolean;
 	/**
 	 * The write the queue is stuck on, refused or unclassified. Null while
 	 * everything is moving. See BlockedWrite for why the distinction matters.
@@ -1607,6 +1609,7 @@ export function useDocumentHistory(args: {
 		() => controllerRef.current?.hasPendingDraft ?? false,
 		[],
 	);
+	const hasQueuedWrites = useCallback(() => outboxRef.current.length > 0, []);
 	const isCommitted = useCallback((markdown: string) => {
 		const controller = controllerRef.current;
 		if (!controller || controller.hasPendingDraft) return false;
@@ -2075,6 +2078,7 @@ export function useDocumentHistory(args: {
 		isCommitted,
 		retryOpen: rootFailed ? retryOpen : null,
 		hasPendingWrites: pendingWriteCount + restoringCount > 0,
+		hasQueuedWrites,
 		blockedWrite,
 		retryBlockedWrite,
 		resolveBlockedWrite,

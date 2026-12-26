@@ -371,6 +371,7 @@ export function useReviewerHistory(args: {
 		getHeadNodeId,
 		getRecordedText,
 		hasPendingWrites: saveState.isPending || hasDraft,
+		hasQueuedWrites: () => saveState.isPending || hasDraft,
 		blockedWrite,
 		retryBlockedWrite: retrySave,
 		resolveBlockedWrite: keepTextUnsaved,
