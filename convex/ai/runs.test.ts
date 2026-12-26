@@ -1107,11 +1107,15 @@ describe("AI run durability", () => {
 			}),
 		);
 		const run = await t.run((ctx) => ctx.db.get(runId));
-		await expect(
+		const acknowledge = () =>
 			t.withIdentity({ subject: USER }).mutation(api.ai.runs.acknowledge, {
 				requestId: run?.requestId ?? "",
-			}),
-		).resolves.toEqual({ ...answer, status: "failed" });
+			});
+		await expect(acknowledge()).resolves.toEqual({
+			...answer,
+			status: "failed",
+		});
+		await expect(acknowledge()).resolves.toMatchObject({ acknowledged: true });
 	});
 
 	it("serializes random ids across tabs and keeps failed acknowledgement locked", async () => {

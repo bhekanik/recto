@@ -137,7 +137,7 @@ async function setup() {
 		};
 		let saved = { nodeId: session.baseNodeId, markdown: session.baseMarkdown };
 		let markdown = session.markdown;
-		const replace = async (from: string, to: string) => {
+		const replace = async (from: string, to: string, isAnswered = true) => {
 			expect(markdown).toContain(from);
 			markdown = markdown.replace(from, to);
 			const nodeId = crypto.randomUUID();
@@ -149,7 +149,7 @@ async function setup() {
 				selection: null,
 				createdAt: Date.now(),
 			});
-			saved = { nodeId, markdown };
+			if (isAnswered) saved = { nodeId, markdown };
 		};
 		return { markdown, replace };
 	};
@@ -401,7 +401,10 @@ describe("a reviewer who comes back", () => {
 		expect((await s.diff(other._id)).hasConflicts).toBe(false);
 	});
 
-	it("suggests only the new words when the owner rejected such a suggestion and wrote on from it", async () => {
+	it.each([
+		true,
+		false,
+	])("suggests only the new words when the owner rejected such a suggestion and wrote on from it (answered: %s)", async (isAnswered) => {
 		const s = await setup();
 		await (await s.open(REVIEWER)).replace("quiet", "still");
 		const [branch] = await s.branches();
@@ -411,7 +414,9 @@ describe("a reviewer who comes back", () => {
 		await s.reject();
 		const visit = await s.open(REVIEWER);
 		await s.ownerWrites(left.replace("still", "calm"));
-		await visit.replace("boats", "ships");
+		await visit.replace("boats", "yachts");
+		await visit.replace("yachts", "sloops", isAnswered);
+		await visit.replace("sloops", "ships");
 
 		const [later] = await s.branches();
 		if (!later) throw new Error("No open branch");

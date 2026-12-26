@@ -15,6 +15,7 @@ function setup(branchMarkdown = "Owner text.") {
 		reject: (error: Error) => void;
 	}[] = [];
 	const states: SuggestionSaveState[] = [];
+	const sentAt: string[][] = [];
 	const saver = new SuggestionSaver({
 		parentNodeId: "owner-node",
 		parentMarkdown: "Owner text.",
@@ -27,14 +28,17 @@ function setup(branchMarkdown = "Owner text.") {
 					reject,
 				});
 			}),
-		onChange: (state) => states.push(state),
+		onChange: (state) => {
+			states.push(state);
+			sentAt.push(saver.base.sent?.map(({ nodeId }) => nodeId) ?? []);
+		},
 	});
 	const answer = async (index: number, error?: Error) => {
 		if (error) calls[index]?.reject(error);
 		else calls[index]?.resolve();
 		await new Promise((resolve) => setTimeout(resolve, 0));
 	};
-	return { saver, calls, states, answer };
+	return { saver, calls, states, sentAt, answer };
 }
 
 describe("SuggestionSaver", () => {
@@ -119,6 +123,12 @@ describe("SuggestionSaver", () => {
 		await answer(3);
 		expect(calls[3]?.node).toEqual(calls[2]?.node);
 		expect(saver.base.sent).toBeUndefined();
+	});
+
+	it("names a save before it leaves, so a crash after it cannot hide it", async () => {
+		const { saver, calls, sentAt } = setup();
+		saver.save("Owner text. One.", null);
+		expect(sentAt.at(-1)).toEqual([calls[0]?.node.nodeId]);
 	});
 
 	it("still takes them back when a later text is refused", async () => {

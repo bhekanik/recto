@@ -118,13 +118,13 @@ export class SuggestionSaver {
 		if (this.isSending || this.isHeld) return;
 		this.isSending = true;
 		for (let next = this.textToSend; next; next = this.textToSend) {
-			this.onChange({ isPending: true, failure: this.failure });
 			const { markdown, selection } = next;
 			const earlier = this.unanswered;
 			const last = earlier.at(-1);
 			const isRepeat = last?.markdown === markdown;
 			const node = isRepeat ? last.node : this.nextNode(markdown, selection);
 			if (!isRepeat) this.unanswered = [...earlier, { node, markdown }];
+			this.onChange({ isPending: true, failure: this.failure });
 			try {
 				await this.send(node);
 			} catch (error) {

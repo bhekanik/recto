@@ -890,7 +890,7 @@ export const acknowledge = mutation({
 		await clearActiveRun(ctx, run);
 		if (run.kind === "transform" && run.status === "failed") {
 			return {
-				acknowledged: false as const,
+				acknowledged: run.acknowledgedAt !== undefined,
 				status: run.status,
 				errorCode: run.errorCode,
 			};

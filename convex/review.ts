@@ -546,7 +546,9 @@ async function forkUnder(
 		return parent.nodeId;
 	}
 	const branch = parent.branchId && (await ctx.db.get(parent.branchId));
-	if (branch?.headNodeId === parent.nodeId && branch.forkNodeId) {
+	const isInBranch =
+		branch?.status === "open" || branch?.headNodeId === parent.nodeId;
+	if (isInBranch && branch?.forkNodeId) {
 		return branch.forkNodeId;
 	}
 	try {
