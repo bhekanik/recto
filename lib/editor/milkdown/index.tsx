@@ -53,6 +53,7 @@ import {
 import type { BridgeSession } from "@/lib/bridge/coordinator";
 
 import { BRIDGE_META } from "@/lib/bridge/protocol";
+import { applyEdits, carryEdits, carryOffset } from "@/lib/editor/carry-edits";
 import { blocksInRamp, focusBlurStyle } from "@/lib/editor/focus-blur";
 import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
@@ -134,6 +135,11 @@ function toDocument(
 ): string {
 	const markdown = composeFrontmatter(meta, body, seeded.frontmatter);
 	return seeded.canonical ? normalizeMarkdown(markdown) : markdown;
+}
+
+/** All that a reader sees of a document, without its spaces and empty lines. */
+function inkOf(markdown: string): string {
+	return markdown.replace(/<br \/>|&#x20;|\s+/g, "");
 }
 
 const rectoSlash = slashFactory("RECTO_SLASH");
@@ -356,6 +362,53 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			} finally {
 				programmaticRef.current = false;
 			}
+		});
+		const markCaretRef = useRef((): string | null => {
+			const editor = editorRef.current;
+			if (!editor) return null;
+			try {
+				const { state } = editor.ctx.get(editorViewCtx);
+				const marked = state.tr.insertText(
+					CARET_SENTINEL,
+					state.selection.head,
+				).doc;
+				const sources = markdownSourceKey.getState(state);
+				return toDocument(
+					seededRef.current,
+					metaRef.current,
+					editor.ctx.get(documentSerializerCtx)(marked, sources),
+				);
+			} catch {
+				return null;
+			}
+		});
+		/** Show a body that holds the caret's mark, and put the caret in its place. */
+		const showMarkedRef = useRef((body: string): boolean => {
+			const editor = editorRef.current;
+			if (!editor) return false;
+			const quiet = { addToHistory: false, deferWhileComposing: false };
+			programmaticRef.current = true;
+			try {
+				if (!editor.action(setMarkdown(body, quiet))) return false;
+			} finally {
+				programmaticRef.current = false;
+			}
+			const view = editor.ctx.get(editorViewCtx);
+			let at = -1;
+			view.state.doc.descendants((node, pos) => {
+				const index = node.text?.indexOf(CARET_SENTINEL) ?? -1;
+				if (index >= 0) at = pos + index;
+				return at < 0;
+			});
+			if (at < 0) return false;
+			const tr = view.state.tr.delete(at, at + CARET_SENTINEL.length);
+			view.dispatch(
+				tr
+					.setSelection(TextSelection.create(tr.doc, at))
+					.setMeta(BRIDGE_META, true)
+					.setMeta("addToHistory", false),
+			);
+			return true;
 		});
 		const onMetaRef = useRef(onMeta);
 		// The focus plugin is long-lived; it reads current settings through refs so
@@ -741,6 +794,28 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				onMetaRef.current?.(meta);
 				showSeedRef.current(opts?.programmatic ?? false);
 			},
+			takeChanges(this: EditorHandle, markdown: string) {
+				reportLastEdit();
+				const before = readDocumentRef.current();
+				const marked = markCaretRef.current();
+				const caret = marked === null ? null : caretOffsetIn(marked, before);
+				this.seed(markdown, { programmatic: true });
+				if (marked === null || before.trim() === "") return;
+
+				const edits = carryEdits(marked, before, markdown);
+				const { body } = splitFrontmatter(applyEdits(marked, edits));
+				if (
+					showMarkedRef.current(body) &&
+					inkOf(readDocumentRef.current()) === inkOf(markdown)
+				) {
+					return;
+				}
+				showSeedRef.current(true);
+				this.importMarkdownCaret?.(
+					markdown,
+					carryOffset(before, markdown, caret ?? before.length),
+				);
+			},
 			getCanonicalMarkdown() {
 				return readDocumentRef.current();
 			},
@@ -947,26 +1022,10 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				return parserRef.current;
 			},
 			getMarkdownCaret() {
-				const editor = editorRef.current;
-				if (!editor) return null;
-				try {
-					const { state } = editor.ctx.get(editorViewCtx);
-					const serialize = editor.ctx.get(documentSerializerCtx);
-					const marked = state.tr.insertText(
-						CARET_SENTINEL,
-						state.selection.head,
-					).doc;
-					return caretOffsetIn(
-						toDocument(
-							seededRef.current,
-							metaRef.current,
-							serialize(marked, markdownSourceKey.getState(state)),
-						),
-						readDocumentRef.current(),
-					);
-				} catch {
-					return null;
-				}
+				const marked = markCaretRef.current();
+				return marked === null
+					? null
+					: caretOffsetIn(marked, readDocumentRef.current());
 			},
 			getSelectedMarkdown() {
 				const editor = editorRef.current;

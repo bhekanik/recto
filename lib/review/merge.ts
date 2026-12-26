@@ -1,8 +1,8 @@
 import { diffLines, diffWordsWithSpace } from "diff";
 import type { DiffGranularity, DiffRun } from "../history/diff";
-import { computePatch, type TextPatch } from "../history/patch";
+import type { TextPatch } from "../history/patch";
 
-type Range = { from: number; to: number };
+export type Range = { from: number; to: number };
 
 export type MergeConflict = { current: Range; merged: Range };
 
@@ -140,7 +140,7 @@ function changedRanges(ours: SlidingEdit[], theirs: SlidingEdit[]): Range[] {
 	return joined;
 }
 
-function render(base: string, range: Range, edits: TextPatch[]): string {
+export function render(base: string, range: Range, edits: TextPatch[]): string {
 	let out = "";
 	let cursor = range.from;
 	for (const edit of edits) {
@@ -150,137 +150,12 @@ function render(base: string, range: Range, edits: TextPatch[]): string {
 	return out + base.slice(cursor, range.to);
 }
 
-const UNSPACED =
-	/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
-
-function isInWord(char: string | undefined): boolean {
-	return (
-		char !== undefined && /[\p{L}\p{N}_]/u.test(char) && !UNSPACED.test(char)
-	);
-}
-
-/** The smallest form of an edit, moved off the middle of a word if it can. */
-function trimEdit(base: string, edit: TextPatch): TextPatch {
-	const patch = computePatch(base.slice(edit.from, edit.to), edit.insert);
-	let from = edit.from + patch.from;
-	let { insert } = patch;
-	if (patch.from !== patch.to) {
-		return { from, to: edit.from + patch.to, insert };
-	}
-	while (
-		isInWord(base[from - 1]) &&
-		isInWord(base[from]) &&
-		base[from - 1] === insert.at(-1)
-	) {
-		from--;
-		insert = base[from] + insert.slice(0, -1);
-	}
-	return { from, to: from, insert };
-}
-
-function sharedStart(a: string[], b: string[]): string[] {
-	let length = 0;
-	while (length < a.length && a[length] === b[length]) length++;
-	const shared = a.slice(0, length);
-	return shared.some((token) => /[\p{L}\p{N}]/u.test(token)) ? shared : [];
-}
-
-function inOrder(before: string, first: string, second: string): string {
-	const start = first.replace(/&#x20;(?=\n*$)/, "");
-	const last = start.at(-1);
-	if (last === undefined || /^(\s|$)/.test(second)) return start + second;
-	if (last === "\n") {
-		return `${start}${before.endsWith("\n") ? "" : "\n"}${second}`;
-	}
-	const isSpaced =
-		/\s/.test(last) || (UNSPACED.test(last) && UNSPACED.test(second[0] ?? ""));
-	return `${start}${isSpaced ? "" : " "}${second}`;
-}
-
-function insertBoth(
-	before: string,
-	current: string,
-	branch: string,
-): string | null {
-	const tokens = (text: string): string[] =>
-		text.match(/[\p{L}\p{M}\p{N}_]+|\s+|[\s\S]/gu) ?? [];
-	const start = sharedStart(tokens(current), tokens(branch)).join("");
-	let end = sharedStart(
-		tokens(current.slice(start.length)).reverse(),
-		tokens(branch.slice(start.length)).reverse(),
-	)
-		.reverse()
-		.join("");
-	let own = current.slice(start.length, current.length - end.length);
-	let other = branch.slice(start.length, branch.length - end.length);
-	const place = before + start;
-	if (
-		!/(^|\n)$/.test(place) &&
-		/^[^\n]*\n$/.test(own) &&
-		other.endsWith("\n")
-	) {
-		own = own.slice(0, -1);
-		other = other.slice(0, -1);
-		end = `\n${end}`;
-	}
-	const wordEnd = isInWord(place.at(-1))
-		? (other.match(/^[\p{L}\p{N}_]+/u)?.[0] ?? "")
-		: "";
-	if (wordEnd !== "" && isInWord(own[0])) return null;
-	const rest = other.slice(wordEnd.length);
-	return start + wordEnd + inOrder(place + wordEnd, own, rest) + end;
-}
-
-/** Null when `ours` takes text out, or when both changed one word. */
-function keepAdditions(
-	before: string,
-	base: string,
-	range: Range,
-	ours: TextPatch[],
-	theirs: TextPatch[],
-): string | null {
-	const own = ours.map((edit) => trimEdit(base, edit));
-	const other = theirs.map((edit) => trimEdit(base, edit));
-	if (own.some(({ from, to }) => from !== to)) return null;
-	let text = "";
-	let cursor = range.from;
-	let last: { edit: TextPatch; isOwn: boolean } | null = null;
-	while (own[0] || other[0]) {
-		const isOwn = !other[0] || (own[0]?.from ?? Infinity) <= other[0].from;
-		const edit = isOwn ? own.shift() : other.shift();
-		if (!edit || edit.from < cursor) return null;
-		const between = base.slice(cursor, edit.from);
-		if (
-			last &&
-			last.isOwn !== isOwn &&
-			[...between].every(isInWord) &&
-			isInWord(last.edit.insert.at(-1) ?? base[last.edit.from - 1]) &&
-			isInWord(edit.insert[0] ?? base[edit.to])
-		) {
-			return null;
-		}
-		text += between;
-		cursor = edit.to;
-		if (isOwn && other[0]?.from === edit.from && other[0].to === edit.from) {
-			const both = insertBoth(before + text, edit.insert, other[0].insert);
-			if (both === null) return null;
-			other.shift();
-			text += both;
-			last = null;
-			continue;
-		}
-		text += edit.insert;
-		last = { edit, isOwn };
-	}
-	return text + base.slice(cursor, range.to);
-}
-
 export function mergeBranch(
 	base: string,
 	current: string,
 	branch: string,
 	maxEditLength = MAX_EDIT_LENGTH,
-	keepsAdditions = false,
+	keepBoth?: (place: Range, own: string, other: string) => string | null,
 ): BranchMerge {
 	if (current === base || current === branch) {
 		return { markdown: branch, conflicts: [], kept: [] };
@@ -315,51 +190,26 @@ export function mergeBranch(
 		const firstTheirs = nextTheirs;
 		while ((theirs[nextTheirs]?.from ?? Infinity) <= range.to) nextTheirs++;
 
-		const ownEdits = ours.slice(firstOurs, nextOurs);
-		const otherEdits = theirs.slice(firstTheirs, nextTheirs);
-		const own = render(base, range, ownEdits);
-		const other = render(base, range, otherEdits);
+		const own = render(base, range, ours.slice(firstOurs, nextOurs));
+		const other = render(base, range, theirs.slice(firstTheirs, nextTheirs));
 		const text = nextTheirs > firstTheirs ? other : own;
 		if (text === own) {
 			keep(own, true);
 			continue;
 		}
 		const both =
-			keepsAdditions && nextOurs > firstOurs
-				? keepAdditions(markdown, base, range, ownEdits, otherEdits)
-				: null;
-		if (both !== null) {
-			markdown += both;
-			currentOffset += own.length;
-			continue;
-		}
-		if (nextOurs > firstOurs) {
+			nextOurs > firstOurs ? (keepBoth?.(range, own, other) ?? null) : null;
+		if (nextOurs > firstOurs && both === null) {
 			conflicts.push({
 				current: { from: currentOffset, to: currentOffset + own.length },
 				merged: { from: markdown.length, to: markdown.length + text.length },
 			});
 		}
-		markdown += text;
+		markdown += both ?? text;
 		currentOffset += own.length;
 	}
 	keep(base.slice(cursor), false);
 	return { markdown, conflicts: markdown === current ? [] : conflicts, kept };
-}
-
-/** Where `offset` in `before` falls in `after`, beside the same words. */
-export function carryOffset(
-	before: string,
-	after: string,
-	offset: number,
-): number {
-	let shift = 0;
-	for (const { from, to, insert } of textEdits(before, after)) {
-		if (from >= offset) break;
-		if (to > offset)
-			return from + shift + Math.min(offset - from, insert.length);
-		shift += insert.length - (to - from);
-	}
-	return offset + shift;
 }
 
 type PreviewRuns = { runs: DiffRun[]; wholeDraft: boolean };

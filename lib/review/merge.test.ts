@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { applyAcceptedHunks, diffRuns, groupHunks } from "@/lib/history/diff";
-import {
-	type BranchMerge,
-	carryOffset,
-	conflictHunks,
-	mergeBranch,
-} from "./merge";
+import { type BranchMerge, conflictHunks, mergeBranch } from "./merge";
 
 const TOKENS = ["the ", "cat ", "sat. ", "\n\n", "\r\n", "😀 ", "漢字", "- "];
 const REPEATED = ["the ", "cat ", "sat. ", "\n", "a ", "b ", "X "];
@@ -174,66 +169,5 @@ describe("mergeBranch", () => {
 		expect(markdown).toBe(
 			`Intro.\n${text("b")}\nEnd.\n\nWritten by the owner.\n`,
 		);
-	});
-});
-
-describe("mergeBranch keeping what both sides added", () => {
-	it.each([
-		[
-			"at the same place",
-			"One.\n",
-			"One. Two.\n",
-			"One. Six.\n",
-			"One. Two. Six.\n",
-		],
-		["in an empty document", "", "Two\n", "Six\n", "Two\n\nSix\n"],
-		[
-			"as paragraphs",
-			"One\n",
-			"One\n\nTwo\n",
-			"One\n\nSix\n",
-			"One\n\nTwo\n\nSix\n",
-		],
-		["as list items", "- a\n", "- a\n- b\n", "- a\n- c\n", "- a\n- b\n- c\n"],
-		["after text both have", "", "Two more\n", "Two mine\n", "Two more mine\n"],
-		["when one finished a word", "St\n", "St six\n", "Start\n", "Start six\n"],
-		["around a word the other finished", " a", " b a c", " ab d", " b ab c d"],
-		["with no spaces in the script", "漢\n", "漢字\n", "漢語\n", "漢字語\n"],
-		[
-			"beside a trailing space",
-			"x\n",
-			"x two&#x20;\n",
-			"x six\n",
-			"x two six\n",
-		],
-	])("keeps both %s", (_name, base, current, branch, expected) => {
-		const merge = mergeBranch(base, current, branch, undefined, true);
-		expect(merge.markdown).toBe(expected);
-		expect(merge.conflicts).toEqual([]);
-	});
-
-	it.each([
-		["finished the same word", "Sta\n", "Start\n", "Stay\n"],
-		["changed the same word", "One cat.\n", "One dog.\n", "One cow.\n"],
-		[
-			"typed on where the other took text out",
-			"One two\n",
-			"One\n",
-			"One two six\n",
-		],
-	])("keeps the branch and reports it when both %s", (_name, base, current, branch) => {
-		const merge = mergeBranch(base, current, branch, undefined, true);
-		expect(merge.markdown).toBe(branch);
-		expect(merge.conflicts).toHaveLength(1);
-	});
-});
-
-describe("carryOffset", () => {
-	it.each([
-		["after an earlier insertion", "one two", "zero one two", 3, 8],
-		["before text added right there", "one two", "one two three", 7, 7],
-		["after an earlier deletion", "one two three", "one three", 13, 9],
-	])("stays beside the same words %s", (_name, before, after, at, expected) => {
-		expect(carryOffset(before, after, at)).toBe(expected);
 	});
 });

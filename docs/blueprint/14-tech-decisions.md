@@ -990,14 +990,25 @@ headless saves outright. That is a follow-up, deliberately not in this change.
   command here that needs a node, commits it; opening or picking a pane does not.
 - **Words typed in a window stay in that window when another device moves the
   head.** When the server refused a commit that holds typed text, the projection
-  joins three texts with `mergeBranch`: the last text this device and the server
-  both had, the text of the new head, and the text on screen. Where both changed
-  the same place, the text on screen wins and the other text is in History. Where
-  both only added text, both stay, the other device's first. The joined text goes
-  out as an ordinary child of the new head, and the draft copy in the browser
-  holds it until the server has it. A refused undo, redo, branch switch or version
-  restore with no typing after it still adopts the other head. A reload before
-  the join follows ADR-41: the words are in History, with a notice.
+  joins three texts (`lib/history/join-typed.ts`): the last text this device and
+  the server both had, the text of the new head, and the text on screen. Changes
+  in different places both stay. At one place, both stay only when that is
+  certainly safe: both sides only added text, each addition goes in whole and
+  unchanged, the other device's first, and they are either plain words on one
+  line between whole words, or whole paragraphs of plain text. The result is
+  parsed again: its blocks must be the blocks of both sides, in canonical
+  Markdown. Text that one side already has from the other stays once. In all
+  other cases, such as two list items, table rows, code blocks or additions that
+  start with the same word, the text on screen stays whole, the other text is in
+  History, and a notice says so. The same is true when the shared text is gone.
+  The join never builds text from pieces of the two additions; that broke
+  tables, code and emoji. The joined text goes out as an ordinary child of the
+  new head, and the draft copy in the browser holds it until the server has it.
+  Editors show the change around the caret (`takeChanges`), because canonical
+  Markdown has no space or empty paragraph at the end, and the next word would
+  join the last one. A refused undo, redo, branch switch or version restore with
+  no typing after it still adopts the other head. A reload before the join
+  follows ADR-41: the words are in History, with a notice.
 - A surface that cannot hold text (the preview lens, whose `seed` is a no-op)
   must DEFER a projection rather than complete one. Advancing the pointer
   against it would leave the tree asserting a projection no editor received.

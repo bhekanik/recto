@@ -9,7 +9,6 @@ import type { EditorHandle } from "@/lib/editor/handle";
 import { snapshotText, type TextSnapshot } from "@/lib/editor/text-snapshot";
 import { normalizeMarkdown } from "@/lib/markdown";
 import { caretAtOffset } from "@/lib/modes/caret";
-import { carryOffset, mergeBranch } from "@/lib/review/merge";
 import {
 	type DraftLineage,
 	newProjectionId,
@@ -25,6 +24,7 @@ import {
 	GroupingController,
 	type NodeSelection,
 } from "./grouping";
+import { joinTyped } from "./join-typed";
 import {
 	childrenByParent,
 	type DocNode,
@@ -1587,6 +1587,9 @@ export function useDocumentHistory(args: {
 				controller.flush();
 			} else {
 				controller.commitUnchanged(null);
+				if (!unsavedTextNodeIdsRef.current.has(before)) {
+					unsavedTextNodeIdsRef.current.delete(controller.currentNodeId);
+				}
 			}
 			const after = controller.currentNodeId;
 			if (after === before) writingOverrideRef.current = null;
@@ -1707,6 +1710,7 @@ export function useDocumentHistory(args: {
 		inFlightRef.current.clear();
 		unansweredNodeIdsRef.current.clear();
 		unsavedTextNodeIdsRef.current.clear();
+		heldDraftRef.current = null;
 		resyncProjectionIdRef.current = null;
 
 		// The discarded commits created nodes the server never received. Left in
@@ -1918,10 +1922,9 @@ export function useDocumentHistory(args: {
 				held?.revision === confirmedPointerRevisionRef.current
 					? held.markdown
 					: materializeAt(confirmedHeadNodeIdRef.current ?? "");
-			if (base === null) return false;
-			const merge = mergeBranch(base, theirs, typed, undefined, true);
-			editorText = merge.markdown;
-			isTheirTextReplaced = merge.conflicts.length > 0;
+			const join = joinTyped(base, theirs, typed);
+			editorText = join.markdown;
+			isTheirTextReplaced = join.isTheirTextReplaced;
 		}
 		const isJoined = editorText !== theirs;
 
@@ -1932,18 +1935,8 @@ export function useDocumentHistory(args: {
 		// forever waiting for an editor it does not have.
 		const handle = getHandleRef.current();
 		if (handle && !handle.readOnly && editorText !== typed) {
-			if (isJoined && typed !== null) {
-				const caret = carryOffset(
-					typed,
-					editorText,
-					handle.getMarkdownCaret?.() ?? handle.exportCaret().head,
-				);
-				handle.seed(editorText, { programmatic: true });
-				if (handle.importMarkdownCaret) {
-					handle.importMarkdownCaret(editorText, caret);
-				} else {
-					handle.importCaret(caretAtOffset(caret, editorText.length));
-				}
+			if (handle.takeChanges) {
+				handle.takeChanges(editorText);
 			} else {
 				const caretBefore = handle.exportCaret().head;
 				handle.seed(editorText, { programmatic: true });
@@ -1985,7 +1978,7 @@ export function useDocumentHistory(args: {
 			publishProjection(
 				editorText,
 				"local",
-				serverUpdatedAt ?? 0,
+				Math.max(serverUpdatedAt ?? 0, getBaselineUpdatedAt?.() ?? 0),
 				newProjectionId(),
 				{ kind: "draft", serverMarkdown: theirs },
 			);

@@ -1,0 +1,134 @@
+import { act, createElement, createRef } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+	CodeMirrorEditor,
+	type CodeMirrorEditorHandle,
+} from "./codemirror/editor";
+import { MilkdownEditor, type MilkdownEditorHandle } from "./milkdown";
+
+let root: Root;
+
+beforeEach(() => {
+	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+	root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+
+afterEach(() => {
+	act(() => root.unmount());
+	document.body.replaceChildren();
+});
+
+async function openRich() {
+	const ref = createRef<MilkdownEditorHandle>();
+	await act(async () => root.render(createElement(MilkdownEditor, { ref })));
+	await vi.waitFor(() => expect(ref.current?.getPmView()).toBeTruthy());
+	const handle = ref.current;
+	const view = handle?.getPmView();
+	if (!handle || !view) throw new Error("the editor is not ready");
+	return {
+		handle,
+		type: (keys: string) =>
+			act(() => {
+				for (const key of keys) {
+					const enter = new KeyboardEvent("keydown", {
+						key: "Enter",
+						shiftKey: key === "\v",
+					});
+					if (key !== "\n" && key !== "\v") {
+						view.dispatch(view.state.tr.insertText(key));
+					} else {
+						view.someProp("handleKeyDown", (press) => press(view, enter));
+					}
+				}
+			}),
+	};
+}
+
+describe("Rich shows another device's changes around the writer's caret", () => {
+	it.each([
+		["a space after a word", "One.\n", "One.", " two "],
+		["a new paragraph", "One.\n", "One.", "\n"],
+		["a space in a new paragraph", "One.\n", "One.", "\n "],
+		["two new paragraphs", "One.\n", "One.", "\n\n"],
+		["a new line in a paragraph", "One.\n", "One.", "\v"],
+		["a space in a heading", "# One\n", "One", " "],
+		["a new paragraph under a heading", "# One\n", "One", "\n"],
+		["a new list item", "- one\n", "one", "\n"],
+		["a paragraph after a list", "- one\n", "one", "\n\n"],
+		["a new paragraph in a quote", "> one\n", "one", "\n"],
+		["a space before another paragraph", "One.\n\nLast.\n", "One.", " "],
+		["a paragraph before another", "One.\n\nLast.\n", "One.", "\n"],
+		["a blank paragraph before another", "One.\n\nLast.\n", "One.", "\n "],
+		["a space in a sentence", "One three.\n", "One", " "],
+		["a space in a table", "| a |\n| - |\n| c |\n", "c", " "],
+		["a space after bold text", "One **two**\n", "two", " "],
+	])("%s", async (_, saved, before, first) => {
+		const { handle, type } = await openRich();
+		const typeBoth = (takeChanges: () => void) => {
+			act(() => handle.seed(saved, { programmatic: true }));
+			handle.importMarkdownCaret?.(
+				saved,
+				saved.indexOf(before) + before.length,
+			);
+			type(first);
+			act(takeChanges);
+			type("next");
+			return handle.getCanonicalMarkdown();
+		};
+		const alone = typeBoth(() => {});
+		expect(alone).toContain("next");
+		const joined = typeBoth(() =>
+			handle.takeChanges?.(`Start\n\n${handle.getCanonicalMarkdown()}`),
+		);
+		expect(joined).toBe(`Start\n\n${alone}`);
+	});
+});
+
+it("shows the other device's first words in an empty Rich document as they are", async () => {
+	const { handle } = await openRich();
+	act(() => handle.takeChanges?.("Start\n"));
+	expect(handle.getPmView()?.state.doc.toString()).toBe(
+		'doc(paragraph("Start"))',
+	);
+});
+
+async function openRaw(text: string, caret = text.length) {
+	const ref = createRef<CodeMirrorEditorHandle>();
+	await act(async () =>
+		root.render(createElement(CodeMirrorEditor, { ref, vimEnabled: false })),
+	);
+	const view = ref.current?.getCmView();
+	if (!ref.current || !view) throw new Error("the editor is not ready");
+	view.dispatch({
+		changes: { from: 0, insert: text },
+		selection: { anchor: caret },
+	});
+	return { handle: ref.current, view };
+}
+
+describe("Raw puts another device's changes in the text as it was typed", () => {
+	it.each([
+		["a space", "One "],
+		["a new line", "One\n"],
+		["empty lines", "One\n\n\n"],
+		["unfinished bold", "One **tw"],
+		["an unfinished link", "One [two](htt"],
+		["a new list item", "- one\n- "],
+		["an open code block", "```js\nlet a"],
+	])("%s", async (_, text) => {
+		const { handle, view } = await openRaw(text);
+		const typed = handle.getCanonicalMarkdown();
+		act(() => handle.takeChanges?.(`Start\n\n${typed}`));
+		const { head } = view.state.selection.main;
+		expect(view.state.sliceDoc(0, head)).toBe(`Start\n\n${text}`);
+	});
+
+	it("shows the canonical text where the typed text can't take the changes", async () => {
+		const { handle, view } = await openRaw("```js\nlet a");
+		act(() => handle.takeChanges?.("```js\nlet a\n```\n\nStart\n"));
+		expect(view.state.doc.toString()).toBe("```js\nlet a\n```\n\nStart\n");
+		expect(view.state.selection.main.head).toBe("```js\nlet a".length);
+	});
+});
