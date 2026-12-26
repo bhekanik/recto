@@ -459,23 +459,19 @@ export function useLab({
 			}
 			answersRef.current.set(key, outcome.result.rewrites);
 			if (live() !== draft) {
-				const moved = recallRewrites(issue);
-				if (!moved) say(DRAFT_CHANGED, "info");
-				return moved;
+				say(DRAFT_CHANGED, "info");
+				return null;
 			}
 			const texts = fittingRewrites(draft, range, outcome.result.rewrites);
 			return { documentId, draft, passage, from: range.from, texts };
 		},
-		[
-			canStart,
-			setBusy,
-			sentenceWith,
-			recallRewrites,
-			live,
-			request,
-			runRewrite,
-			savedAs,
-		],
+		[canStart, setBusy, sentenceWith, live, request, runRewrite, savedAs],
+	);
+
+	const isCurrentRewrite = useCallback(
+		({ documentId, draft }: Rewrites) =>
+			documentRef.current === documentId && live() === draft,
+		[live],
 	);
 
 	const applyRewrite = useCallback(
@@ -840,6 +836,7 @@ export function useLab({
 		suggestAtCaret,
 		rewriteIssue,
 		recallRewrites,
+		isCurrentRewrite,
 		applyRewrite,
 		toggle,
 		walk,

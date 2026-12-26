@@ -980,20 +980,24 @@ describe("a click on a marked word", () => {
 		const { ask, lab, surface } = await mount(COPY, COPY);
 		await ask();
 		mark(surface);
-		expect(lab().recallRewrites(issue)).not.toBeNull();
+		const known = lab().recallRewrites(issue);
+		if (!known) throw new Error("no answer");
+		expect(lab().isCurrentRewrite(known)).toBe(true);
 		expect(lab().recallRewrites({ ...issue, message: "Too long." })).toBeNull();
 		surface.type("forms", "shapes");
+		expect(lab().isCurrentRewrite(known)).toBe(false);
 		expect(lab().recallRewrites(issue)).toBeNull();
 	});
 
-	it("shows the answer when other words changed while Assist wrote", async () => {
-		const { ask, surface } = await mount(COPY, COPY);
+	it("shows nothing when other words changed while Assist wrote, and keeps the answer", async () => {
+		const { ask, lab, surface } = await mount(COPY, COPY);
 		mark(surface);
 		runReview.mockImplementationOnce(async () => {
 			surface.type(COPY, `New words.\n\n${COPY}`);
 			return { rewrites: ["It has forms."] };
 		});
-		expect(await ask()).toMatchObject({
+		expect(await ask()).toBeNull();
+		expect(lab().recallRewrites(issue)).toMatchObject({
 			draft: `New words.\n\n${COPY}`,
 			from: 12,
 			texts: ["It has forms."],

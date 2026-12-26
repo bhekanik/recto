@@ -1606,6 +1606,7 @@ function StudioWorkspace() {
 							turnOn: toggleAiEnabled,
 							ask: lab.rewriteIssue,
 							recall: lab.recallRewrites,
+							isCurrent: lab.isCurrentRewrite,
 							apply: lab.applyRewrite,
 						}}
 					/>

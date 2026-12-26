@@ -1,14 +1,7 @@
 "use client";
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import {
-	type RefObject,
-	useCallback,
-	useEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -38,7 +31,7 @@ import {
 	useActiveCheck,
 } from "@/lib/proofing/active-check";
 import { CATEGORY_LABELS, fixLabel } from "@/lib/proofing/labels";
-import { type Issue, isCorrectness } from "@/lib/proofing/types";
+import { isCorrectness } from "@/lib/proofing/types";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { toast } from "@/lib/ui/toast";
 import type { Rewrites } from "@/lib/writing/rewrites";
@@ -63,11 +56,11 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 		rewrites: Rewrites;
 	} | null>(null);
 	const [isAsking, setIsAsking] = useState(false);
-	const [failedId, setFailedId] = useState<string | null>(null);
 	const rewritingRef = useRef(rewriting);
 	rewritingRef.current = rewriting;
 	const wantedRef = useRef(issue);
 	wantedRef.current = issue;
+	const checkedRef = useRef(issue);
 
 	const word = issue && dictionaryWord(issue);
 	const canRewrite =
@@ -81,7 +74,7 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 		!isRequested &&
 		open?.by === "click" &&
 		rewriting?.availability === "ready" &&
-		failedId !== issue?.id;
+		!open.isStopped;
 	const isRewriting = canRewrite && (isRequested || isAutomatic);
 
 	const wantedId =
@@ -91,11 +84,17 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 		answer?.id !== issue?.id
 			? issue?.id
 			: undefined;
+	const openId = issue?.id;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another mark makes the answer old
+	useEffect(() => {
+		setAnswer(null);
+	}, [openId]);
 	useEffect(() => {
 		if (!wantedId) return;
 		const known =
 			wantedRef.current && rewritingRef.current?.recall(wantedRef.current);
 		if (known?.texts.length) {
+			checkedRef.current = wantedRef.current;
 			setAnswer({ id: wantedId, rewrites: known });
 			return;
 		}
@@ -108,47 +107,36 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 				.ask(wanted, { isQuiet: isAutomatic })
 				.finally(() => setIsAsking(false));
 			if (wantedRef.current?.id !== wantedId) return;
-			if (rewrites) setAnswer({ id: wantedId, rewrites });
-			else {
-				setFailedId(wantedId);
-				stopRewrite(wantedId);
-			}
+			if (rewrites) {
+				checkedRef.current = wantedRef.current;
+				setAnswer({ id: wantedId, rewrites });
+			} else stopRewrite(wantedId);
 		};
 		const timer = setTimeout(ask, isAutomatic ? SETTLE_MS : 0);
 		return () => clearTimeout(timer);
 	}, [wantedId, isAutomatic]);
 
 	const documentId = check?.documentId;
-	const answerRef = useRef(answer);
-	answerRef.current = answer;
-	const refresh = useCallback((shown: Issue | undefined) => {
-		const { current } = answerRef;
-		if (!current || current.id !== shown?.id) return;
-		const rewrites = rewritingRef.current?.recall(shown);
-		if (!rewrites) {
-			setAnswer(null);
-			setFailedId(current.id);
-			stopRewrite(current.id);
-		} else if (rewrites.texts.join("\n") !== current.rewrites.texts.join("\n"))
-			setAnswer({ id: current.id, rewrites });
-	}, []);
-	useEffect(() => refresh(issue), [issue, refresh]);
 	useEffect(() => {
 		if (!answer) return;
+		const takeAway = () => {
+			setAnswer(null);
+			stopRewrite(answer.id);
+		};
+		if (checkedRef.current !== issue) {
+			checkedRef.current = issue;
+			if (!rewritingRef.current?.isCurrent(answer.rewrites)) {
+				takeAway();
+				return;
+			}
+		}
 		const onChange = (event: Event) => {
 			const { detail } = event as CustomEvent<{ documentId: string }>;
-			if (detail.documentId === documentId) refresh(wantedRef.current);
+			if (detail.documentId === documentId) takeAway();
 		};
 		window.addEventListener(EDITOR_CHANGE_EVENT, onChange);
 		return () => window.removeEventListener(EDITOR_CHANGE_EVENT, onChange);
-	}, [answer, documentId, refresh]);
-
-	const openId = issue?.id;
-	useEffect(() => {
-		if (openId) return;
-		setAnswer(null);
-		setFailedId(null);
-	}, [openId]);
+	}, [answer, issue, documentId]);
 
 	useEffect(() => {
 		const onPick = (event: Event) => {
@@ -330,10 +318,8 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 						rewrites={answer?.id === issue.id ? answer.rewrites : null}
 						onUse={(text) => {
 							if (!answer) return;
-							const current = rewriting.recall(issue) ?? answer.rewrites;
-							if (!rewriting.apply(current, text)) {
+							if (!rewriting.apply(answer.rewrites, text)) {
 								setAnswer(null);
-								setFailedId(issue.id);
 								stopRewrite(issue.id);
 								return;
 							}
