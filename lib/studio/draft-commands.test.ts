@@ -242,6 +242,53 @@ describe("commands on selected text in Markdown mode", () => {
 		expect(draft.canonical()).toContain("see \\[draft].  Tail.");
 	});
 
+	it("keeps the bold around a passage that is stashed or rewritten", async () => {
+		vi.stubGlobal("fetch", async () => new Response("new text"));
+		const draft = await openDraft("One **two three four** five. A. End.\n");
+		await act(async () => draft.select("four** five"));
+		await draft.run(({ overflow }) => overflow.stash());
+		expect(draft.notes()).toBe("**four** five");
+		expect(draft.canonical()).toBe("One **two three** . A. End.\n");
+		await act(async () => draft.select("One **two"));
+		await draft.run(({ ai }) => ai.summonAiTransform());
+		const snapshot = draft.use().ai.aiPopover.selection;
+		if (!snapshot) throw new Error("Nothing is selected");
+		expect(snapshot.selection).toBe("One **two**");
+		await draft.run(({ ai }) =>
+			ai.aiTransform.transform({
+				instruction: "tighten",
+				instructionLabel: "tighten",
+				snapshot,
+			}),
+		);
+		vi.unstubAllGlobals();
+		expect(draft.recorded()).toBe("new text **three** . A. End.\n");
+	});
+
+	it("acts on no other word when only spaces are selected", async () => {
+		const draft = await openDraft("Alpha beta gamma.\n");
+		await act(async () => draft.select(" "));
+		await draft.run(async ({ alternatives, ai, writing }) => {
+			alternatives.open();
+			ai.summonAiTransform();
+			writing.toggleGhost();
+		});
+		const { alternatives, ai } = draft.use();
+		expect(alternatives.targets).toBeNull();
+		expect(ai.aiPopover.selection).toBeNull();
+		expect(alternatives.writing().ghosts).toEqual([]);
+	});
+
+	it("gives the caret in a draft that holds private-use characters", async () => {
+		const draft = await openDraft("");
+		await act(async () => draft.type(0, 0, "A \uE000\uE002 a_b and target.\n"));
+		const anchor = draft.typed().indexOf("target");
+		await act(async () => draft.view().dispatch({ selection: { anchor } }));
+		expect(draft.handle()?.getMarkdownCaret?.()).toBe(
+			draft.canonical().indexOf("target"),
+		);
+	});
+
 	it("moves a note to the caret", async () => {
 		const draft = await openTyped();
 		const anchor = draft.typed().indexOf("Tail");
@@ -350,8 +397,8 @@ describe("a wording shown in place", () => {
 		],
 	};
 
-	async function previewHuge() {
-		const draft = await openDraft(FIRST, WORDINGS);
+	async function previewHuge(wordings = WORDINGS) {
+		const draft = await openDraft(FIRST, wordings);
 		await draft.run(({ alternatives }) => alternatives.show("huge", "passage"));
 		expect(draft.canonical()).toContain("a huge house");
 		return draft;
@@ -434,45 +481,110 @@ describe("a wording shown in place", () => {
 		expect(alternatives.filter(({ detached }) => !detached)).toEqual([]);
 	});
 
-	it("keeps what another device left out and added while text is typed", async () => {
-		const draft = await previewHuge();
-		const [group] = WORDINGS.alternatives;
-		if (!group) throw new Error("There are no wordings");
-		const end = draft.typed().trimEnd().length;
-		await act(async () => draft.type(end, end, " More."));
-		const { history } = draft.use();
-		const vast = { id: "vast", text: "vast", author: "human" as const };
-		const newer: WritingState = {
-			...WORDINGS,
-			ghosts: [{ id: "end", location: FIRST.indexOf("The end."), length: 8 }],
-			alternatives: [{ ...group, candidates: [...group.candidates, vast] }],
+	const BIG = { id: "big", text: "big", author: "human" as const };
+	const HUGE = { id: "huge", text: "huge", author: "human" as const };
+	const VAST = { id: "vast", text: "vast", author: "human" as const };
+
+	function wordingsIn(
+		text: string,
+		groups: Record<string, WritingState["alternatives"][0]["candidates"]>,
+	): WritingState {
+		return {
+			version: 1,
+			ghosts: [{ id: "end", location: text.indexOf("The end."), length: 8 }],
+			alternatives: Object.entries(groups).map(([id, candidates]) => {
+				const [first] = candidates;
+				if (!first) throw new Error("There are no wordings");
+				return {
+					id,
+					scope: "word",
+					location: text.indexOf(first.text),
+					length: first.text.length,
+					candidates,
+					activeId: first.id,
+					detached: false,
+				};
+			}),
 		};
+	}
+
+	async function keepOver(newer: WritingState, text: string, typed: string) {
+		const draft = await previewHuge(
+			wordingsIn(FIRST, { passage: [BIG, HUGE, VAST] }),
+		);
+		const end = draft.typed().trimEnd().length;
+		if (typed) await act(async () => draft.type(end, end, typed));
+		const { history } = draft.use();
 		Object.assign(history, {
 			nodes: [
 				nodeOf("newer", null, {
-					snapshot: FIRST,
+					snapshot: text,
 					writing: JSON.stringify(newer),
 				}),
 			],
 			getHeadNodeId: () => "newer",
-			materializeAt: () => FIRST,
+			materializeAt: () => text,
 		});
 		const saved = vi.spyOn(history, "commitWriting");
 		await draft.run(({ alternatives }) => alternatives.keep());
-		const text = draft.canonical();
+		const [state, markdown] = saved.mock.calls[0] ?? [];
+		const written: WritingState | null = state ? JSON.parse(state) : null;
+		return {
+			state: written,
+			text: markdown ?? draft.canonical(),
+		};
+	}
+
+	const TINY = { id: "tiny", text: "tiny", author: "human" as const };
+	const HOUSE = { id: "house", text: "house", author: "human" as const };
+	const HOME = { id: "home", text: "home", author: "human" as const };
+	it.each([
+		[
+			"added a wording",
+			FIRST,
+			{ passage: [BIG, HUGE, VAST, TINY] },
+			[BIG, HUGE, VAST, TINY],
+		],
+		["removed a wording", FIRST, { passage: [BIG, HUGE] }, [BIG, HUGE]],
+		[
+			"added the same wording",
+			FIRST,
+			{ passage: [BIG, { ...HUGE, id: "other" }] },
+			[BIG, { ...HUGE, id: "other" }],
+		],
+		[
+			"wrote before the passage",
+			`Preface.\n\n${FIRST}`,
+			{ passage: [BIG, HUGE], next: [HOUSE, HOME] },
+			[BIG, HUGE],
+		],
+	])("keeps a wording while text is typed after another device %s", async (_, before, groups, candidates) => {
+		const newer = wordingsIn(before, groups);
+		const { state, text } = await keepOver(newer, before, " More.");
 		expect(text).toBe("It was a huge house. The end. More.\n");
-		const state: WritingState = JSON.parse(saved.mock.calls[0]?.[0] ?? "null");
-		expect(
-			state.ghosts.map((at) =>
-				text.slice(at.location, at.location + at.length),
-			),
-		).toEqual(["The end."]);
-		expect(state.alternatives).toHaveLength(1);
-		expect(state.alternatives[0]).toMatchObject({
-			activeId: "huge",
-			detached: false,
-			candidates: [...group.candidates, vast],
-		});
+		const place = ({
+			location,
+			length,
+		}: {
+			location: number;
+			length: number;
+		}) => text.slice(location, location + length);
+		expect(state?.ghosts.map(place)).toEqual(["The end."]);
+		const live = state?.alternatives.filter(({ detached }) => !detached) ?? [];
+		expect(live.map(place).sort()).toEqual(
+			"next" in groups ? ["house", "huge"] : ["huge"],
+		);
+		const kept = live.find(({ id }) => id === "passage");
+		expect(kept?.candidates).toEqual(candidates);
+		expect(kept?.activeId).toBe(candidates[1]?.id);
+	});
+
+	it.each([
+		"",
+		" More.",
+	])("does not bring back wordings that another device removed, with %j typed", async (typed) => {
+		const { state } = await keepOver(wordingsIn(FIRST, {}), FIRST, typed);
+		expect(state).toBeNull();
 	});
 
 	it("says so when it is not kept because the writer went to Preview", async () => {
@@ -505,6 +617,51 @@ describe("a wording shown in place", () => {
 		const [group] = writing().alternatives;
 		expect(group?.location).toBe(`Preface.\n\n${FIRST}`.indexOf("big"));
 		expect(targets?.ranges.word?.from).toBe(group?.location);
+	});
+
+	it("adds nothing in the panel when another device changed its passage", async () => {
+		const draft = await openDraft(FIRST, WORDINGS);
+		const from = FIRST.indexOf("big");
+		await act(async () => draft.select("big"));
+		await draft.run(({ alternatives }) => alternatives.open());
+		await draft.receive("It was one cabin. The end.\n");
+		await draft.run(({ alternatives }) =>
+			alternatives.add("vast", "word", { from, to: from + "big".length }),
+		);
+		const { alternatives } = draft.use().alternatives.writing();
+		expect(alternatives.filter(({ detached }) => !detached)).toEqual([]);
+	});
+
+	it.each([
+		["shows its wordings", false],
+		["stays closed", true],
+	])("%s in the panel after a kept wording changes the article", async (_, isClosed) => {
+		const [group] = WORDINGS.alternatives;
+		if (!group) throw new Error("There are no wordings");
+		const enormous = {
+			id: "enormous",
+			text: "enormous",
+			author: "human" as const,
+		};
+		const draft = await openDraft(FIRST, {
+			...WORDINGS,
+			alternatives: [{ ...group, candidates: [BIG, enormous] }],
+		});
+		await act(async () => draft.select("big"));
+		await draft.run(({ alternatives }) => alternatives.open());
+		await draft.run(({ alternatives }) =>
+			alternatives.show("enormous", "passage"),
+		);
+		await draft.run(({ alternatives }) =>
+			isClosed ? alternatives.close() : alternatives.keep(),
+		);
+		await vi.waitFor(() =>
+			expect(draft.recorded()).toBe("It was an enormous house. The end.\n"),
+		);
+		const from = "It was an ".length;
+		expect(draft.use().alternatives.targets?.ranges.word).toEqual(
+			isClosed ? undefined : { from, to: from + "enormous".length },
+		);
 	});
 
 	it("is not kept over a passage another device changed", async () => {
