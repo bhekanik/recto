@@ -7,7 +7,7 @@ arm64, Swift 6 language mode (D-N9).
 
 | Package | Depends on | What it is |
 |---|---|---|
-| `RectoHistory` | — | Swift ports of `lib/history/{patch,materialize,ulid,grouping,diff}.ts` and `lib/stats/streak.ts`, with parity fixtures generated from the web code |
+| `RectoHistory` | — | Swift ports of `lib/history/{patch,materialize,ulid,grouping,diff}.ts`, `previewRuns` in `lib/review/merge.ts` and `lib/stats/streak.ts`, with parity fixtures generated from the web code |
 | `RectoStore` | GRDB, `RectoHistory` | The SQLite mirror and the outbox |
 | `RectoAuth` | clerk-ios, convex-swift, `RectoStore` | Clerk session lifecycle and the `convex`-template `AuthProvider` |
 | `RectoSync` | convex-swift, `RectoStore`, `RectoAuth`, `RectoHistory` | The Convex transport, the conflict rules, and the outbox drain |
