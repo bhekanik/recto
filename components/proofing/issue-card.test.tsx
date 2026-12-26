@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CheckSurface } from "@/lib/editor/checks";
 import { pickCheck } from "@/lib/editor/checks";
+import { EDITOR_CHANGE_EVENT } from "@/lib/events";
 import {
 	closeIssue,
 	openNextIssue,
@@ -133,7 +134,7 @@ beforeEach(async () => {
 		clear: () => {},
 		replace: vi.fn(() => true),
 		reveal: vi.fn(() => true),
-		offsetOf: () => null,
+		rangeIn: () => null,
 		rect: () => new DOMRect(10, 10, 20, 10),
 		element: () => editor,
 		next: (among) => [FIRST.id, SECOND.id].find((id) => among.has(id)) ?? null,
@@ -341,14 +342,35 @@ describe("suggested rewrites", () => {
 		expect(card()?.textContent).toContain("Desire exists.");
 	});
 
-	it("asks again when the sentence changed in the meantime", async () => {
+	it("offers the button when a rewrite was refused", async () => {
 		await open("ready");
 		await settle();
 		apply.mockReturnValueOnce(false);
 		await inCard("Both exist.");
 		await settle();
-		expect(ask).toHaveBeenCalledTimes(2);
+		expect(ask).toHaveBeenCalledOnce();
+		expect(card()?.textContent).not.toContain("Both exist.");
+		await inCard("Suggest a rewrite");
+		await settle();
 		expect(card()?.textContent).toContain("Both exist.");
+	});
+
+	it("takes the rewrites away when the draft changes, and offers the button", async () => {
+		const change = (documentId: string) =>
+			act(async () => {
+				window.dispatchEvent(
+					new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
+				);
+			});
+		await open("ready");
+		await settle();
+		await change("another");
+		expect(card()?.textContent).toContain("Both exist.");
+		await change("doc");
+		await settle();
+		expect(ask).toHaveBeenCalledOnce();
+		expect(card()?.textContent).not.toContain("Both exist.");
+		expect(card()?.textContent).toContain("Suggest a rewrite");
 	});
 
 	it("offers the button after a failure, and does not ask by itself", async () => {

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { keepsMarkup } from "@/lib/markdown/same-markup";
-import { placeOf, sentencesAt } from "./rewrites";
+import { fittingRewrites, sentencesAt } from "./rewrites";
 
 const at = (markdown: string, words: string, length = words.length) => {
-	const range = sentencesAt(markdown, markdown.indexOf(words), length);
+	const from = markdown.indexOf(words);
+	const range = sentencesAt(markdown, { from, to: from + length });
 	return range && markdown.slice(range.from, range.to);
 };
 
@@ -19,6 +19,11 @@ describe("sentencesAt", () => {
 			"Before. Ask Mr. Smith now. After.",
 			"Ask Mr. Smith now.",
 			"Ask Mr. Smith now.",
+		],
+		[
+			"One. A ![cat](https://a.b/c.png) with a big hat. Two.",
+			"big",
+			"A ![cat](https://a.b/c.png) with a big hat.",
 		],
 		["He saw\nthe thing. Then left.", "thing", "He saw\nthe thing."],
 		[
@@ -44,86 +49,97 @@ it("does not split a flag whose note has a full stop", () => {
 	);
 });
 
-describe("placeOf", () => {
-	const draft = "One. Two is here.";
-	const place = (after: string, from = 5, before = draft, passage?: string) =>
-		placeOf(after, {
-			draft: before,
-			from,
-			passage: passage ?? before.slice(from),
-		});
-
-	it("follows the sentence through edits around it", () => {
-		expect(place(draft)).toEqual({ from: 5, to: 17 });
-		expect(place("New.\n\nOne. Two is here.")).toEqual({ from: 11, to: 23 });
-		expect(place("One. Two is here. More.")).toEqual({ from: 5, to: 17 });
-		expect(place("One. Too is here.")).toBeNull();
-	});
-
-	const same = "Same sentence.";
-	it.each([
-		["the clicked copy was edited", `${same} ${same}`, `${same} It is new.`],
-		["an earlier copy went", `${same} ${same} ${same}`, `${same} ${same}`],
-		["a copy came before it", `One. ${same}`, `${same} One. ${same}`],
-		[
-			"an earlier paragraph went",
-			`${same}\n\n${same}\n\n${same}`,
-			`${same}\n\n${same}`,
-		],
-	])("gives up when %s", (_name, before, after) => {
-		expect(place(after, before.indexOf(same, 1) || 0, before, same)).toBeNull();
-	});
+describe("fittingRewrites", () => {
+	const DEFINITIONS =
+		"\n\n[x]: https://a.b\n\n[X y]: https://b.c\n\n[^1]: Note.\n";
+	const isOffered = (passage: string, text: string, draft?: string) => {
+		const markdown = draft ?? `${passage}${DEFINITIONS}`;
+		const from = markdown.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		return fittingRewrites(markdown, range, [text]).length === 1;
+	};
 
 	it.each([
-		["a heading got longer", "# A big thing", "# A big thing happened", 2],
-		["a clause came first", "It has forms.", "In practice, It has forms.", 0],
-	])("gives up when %s", (_name, before, after, from) => {
-		expect(place(after, from, before)).toBeNull();
+		["A [link](https://a.b) here.", "See the [page](https://a.b)."],
+		["A [link][x] here.", "See the [page][x]."],
+		["A [link][x  Y] here.", "See the [page][x  Y]."],
+		["A note[^1] here.", "It is here[^1]."],
+		["Really *big* one.", "Huge one."],
+		["Really **big** one.", "A **huge** one."],
+		["It takes ~10 various steps.", "It takes ~10 steps."],
+		["Mind this<!--flag: x--> thing.", "Mind it.<!--flag: x-->"],
+		["Use snake_case in various ways.", "In several ways, use snake_case."],
+		["Call foo_bar, and various helpers.", "Call foo_bar and other helpers."],
+		["It takes (~10) various steps.", "It takes ~10 steps."],
+		["We use user_id in various places.", "User_id appears in several places."],
+		["The answer is 2*3, which has various uses.", "The answer is 2*3."],
+		[
+			"The widget_id has various bugs.",
+			"There are bugs in the widget_id's logic.",
+		],
+	])("offers for %j the wording %j", (passage, text) => {
+		expect(isOffered(passage, text)).toBe(true);
 	});
-});
 
-describe("keepsMarkup", () => {
 	it.each([
-		["A [link](https://a.b) here.", "See the [link](https://a.b).", true],
-		["A [link](https://a.b) here.", "See the link.", false],
-		["A [link][x] here.\n\n[x]: https://a.b", "See the link.", false],
-		["A note[^1] here.\n\n[^1]: Yes.", "A note here.", false],
-		["Really *big* one.", "Huge one.", true],
-		["A plain one.", "- A list", false],
-		["A plain one.", "# A heading", false],
-		["Mind this.<!--flag: x-->", "Mind it.", false],
-		["Has forms[^1].\n\n[^1]: Note.", "Has forms\\[^1].", false],
+		["A [link](https://a.b) here.", "See the link."],
+		["A [link][x] here.", "See the link."],
+		["A [link][x] here.", "See the [link][X y]."],
+		["A [link](https://a.b) here.", "See the [link](https://a.c)."],
+		["A note[^1] here.", "A note here."],
+		["A plain one.", "- A list"],
+		["A plain one.", "# A heading"],
+		["Mind this.<!--flag: x-->", "Mind it."],
+		["Has forms[^1].", "Has forms\\[^1]."],
 		[
-			"See [docs](https://a.b) for forms[^1].\n\n[^1]: Note.",
-			'See [docs](https://a.b "[^1]") for forms.',
-			false,
+			"See [docs](https://a.b) for forms[^1].",
+			'See [docs](https://a.b "[^1]").',
 		],
+		["Run `cmd` for various things.", "Run cmd for things."],
+		["It has various forms.", "It has `forms."],
+		["It has various forms.", "It has [forms](https://a.b"],
+		["It has various forms.", "It has [x]."],
+		["It takes ~10 various steps.", "*It takes ten steps."],
+		["Really *big* one.", "Really *big one."],
+		["5 \\* 3 various things.", "*3 things."],
+		["Not \\*so\\* big.", "*So* big."],
+		["Read the [guide](https://a.b) now.", "Read the [](https://a.b)."],
+		["Read the [guide](https://a.b) now.", "Read the [\u200B](https://a.b)."],
+		["![A cat](https://a.b/c.png) here.", "![](https://a.b/c.png)"],
+		["It has various forms.", "It has <!-- forms."],
+		["It has various forms.", "It has <a href= forms."],
+		["It has various forms.", "It has \\ forms."],
+		["See [the guide](https://a.b) for reasons.", "See <https://a.b> for it."],
 		[
-			"A [link][x] has [other](https://b.c) forms.\n\n[x]:\n  https://a.b",
-			"A link has [other](https://b.c) forms.",
-			false,
+			"See [the guide](https://a.b) and run `cmd` for various reasons.",
+			"See [`cmd`](https://a.b) and the guide.",
 		],
-		["It has various forms.", "It has `forms.", false],
-		["It has various forms.", "It has [forms](https://a.b", false],
-		["It takes ~10 various steps.", "*It takes ten steps.", false],
-		["It takes ~10 various steps.", "It takes ~10 steps.", true],
-		["5 \\* 3 various things.", "*3 things.", false],
-		["Read the [guide](https://a.b) now.", "Read the [](https://a.b).", false],
-		["![A cat](https://a.b/c.png) here.", "![](https://a.b/c.png)", false],
-	])("compares %j with %j", (markdown, text, kept) => {
-		const [first = ""] = markdown.split("\n");
-		expect(
-			keepsMarkup(
-				markdown,
-				markdown.replace(first, () => text),
-			),
-		).toBe(kept);
+	])("does not offer for %j the wording %j", (passage, text) => {
+		expect(isOffered(passage, text)).toBe(false);
 	});
 
-	it("refuses a wording that breaks a table", () => {
+	it("does not offer a wording that breaks a table", () => {
 		const table = "| A | B |\n| - | - |\n| One thing | Two |";
-		const now = (text: string) => table.replace("One thing", text);
-		expect(keepsMarkup(table, now("One"))).toBe(true);
-		expect(keepsMarkup(table, now("One | x\n\nTwo"))).toBe(false);
+		expect(isOffered("One thing", "One", table)).toBe(true);
+		expect(isOffered("One thing", "One | x", table)).toBe(false);
+	});
+
+	it("reads only the sentence for each wording, also in a long draft", () => {
+		const passage = "It has various forms.";
+		const prose =
+			"A plain sentence with *words*, a [link](https://a.b) and `code`. ";
+		for (const filler of [
+			`${prose.repeat(6)}\n\n`.repeat(780),
+			"あ".repeat(300_000),
+		]) {
+			const draft = `${passage}\n\n${filler}`;
+			const range = { from: 0, to: passage.length };
+			fittingRewrites(draft, range, []);
+			const started = performance.now();
+			const texts = ["It has forms.", "It has many forms.", "It varies."];
+			expect(fittingRewrites(draft, range, texts)).toEqual(texts);
+			const taken = performance.now() - started;
+			expect(taken).toBeLessThan(200);
+		}
 	});
 });

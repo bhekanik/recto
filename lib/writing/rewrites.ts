@@ -1,8 +1,12 @@
 import { wordsAt } from "@/lib/markdown/flag-place";
-import { followThroughBlocks, isSamePassage } from "./follow";
+import { markupKeeper } from "@/lib/markdown/kept-markup";
+import { passageIn } from "@/lib/markdown/splice";
+import { visibleText } from "@/lib/markdown/visible-text";
+import { replacing } from "./edits";
+import { emptyWritingState } from "./state";
 import type { Range } from "./targets";
 
-const COMMENT = /<!--[\s\S]*?-->/g;
+const NOT_AN_END = /<!--[\s\S]*?-->|!(?=\[)/g;
 const UNBROKEN = "\u2060";
 
 export type Rewrites = {
@@ -12,16 +16,12 @@ export type Rewrites = {
 	texts: string[];
 };
 
-export function sentencesAt(
-	markdown: string,
-	at: number,
-	length: number,
-): Range | null {
-	const block = wordsAt(markdown, { from: at, to: at + 1 });
+export function sentencesAt(markdown: string, { from, to }: Range) {
+	const block = wordsAt(markdown, { from, to: from + 1 });
 	if (!block) return null;
 	const prose = markdown
 		.slice(block.from, block.to)
-		.replace(COMMENT, (comment) => UNBROKEN.repeat(comment.length))
+		.replace(NOT_AN_END, (mark) => UNBROKEN.repeat(mark.length))
 		.replaceAll("\n", " ");
 	const segmenter = new Intl.Segmenter("en", { granularity: "sentence" });
 	const covered = [...segmenter.segment(prose)]
@@ -30,7 +30,7 @@ export function sentencesAt(
 			to: block.from + index + segment.trimEnd().length,
 			end: block.from + index + segment.length,
 		}))
-		.filter(({ from, end }) => from < at + Math.max(1, length) && end > at);
+		.filter((sentence) => sentence.from < to && sentence.end > from);
 	const first = covered[0];
 	const last = covered.at(-1);
 	return first && last && last.to > first.from
@@ -38,31 +38,25 @@ export function sentencesAt(
 		: null;
 }
 
-function copiesOf(passage: string, markdown: string): number[] {
-	const copies: number[] = [];
-	let at = markdown.indexOf(passage);
-	while (at !== -1) {
-		copies.push(at);
-		at = markdown.indexOf(passage, at + 1);
-	}
-	return copies;
-}
-
-export function placeOf(
-	markdown: string,
-	{ draft, from, passage }: Omit<Rewrites, "texts">,
-): Range | null {
-	const range = { from, to: from + passage.length };
-	if (markdown === draft) return range;
-	const place = followThroughBlocks(draft, markdown).words(range);
-	if (!place || !isSamePassage(draft, range, markdown, place)) return null;
-	const before = copiesOf(passage, draft);
-	const after = copiesOf(passage, markdown);
-	if (
-		before.length !== after.length ||
-		before.indexOf(from) !== after.indexOf(place.from)
-	)
-		return null;
-	const whole = sentencesAt(markdown, place.from, passage.length);
-	return whole?.from === place.from && whole.to === place.to ? place : null;
+export function fittingRewrites(
+	draft: string,
+	range: Range,
+	texts: readonly string[],
+): string[] {
+	const block = wordsAt(draft, range);
+	if (!block) return [];
+	const keeps = markupKeeper(draft, range, range.from === block.from);
+	const before = draft.slice(block.from, range.from);
+	const after = draft.slice(range.to, block.to);
+	const fitting = texts.filter(keeps).flatMap((text) => {
+		const closed = passageIn(before + text + after, {
+			from: before.length,
+			to: before.length + text.length,
+		});
+		return visibleText(closed, 0, closed.length) &&
+			replacing(emptyWritingState(), draft, range, closed)
+			? [closed]
+			: [];
+	});
+	return [...new Set(fitting)];
 }

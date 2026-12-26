@@ -1,5 +1,7 @@
 import type { Issue, IssueFix } from "@/lib/proofing/types";
 
+export type TextRange = { from: number; to: number };
+
 export type CheckSource = {
 	markdown: string;
 	canApply?: (issue: Issue, fix: IssueFix) => boolean;
@@ -14,7 +16,7 @@ export type CheckSurface = {
 	replace: (issue: Issue, fix: IssueFix) => boolean;
 	replaceAll?: (corrections: readonly Correction[]) => string[];
 	reveal: (id: string, select?: boolean) => boolean;
-	offsetOf: (id: string) => number | null;
+	rangeIn: (id: string, markdown: string) => TextRange | null;
 	rect: (id: string) => DOMRect | null;
 	element: () => HTMLElement | null;
 	next: (among: ReadonlySet<string>) => string | null;

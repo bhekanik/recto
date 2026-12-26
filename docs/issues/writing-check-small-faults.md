@@ -4,9 +4,14 @@ Status: open. Found by the independent checks of pull request #118. None of them
 
 ## Settings
 
-- **The same setting in two offline tabs.** Each tab keeps the unsent changes of the other one, but only for different settings. If both tabs add a word to the dictionary offline, only the words of the last tab to save are kept.
-- **A change from a closed offline tab.** The tab that stays open keeps the change and does not show or send it. It is sent when Recto opens again.
+- **Two offline tabs of one account** can lose a setting. See [settings-from-two-offline-tabs.md](settings-from-two-offline-tabs.md).
 - **Full browser storage.** `storeAccount` in `lib/studio/use-settings-sync.ts` records that it wrote the settings even when the browser refused. When there is space again, it writes at the next synced change, not before.
+
+## Suggested rewrites
+
+- **A draft that is not saved as it shows** gets a button and a message, not suggestions, until the writer edits it once. This happens in Raw and Vim for a draft in another form, and in every mode for a reopened draft whose last words are only autosaved. See [assist-reads-drafts-it-did-not-save.md](assist-reads-drafts-it-did-not-save.md).
+- **Any change to the draft removes the suggestions**, also a change in another paragraph or window. The writer asks again.
+- **A rewrite that swaps `_` for `*`**, or that repeats a very short sentence beside it, is not shown.
 
 ## Metaphors
 

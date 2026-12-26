@@ -11,6 +11,7 @@ import {
 	PopoverTitle,
 } from "@/components/ui/popover";
 import { CHECK_PICK_EVENT, type CheckPickDetail } from "@/lib/editor/checks";
+import { EDITOR_CHANGE_EVENT } from "@/lib/events";
 import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
 import {
 	dictionaryWord,
@@ -103,6 +104,20 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 		const timer = setTimeout(ask, isAutomatic ? SETTLE_MS : 0);
 		return () => clearTimeout(timer);
 	}, [wantedId, isAutomatic]);
+
+	const documentId = check?.documentId;
+	useEffect(() => {
+		if (!answer) return;
+		const onChange = (event: Event) => {
+			const { detail } = event as CustomEvent<{ documentId: string }>;
+			if (detail.documentId !== documentId) return;
+			setAnswer(null);
+			setFailedId(answer.id);
+			stopRewrite(answer.id);
+		};
+		window.addEventListener(EDITOR_CHANGE_EVENT, onChange);
+		return () => window.removeEventListener(EDITOR_CHANGE_EVENT, onChange);
+	}, [answer, documentId]);
 
 	const openId = issue?.id;
 	useEffect(() => {
@@ -293,6 +308,8 @@ export function IssueCard({ rewriting }: { rewriting?: RewriteSource }) {
 							if (!answer) return;
 							if (!rewriting.apply(answer.rewrites, text)) {
 								setAnswer(null);
+								setFailedId(issue.id);
+								stopRewrite(issue.id);
 								return;
 							}
 							setAside((other) => other === issue);

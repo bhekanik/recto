@@ -10,7 +10,10 @@ import {
 	checkPicker,
 	nextMark,
 	pickableAt,
+	type TextRange,
 } from "@/lib/editor/checks";
+import { rangeOfShown } from "@/lib/markdown/same-range";
+import { charactersShown } from "@/lib/markdown/visible-text";
 import type { Issue } from "@/lib/proofing/types";
 
 const setChecks = StateEffect.define<readonly Issue[]>();
@@ -85,7 +88,6 @@ export function checksExtension(): Extension {
 
 export function codeMirrorChecks(
 	getView: () => EditorView | null,
-	offsetIn: (view: EditorView, at: number) => number = (_, at) => at,
 ): CheckSurface {
 	const find = (view: EditorView, id: string) =>
 		marksIn(view).find((mark) => mark.issue.id === id);
@@ -163,10 +165,24 @@ export function codeMirrorChecks(
 			});
 			return true;
 		},
-		offsetOf(id) {
+		rangeIn(id, markdown) {
 			const view = getView();
 			const mark = view && find(view, id);
-			return view && mark ? offsetIn(view, mark.from) : null;
+			if (!view || !mark) return null;
+			const { from, to } = mark;
+			const text = view.state.doc.toString();
+			if (text === markdown) return { from, to };
+			const shown = charactersShown(text);
+			const read = (isIn: (character: TextRange) => boolean) =>
+				shown
+					.filter(isIn)
+					.map(({ text }) => text)
+					.join("");
+			return rangeOfShown(markdown, {
+				before: read((one) => one.to <= from),
+				selected: read((one) => one.from < to && one.to > from),
+				after: read((one) => one.from >= to),
+			});
 		},
 		rect(id) {
 			const view = getView();

@@ -391,27 +391,22 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				programmaticRef.current = false;
 			}
 		});
-		const markCaretRef = useRef(
-			(sentinel: string, at?: number): string | null => {
-				const editor = editorRef.current;
-				if (!editor) return null;
-				try {
-					const { state } = editor.ctx.get(editorViewCtx);
-					const marked = state.tr.insertText(
-						sentinel,
-						at ?? state.selection.head,
-					).doc;
-					const sources = markdownSourceKey.getState(state);
-					return toDocument(
-						seededRef.current,
-						metaRef.current,
-						editor.ctx.get(documentSerializerCtx)(marked, sources),
-					);
-				} catch {
-					return null;
-				}
-			},
-		);
+		const markCaretRef = useRef((sentinel: string): string | null => {
+			const editor = editorRef.current;
+			if (!editor) return null;
+			try {
+				const { state } = editor.ctx.get(editorViewCtx);
+				const marked = state.tr.insertText(sentinel, state.selection.head).doc;
+				const sources = markdownSourceKey.getState(state);
+				return toDocument(
+					seededRef.current,
+					metaRef.current,
+					editor.ctx.get(documentSerializerCtx)(marked, sources),
+				);
+			} catch {
+				return null;
+			}
+		});
 		/** Show a body that holds the caret's mark, and put the caret in its place. */
 		const showMarkedRef = useRef((body: string, sentinel: string): boolean => {
 			const editor = editorRef.current;
@@ -828,15 +823,14 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			return clampOffset(found, doc.content.size);
 		};
 
-		const getMarkdownOffset = (at?: number): number | null => {
+		const getMarkdownCaret = (): number | null => {
 			const markdown = readDocumentRef.current();
 			const [sentinel] = sentinelsFor(markdown) ?? [];
-			const marked = sentinel ? markCaretRef.current(sentinel, at) : null;
+			const marked = sentinel ? markCaretRef.current(sentinel) : null;
 			return sentinel && marked !== null
 				? caretOffsetIn(marked, sentinel, markdown)
 				: null;
 		};
-		const getMarkdownCaret = () => getMarkdownOffset();
 
 		const getMarkdownSelection = (): { from: number; to: number } | null => {
 			const editor = editorRef.current;
@@ -1111,7 +1105,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				}
 			},
 			flags: milkdownFlagEditing(getViewRef.current),
-			checks: milkdownChecks(getViewRef.current, getMarkdownOffset),
+			checks: milkdownChecks(getViewRef.current),
 			metaphor: {
 				reveal() {
 					const view = getViewRef.current();

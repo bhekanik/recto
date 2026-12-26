@@ -19,6 +19,7 @@ import {
 	narrowReplacements,
 	type Replacement,
 } from "@/lib/markdown/safe-replacement";
+import { rangeOfShown } from "@/lib/markdown/same-range";
 import type { Issue, IssueFix } from "@/lib/proofing/types";
 
 type Run = { at: number; pos: number; length: number };
@@ -284,10 +285,7 @@ export function checksPlugin(): Plugin<DecorationSet> {
 	});
 }
 
-export function milkdownChecks(
-	getView: () => EditorView | null,
-	offsetAt: (at: number) => number | null = () => null,
-): CheckSurface {
+export function milkdownChecks(getView: () => EditorView | null): CheckSurface {
 	const find = (view: EditorView, id: string) =>
 		marksIn(view).find((mark) => mark.issue.id === id);
 
@@ -374,10 +372,16 @@ export function milkdownChecks(
 			view.dispatch(tr.scrollIntoView());
 			return true;
 		},
-		offsetOf(id) {
+		rangeIn(id, markdown) {
 			const view = getView();
 			const mark = view && find(view, id);
-			return mark ? offsetAt(mark.from) : null;
+			if (!view || !mark) return null;
+			const { doc } = view.state;
+			return rangeOfShown(markdown, {
+				before: doc.textBetween(0, mark.from),
+				selected: doc.textBetween(mark.from, mark.to),
+				after: doc.textBetween(mark.to, doc.content.size),
+			});
 		},
 		rect(id) {
 			const view = getView();
