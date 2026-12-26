@@ -523,6 +523,14 @@ public actor InMemoryTransport: RectoTransport {
   public private(set) var nodesSent = 0
   /// The server's insertion time of a node that did not take the next one.
   private var latePositions: [String: Double] = [:]
+  private var afterNextPage: (@Sendable (isolated InMemoryTransport) throws -> Void)?
+
+  /// Runs `change` once, between the next page and the one after it.
+  public func afterNextPage(
+    _ change: @escaping @Sendable (isolated InMemoryTransport) throws -> Void
+  ) {
+    afterNextPage = change
+  }
 
   public func setPageLimits(settled: Int, open: Int) { pageLimits = (settled, open) }
 
@@ -550,8 +558,11 @@ public actor InMemoryTransport: RectoTransport {
     let rows = history(documentId).filter {
       $0.position > range.after && $0.position <= range.through ?? .infinity
     }
-    let sent = rows.prefix(limit)
-    return NodePage(nodes: sent.map(\.node), next: rows.count > limit ? sent.last?.position : nil)
+    guard rows.count > limit else { return NodePage(nodes: rows.map(\.node), next: nil) }
+    // Like the server, never split nodes that share a position.
+    let end = rows[limit - 1].position
+    let sent = rows.prefix { $0.position <= end }
+    return NodePage(nodes: sent.map(\.node), next: sent.count < rows.count ? end : nil)
   }
 
   public func newestNodePosition(documentId: String) async throws -> Double {
@@ -618,6 +629,10 @@ public actor InMemoryTransport: RectoTransport {
     continuation.yield(page)
     continuation.onTermination = { [weak self] _ in
       Task { await self?.dropNodeSubscriber(id) }
+    }
+    if let change = afterNextPage {
+      afterNextPage = nil
+      do { try change(self) } catch { continuation.finish(throwing: error) }
     }
     return stream
   }

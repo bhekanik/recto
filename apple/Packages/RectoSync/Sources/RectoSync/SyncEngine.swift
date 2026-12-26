@@ -450,7 +450,8 @@ public actor SyncEngine: SyncControlling {
 
   /// Pull a document this device has never seen.
   ///
-  /// Both fetches complete before anything is written, and the row and its DAG
+  /// The history is read again if a parent is missing (see `pullWholeHistory`).
+  /// All reads complete before anything is written, and the row and its DAG
   /// go in together: a document whose head node never arrived can never
   /// materialize, and `mirrorLibrary` would skip re-pulling it because the title
   /// and `serverBodySeenAt` already match.
@@ -459,7 +460,10 @@ public actor SyncEngine: SyncControlling {
   {
     let generation = generation ?? lifecycle
     guard let remote = try await transport.getDocument(documentId: convexId) else { return }
-    let history = try await transport.history(documentId: remote.id)
+    var history = try await transport.history(documentId: remote.id)
+    if history.isMissingParents {
+      history = try await transport.history(documentId: remote.id)
+    }
     let nodes = history.nodes
     guard nodes.contains(where: { $0.nodeId == remote.currentNodeId }) else {
       logger.error(

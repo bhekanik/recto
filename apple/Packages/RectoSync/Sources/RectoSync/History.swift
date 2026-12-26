@@ -28,6 +28,12 @@ public struct RemoteHistory: Sendable {
   public let nodes: [RemoteNode]
   /// Everything up to here has been read. The nodes can also hold newer ones.
   public let position: Double
+
+  /// Only for a history read from the start.
+  var isMissingParents: Bool {
+    let nodeIds = Set(nodes.map(\.nodeId))
+    return nodes.contains { node in node.parentNodeId.map { !nodeIds.contains($0) } ?? false }
+  }
 }
 
 extension RectoTransport {

@@ -111,4 +111,35 @@ struct HistoryRangeTests {
     }
     await open.engine.stop()
   }
+
+  @Test("a first download that misses a parent between two pages reads again")
+  func downloadFindsLateParent() async throws {
+    let transport = InMemoryTransport()
+    await transport.setPageLimits(settled: 10, open: 4)
+    let seeded = await transport.seedDocument(title: "long")
+    var nodeIds = [seeded.rootNodeId]
+    for index in 1...20 {
+      nodeIds.append(
+        try await transport.commitFromOtherClient(
+          documentId: seeded.documentId, parentNodeId: nodeIds[index - 1],
+          markdown: "edit \(index)"))
+    }
+    let (early, head) = (nodeIds[5], nodeIds[20])
+    await transport.afterNextPage { transport in
+      let late = try transport.commitLate(
+        documentId: seeded.documentId, parentNodeId: head, markdown: "late", justBefore: early)
+      _ = try transport.commitFromOtherClient(
+        documentId: seeded.documentId, parentNodeId: late, markdown: "late, and more")
+    }
+    let store = try RectoStore.inMemory()
+    let engine = SyncEngine(store: store, transport: transport, origin: "mac")
+    try await engine.hydrate(convexId: seeded.documentId)
+    #expect(try await store.documents().first?.markdown == "edit 20")
+
+    try await engine.mirrorLibrary(await transport.summaries())
+    let document = try #require(try await store.documents().first)
+    #expect(document.syncState == .synced)
+    #expect(document.markdown == "late, and more")
+    #expect(try await store.nodes(documentLocalId: document.localId).count == 23)
+  }
 }
