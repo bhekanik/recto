@@ -65,28 +65,25 @@ export function applyPatch(parentMarkdown: string, patchRaw: string): string {
  */
 export function materialize(targetNodeId: string, nodes: ServerNode[]): string {
 	const byId = new Map(nodes.map((n) => [n.nodeId, n]));
-	const chain: ServerNode[] = [];
+	const chain = new Set<ServerNode>();
 	let current = byId.get(targetNodeId);
 	if (!current) throw new Error(`Unknown node: ${targetNodeId}`);
 
-	while (current) {
-		chain.unshift(current);
+	while (current && !chain.has(current)) {
+		chain.add(current);
 		if (current.snapshot != null) break;
 		if (current.parentNodeId == null) break;
 		current = byId.get(current.parentNodeId);
 	}
 
-	const base = chain[0];
+	const [base, ...later] = [...chain].reverse();
 	if (!base) throw new Error("Empty materialization chain");
 	if (base.snapshot == null && base.parentNodeId != null) {
 		throw new Error(`Missing ancestor: ${base.parentNodeId}`);
 	}
 
 	let markdown = base.snapshot ?? "";
-	for (let i = 1; i < chain.length; i++) {
-		const node = chain[i];
-		if (node) markdown = applyPatch(markdown, node.patch);
-	}
+	for (const node of later) markdown = applyPatch(markdown, node.patch);
 	return markdown;
 }
 

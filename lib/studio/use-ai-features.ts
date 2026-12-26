@@ -11,6 +11,7 @@ import {
 import type { AiTransformRequest } from "@/components/ai/ai-transform-popover";
 import type { AssistView } from "@/components/ai/assist-panel";
 import type { Id } from "@/convex/_generated/dataModel";
+import { EDIT_FIRST } from "@/lib/ai/held-text";
 import { AI_TRANSFORM_SUMMON_EVENT, assistFlag } from "@/lib/ai/summon";
 import { useAiReview } from "@/lib/ai/use-ai-review";
 import type { AiTransformSnapshot } from "@/lib/ai/use-ai-transform";
@@ -138,7 +139,7 @@ export function useAiFeatures({
 		const isWanted = () =>
 			activeDocIdRef.current === activeDocId && isAiEnabledRef.current;
 		if (!isWanted() || saving.has(activeDocId)) return;
-		getController()?.flush();
+		getController()?.flush({ typedOnly: true });
 		const isUnsaved = () => {
 			const history = getController();
 			return history?.hasQueuedWrites() || history?.hasPendingDraft();
@@ -156,6 +157,10 @@ export function useAiFeatures({
 				"The review did not start because your text is not saved yet. Check your connection, then try again.",
 				"error",
 			);
+			return;
+		}
+		if (history && history.getHeldText() !== null) {
+			toast(EDIT_FIRST, "info");
 			return;
 		}
 		await runReview();
@@ -190,9 +195,16 @@ export function useAiFeatures({
 		);
 		if (!handle) return;
 		const controller = getController();
-		const sourceNodeId = controller?.currentNodeId;
+		controller?.flush({ typedOnly: true });
+		const sourceNodeId =
+			controller?.getHeadNodeId() ?? controller?.currentNodeId;
 		const sourceMarkdown = handle.getCanonicalMarkdown();
-		if (!sourceNodeId || sourceMarkdown !== getActiveMarkdown()) return;
+		if (!controller || !sourceNodeId || sourceMarkdown !== getActiveMarkdown())
+			return;
+		if (controller.getHeldText() !== null) {
+			toast(EDIT_FIRST, "info");
+			return;
+		}
 
 		const caret = handle.exportCaret();
 		if (caret.anchor === caret.head) {

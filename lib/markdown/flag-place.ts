@@ -35,6 +35,27 @@ export function textBlockAt(markdown: string, range: Range): Range | undefined {
 	return lastBlockIn(textBlocksOf(markdown), range);
 }
 
+export function wordsAt(markdown: string, range: Range): Range | undefined {
+	const node = lastBlockIn(textBlocksOf(markdown), range)?.node;
+	if (!node || !("children" in node)) return undefined;
+	const from = node.children[0]?.position?.start.offset;
+	const to = node.children.at(-1)?.position?.end.offset;
+	return from === undefined || to === undefined ? undefined : { from, to };
+}
+
+export function isInFootnote(markdown: string, { from, to }: Range): boolean {
+	const holds = (node: Nodes): boolean => {
+		const start = node.position?.start.offset ?? 0;
+		const end = node.position?.end.offset ?? markdown.length;
+		if (start >= to || end <= from) return false;
+		return (
+			node.type === "footnoteDefinition" ||
+			("children" in node && node.children.some(holds))
+		);
+	};
+	return holds(readTree(markdown));
+}
+
 export function lettersOfBlockAt(
 	markdown: string,
 	range: Range,

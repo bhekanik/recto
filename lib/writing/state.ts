@@ -1,4 +1,4 @@
-import { type DocNode, materialize } from "../history/materialize";
+import { type DocNode, readText } from "../history/materialize";
 import { computePatch, decodePatch, type TextPatch } from "../history/patch";
 
 /**
@@ -172,7 +172,7 @@ export function materializeWriting(
 		cursor = node.parentNodeId;
 	}
 	if (!explicit || cursor === null) return emptyWritingState();
-	let markdown = materialize(cursor, nodesById as Map<string, DocNode>);
+	let markdown = readText(cursor, nodesById as Map<string, DocNode>) ?? "";
 	let state = validateWritingState(explicit, markdown);
 	for (const node of chain.reverse()) {
 		const patch = decodePatch(node.patch);

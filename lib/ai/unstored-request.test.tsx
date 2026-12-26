@@ -49,7 +49,12 @@ const { useAiTransform } = await import("./use-ai-transform");
 const controller = {
 	currentNodeId: "head",
 	getHeadNodeId: () => "head",
-} as HistoryController;
+	flush: () => {},
+	getHeldText: () => null,
+	getRecordedText: () => DRAFT,
+	hasPendingWrites: false,
+	hasQueuedWrites: () => false,
+} as Partial<HistoryController> as HistoryController;
 
 type Request = {
 	status: string;
