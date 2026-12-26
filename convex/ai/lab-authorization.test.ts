@@ -39,6 +39,7 @@ function harness(
 	});
 	const t = convexTest(schema, {
 		"./ai/lab.ts": () => import("./lab"),
+		"./ai/normalForm.ts": () => import("./normalForm"),
 		"./ai/review.ts": () => import("./review"),
 		"./ai/transform.ts": () => import("./transform"),
 		"./ai/runs.ts": async () => ({ ...runs, authorizeNextCall }),
