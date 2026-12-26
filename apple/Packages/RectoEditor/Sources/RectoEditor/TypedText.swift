@@ -85,16 +85,16 @@ private struct TextEdit: Equatable {
     }
 
     static func words(from old: String, to new: String) -> [Self] {
-        let old = old as NSString
-        let new = new as NSString
-        let oldLines = old.lines
-        let newLines = new.lines
-        return changes(from: oldLines, to: newLines).flatMap { lines in
-            let oldWords = lines.old.flatMap { oldLines[$0].words }
-            let newWords = lines.new.flatMap { newLines[$0].words }
+        let oldLines = (old as NSString).lines
+        let newLines = (new as NSString).lines
+        let changed = changedMiddle(of: oldLines, and: newLines)
+        func edits(_ lines: Span) -> [Self]? {
+            let oldWords = oldLines[lines.old].flatMap(\.words)
+            let newWords = newLines[lines.new].flatMap(\.words)
+            guard let changes = changes(from: oldWords, to: newWords) else { return nil }
             var word = 0
             var location = oldLines[..<lines.old.lowerBound].reduce(0) { $0 + $1.utf16.count }
-            return changes(from: oldWords, to: newWords).map { words in
+            return changes.map { words in
                 location += oldWords[word..<words.old.lowerBound].reduce(0) { $0 + $1.utf16.count }
                 let length = oldWords[words.old].reduce(0) { $0 + $1.utf16.count }
                 defer {
@@ -104,11 +104,19 @@ private struct TextEdit: Equatable {
                 return Self(range: NSRange(location: location, length: length), insert: newWords[words.new].joined())
             }
         }
+        if let edits = edits(changed) { return edits }
+        return (changes(from: oldLines, to: newLines) ?? [changed]).flatMap { lines in
+            if let edits = edits(lines) { return edits }
+            let start = oldLines[..<lines.old.lowerBound].reduce(0) { $0 + $1.utf16.count }
+            let length = oldLines[lines.old].reduce(0) { $0 + $1.utf16.count }
+            return [Self(range: NSRange(location: start, length: length), insert: newLines[lines.new].joined())]
+        }
     }
 
+    private typealias Span = (old: Range<Int>, new: Range<Int>)
     private static let longestComparison = 4_000
 
-    private static func changes(from old: [String], to new: [String]) -> [(old: Range<Int>, new: Range<Int>)] {
+    private static func changedMiddle(of old: [String], and new: [String]) -> Span {
         var start = 0
         while start < min(old.count, new.count), RectoTextStorage.hasSameUTF16(old[start], new[start]) { start += 1 }
         var ends = (old: old.count, new: new.count)
@@ -118,22 +126,26 @@ private struct TextEdit: Equatable {
             ends.old -= 1
             ends.new -= 1
         }
-        let middle = (old: old[start..<ends.old], new: new[start..<ends.new])
+        return (start..<ends.old, start..<ends.new)
+    }
+
+    private static func changes(from old: [String], to new: [String]) -> [Span]? {
+        let middle = changedMiddle(of: old, and: new)
         guard !middle.old.isEmpty || !middle.new.isEmpty else { return [] }
-        guard !middle.old.isEmpty, !middle.new.isEmpty, middle.old.count + middle.new.count <= longestComparison else {
-            return [(start..<ends.old, start..<ends.new)]
-        }
+        guard !middle.old.isEmpty, !middle.new.isEmpty else { return [middle] }
+        guard middle.old.count + middle.new.count <= longestComparison else { return nil }
+        let start = middle.old.lowerBound
         var removed: Set<Int> = []
         var inserted: Set<Int> = []
-        for step in Array(middle.new).difference(from: Array(middle.old), by: RectoTextStorage.hasSameUTF16) {
+        for step in Array(new[middle.new]).difference(from: Array(old[middle.old]), by: RectoTextStorage.hasSameUTF16) {
             switch step {
             case .remove(let offset, _, _): removed.insert(start + offset)
             case .insert(let offset, _, _): inserted.insert(start + offset)
             }
         }
-        var found: [(old: Range<Int>, new: Range<Int>)] = []
+        var found: [Span] = []
         var at = (old: start, new: start)
-        while at.old < ends.old || at.new < ends.new {
+        while at.old < middle.old.upperBound || at.new < middle.new.upperBound {
             let from = at
             while removed.contains(at.old) { at.old += 1 }
             while inserted.contains(at.new) { at.new += 1 }
