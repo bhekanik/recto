@@ -24,6 +24,7 @@ import {
 	MARKDOWN_TOO_LARGE_MESSAGE,
 	MAX_MARKDOWN_LENGTH,
 	nextDocumentUpdatedAt,
+	refuse,
 	requireDocumentTextFits,
 	requireOwnedDocument,
 	requirePatch,
@@ -62,12 +63,13 @@ const AI_REVIEW_MODEL = "z-ai/glm-5.2";
 /** Origin prefix on AI branch nodes — mirrors `aiReviewOrigin()` in lib/ai/review.ts. */
 const AI_REVIEW_ORIGIN_PREFIX = "ai:review:";
 const MAX_CONVEX_DOCUMENT_BYTES = 1_048_576;
+const MAX_REOPEN_EDIT_LENGTH = 250;
 
 type NewDocNode = Omit<Doc<"docNodes">, "_id" | "_creationTime">;
 
 function assertDocNodeFits(row: NewDocNode): void {
 	if (getDocumentSize(row) > MAX_CONVEX_DOCUMENT_BYTES) {
-		throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
+		refuse("too_large", MARKDOWN_TOO_LARGE_MESSAGE);
 	}
 }
 
@@ -156,14 +158,20 @@ export async function requireDocumentAccess(
 	ctx: QueryCtx | MutationCtx,
 	documentId: Id<"documents">,
 	minRole: AccessRole,
-): Promise<{ doc: Doc<"documents">; role: AccessRole; userId: string }> {
+): Promise<{
+	doc: Doc<"documents">;
+	role: AccessRole;
+	userId: string;
+	accessSince: number;
+	sharedHeadNodeId?: string;
+}> {
 	const identity = await ctx.auth.getUserIdentity();
 	if (!identity) throw new Error("Unauthenticated");
 	const userId = identity.subject;
 	const email = (identity.email ?? "").toLowerCase();
 
 	const doc = await ctx.db.get(documentId);
-	if (!doc) throw new Error("Document not found");
+	if (!doc) refuse("not_found", "Document not found");
 
 	// This helper reads the identity itself rather than going through
 	// `documents.requireUserId`, so it needs its own deletion guard. Both sides
@@ -174,7 +182,7 @@ export async function requireDocumentAccess(
 	if (doc.userId !== userId) await assertNotDeleting(ctx, doc.userId);
 
 	if (doc.userId === userId) {
-		return { doc, role: "owner", userId };
+		return { doc, role: "owner", userId, accessSince: doc._creationTime };
 	}
 
 	// Prefer a share already bound to this user id.
@@ -198,16 +206,22 @@ export async function requireDocumentAccess(
 		}
 	}
 
-	if (!share) throw new Error("Document not found");
+	if (!share) refuse("not_found", "Document not found");
 	if (await usersAreBlocked(ctx, userId, doc.userId)) {
-		throw new Error("Document not found");
+		refuse("not_found", "Document not found");
 	}
 
 	const role: GranteeRole = share.role;
 	if (ROLE_RANK[role] < ROLE_RANK[minRole]) {
-		throw new Error("Document not found");
+		refuse("not_found", "Document not found");
 	}
-	return { doc, role, userId };
+	return {
+		doc,
+		role,
+		userId,
+		accessSince: share._creationTime,
+		sharedHeadNodeId: share.headNodeId,
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -232,7 +246,7 @@ export const addShare = mutation({
 		role: granteeRoleValidator,
 	},
 	handler: async (ctx, args) => {
-		await requireOwnedDocument(ctx, args.documentId);
+		const doc = await requireOwnedDocument(ctx, args.documentId);
 		const identity = await ctx.auth.getUserIdentity();
 		const ownerUserId = identity?.subject ?? (await requireUserId(ctx));
 		const ownerEmail = (identity?.email ?? "").toLowerCase().trim();
@@ -263,6 +277,7 @@ export const addShare = mutation({
 			granteeEmail: email,
 			role: args.role,
 			createdAt: Date.now(),
+			headNodeId: doc.currentNodeId,
 		});
 		return { shareId, updated: false };
 	},
@@ -432,6 +447,20 @@ export const documentShareState = query({
 	},
 });
 
+function findOpenBranch(
+	ctx: QueryCtx | MutationCtx,
+	documentId: Id<"documents">,
+	reviewerUserId: string,
+): Promise<Doc<"reviewBranches"> | null> {
+	return ctx.db
+		.query("reviewBranches")
+		.withIndex("by_document_reviewer", (q) =>
+			q.eq("documentId", documentId).eq("reviewerUserId", reviewerUserId),
+		)
+		.filter((q) => q.eq(q.field("status"), "open"))
+		.first();
+}
+
 /**
  * Reviewer suggestion append. APPEND-ONLY, access-gated at "suggester".
  * Inserts an immutable docNode (origin `review:<reviewerUserId>`) and
@@ -460,14 +489,7 @@ export const reviewerAppend = mutation({
 		);
 
 		const ownOrigin = `review:${userId}`;
-		const ownOpenBranch = () =>
-			ctx.db
-				.query("reviewBranches")
-				.withIndex("by_document_reviewer", (q) =>
-					q.eq("documentId", args.documentId).eq("reviewerUserId", userId),
-				)
-				.filter((q) => q.eq(q.field("status"), "open"))
-				.first();
+		const ownOpenBranch = () => findOpenBranch(ctx, args.documentId, userId);
 
 		const existing = await ctx.db
 			.query("docNodes")
@@ -488,24 +510,27 @@ export const reviewerAppend = mutation({
 		// table — validate it before it can corrupt the owner's tree or DoS the
 		// owner's review surface on materialize (security hardening).
 
-		// (a) parentNodeId must reference an existing node IN THIS document.
+		// (a) parentNodeId must reference an existing node IN THIS document that is
+		// the owner's or the caller's own.
 		const parent = await ctx.db
 			.query("docNodes")
 			.withIndex("by_document_node", (q) =>
 				q.eq("documentId", args.documentId).eq("nodeId", args.parentNodeId),
 			)
 			.unique();
-		if (!parent) throw new Error("Parent node not found");
+		if (!parent || (isReviewNode(parent) && parent.origin !== ownOrigin)) {
+			refuse("unknown_node", "Parent node not found");
+		}
 
 		// (b) Bound patch + snapshot length (same cap as documents.updateMarkdown).
 		if (utf8Length(args.patch) > MAX_MARKDOWN_LENGTH) {
-			throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
+			refuse("too_large", MARKDOWN_TOO_LARGE_MESSAGE);
 		}
 		if (
 			args.snapshot !== undefined &&
 			utf8Length(args.snapshot) > MAX_MARKDOWN_LENGTH
 		) {
-			throw new Error(MARKDOWN_TOO_LARGE_MESSAGE);
+			refuse("too_large", MARKDOWN_TOO_LARGE_MESSAGE);
 		}
 
 		// (c) Patch must be parse-safe, within the parent's materialized markdown
@@ -529,6 +554,9 @@ export const reviewerAppend = mutation({
 			named.status === "open"
 				? named
 				: await ownOpenBranch();
+		const startedOnCurrent = parent.nodeId === doc.currentNodeId && {
+			shownNodeId: parent.nodeId,
+		};
 		const branchId = branch
 			? branch._id
 			: await ctx.db.insert("reviewBranches", {
@@ -539,11 +567,13 @@ export const reviewerAppend = mutation({
 					status: "open",
 					createdAt: now,
 					updatedAt: now,
+					...startedOnCurrent,
 				});
 		if (branch) {
 			await ctx.db.patch(branch._id, {
 				headNodeId: args.nodeId,
 				updatedAt: now,
+				...startedOnCurrent,
 			});
 		}
 
@@ -935,6 +965,13 @@ function requireOpenBranch(branch: Doc<"reviewBranches">): void {
 	);
 }
 
+function isReviewNode(node: Doc<"docNodes">): boolean {
+	return (
+		node.origin.startsWith("review:") ||
+		node.origin.startsWith(AI_REVIEW_ORIGIN_PREFIX)
+	);
+}
+
 function forkNodeId(
 	branch: Doc<"reviewBranches">,
 	rows: Doc<"docNodes">[],
@@ -943,13 +980,7 @@ function forkNodeId(
 	let node = byId.get(branch.headNodeId);
 	while (node && node.parentNodeId !== null) {
 		const parent = byId.get(node.parentNodeId);
-		if (
-			parent &&
-			!parent.origin.startsWith("review:") &&
-			!parent.origin.startsWith(AI_REVIEW_ORIGIN_PREFIX)
-		) {
-			return parent.nodeId;
-		}
+		if (parent && !isReviewNode(parent)) return parent.nodeId;
 		node = parent;
 	}
 	return node?.nodeId ?? null;
@@ -1053,7 +1084,7 @@ async function appendOwnerNode(
 	doc: Doc<"documents">,
 	fields: Pick<
 		NewDocNode,
-		"nodeId" | "parentNodeId" | "origin" | "createdAt"
+		"nodeId" | "parentNodeId" | "origin" | "createdAt" | "offHead"
 	> & {
 		before: string;
 		after: string;
@@ -1122,6 +1153,7 @@ async function applyAccepted(
 			parentNodeId,
 			origin: "autosave",
 			createdAt: now,
+			offHead: true,
 			before: owner.atHead,
 			after: owner.markdown,
 			writing: carriedWriting(parentNodeId, rows, owner.atHead, owner.markdown),
@@ -1342,11 +1374,79 @@ export const rejectBranch = mutation({
 // Phase C — reviewer editing session + owner review surface
 // ---------------------------------------------------------------------------
 
+type OpenSuggestions = {
+	markdown: string;
+	baseNodeId: string;
+	baseMarkdown: string;
+};
+
+function wasOwnerTextSince(
+	since: number,
+	nodeId: string,
+	doc: Doc<"documents">,
+	rows: Doc<"docNodes">[],
+): boolean {
+	if (nodeId === doc.currentNodeId) return true;
+	if (rows.some((row) => row.nodeId === nodeId && row.offHead)) return false;
+	return rows.some(
+		(row) =>
+			(row.nodeId === nodeId || row.parentNodeId === nodeId) &&
+			row._creationTime >= since &&
+			!row.offHead &&
+			!isReviewNode(row),
+	);
+}
+
+function openSuggestions(args: {
+	doc: Doc<"documents">;
+	branch: Doc<"reviewBranches">;
+	rows: Doc<"docNodes">[];
+	nodes: ServerNode[];
+	ownerMarkdown: string;
+	accessSince: number;
+	sharedHeadNodeId: string | undefined;
+}): OpenSuggestions | null {
+	const { doc, branch, rows, nodes, ownerMarkdown } = args;
+	const fork = forkNodeId(branch, rows);
+	if (fork === null) return null;
+	const wasShown =
+		fork === args.sharedHeadNodeId ||
+		fork === branch.shownNodeId ||
+		wasOwnerTextSince(args.accessSince, fork, doc, rows);
+	if (!wasShown) return null;
+	try {
+		const suggested = materialize(branch.headNodeId, nodes);
+		const unchanged = {
+			markdown: suggested,
+			baseNodeId: branch.headNodeId,
+			baseMarkdown: suggested,
+		};
+		if (fork === doc.currentNodeId) return unchanged;
+		const merge = mergeBranch(
+			materialize(fork, nodes),
+			ownerMarkdown,
+			suggested,
+			MAX_REOPEN_EDIT_LENGTH,
+		);
+		if (merge.conflicts.length > 0) return unchanged;
+		return {
+			markdown: merge.markdown,
+			baseNodeId: doc.currentNodeId,
+			baseMarkdown: ownerMarkdown,
+		};
+	} catch {
+		return null;
+	}
+}
+
 /**
  * Read a shared document FOR A GRANTEE (access ≥ commenter). `documents.get` is
  * owner-only and returns null for a reviewer, so this is the reviewer-side seed
  * source: it materializes the owner's CURRENT node and returns the title +
- * markdown + the base nodeId the reviewer branch will fork from.
+ * markdown + the base nodeId the reviewer branch will fork from. A `suggester`
+ * with an open branch also gets `suggestions`, their own work to continue, but
+ * only if it starts from text the owner has shown them (ADR-30): any other
+ * starting point would hand back text the caller was never given.
  *
  * READ-ONLY: this only resolves the share (lazy granteeUserId binding happens on
  * the first reviewerAppend mutation) and never writes the documents row. The
@@ -1356,16 +1456,17 @@ export const rejectBranch = mutation({
 export const getReviewerDocument = query({
 	args: { documentId: v.id("documents") },
 	handler: async (ctx, args) => {
-		const { doc } = await requireDocumentAccess(
-			ctx,
-			args.documentId,
-			"commenter",
-		);
+		const { doc, role, userId, accessSince, sharedHeadNodeId } =
+			await requireDocumentAccess(ctx, args.documentId, "commenter");
 		const rows = await ctx.db
 			.query("docNodes")
 			.withIndex("by_document", (q) => q.eq("documentId", args.documentId))
 			.collect();
 		const nodes = rows.map(toServerNode);
+		const branch =
+			role === "suggester"
+				? await findOpenBranch(ctx, args.documentId, userId)
+				: null;
 		let markdown = doc.markdown;
 		// Prefer the materialized current node (canonical) but fall back to the
 		// stored markdown if the node graph can't be walked (legacy/edge).
@@ -1378,6 +1479,17 @@ export const getReviewerDocument = query({
 			title: doc.title,
 			markdown,
 			baseNodeId: doc.currentNodeId,
+			suggestions:
+				branch &&
+				openSuggestions({
+					doc,
+					branch,
+					rows,
+					nodes,
+					ownerMarkdown: markdown,
+					accessSince,
+					sharedHeadNodeId,
+				}),
 		};
 	},
 });

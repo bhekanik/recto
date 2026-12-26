@@ -24,9 +24,13 @@ type SlidingEdit = TextPatch & { slideFrom: number; slideTo: number };
 const MAX_EDIT_LENGTH = 1000;
 const MAX_PREVIEW_EDIT_LENGTH = 1500;
 
-export function textEdits(before: string, after: string): TextPatch[] {
+export function textEdits(
+	before: string,
+	after: string,
+	maxEditLength = MAX_EDIT_LENGTH,
+): TextPatch[] {
 	if (before === after) return [];
-	const options = { maxEditLength: MAX_EDIT_LENGTH };
+	const options = { maxEditLength };
 	const changes =
 		diffWordsWithSpace(before, after, options) ??
 		diffLines(before, after, options);
@@ -150,12 +154,13 @@ export function mergeBranch(
 	base: string,
 	current: string,
 	branch: string,
+	maxEditLength = MAX_EDIT_LENGTH,
 ): BranchMerge {
 	if (current === base || current === branch) {
 		return { markdown: branch, conflicts: [], kept: [] };
 	}
-	const ours = withSlide(base, textEdits(base, current));
-	const theirs = withSlide(base, textEdits(base, branch));
+	const ours = withSlide(base, textEdits(base, current, maxEditLength));
+	const theirs = withSlide(base, textEdits(base, branch, maxEditLength));
 	const conflicts: MergeConflict[] = [];
 	const kept: KeptText[] = [];
 	let markdown = "";

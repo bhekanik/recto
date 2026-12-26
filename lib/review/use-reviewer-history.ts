@@ -14,22 +14,27 @@ import {
 	materialize,
 } from "@/lib/history/materialize";
 import type {
+	BlockedWrite,
 	HistoryController,
 	HistoryNode,
 } from "@/lib/history/use-document-history";
-import { appendArgsFromNode, reviewerNodeFromCommit } from "./reviewer-branch";
+import {
+	SUGGESTIONS_SAVED,
+	SuggestionSaver,
+	type SuggestionSaveState,
+} from "./suggestion-saver";
 
 /**
  * Reviewer-mode history controller (plan 010 Phase C).
  *
  * The OWNER's `useDocumentHistory` advances `documents.currentNodeId` and writes
  * `documents.markdown`. A REVIEWER must do neither. This controller is the
- * isolation boundary in the client: it seeds the editor ONCE from the owner's
- * current materialized markdown (via `review.getReviewerDocument`, since
- * `documents.get` returns null for a non-owner), then on every edit it appends an
- * immutable node to the reviewer's OWN shadow branch via `review.reviewerAppend`
- * — the only mutation it ever calls. It tracks its branch head + the reviewer's
- * own nodes locally for in-branch undo/redo.
+ * isolation boundary in the client: it seeds the editor ONCE from
+ * `review.getReviewerDocument` (the owner's text, or the reviewer's own open
+ * suggestions), then on every edit it appends an immutable node to the reviewer's
+ * OWN shadow branch via `review.reviewerAppend` — the only mutation it ever calls.
+ * Undo and redo walk a local tree; {@link SuggestionSaver} sends the resulting
+ * text, so the branch always ends at what the reviewer sees.
  *
  * It NEVER imports or calls the owner-only document autosave / pointer-advance
  * mutations (the plan's done criteria assert this with a grep over lib/review).
@@ -44,12 +49,16 @@ export function useReviewerHistory(args: {
 	documentId: Id<"documents"> | null;
 	reviewerUserId: string;
 	getEditorHandle: () => EditorHandle | null;
-	/** The owner's current materialized markdown (the branch fork point). */
+	/** The text the reviewer opens. */
 	seedMarkdown: string | undefined;
-	/** The owner's currentNodeId at open time — the reviewer branch's base. */
+	/** The stored node the reviewer's next suggestion is written on. */
 	baseNodeId: string | undefined;
+	baseMarkdown: string | undefined;
 	enabled: boolean;
 }): HistoryController & {
+	markdown: string | null;
+	/** Counts the times the whole text was replaced: on open, undo and redo. */
+	replacements: number;
 	recordChange: (opts?: {
 		structural?: boolean;
 		handle?: EditorHandle | null;
@@ -61,6 +70,7 @@ export function useReviewerHistory(args: {
 		getEditorHandle,
 		seedMarkdown,
 		baseNodeId,
+		baseMarkdown,
 		enabled,
 	} = args;
 
@@ -70,87 +80,87 @@ export function useReviewerHistory(args: {
 	// so the branch is undoable without re-reading the owner's reactive history.
 	const [localNodes, setLocalNodes] = useState<HistoryNode[]>([]);
 	const [currentNodeId, setCurrentNodeId] = useState<string | null>(null);
+	const [markdown, setMarkdown] = useState<string | null>(null);
+	const [replacements, setReplacements] = useState(0);
+	const [hasDraft, setHasDraft] = useState(false);
+	const [saveState, setSaveState] =
+		useState<SuggestionSaveState>(SUGGESTIONS_SAVED);
 
 	const controllerRef = useRef<GroupingController | null>(null);
 	const hydratedRef = useRef(false);
 	const getHandleRef = useRef(getEditorHandle);
 	getHandleRef.current = getEditorHandle;
 	const currentNodeIdRef = useRef<string | null>(null);
-	currentNodeIdRef.current = currentNodeId;
-	// The reviewer's branch head — what the next appended node parents onto, and
-	// what `reviewerAppend` advances `reviewBranches.headNodeId` to.
-	const branchHeadRef = useRef<string | null>(null);
-	// The server-resolved reviewBranches id, learned from the first append.
-	const branchIdRef = useRef<Id<"reviewBranches"> | null>(null);
+	const saverRef = useRef<SuggestionSaver | null>(null);
 
-	// Reset per document rebind.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset on document rebind
+	const flush = useCallback(() => {
+		getHandleRef.current()?.reportLastEdit?.();
+		controllerRef.current?.flush();
+	}, []);
+	const noteDraft = useCallback(
+		() => setHasDraft(controllerRef.current?.hasPendingDraft ?? false),
+		[],
+	);
+
 	useEffect(() => {
-		controllerRef.current?.dispose();
-		controllerRef.current = null;
-		hydratedRef.current = false;
-		branchHeadRef.current = null;
-		branchIdRef.current = null;
-		setLocalNodes([]);
-		setCurrentNodeId(null);
-	}, [documentId]);
+		const warnIfUnsaved = (event: BeforeUnloadEvent) => {
+			flush();
+			if (saverRef.current?.hasUnsavedText) event.preventDefault();
+		};
+		window.addEventListener("beforeunload", warnIfUnsaved);
+		return () => {
+			window.removeEventListener("beforeunload", warnIfUnsaved);
+			flush();
+		};
+	}, [flush]);
 
 	const nodes = localNodes;
 	const nodesById = useMemo(() => indexNodes(nodes), [nodes]);
+	const nodesByIdRef = useRef(nodesById);
+	nodesByIdRef.current = nodesById;
+
+	const setPointer = useCallback((nodeId: string) => {
+		currentNodeIdRef.current = nodeId;
+		setCurrentNodeId(nodeId);
+	}, []);
 
 	const onCommit = useCallback(
 		(commit: GroupCommit) => {
-			if (!documentId) return;
-			const head = branchHeadRef.current;
-			if (!head) return;
-			const createdAt = Date.now();
-			const node = reviewerNodeFromCommit(
-				commit,
-				head,
-				reviewerUserId,
-				createdAt,
-			);
 			const historyNode: HistoryNode = {
-				nodeId: node.nodeId,
-				parentNodeId: node.parentNodeId,
-				patch: node.patch,
-				snapshot: node.snapshot,
-				selection: node.selection,
-				origin: node.origin,
-				createdAt,
+				nodeId: commit.nodeId,
+				parentNodeId: commit.parentNodeId,
+				patch: commit.patch,
+				snapshot: commit.snapshot,
+				selection: commit.selection,
+				origin: `review:${reviewerUserId}`,
+				createdAt: Date.now(),
 			};
+			nodesByIdRef.current = new Map(nodesByIdRef.current).set(
+				commit.nodeId,
+				historyNode,
+			);
 			setLocalNodes((prev) => [...prev, historyNode]);
-			setCurrentNodeId(node.nodeId);
-			branchHeadRef.current = node.nodeId;
-
-			// THE ONLY WRITE PATH for a reviewer: append-only, access-gated, never
-			// touches the documents row. Learn the branch id back on the first append.
-			void reviewerAppend(
-				appendArgsFromNode(
-					documentId,
-					node,
-					branchIdRef.current ?? undefined,
-				) as Parameters<typeof reviewerAppend>[0],
-			)
-				.then((res) => {
-					if (res?.branchId) branchIdRef.current = res.branchId;
-				})
-				.catch(() => {
-					// Suggestions are additive — never disturb the reviewer's edit path.
-				});
+			setPointer(commit.nodeId);
+			setMarkdown(commit.markdown);
+			noteDraft();
+			saverRef.current?.save(commit.markdown, commit.selection);
 		},
-		[documentId, reviewerAppend, reviewerUserId],
+		[reviewerUserId, setPointer, noteDraft],
 	);
 
 	// Hydrate the grouping controller once the seed markdown + base node are known.
 	useEffect(() => {
 		if (!enabled || !documentId) return;
 		if (hydratedRef.current) return;
-		if (seedMarkdown === undefined || baseNodeId === undefined) return;
+		if (
+			seedMarkdown === undefined ||
+			baseNodeId === undefined ||
+			baseMarkdown === undefined
+		) {
+			return;
+		}
 
-		// The base (owner's current) node anchors the branch: it is the grouping
-		// controller's root and the first appended node's parent. We record it as a
-		// snapshot-bearing local node so in-branch undo can walk back to the seed.
+		// The opened text is the root of the local tree, so undo stops there.
 		const baseNode: HistoryNode = {
 			nodeId: baseNodeId,
 			parentNodeId: null,
@@ -161,16 +171,35 @@ export function useReviewerHistory(args: {
 			createdAt: Date.now(),
 		};
 		setLocalNodes([baseNode]);
-		setCurrentNodeId(baseNodeId);
-		branchHeadRef.current = baseNodeId;
+		setPointer(baseNodeId);
+		setMarkdown(seedMarkdown);
+		setReplacements((count) => count + 1);
+		saverRef.current = new SuggestionSaver({
+			parentNodeId: baseNodeId,
+			parentMarkdown: baseMarkdown,
+			branchMarkdown: seedMarkdown,
+			send: (node) => reviewerAppend({ documentId, ...node }),
+			onChange: setSaveState,
+		});
 
 		controllerRef.current = new GroupingController({
 			rootNodeId: baseNodeId,
 			rootMarkdown: seedMarkdown,
 			onCommit,
+			onUnchanged: noteDraft,
 		});
 		hydratedRef.current = true;
-	}, [enabled, documentId, seedMarkdown, baseNodeId, onCommit]);
+	}, [
+		enabled,
+		documentId,
+		seedMarkdown,
+		baseNodeId,
+		baseMarkdown,
+		onCommit,
+		reviewerAppend,
+		setPointer,
+		noteDraft,
+	]);
 
 	const navigatingRef = useRef(false);
 
@@ -187,16 +216,13 @@ export function useReviewerHistory(args: {
 					{ anchor: caret.anchor, head: caret.head },
 					{ structural: opts?.structural },
 				);
+				noteDraft();
 			} catch {
 				// Append-only — never disturb the edit path.
 			}
 		},
-		[],
+		[noteDraft],
 	);
-
-	const flush = useCallback(() => {
-		controllerRef.current?.flush();
-	}, []);
 
 	const materializeAt = useCallback(
 		(nodeId: string) => {
@@ -213,9 +239,9 @@ export function useReviewerHistory(args: {
 	const navigateTo = useCallback(
 		(nodeId: string) => {
 			const controller = controllerRef.current;
-			const map = nodesById;
+			const map = nodesByIdRef.current;
 			if (!map.has(nodeId)) return;
-			controller?.flush();
+			flush();
 			let markdown: string;
 			try {
 				markdown = materialize(nodeId, map);
@@ -234,25 +260,26 @@ export function useReviewerHistory(args: {
 				});
 			}
 			controller?.setCurrent(nodeId, markdown);
-			setCurrentNodeId(nodeId);
-			// Moving the reviewer's local cursor also moves where the NEXT append
-			// parents — undo/redo stay within the reviewer's branch.
-			branchHeadRef.current = nodeId;
+			setPointer(nodeId);
+			setMarkdown(markdown);
+			setReplacements((count) => count + 1);
+			noteDraft();
+			saverRef.current?.save(markdown, node?.selection ?? null);
 			window.setTimeout(() => {
 				navigatingRef.current = false;
 			}, 200);
 		},
-		[nodesById],
+		[flush, setPointer, noteDraft],
 	);
 
 	const undo = useCallback(() => {
-		const id = currentNodeIdRef.current;
-		if (!id) return;
-		controllerRef.current?.flush();
-		const node = nodesById.get(currentNodeIdRef.current ?? "");
-		const parent = node?.parentNodeId;
-		if (parent && nodesById.has(parent)) navigateTo(parent);
-	}, [navigateTo, nodesById]);
+		saverRef.current?.saveOnce(() => {
+			flush();
+			const map = nodesByIdRef.current;
+			const parent = map.get(currentNodeIdRef.current ?? "")?.parentNodeId;
+			if (parent && map.has(parent)) navigateTo(parent);
+		});
+	}, [flush, navigateTo]);
 
 	const redo = useCallback(() => {
 		const id = currentNodeIdRef.current;
@@ -290,9 +317,32 @@ export function useReviewerHistory(args: {
 	);
 	const noPendingDraft = useCallback(() => false, []);
 	const noRemoteToReconcile = useCallback(() => true, []);
-	const noopResolveBlocked = useCallback(() => {}, []);
+	const retrySave = useCallback(() => {
+		flush();
+		saverRef.current?.retry();
+	}, [flush]);
+	const keepTextUnsaved = useCallback(
+		() => saverRef.current?.clearFailure(),
+		[],
+	);
+	const blockedWrite = useMemo<BlockedWrite | null>(
+		() =>
+			saveState.failure && {
+				kind: "commit",
+				message:
+					saveState.failure.code === "not_found"
+						? "You can no longer suggest changes to this draft. Copy your text to keep it."
+						: saveState.failure.message,
+				terminal: saveState.failure.terminal,
+				code: saveState.failure.code,
+				discards: { commits: 0, aiCommits: 0, pointers: 0, versions: 0 },
+			},
+		[saveState.failure],
+	);
 
 	return {
+		markdown,
+		replacements,
 		retryOpen: null,
 		nodes,
 		currentNodeId,
@@ -311,12 +361,10 @@ export function useReviewerHistory(args: {
 		materializeAt,
 		getHeadNodeId,
 		getRecordedText,
-		// The reviewer surface writes through review.reviewerAppend, which has no
-		// outbox — there is nothing here to be queued or refused.
-		hasPendingWrites: false,
-		blockedWrite: null,
-		retryBlockedWrite: noopResolveBlocked,
-		resolveBlockedWrite: noopResolveBlocked,
+		hasPendingWrites: saveState.isPending || hasDraft,
+		blockedWrite,
+		retryBlockedWrite: retrySave,
+		resolveBlockedWrite: keepTextUnsaved,
 		hasPendingDraft: noPendingDraft,
 		reconcileRemote: noRemoteToReconcile,
 	};

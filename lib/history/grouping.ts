@@ -66,6 +66,7 @@ export class GroupingController {
 	private commitTimer: ReturnType<typeof setTimeout> | null = null;
 
 	private readonly onCommit: (commit: GroupCommit) => void;
+	private readonly onUnchanged: (() => void) | undefined;
 	private readonly now: () => number;
 	private readonly schedule: boolean;
 
@@ -73,6 +74,8 @@ export class GroupingController {
 		rootNodeId: string;
 		rootMarkdown: string;
 		onCommit: (commit: GroupCommit) => void;
+		/** A closed draft whose text turned out to equal the last node's. */
+		onUnchanged?: () => void;
 		/** Depth below the last snapshot, so cadence survives a reload. */
 		depthSinceSnapshot?: number;
 		/** Injected clock (defaults to performance.now). */
@@ -85,6 +88,7 @@ export class GroupingController {
 		this.closedText = opts.rootMarkdown;
 		this.draft = new TextSnapshot(opts.rootMarkdown);
 		this.onCommit = opts.onCommit;
+		this.onUnchanged = opts.onUnchanged;
 		this.depthSinceSnapshot = opts.depthSinceSnapshot ?? 0;
 		this.now = opts.now ?? (() => performance.now());
 		this.schedule = opts.schedule ?? true;
@@ -216,7 +220,10 @@ export class GroupingController {
 		const next = this.closed.shift();
 		if (!next) return;
 		const markdown = next.text.toCanonical();
-		if (markdown === this.parentMarkdown) return;
+		if (markdown === this.parentMarkdown) {
+			this.onUnchanged?.();
+			return;
+		}
 		this.commitNode(markdown, next.selection);
 	}
 
