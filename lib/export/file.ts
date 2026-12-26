@@ -31,7 +31,7 @@ export async function exportHtmlFile(source: ExportSource): Promise<void> {
 	const html = await exportHtml.load().catch(() => null);
 	if (!html) {
 		toast(
-			"Couldn't export HTML. Check your connection, then try again.",
+			"Couldn't export HTML. Check your connection, then try again. If that doesn't work, reload the page.",
 			"error",
 		);
 		return;

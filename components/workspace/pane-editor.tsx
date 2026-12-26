@@ -697,7 +697,7 @@ export function PaneEditor({
 						waitingModeRef.current = null;
 						isSearchWaitingRef.current = false;
 						toast(
-							"That view did not load. Check your connection, then try again.",
+							"That view did not load. Check your connection, then try again. If that doesn't work, reload the page.",
 							"error",
 						);
 					},

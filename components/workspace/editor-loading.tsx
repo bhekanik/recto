@@ -26,7 +26,8 @@ export function EditorLoading({ load }: { load: () => Promise<unknown> }) {
 			<Alert>
 				<AlertTitle>This view did not load</AlertTitle>
 				<AlertDescription>
-					Your text is safe. Check your connection, then try again.
+					Your text is safe. Check your connection, then try again. If that
+					doesn't work, reload the page.
 				</AlertDescription>
 				<Button className="mt-2 justify-self-start" size="sm" onClick={start}>
 					Try again
