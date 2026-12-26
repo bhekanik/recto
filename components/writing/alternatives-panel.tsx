@@ -88,7 +88,6 @@ export function AlternativesPanel({
 			<ul className="flex min-h-0 flex-1 flex-col gap-[var(--space-1)] overflow-auto px-[var(--space-4)] py-[var(--space-3)]">
 				{group?.candidates.map((candidate, index) => {
 					const shown = candidate.id === shownId;
-					const text = alternatives.shownAs(candidate.text, group);
 					return (
 						<li
 							key={candidate.id}
@@ -116,7 +115,7 @@ export function AlternativesPanel({
 									group && alternatives.show(candidate.id, group.id)
 								}
 							>
-								{text}
+								{candidate.text}
 							</button>
 							{index === 0 && (
 								<span className="text-[var(--color-ink-tertiary)]">
@@ -127,7 +126,7 @@ export function AlternativesPanel({
 								<Button
 									variant="ghost"
 									size="icon-sm"
-									aria-label={`Remove ${text}`}
+									aria-label={`Remove ${candidate.text}`}
 									onClick={() => alternatives.remove(candidate.id, group.id)}
 								>
 									<Minus aria-hidden />
