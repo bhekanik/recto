@@ -219,7 +219,8 @@ export async function readAll<T>(
 	const [first, ...rest] = outcomes.flatMap((outcome) =>
 		outcome.status === "fulfilled" ? [outcome.value] : [],
 	);
-	if (first === undefined) throw errors[0];
+	if (first === undefined)
+		throw errors.find(providerOutcomeIsUnknown) ?? errors[0];
 	const unsettled = errors.find(
 		(error) => error instanceof ProviderUsageSettlementError,
 	);
