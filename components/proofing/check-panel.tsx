@@ -191,6 +191,15 @@ function GroupRow({
 							{fixLabel(fix)}
 						</Button>
 					))}
+				{canRewrite && !many && !word && first.fixes.length === 0 && (
+					<Button
+						size="xs"
+						variant="outline"
+						onClick={() => onGoTo(() => askForRewrite(first))}
+					>
+						Suggest a rewrite
+					</Button>
+				)}
 				{!many && first.fixes.length === 0 && (
 					<Button
 						size="xs"
@@ -234,15 +243,6 @@ function GroupRow({
 						}}
 					>
 						Add to dictionary
-					</Button>
-				)}
-				{canRewrite && !many && !word && first.fixes.length === 0 && (
-					<Button
-						size="xs"
-						variant="outline"
-						onClick={() => onGoTo(() => askForRewrite(first))}
-					>
-						Suggest a rewrite
 					</Button>
 				)}
 				<Button

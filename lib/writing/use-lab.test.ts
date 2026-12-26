@@ -177,7 +177,10 @@ function mountLab({ handle, mode }: Surface, controller = SAVED) {
 		activeMode: mode,
 		enabled: true,
 		headNodeId: "node",
-		getController: () => controller,
+		getController: () => ({
+			getRecordedText: () => handle.getCanonicalMarkdown(),
+			...controller,
+		}),
 		alternatives: { keep: async () => {}, targets: null },
 	} as unknown as Parameters<typeof useLab>[0];
 	const Harness = () => {
@@ -818,4 +821,31 @@ it.each(MODES)("rewrites the marked sentence in %s", async (mode) => {
 	surface.type("various", "many");
 	expect(lab().applyRewrite(answer.current, text)).toBe(false);
 	expect(commitWriting).toHaveBeenCalledOnce();
+});
+
+it("saves the tidy form first when the saved draft is written another way", async () => {
+	const surface = await open("raw", "A *first* pillar.");
+	let recorded = surface.read();
+	let head = "opened";
+	const recordChange = vi.fn((change: { text: { typed: string } }) => {
+		recorded = change.text.typed;
+		head = "tidy";
+	});
+	const lab = mountLab(surface, {
+		...SAVED,
+		getHeadNodeId: () => head,
+		getRecordedText: () => recorded,
+		recordChange,
+	} as typeof SAVED);
+	for (let run = 0; run < 2; run++) {
+		runReview.mockResolvedValueOnce({ assessment: "", findings: [] });
+		await act(() => lab().startReview("clarity"));
+		expect(runReview).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				sourceNodeId: "tidy",
+				sourceHash: await sha256Text("A _first_ pillar."),
+			}),
+		);
+	}
+	expect(recordChange).toHaveBeenCalledOnce();
 });

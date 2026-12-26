@@ -46,15 +46,16 @@ function Suggestions({ source, rewrites, onUse }: RewriteListProps) {
 	if (source.availability === "shared")
 		return (
 			<p className={note}>
-				Assist writes these, and it is off while this document is shared.
+				Assist writes the suggestions, and it is off while this document is
+				shared.
 			</p>
 		);
 	if (source.availability === "off")
 		return (
 			<div className="flex flex-col items-start gap-2">
 				<p className={note}>
-					Assist writes these, and it is off. It sends this draft to the AI
-					service.
+					Assist writes the suggestions, and it is off. When you ask for one, it
+					sends this draft to the AI service.
 				</p>
 				<Button size="sm" variant="outline" onClick={source.turnOn}>
 					Turn on Assist

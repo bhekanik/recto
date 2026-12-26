@@ -12,6 +12,7 @@ import {
 } from "@/lib/ai/lab-request";
 import { AiRequestOwner } from "@/lib/ai/request-owner";
 import type { EditorHandle } from "@/lib/editor/handle";
+import { TextSnapshot } from "@/lib/editor/text-snapshot";
 import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { findFlags } from "@/lib/markdown/flags";
@@ -179,9 +180,14 @@ export function useLab({
 					controller.hasPendingWrites || controller.hasQueuedWrites();
 				// Text typed during the wait is a new node to wait for.
 				if (!isSaving()) controller.flush();
+				const markdown = handle.getCanonicalMarkdown();
+				if (!isSaving() && controller.getRecordedText() !== markdown)
+					controller.recordChange({
+						structural: true,
+						text: new TextSnapshot(markdown),
+					});
 				const sourceNodeId = controller.getHeadNodeId();
-				if (sourceNodeId && !isSaving())
-					return { sourceNodeId, markdown: handle.getCanonicalMarkdown() };
+				if (sourceNodeId && !isSaving()) return { sourceNodeId, markdown };
 				if (Date.now() >= deadline) break;
 				await sleep(100);
 			}

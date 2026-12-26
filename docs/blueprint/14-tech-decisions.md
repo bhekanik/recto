@@ -1859,7 +1859,7 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 - **Model thinking is off for this pass.** With it on, a 640-word note used the whole output limit and returned nothing. With it off, a reading takes seconds and the clashes are still found.
 - **Lab rewrites must not bring in a new metaphor.** The prompts for reviews and alternatives say so.
 - **The writing check is a tab of the side panel** (ADR-50). The metaphors pass closes the side panel, and closing the panel does not end the walkthrough, because the writer reads the draft itself.
-- **Every mark leads to an action.** Pointing at a mark opens a card with the reason and a fix, or `Edit it` where no safe fix exists. A click in a hard sentence only places the caret, because a card there would interrupt editing. Turning on a check opens the panel.
+- **Every mark leads to an action.** Pointing at a mark opens a card with the reason and a fix, and `Suggest a rewrite` for a style note. A click in a hard sentence only places the caret, because a card there would interrupt editing. Turning on a check opens the panel.
 - **The panel lists mistakes before style, and a repeated issue once.** Only a repeated mistake can be corrected everywhere at once. A style change depends on its sentence, so the writer goes to each place.
 - **Dismissing an issue and turning off a check can be undone** from the toast. The panel can also show dismissed issues again.
 - **A repeated correction is one step to undo.** Raw and Vim make all of the changes in one edit.
@@ -1871,7 +1871,11 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 - **"It was" and "there are" are not marked.** The rule fired on most plain sentences and had no better wording to offer.
 - **Each metaphor reading asks for permission before it is sent, and records its own cost.** If the writer withdraws consent, the readings that have not started are not sent. A reading that is already sent still records its cost. The run stays open until every sent reading has ended, and becomes `outcome_unknown` if one of them has no known result, so the same request is never paid for twice (ADR-48). Each reading counts against the request limit.
 - **The metaphors result has a size limit.** A group keeps 20 phrases, and the result is cut at 256 KB, or less beside a large draft. The run row also holds the draft, and Convex stores at most 1 MiB in a row.
-- **Adverbs that carry meaning are not marked**, such as "only" and "probably".
+- **Words that carry meaning are not marked**, such as "only", "probably" and "many". A test makes sure that the check never offers a wording that it would mark again.
+- **`Suggest a rewrite` shows whole sentences in the card.** Many style notes have no one-word answer, so a card that only named the problem left all of the work to the writer. Assist gets the draft, the sentence and the problem, and returns up to three sentences. The rewrites run without model thinking: they take about one second, and in six test sentences they were as good as with it. A rewrite that loses a link, a footnote, code or a flag, or that breaks the block, is not shown. The request goes only when the writer asks, because it sends the draft.
+- **`Suggest a rewrite` stays visible when Assist is off.** The card then says that Assist is off and offers to turn it on. It was hidden at first, so writers without Assist did not know that rewrites existed.
+- **Assist saves the tidy form of a draft before it reads it.** Raw and Vim give Assist `_italic_` where the saved draft can still have `*italic*`. The server compared the two and answered that the document had changed, every time. Now the tidy form is saved as one history step first, as the first edit in those modes always did.
+- **"wellbeing" is accepted.** Harper asks for "well being" in every English except American.
 - **A failed check says so** in the status bar and the panel. It never shows zero suggestions.
 
 ### Two build faults it depends on

@@ -11,7 +11,9 @@ The first check downloads about 8 MB. After that, the browser keeps it. Your tex
 
 ## Fix an issue
 
-Point at a marked word or sentence. A card explains the problem and shows the possible corrections. Choose one to replace the word. Undo brings the old word back. If there is no automatic correction, `Edit it` selects the words for you. On a touch screen, tap an underlined word, or use the list in the panel.
+Point at a marked word or sentence. A card explains the problem and shows the possible corrections. Choose one to replace the word. Undo brings the old word back. `Edit it` selects the words when there is no short correction. On a touch screen, tap an underlined word, or use the list in the panel.
+
+For a style note, or a mistake without a correction, choose `Suggest a rewrite`. The card shows up to three versions of the whole sentence, with the new words in bold. Choose one to replace the sentence. Undo brings the old sentence back. Assist writes these versions, so it reads the draft when you ask. If Assist is off, the card says so and lets you turn it on.
 
 To work through the draft, choose `Fix them one by one` in the panel. The arrows in the card go to the next and the previous issue.
 
@@ -24,7 +26,6 @@ A card has these other choices. `Undo` appears for a few seconds after you dismi
 - `Dismiss` hides this issue in this document, on this device.
 - `Add to dictionary` accepts the word in all your documents.
 - `Turn off this check` stops one grammar or style rule in all your documents.
-- `Suggest rewrites` asks Assist for other wordings. Assist must be on.
 
 ## Read the marks
 
