@@ -1,6 +1,6 @@
 import { computePatch } from "@/lib/history/patch";
 import { countWords } from "@/lib/markdown";
-import { replacing } from "./edits";
+import { removingRanges } from "./edits";
 import { followThroughBlocks } from "./follow";
 import { contextOf } from "./locate";
 import type { WritingMark } from "./marks";
@@ -168,15 +168,7 @@ export function cutting(
 		})
 	)
 		return null;
-	let markdown = base;
-	let next = state;
-	for (const range of [...ordered].reverse()) {
-		const cut = replacing(next, markdown, range, "");
-		if (!cut) return null;
-		markdown = cut.markdown;
-		next = cut.state;
-	}
-	return { markdown, state: next };
+	return removingRanges(state, base, ordered);
 }
 
 // MARK: - Review passes

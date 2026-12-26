@@ -275,3 +275,47 @@ export function spliceMarkdown(
 	}
 	return null;
 }
+
+/**
+ * Remove every one of `ranges`, which must be ordered and disjoint, in one
+ * step. Null when they have to go one at a time, or cannot go.
+ */
+export function spliceOut(
+	markdown: string,
+	ranges: readonly Range[],
+): { markdown: string; edits: Edit[] } | null {
+	const edits: Edit[] = [];
+	for (const selected of ranges) {
+		const { range, shared, starts, ends } = marksCutBy(markdown, selected);
+		const before = cut(markdown, starts.slice(shared), range.from, "before");
+		const after = cut(markdown, ends.slice(shared), range.to, "after");
+		const isExact =
+			Math.max(range.from, before.at) === selected.from &&
+			Math.min(range.to, after.at) === selected.to;
+		if (!isExact) return null;
+		edits.push(...joined(markdown, selected, before, "", after).edits);
+	}
+	if (edits.some(({ from }, index) => from < (edits[index - 1]?.to ?? 0)))
+		return null;
+
+	const written = edits.reduceRight(
+		(text, { from, to, insert }) =>
+			text.slice(0, from) + insert + text.slice(to),
+		markdown,
+	);
+	const read = (draft: string) =>
+		charactersIn(draft, draft, bodyOf(readTree(draft), draft));
+	let next = 0;
+	const kept = read(markdown).filter((shown) => {
+		while ((ranges[next]?.to ?? Number.POSITIVE_INFINITY) <= shown.from) next++;
+		return shown.to <= (ranges[next]?.from ?? Number.POSITIVE_INFINITY);
+	});
+	const now = read(written);
+	const isSound =
+		now.length === kept.length &&
+		kept.every(
+			({ text, marks }, index) =>
+				text === now[index]?.text && marks === now[index]?.marks,
+		);
+	return isSound ? { markdown: written, edits } : null;
+}

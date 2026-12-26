@@ -122,6 +122,24 @@ describe("the Lab's trim proposal", () => {
 		);
 	});
 
+	it("closes the marks that several cuts leave open", () => {
+		const base =
+			"One **two three** four five.\n\nSee [the old site](https://x.y/a) right now and _then_ go.\n";
+		const at = (words: string) => ({
+			from: base.indexOf(words),
+			to: base.indexOf(words) + words.length,
+		});
+		expect(
+			cutting(emptyWritingState(), base, [
+				at(" three** four"),
+				at("old "),
+				at(" and _then_"),
+			])?.markdown,
+		).toBe(
+			"One **two** five.\n\nSee [the site](https://x.y/a) right now go.\n",
+		);
+	});
+
 	it("refuses cuts that overlap or run past the text", () => {
 		const state = emptyWritingState();
 		expect(

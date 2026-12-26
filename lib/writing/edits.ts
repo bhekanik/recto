@@ -1,4 +1,4 @@
-import { passageIn, spliceMarkdown } from "../markdown/splice";
+import { passageIn, spliceMarkdown, spliceOut } from "../markdown/splice";
 import type {
 	AlternativeCandidate,
 	AlternativeGroup,
@@ -163,15 +163,43 @@ export function replacing(
 	text: string,
 ): { state: WritingState; markdown: string } | null {
 	const splice = spliceMarkdown(markdown, range, text, { isVerbatim: true });
-	if (!splice) return null;
+	return splice && mappedThrough(state, markdown, splice.edits);
+}
+
+function mappedThrough(
+	state: WritingState,
+	markdown: string,
+	edits: readonly { from: number; to: number; insert: string }[],
+): { state: WritingState; markdown: string } {
 	let next = state;
 	let written = markdown;
-	for (const edit of splice.edits.toReversed()) {
+	for (const edit of edits.toReversed()) {
 		written =
 			written.slice(0, edit.from) + edit.insert + written.slice(edit.to);
 		next = mapWritingState(next, edit, written);
 	}
 	return { state: next, markdown: written };
+}
+
+/**
+ * Remove `ranges`, which must be ordered and disjoint, and carry `state` along.
+ * They go together where they can, since each step reads the whole draft.
+ */
+export function removingRanges(
+	state: WritingState,
+	markdown: string,
+	ranges: readonly { from: number; to: number }[],
+): { state: WritingState; markdown: string } | null {
+	const [first] = ranges;
+	if (!first) return { state, markdown };
+	if (ranges.length === 1) return replacing(state, markdown, first, "");
+	const splice = spliceOut(markdown, ranges);
+	if (splice) return mappedThrough(state, markdown, splice.edits);
+	const middle = Math.floor(ranges.length / 2);
+	const last = removingRanges(state, markdown, ranges.slice(middle));
+	return (
+		last && removingRanges(last.state, last.markdown, ranges.slice(0, middle))
+	);
 }
 
 /**
