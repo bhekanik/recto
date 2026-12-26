@@ -36,19 +36,24 @@ struct ReviewPreview: Equatable, Sendable {
         var row = hunk.runIndices.map { runs[$0] }
         guard let first = hunk.runIndices.first, let last = hunk.runIndices.last else { return row }
         guard granularity == .word else {
-            while row[row.count - 1].text.hasSuffix("\n") { row[row.count - 1].text.removeLast() }
+            while row[row.count - 1].text.last.map(Self.endsLine) == true { row[row.count - 1].text.removeLast() }
             return row
         }
         let length = 40
         if first > 0 {
-            let line = runs[first - 1].text.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+            let line = runs[first - 1].text.split(omittingEmptySubsequences: false, whereSeparator: Self.endsLine).last ?? ""
             row.insert(DiffRun(type: .same, text: (line.count > length ? "…" : "") + line.suffix(length).drop(while: \.isWhitespace)), at: 0)
         }
         if last + 1 < runs.count {
-            let line = runs[last + 1].text.split(separator: "\n", omittingEmptySubsequences: false).first ?? ""
+            let line = runs[last + 1].text.split(omittingEmptySubsequences: false, whereSeparator: Self.endsLine).first ?? ""
             row.append(DiffRun(type: .same, text: line.prefix(length) + (line.count > length ? "…" : "")))
         }
         return row
+    }
+
+    /// Swift reads a Windows line end as one character.
+    private static func endsLine(_ character: Character) -> Bool {
+        character == "\n" || character == "\r\n"
     }
 }
 
@@ -78,22 +83,32 @@ final class ReviewSurfaceModel {
     @ObservationIgnored private var comparison: Task<Void, Never>?
     @ObservationIgnored private var diff: RemoteBranchDiff?
 
-    func follow(_ cloud: CloudDocumentContext?) {
-        self.cloud = cloud
+    isolated deinit {
         subscription?.cancel()
+        diffSubscription?.cancel()
+        comparison?.cancel()
+    }
+
+    func follow(_ cloud: CloudDocumentContext?) {
+        stop()
+        self.cloud = cloud
+        branches = []
         guard let cloud, let convexId = cloud.convexId else {
             hasLoaded = true
             return
         }
+        hasLoaded = false
         loadFailed = false
         subscription = Task { [weak self] in
             let stream: AsyncThrowingStream<[RemoteBranch], any Error> =
                 await cloud.api.subscribe(ConvexFunction.reviewListOpenBranches, args: ["documentId": .string(convexId)])
             do {
                 for try await list in stream {
+                    guard !Task.isCancelled else { return }
                     self?.show(list)
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 self?.loadFailed = true
             }
         }
@@ -165,8 +180,8 @@ final class ReviewSurfaceModel {
     }
 
     var canAccept: Bool {
-        guard !isPending, let diff = preview?.diff, diff.mergeable else { return false }
-        return perHunk ? !accepted.isEmpty : !diff.hasConflicts
+        guard !isPending, let diff = preview?.diff, let hunks = preview?.hunks, diff.mergeable else { return false }
+        return perHunk && !hunks.isEmpty ? !accepted.isEmpty : !diff.hasConflicts
     }
 
     /// The web's accept: the whole branch, unless reviewing each change with

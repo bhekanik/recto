@@ -178,5 +178,29 @@ struct ReviewModelTests {
         await api.push(ConvexFunction.reviewGetBranchDiff, json: diffJSON("One 2. Three 4. Five 6.", "One two. Three four. Five six.", updatedAt: 9))
         try await waitUntil { review.preview?.diff.reviewed.updatedAt == 9 }
         #expect(review.accepted == [0, 1, 2], "an old index can name a different change")
+
+        await api.push(ConvexFunction.reviewGetBranchDiff, json: diffJSON("One two.", "One two.", updatedAt: 10))
+        try await waitUntil { review.preview?.diff.reviewed.updatedAt == 10 }
+        #expect(review.canAccept, "with no changes left, accepting closes the suggestion")
+    }
+
+    @Test("a review that goes away without Done ends its live queries")
+    func releasedReview() async throws {
+        let (_, api, _) = try await reviewing(diffJSON("One 2.", "One two."))
+        for _ in 0..<100 where await api.ended.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await api.ended.sorted() == [ConvexFunction.reviewGetBranchDiff, ConvexFunction.reviewListOpenBranches].sorted())
+    }
+
+    @Test("a row of its own stays on its line in a draft with Windows line ends")
+    func windowsLineEnds() throws {
+        let diff = RemoteBranchDiff(
+            branchMarkdown: "One.\r\nTwo new\r\nThree.", currentMarkdown: "One.\r\nTwo old\r\nThree.",
+            conflictHunks: .init(word: [], line: []), hasConflicts: false, mergeable: true, isTooLong: false,
+            reviewed: .init(branchHeadNodeId: "n2", headNodeId: "n1", updatedAt: 7))
+        for granularity in [DiffGranularity.word, .line] {
+            let preview = ReviewPreview(diff: diff, chosen: granularity)
+            let row = preview.row(for: try #require(preview.hunks.first)).map(\.text).joined()
+            #expect(!row.contains("One.") && !row.contains("Three.") && !row.hasSuffix("\r\n"), "\(row.debugDescription)")
+        }
     }
 }

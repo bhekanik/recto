@@ -109,6 +109,9 @@ struct ReviewSurface: View {
 
     private func changes(_ preview: ReviewPreview) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            if preview.hunks.isEmpty {
+                Text("No changes are left. Your draft already has them.").foregroundStyle(.secondary)
+            }
             ForEach(preview.hunks, id: \.index) { hunk in
                 Toggle(isOn: Binding(get: { review.accepted.contains(hunk.index) }, set: { _ in review.toggle(hunk.index) })) {
                     VStack(alignment: .leading, spacing: 2) {

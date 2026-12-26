@@ -11,6 +11,8 @@ actor ScriptedAPI: RectoAPI {
     }
 
     private(set) var calls: [Call] = []
+    /// Subscriptions that a caller cancelled or let go.
+    private(set) var ended: [String] = []
     private var responses: [String: String] = [:]
     private var failures: [String: RemoteCallError] = [:]
     private var subscribers: [String: [@Sendable (Data) -> Void]] = [:]
@@ -54,6 +56,7 @@ actor ScriptedAPI: RectoAPI {
         switch result {
         case .success(let value):
             continuation.yield(value)
+            continuation.onTermination = { _ in Task { await self.end(name) } }
             subscribers[name, default: []].append { data in
                 continuation.yield(with: Result { try JSONDecoder().decode(T.self, from: data) })
             }
@@ -61,6 +64,8 @@ actor ScriptedAPI: RectoAPI {
         }
         return stream
     }
+
+    private func end(_ name: String) { ended.append(name) }
 
     func mutation<T: Decodable & Sendable>(_ name: String, args: [String: ConvexValue]) async throws -> T {
         try answer(name, args)
