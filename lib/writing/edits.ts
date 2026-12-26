@@ -308,7 +308,7 @@ function turnedTo(turn: Turn, candidateId: string): Turn | null {
 	if (!splice) return null;
 	const candidates = group.candidates.map((c) =>
 		c.id === group.activeId
-			? { ...c, text: wordingIn(around.draft, passage, splice.split) }
+			? { ...c, text: wordingIn(around, passage, splice.split) }
 			: c,
 	);
 	const next = turned(

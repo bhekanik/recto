@@ -24,4 +24,13 @@ Status: open. Found by the independent review of pull request #179. None of them
 
 ## Speed
 
-- **One paragraph or one footnote of more than 250 KB.** A choice takes 4 to 9 seconds, and about 1 second before #179. Long lists and long quotes take less than 0.1 seconds.
+- **One very long paragraph or footnote.** Recto reads the whole paragraph or footnote for each choice. Median times on a busy MacBook:
+
+  | Size | First choice | Change to another wording |
+  | --- | --- | --- |
+  | 5 KB | 21 to 40 ms | 26 to 40 ms |
+  | 20 KB | 65 to 160 ms | 87 to 178 ms |
+  | 50 KB | 160 to 180 ms | 200 to 280 ms |
+  | 250 KB | 1.2 to 1.4 s | 2.1 to 4.0 s |
+
+  Long lists and long quotes take less than 0.1 seconds.

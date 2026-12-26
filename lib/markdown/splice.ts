@@ -40,6 +40,8 @@ type Shown = Range & {
 };
 type Reading = {
 	markdown: string;
+	tree: Root;
+	/** `tree` without its frontmatter. */
 	root: Readonly<Root>;
 	blocks: Block[];
 	areas: Area[];
@@ -61,6 +63,8 @@ export type Surroundings = {
 	definitions: string;
 	/** What to add to a place in `draft` to get the place in the document. */
 	shift: number;
+	/** Reads each text once, however often it is asked for. */
+	read: typeof read;
 };
 
 const ESCAPED_OR_SIGN =
@@ -97,7 +101,8 @@ function showsAnything(node: Nodes): boolean {
 }
 
 function read(markdown: string): Reading {
-	const root = bodyIn(markdown);
+	const tree = parseMarkdown(markdown);
+	const root = bodyOf(tree, markdown);
 	const blocks: Block[] = [];
 	const areas: Area[] = [];
 	const objects: Shown[] = [];
@@ -141,7 +146,16 @@ function read(markdown: string): Reading {
 	});
 	const shown = [...characters, ...objects];
 	if (objects.length) shown.sort((one, other) => one.from - other.from);
-	return { markdown, root, blocks, areas, shown };
+	return { markdown, tree, root, blocks, areas, shown };
+}
+
+function readerOf(): typeof read {
+	const known = new Map<string, Reading>();
+	return (markdown) => {
+		const reading = known.get(markdown) ?? read(markdown);
+		known.set(markdown, reading);
+		return reading;
+	};
 }
 
 function textIn(shown: readonly Pick<Shown, "text">[]): string {
@@ -310,8 +324,7 @@ function holds(
 }
 
 function spliceIn(
-	markdown: string,
-	definitions: string,
+	{ draft: markdown, definitions, read }: Omit<Surroundings, "shift">,
 	selected: Range,
 	text: string,
 	{ isVerbatim = false, isHeld = false }: Rules,
@@ -508,6 +521,7 @@ export function surroundings(
 		draft: lead + slice + tail,
 		definitions: sources,
 		shift: from - lead.length,
+		read: readerOf(),
 	};
 }
 
@@ -530,8 +544,7 @@ function splice(
 		const { lead, tail } = around;
 		const shift = from - lead.length;
 		const spliced = spliceIn(
-			lead + slice + tail,
-			sources,
+			{ draft: lead + slice + tail, definitions: sources, read },
 			{ from: range.from - shift, to: range.to - shift },
 			text,
 			{ isVerbatim },
@@ -752,11 +765,12 @@ function withCharacters(
  * words, and the blocks still show the same when they are written again.
  */
 export function spliceWording(
-	{ draft, definitions }: Surroundings,
+	around: Surroundings,
 	range: Range,
 	text: string,
 ): Splice | null {
-	const old = read(draft);
+	const { draft, definitions } = around;
+	const old = around.read(draft);
 	const isBlock = isBlockMarked(draft, range);
 	const { isInCode } = marksCutBy(old.root, draft, range);
 	const lead = isBlock ? "" : "x ";
@@ -783,14 +797,14 @@ export function spliceWording(
 	const wanted = isPlain ? shownAlone(escaped) : asMarkdown;
 
 	const put = (wording: string) => {
-		const spliced = spliceIn(draft, definitions, range, wording, {
+		const spliced = spliceIn(around, range, wording, {
 			isVerbatim: true,
 			isHeld: true,
 		});
 		if (!spliced) return null;
-		const now = read(spliced.markdown);
+		const now = around.read(spliced.markdown);
 		const inserted = follow(range, spliced.edits);
-		const again = read(stringifyMdast(parseMarkdown(spliced.markdown)));
+		const again = around.read(stringifyMdast(now.tree));
 		const first = now.shown.findIndex(({ from }) => from >= inserted.from);
 		const last = now.shown.findLastIndex(({ to }) => to <= inserted.to);
 		return { spliced, now, again, inserted, first, last };
@@ -850,11 +864,11 @@ export function spliceWording(
 
 /** Put `text` in `range` of `draft`, the blocks around it, as it is written. */
 export function spliceBack(
-	{ draft, definitions }: Surroundings,
+	around: Surroundings,
 	range: Range,
 	text: string,
 ): Splice | null {
-	return spliceIn(draft, definitions, range, text, { isVerbatim: true });
+	return spliceIn(around, range, text, { isVerbatim: true });
 }
 
 export function spliceOut(
@@ -904,12 +918,12 @@ export function passageIn(markdown: string, selected: Range): string {
 }
 
 export function wordingIn(
-	draft: string,
+	{ draft, read }: Surroundings,
 	passage: Range,
 	split: number,
 ): string {
 	const { text, before, after } = balanced(
-		bodyIn(draft),
+		read(draft).root,
 		draft,
 		passage,
 		split,
