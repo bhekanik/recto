@@ -82,6 +82,24 @@ struct OverflowMoveTests {
     #expect(try f.notes() == "note")
   }
 
+  @Test("a stash and a restore go in after the server acknowledges the text on screen")
+  func movesAfterAcknowledgement() async throws {
+    let f = try await open(draft: "Keep.", notes: "")
+    defer { try? FileManager.default.removeItem(at: f.directory) }
+    try await f.harness.typeAndAcknowledge("Keep. Cut.", in: f.session, localId: f.localId)
+    #expect(try await f.session.moveToOverflow(
+      expectedMarkdown: "Keep. Cut.", range: range(of: " Cut.", in: "Keep. Cut.")))
+    #expect(try f.notes() == " Cut.")
+
+    try await f.harness.typeAndAcknowledge("Keep it.", in: f.session, localId: f.localId)
+    let generation = try f.harness.store.overflow(localId: f.localId).generation
+    #expect(try await f.session.moveFromOverflow(
+      expectedMarkdown: "Keep it.", replacing: NSRange(location: 8, length: 0),
+      notesText: " Cut.", notesLocation: 0, notesGeneration: generation))
+    #expect(try await f.draft() == "Keep it. Cut.")
+    #expect(try f.notes().isEmpty)
+  }
+
   @Test("notes typed after a stash survive its undo, and edited stashed text is never duplicated")
   func independentNotes() async throws {
     let draft = "Keep. Cut."

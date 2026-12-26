@@ -47,6 +47,18 @@ struct Harness {
     return try await library.createDocument(title: title).localId
   }
 
+  func typeAndAcknowledge(_ markdown: String, in session: DocumentSession, localId: String) async throws {
+    let revision = try store.saveEditorIngressSynchronously(
+      documentLocalId: localId, markdown: markdown, selection: nil, wordCount: 1,
+      clientMutationId: ulid(), draftPayload: "{}")
+    try await session.applyPersistedLocalChange(
+      markdown: markdown, selection: nil, structural: true, generation: revision,
+      preserveAcceptedOrder: true)
+    try await store.acknowledgeEditorIngress(
+      documentLocalId: localId, markdown: markdown,
+      title: try await store.document(localId: localId)?.title)
+  }
+
   /// Adopt a document that already exists on the server.
   @discardableResult
   func adoptRemoteDocument(_ response: CreateDocumentResponse, localId: String = UUID().uuidString)

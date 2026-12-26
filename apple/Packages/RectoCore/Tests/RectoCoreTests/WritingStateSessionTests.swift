@@ -113,6 +113,50 @@ struct WritingStateSessionTests {
     #expect(await again.currentState?.writing == added)
   }
 
+  @Test("a wording and a rewrite go in after the server acknowledges the text they were made from")
+  func changesAfterAcknowledgement() async throws {
+    let (directory, harness, localId, session) = try await openLocal(draft)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    try await harness.typeAndAcknowledge("Much of the tension in designs.", in: session, localId: localId)
+    let typed = "Much of the tension in designs."
+    _ = try await addPressure(session, to: typed)
+    #expect(await session.currentState?.markdown == typed)
+
+    let more = "Much of the tension in all designs."
+    try await harness.typeAndAcknowledge(more, in: session, localId: localId)
+    #expect(try await session.applyRewrite(expectedMarkdown: more, with: "Much tension.", origin: "ai:x") != nil)
+    #expect(try await harness.store.document(localId: localId)?.markdown == "Much tension.")
+  }
+
+  @Test("a rewrite of text the web has since changed goes nowhere", arguments: [true, false])
+  func rewriteOfOldText(open: Bool) async throws {
+    let (directory, harness, localId, session) = try await openLocal(draft)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let document = try #require(try await harness.store.document(localId: localId))
+    let web = draft + " Web."
+    let node = DocNodeRecord(
+      documentLocalId: localId, nodeId: ulid(), parentNodeId: document.localHeadNodeId,
+      patch: computePatch(draft, web).encoded, origin: "web", createdAt: document.updatedAt + 1)
+    try await harness.store.mergeRemoteNodes(documentLocalId: localId, nodes: [node])
+    _ = try await harness.store.moveHead(
+      documentLocalId: localId, to: node.nodeId, markdown: web, wordCount: 7,
+      expectedHeadNodeId: document.localHeadNodeId, job: nil)
+    if !open { await session.freeze() }
+    let nodes = try await harness.store.nodes(documentLocalId: localId).count
+
+    if open {
+      #expect(try await session.applyRewrite(expectedMarkdown: draft, with: "Mine.", origin: "ai:x") == nil)
+      #expect(await session.currentState?.markdown == web)
+    } else {
+      await #expect(throws: SessionError.self) {
+        try await session.applyRewrite(expectedMarkdown: web, with: "Mine.", origin: "ai:x")
+      }
+    }
+    #expect(try await harness.store.document(localId: localId)?.markdown == web)
+    #expect(try await harness.store.nodes(documentLocalId: localId).count == nodes)
+  }
+
   @Test("alternatives sync to another Mac, and an older client's edit shifts them instead of erasing them")
   func syncAndOlderClients() async throws {
     let server = InMemoryTransport()
