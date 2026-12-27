@@ -10,11 +10,22 @@ import type { HistoryController } from "@/lib/history/use-document-history";
 const DOC_ID = "draft" as Id<"documents">;
 const DRAFT = "A draft.\n";
 const HALF_AN_HOUR = 30 * 60_000;
-const server = vi.hoisted(() => {
+type Server = {
+	review: () => Promise<void>;
+	run: {
+		status: string;
+		errorCode?: string;
+		output?: string;
+		applicable?: boolean;
+	} | null;
+	called: string[];
+};
+const server = vi.hoisted((): Server => {
 	vi.stubEnv("NEXT_PUBLIC_CONVEX_SITE_URL", "https://recto.test");
 	return {
-		review: async (): Promise<void> => {},
-		run: null as { status: string; errorCode?: string } | null,
+		review: async () => {},
+		run: null,
+		called: [],
 	};
 });
 
@@ -27,13 +38,15 @@ vi.mock("convex/react", () => {
 		query: async (query: Parameters<typeof getFunctionName>[0]) =>
 			getFunctionName(query) === "ai/runs:get" ? server.run : null,
 	};
-	const mutate = async (name: string) =>
-		name === "ai/runs:cancel"
+	const mutate = async (name: string) => {
+		server.called.push(name);
+		return name === "ai/runs:cancel"
 			? { cancelled: false, reason: "not_found" }
 			: {
 					acknowledged: server.run !== null && server.run.status !== "failed",
 					...server.run,
 				};
+	};
 	return {
 		useConvex: () => convex,
 		useAction: () => async () => await server.review(),
@@ -55,6 +68,8 @@ const controller = {
 	hasPendingWrites: false,
 	hasQueuedWrites: () => false,
 } as Partial<HistoryController> as HistoryController;
+const commitProgrammatic = vi.fn(() => "rewritten");
+Object.assign(controller, { commitProgrammatic });
 
 type Request = {
 	status: string;
@@ -216,6 +231,40 @@ describe("a rewrite that cannot go into the draft", () => {
 		const sentAgain = vi.spyOn(globalThis, "fetch");
 		await request.send();
 		expect(sentAgain).toHaveBeenCalledOnce();
+		await request.close();
+	});
+
+	const WITH_IMAGE = "A ![](https://c.example/x) draft";
+
+	it("is settled on the server when it adds an image, so that it can be sent again", async () => {
+		server.run = { status: "succeeded" };
+		vi.stubGlobal("fetch", async () => new Response(WITH_IMAGE));
+		const request = await open(() => useTransformRequest());
+		server.called.length = 0;
+		await request.send();
+		expect(request.status()).toBe("error");
+		expect(request.error()).toContain("added or changed a link, an image");
+		expect(server.called).toEqual(["ai/runs:acknowledge"]);
+		expect(commitProgrammatic).not.toHaveBeenCalled();
+		await request.close();
+	});
+
+	it("is refused after a lost reply too when it adds an image", async () => {
+		vi.stubGlobal("fetch", async () => {
+			throw new TypeError("Connection lost");
+		});
+		const request = await open(() => useTransformRequest());
+		await request.send();
+		expect(request.status()).toBe("outcome-unknown");
+		server.run = {
+			status: "succeeded",
+			applicable: true,
+			output: WITH_IMAGE,
+		};
+		await request.checkStatus();
+		expect(request.status()).toBe("error");
+		expect(request.error()).toContain("added or changed a link, an image");
+		expect(commitProgrammatic).not.toHaveBeenCalled();
 		await request.close();
 	});
 

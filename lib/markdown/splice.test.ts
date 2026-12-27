@@ -473,3 +473,23 @@ it.each([
 		to: placeOf("⟫"),
 	});
 });
+
+it.each([
+	["bank", '[bank]: https://bank.example "Line 1\n    >\n    Line 3"'],
+	["foo > bar", "[foo\n    > bar]: https://bank.example"],
+	["bank", "> [bank]:\n> https://bank.example"],
+	["a\\+b", "> [a\\+b]: https://bank.example"],
+	["&copy;", "- [&copy;]: https://bank.example"],
+	["foo _bar", "> [foo\n> _bar]: https://bank.example"],
+	["a\\ ", "> [a\\ ]: https://bank.example"],
+	[" ^foo ", "- [ ^foo ]: https://bank.example"],
+	["ß".repeat(500), `> [${"ß".repeat(500)}]: https://bank.example`],
+])("keeps both halves of a link with definition %s", (label, definition) => {
+	const rest = ` today.\n\nMiddle paragraph.\n\n${definition}\n`;
+	const markdown = `Pay [the very long bank][${label}]${rest}`;
+	const range = { from: 0, to: "Pay [the very".length };
+	const replacement = `See [the short][${label}]`;
+	expect(spliceMarkdown(markdown, range, replacement)?.markdown).toBe(
+		`${replacement} [long bank][${label}]${rest}`,
+	);
+});

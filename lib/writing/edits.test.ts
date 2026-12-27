@@ -15,6 +15,7 @@ import {
 	removing,
 	removingRanges,
 	reviving,
+	withoutNewTargets,
 } from "./edits";
 import {
 	emptyWritingState,
@@ -67,6 +68,94 @@ function choose(from: { state: WritingState; markdown: string }, at: number) {
 	if (!group || !id) throw new Error("no wording");
 	return choosing(from.state, id, group.id, from.markdown);
 }
+
+describe("wordings that bring their own link or image", () => {
+	const passage = "Pay [us](https://us.example) today.";
+	const markdown = `One.\n\n${passage}\n\nTwo.\n\nSee [it][bank].\n\n[bank]: https://bank.example\n\n> [quoted]:\n> https://quoted.example\n`;
+	const fair = [
+		"Settle with [us](https://us.example) now.",
+		"Pay us in `![](x)`.",
+		"Pay [us][bank] today.",
+	];
+	const texts = [
+		...fair,
+		"Pay ![](https://c.example/x) now.",
+		"[bank]: https://evil.example",
+		"[^1]: A note.",
+		"Pay <b>us</b> now.",
+		"Pay ![it][quoted] now.",
+	];
+	const kept = (from: { state: WritingState; markdown: string }) => {
+		const [group] = from.state.alternatives;
+		if (!group) throw new Error("no passage");
+		const { location, length } = group;
+		const range = { from: location, to: location + length };
+		return withoutNewTargets(from.state, texts, "word", range, from.markdown);
+	};
+
+	it("are left out, and the others stay", () => {
+		expect(kept(start(markdown, passage, ["Pay us."]))).toEqual(fair);
+	});
+
+	it("are measured against the wording that is in the text", () => {
+		const shown = choose(start(markdown, passage, ["Pay us."]), 1);
+		if (!shown) throw new Error("not chosen");
+		expect(kept(shown)).toEqual(fair.slice(1));
+	});
+
+	it("may take the place of an address that no link uses", () => {
+		const unused = "One.\n\n[bank]: https://bank.example\n";
+		const from = unused.indexOf("https");
+		const range = { from, to: unused.length - 1 };
+		const state = emptyWritingState();
+		expect(
+			withoutNewTargets(state, ["no address"], "word", range, unused),
+		).toEqual(["no address"]);
+	});
+
+	const LONG = "A [link](https://a.example) here.\n\n".repeat(3_000);
+	const plain = Array.from({ length: 10 }, (_, at) => `Plain wording ${at}.`);
+	const linked = plain.map((text) => `[Pay](https://a.example) ${text}`);
+	const BANK = "[bank]: https://bank.example";
+
+	it.each([
+		{ name: "plain", wordings: plain, passage: BANK, parses: 0 },
+		{ name: "linked", wordings: linked, passage: BANK, parses: 3 },
+		{
+			name: "defining",
+			wordings: [...linked, "[bank]: https://evil.example"],
+			passage: "Two.",
+			parses: 3,
+		},
+		{ name: "header", wordings: plain, passage: "Our title", parses: 3 },
+	])("do not take long to find among $name wordings in a long draft", ({
+		wordings,
+		passage,
+		parses,
+	}) => {
+		const long = `---\ntitle: Our title\n---\n\n${LONG}Two.\n\n${BANK}\n`;
+		const from = long.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		const timed = (work: () => void) => {
+			const started = performance.now();
+			work();
+			return performance.now() - started;
+		};
+		const parse = timed(() => parseMarkdown(`${long}\n`));
+		let found: string[] = [];
+		const taken = timed(() => {
+			found = withoutNewTargets(
+				emptyWritingState(),
+				wordings,
+				"paragraph",
+				range,
+				long,
+			);
+		});
+		expect(taken).toBeLessThan(100 + parses * parse);
+		expect(found).toEqual(wordings.slice(0, 10));
+	});
+});
 
 describe("alternative edits on the web, as on the Mac", () => {
 	const text = "Like a thumbtack, for example, and the tension.";
@@ -888,4 +977,83 @@ describe("AI wordings added together", () => {
 			),
 		).toBe(state);
 	});
+});
+
+it.each([
+	"style",
+	"script",
+	"pre",
+	"textarea",
+])("checks wordings after a blank line inside <%s>", (tag) => {
+	const markdown = `<${tag}>\nFirst.\n\nSecond.\n\n</${tag}>\n`;
+	const from = markdown.indexOf("Second.");
+	const texts = ["body { background: url(//cdn.example/photo); }"];
+	expect(
+		withoutNewTargets(
+			emptyWritingState(),
+			texts,
+			"word",
+			{ from, to: from + "Second.".length },
+			markdown,
+		),
+	).toEqual([]);
+});
+
+it.each([
+	"a\\+b",
+	"&copy;",
+	"a\\\\b",
+])("rejects an image that uses the quoted definition %s", (label) => {
+	const passage = "Intro here.";
+	const markdown = `${passage}\n\nMiddle.\n\n> [${label}]: https://cdn.example/photo\n`;
+	const texts = [`Intro ![x][${label}].`];
+	expect(
+		withoutNewTargets(
+			emptyWritingState(),
+			texts,
+			"word",
+			{ from: 0, to: passage.length },
+			markdown,
+		),
+	).toEqual([]);
+});
+
+it.each([
+	["a\\ ", "> [a\\ ]: //cdn.example/p"],
+	[" ^foo ", "> [ ^foo ]: //cdn.example/p"],
+	["a\0", "> [a\0]: //cdn.example/p"],
+	[" ^foo ", "> [ ^foo\n> ]: //cdn.example/p"],
+	[
+		["ß".repeat(250), "ß".repeat(250)].join(" "),
+		`> [${"ß".repeat(250)}\n> ${"ß".repeat(250)}]: //cdn.example/p`,
+	],
+])("blocks a new image from a nested label %s", (label, definition) => {
+	const markdown = `Intro line.\n\nMiddle.\n\nAnother.\n\n${definition}\n`;
+	expect(
+		withoutNewTargets(
+			emptyWritingState(),
+			[`Intro ![x][${label}].`],
+			"paragraph",
+			{ from: 0, to: 11 },
+			markdown,
+		),
+	).toEqual([]);
+});
+
+it.each([
+	"> [bank]: ",
+	"> [bank]:\n> ",
+])("keeps the final nonbreaking space in the address after %s", (prefix) => {
+	const url = "https://cdn.example/p";
+	const markdown = `See [ok](${url}).\n\nIntro line.\n[safe]: https://safe.example\n\nMiddle.\n\n${prefix}${url}\u00a0\n`;
+	const from = markdown.indexOf("Intro line.");
+	expect(
+		withoutNewTargets(
+			emptyWritingState(),
+			["Intro [click][bank]."],
+			"paragraph",
+			{ from, to: from + 11 },
+			markdown,
+		),
+	).toEqual([]);
 });
