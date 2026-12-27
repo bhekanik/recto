@@ -187,10 +187,8 @@ final class CommandPaletteController {
             if section == .history, editor?.openHistory == nil {
                 actions.removeAll { ["checkpoint", "undo-tree", "version-history"].contains($0.id) }
             }
-            // AI is opt-in: while it is off, or where there is no synced
-            // document, the switch is the one AI command (the web's rule).
             if section == .ai, !settings.aiEnabled || editor?.ai == nil {
-                actions = actions.filter { $0.id == "toggle-ai" }
+                actions = actions.filter { $0.id == "toggle-ai" || ($0.id == "toggle-assist" && editor?.ai != nil) }
             }
             // Writing flags and Overflow do not need the server's review hooks.
             let localReviewIds: Set<String> = ["add-flag", "toggle-notes", "toggle-notes-pin", "toggle-overflow", "stash-in-overflow", "alternatives", "ghost"]
@@ -407,6 +405,8 @@ final class CommandPaletteController {
             editor?.notes.toggle(settings)
         case "toggle-notes-pin":
             settings.toggleNotesPinned()
+        case "toggle-assist":
+            editor?.ai?.toggleAssist()
         case "toggle-ai":
             if let toggle = editor?.ai?.toggle { toggle() } else { settings.aiEnabled.toggle() }
         case "toggle-transform-mode":

@@ -900,6 +900,31 @@ struct DocumentHistoryTests {
     }
 
     @MainActor
+    @Test("History follows the open branch through suggestions by the same reviewer")
+    func openSuggestions() async throws {
+        let (model, history) = try await openHistory(adding: [
+            added("first", "gone", from: "", to: "One", snapshot: "One", origin: "review:a"),
+            added("second", "first", from: "One", to: "Two", origin: "review:a"),
+            added("other", "second", from: "Two", to: "Three", origin: "review:b"),
+        ])
+        let api = ScriptedAPI()
+        await api.respond(ConvexFunction.versionsList, json: "[]")
+        await api.respond(ConvexFunction.reviewListOpenBranches, json: #"[{"headNodeId":"second"}]"#)
+        history.followVersions(CloudDocumentContext(api: api, convexId: "doc1"))
+        await history.navigate(to: "first")
+        for _ in 0..<200 where history.suggestionStatus == .checking { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(history.suggestionStatus == .open)
+        await api.push(ConvexFunction.reviewListOpenBranches, json: #"[{"headNodeId":"other"}]"#)
+        for _ in 0..<200 where history.suggestionStatus == .open { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(history.suggestionStatus == .settled)
+        await api.push(ConvexFunction.reviewListOpenBranches, json: "null")
+        for _ in 0..<200 where history.suggestionStatus == .settled { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(history.suggestionStatus == .unavailable)
+        history.stop()
+        await model.close()
+    }
+
+    @MainActor
     @Test("a click on a suggestion shows its text and leaves the draft where it is", arguments: ["review:user_1", "ai:review:m"])
     func clickOnSuggestion(origin: String) async throws {
         let (model, history) = try await openHistory(adding: [
@@ -1387,16 +1412,66 @@ struct AITests {
     }
 
     @MainActor
-    @Test("a leftover run is claimed first; one still running blocks the new request")
+    @Test("a previous rewrite waits for dismissal and never replaces a new selection")
     func leftoverRun() async throws {
-        let (model, _, api, _) = try await setUp("Text.")
-        let client = AIClient(cloud: CloudDocumentContext(api: api, convexId: "doc1"))
-        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"old","status":"succeeded"}"#)
-        try await client.clearLeftoverRun(documentId: "doc1", kind: "transform")
-        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).first?.args["requestId"] == "old")
-        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"busy","status":"outcome_unknown"}"#)
-        await api.respond(ConvexFunction.aiRunsAcknowledge, json: #"{"acknowledged":false}"#)
-        await #expect(throws: AIClient.Failure.stillRunning) { try await client.clearLeftoverRun(documentId: "doc1", kind: "review") }
+        let (model, ai, api, _) = try await setUp("Text.")
+        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"old","kind":"transform","status":"succeeded","output":"Earlier."}"#)
+        ai.beginTransform(on: NSRange(location: 0, length: 4))
+        try await waitFor { ai.sheet == .transform }
+        await ai.runTransform(instruction: "x", presetId: nil)
+        guard case .recovery(let prior) = ai.sheet else { Issue.record("Missing rewrite"); return }
+        #expect(prior.output == "Earlier.")
+        #expect(await api.calls(to: ConvexFunction.aiTransformRun).isEmpty)
+        ai.sheet = nil
+        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).isEmpty)
+        await ai.checkRecovery(.transform)
+        await ai.finishRecovery(prior)
+        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).map { $0.args["requestId"] } == ["old"])
+        #expect(model.storage.markdown == "Text.")
+        await model.close()
+    }
+
+    @MainActor
+    @Test("an interrupted review can finish without a second review request")
+    func recoverReview() async throws {
+        let (model, ai, api, _) = try await setUp("Text.")
+        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"busy","kind":"review","status":"outcome_unknown"}"#)
+        ai.critique()
+        try await waitFor { ai.sheet != nil }
+        guard case .recovery(let busy) = ai.sheet else { Issue.record("Missing pending review"); return }
+        await ai.finishRecovery(busy)
+        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).isEmpty)
+        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"busy","kind":"review","status":"succeeded","output":"{\"commentsPlaced\":1,\"commentsTotal\":1,\"editsPlaced\":0,\"editsTotal\":0}"}"#)
+        await ai.checkRecovery(.review)
+        guard case .recovery(let done) = ai.sheet else { Issue.record("Missing review"); return }
+        await ai.finishRecovery(done)
+        #expect(ai.message?.opensReview == true)
+        #expect(await api.calls(to: ConvexFunction.aiReviewRun).isEmpty)
+        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).count == 1)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("the Assist panel and saved key work independently of paid actions")
+    func manageKey() async throws {
+        let (model, ai, api, settings) = try await setUp("Text.")
+        ai.toggleAssist()
+        #expect(ai.showsAssist && !settings.aiEnabled)
+        await api.respond(ConvexFunction.aiCredentialsStatus, json: #"{"configured":true,"last4":"1234"}"#)
+        ai.manageKey()
+        await ai.loadKey()
+        #expect(ai.keyLast4 == "1234")
+        await api.respond(ConvexFunction.aiCredentialsSaveKey, json: #"{"saved":false,"superseded":true}"#)
+        await ai.saveKey("test-old")
+        #expect(ai.sheet == .key && ai.keyNotice != nil && ai.keyLast4 == nil)
+        await ai.loadKey(retry: true)
+        await api.respond(ConvexFunction.aiCredentialsSaveKey, json: #"{"saved":true,"last4":"5678"}"#)
+        await ai.saveKey("  test-5678 ")
+        #expect(await api.calls(to: ConvexFunction.aiCredentialsSaveKey).last?.args["apiKey"] == "test-5678")
+        #expect(ai.sheet == nil && ai.keyLast4 == "5678")
+        await ai.removeKey()
+        #expect(ai.keyLast4 == nil)
+        #expect(await api.calls(to: ConvexFunction.aiCredentialsRemove).count == 1)
         await model.close()
     }
 

@@ -8,6 +8,8 @@ import SwiftUI
 /// The AI actions a synced host carries out.
 struct AIHooks {
     var toggle: () -> Void
+    var toggleAssist: () -> Void
+    var showsAssist: () -> Bool
     var transform: () -> Void
     var critique: () -> Void
     var related: () -> Void

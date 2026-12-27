@@ -139,6 +139,9 @@ enum CommandRegistry {
                       aliases: ["rag", "search drafts", "related", "similar", "ai", "related passages from past drafts"], shortcut: "⌃⇧K"),
         CommandAction(id: "ai-reindex", label: "Refresh related passages", section: .ai,
                       aliases: ["embed", "index", "reindex", "rag", "ai", "re-index this draft for search"], shortcut: ""),
+        CommandAction(id: "toggle-assist", label: "Assist panel", section: .ai,
+                      aliases: ["ai", "suggestions", "help", "OpenRouter key", "recover"], shortcut: "",
+                      toggle: .init(whenOff: "Show Assist", whenOn: "Hide Assist")),
         CommandAction(id: "toggle-ai", label: "Assist", section: .ai,
                       aliases: ["artificial intelligence", "assistant", "enable ai", "disable ai", "ai off", "ai on", "toggle ai features"], shortcut: "",
                       toggle: .init(whenOff: "Turn on Assist", whenOn: "Turn off Assist")),
@@ -296,6 +299,7 @@ enum CommandRegistry {
         case "toggle-outline": settings.showOutline
         case "toggle-notes": editor?.notes.isVisible(settings)
         case "toggle-notes-pin": settings.notesPinned
+        case "toggle-assist": editor?.ai?.showsAssist()
         case "toggle-ai": settings.aiEnabled
         case "toggle-transform-mode": settings.aiTransformMode == .pending
         case "toggle-status": settings.showStatusBar

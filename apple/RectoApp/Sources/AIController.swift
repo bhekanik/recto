@@ -41,6 +41,7 @@ final class AIController {
     enum Sheet: Equatable {
         case consent
         case key
+        case recovery(AIClient.Recovery)
         case transform
     }
 
@@ -230,26 +231,118 @@ final class AIController {
         sheet = nil
     }
 
-    func saveKey(_ key: String) async {
-        guard let client else { return }
+    var showsAssist = false
+    private(set) var keyLast4: String?
+    private(set) var keyBusy = false
+    private(set) var keyLoaded = false
+    private(set) var checkingRecovery = false
+    private(set) var recoveryNotice: String?
+
+    func toggleAssist() { showsAssist.toggle() }
+
+    func manageKey(notice: String? = nil) {
+        guard client != nil else {
+            errorMessage = "Sign in to manage your OpenRouter key."
+            return
+        }
+        keyLoaded = false
+        keyNotice = notice
+        keyLast4 = nil
+        sheet = .key
+    }
+
+    func loadKey(retry: Bool = false) async {
+        guard let client, !keyBusy, !keyLoaded else { return }
+        keyBusy = true
+        if retry { keyNotice = nil }
+        defer { keyBusy = false }
         do {
-            try await client.saveKey(key.trimmingCharacters(in: .whitespacesAndNewlines))
+            keyLast4 = try await client.keyLast4()
+            keyLoaded = true
+        } catch {
+            keyNotice = "Recto couldn’t check your saved key. Check your connection and try again."
+        }
+    }
+
+    func saveKey(_ key: String) async {
+        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !keyBusy, keyLoaded, !value.isEmpty else { return }
+        keyBusy = true
+        defer { keyBusy = false }
+        do {
+            keyLast4 = try await client.saveKey(value)
             sheet = nil
+        } catch AIClient.Failure.keyRefused(let reason) {
+            keyLoaded = false
+            keyLast4 = nil
+            keyNotice = reason
         } catch {
             keyNotice = AIClient.explainKey(error)
         }
     }
 
+    func removeKey() async {
+        guard let client, !keyBusy, keyLast4 != nil else { return }
+        keyBusy = true
+        defer { keyBusy = false }
+        do {
+            try await client.removeKey()
+            keyLast4 = nil
+            sheet = nil
+        } catch {
+            keyNotice = "Recto couldn’t remove your key. Check your connection and try again."
+        }
+    }
+
+    func checkRecovery(_ kind: AIClient.RecoveryKind) async {
+        guard !checkingRecovery else { return }
+        guard let client, let id = client.cloud.convexId else {
+            errorMessage = "Assist needs a synced document."
+            return
+        }
+        checkingRecovery = true
+        defer { checkingRecovery = false }
+        recoveryNotice = nil
+        let original = sheet
+        do {
+            let prior = try await client.latest(kind, documentId: id)
+            guard sheet == original else { return }
+            if let prior {
+                sheet = .recovery(prior)
+            } else {
+                sheet = nil
+                message = ("Assist", "There is no interrupted request for this version of the draft.", false)
+            }
+        } catch {
+            if original == nil { fail(error) }
+            else { recoveryNotice = "Recto couldn’t check the request. Try again." }
+        }
+    }
+
+    func finishRecovery(_ prior: AIClient.Recovery) async {
+        guard let client, !checkingRecovery, sheet == .recovery(prior), prior.status == "succeeded" else { return }
+        checkingRecovery = true
+        defer { checkingRecovery = false }
+        do {
+            guard try await client.acknowledge(prior.requestId) else { throw AIClient.Failure.stillRunning }
+            sheet = nil
+            if let summary = prior.summary { showReview(summary) }
+        } catch {
+            recoveryNotice = "Recto couldn’t close the request. Try again."
+        }
+    }
+
     private func fail(_ error: any Error) {
         switch AIClient.explain(error) {
+        case let prior as AIClient.Recovery:
+            recoveryNotice = nil
+            sheet = .recovery(prior)
         case AIClient.Failure.consentRequired:
             sheet = .consent
         case AIClient.Failure.keyRequired:
-            keyNotice = nil
-            sheet = .key
+            manageKey()
         case AIClient.Failure.keyRefused(let reason):
-            keyNotice = reason
-            sheet = .key
+            manageKey(notice: reason)
         case let explained:
             errorMessage = writerMessage(
                 explained, otherwise: "Assist couldn’t finish. Check that you’re online, then try again.")
@@ -656,13 +749,17 @@ final class AIController {
         defer { isBusy = false }
         do {
             let summary = try await client.review(try await source(client))
-            let comments = Int(summary.commentsTotal), edits = Int(summary.editsTotal)
-            var body = "Placed \(Int(summary.commentsPlaced)) of \(comments) comment\(comments == 1 ? "" : "s")"
-            if edits > 0 { body += " and \(Int(summary.editsPlaced)) of \(edits) edit\(edits == 1 ? "" : "s") in a review branch" }
-            message = ("Draft review", body + ".", summary.commentsPlaced > 0 || summary.editsPlaced > 0)
+            showReview(summary)
         } catch {
             fail(error)
         }
+    }
+
+    private func showReview(_ summary: AIClient.ReviewSummary) {
+        let comments = Int(summary.commentsTotal), edits = Int(summary.editsTotal)
+        var body = "Placed \(Int(summary.commentsPlaced)) of \(comments) comment\(comments == 1 ? "" : "s")"
+        if edits > 0 { body += " and \(Int(summary.editsPlaced)) of \(edits) edit\(edits == 1 ? "" : "s") in a review branch" }
+        message = ("Draft review", body + ".", summary.commentsPlaced > 0 || summary.editsPlaced > 0)
     }
 
     /// `ai-related`: passages from the writer's other drafts like the section

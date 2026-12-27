@@ -304,7 +304,8 @@ struct CloudDocumentView: View {
         let controller = AIController(settings: settings, chrome: chrome, model: model, storage: { paneStorage(model) })
         ai = controller
         chrome.ai = AIHooks(
-            toggle: controller.toggle, transform: controller.beginTransform,
+            toggle: controller.toggle, toggleAssist: controller.toggleAssist, showsAssist: { controller.showsAssist },
+            transform: controller.beginTransform,
             critique: controller.critique, related: controller.findRelated, reindex: controller.reindex,
             trim: controller.trim(target:), review: controller.review)
         controller.openAlternatives = { [chrome, model] range, scope in
@@ -509,6 +510,9 @@ struct CloudDocumentView: View {
                 RelatedPanel(ai: ai, theme: styler.theme) { passage in
                     panes?.openDocument(passage.documentId, Int(passage.charStart))
                 }
+            }
+            if let ai, ai.showsAssist, !zen.hidesChrome {
+                AssistPanel(ai: ai, settings: settings, suggest: { chrome.suggestAlternatives?() })
             }
             if let ai, let review = ai.labReview, review.pass != .metaphors, !zen.hidesChrome {
                 FindingsPanel(ai: ai, review: review, theme: styler.theme)

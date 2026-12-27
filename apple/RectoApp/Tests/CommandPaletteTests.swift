@@ -74,6 +74,7 @@ struct CommandRegistryTests {
         ("ai-critique", .ai, "Review the whole draft", "⌃⇧J"),
         ("ai-related", .ai, "Find related passages", "⌃⇧K"),
         ("ai-reindex", .ai, "Refresh related passages", ""),
+        ("toggle-assist", .ai, "Assist panel", ""),
         ("toggle-ai", .ai, "Assist", ""),
         ("toggle-transform-mode", .ai, "Ask before a rewrite is kept", ""),
         ("copy-rich", .copyExport, "Copy as rich text", "⌘⇧C"),

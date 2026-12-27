@@ -255,6 +255,8 @@ private struct StudioCommands: Commands {
             Button(title("version-history")) { editors.controller(in: NSApp.keyWindow)?.openHistory?(.versions) }
                 .keyboardShortcut("h", modifiers: [.control, .shift])
             Divider()
+            Button(title("toggle-assist")) { editors.controller(in: NSApp.keyWindow)?.ai?.toggleAssist() }
+                .disabled(editors.controller(in: NSApp.keyWindow)?.ai == nil)
             Button(title("ai-transform")) { editors.controller(in: NSApp.keyWindow)?.ai?.transform() }
                 .keyboardShortcut("i", modifiers: [.control, .shift])
                 .disabled(!settings.aiEnabled)
