@@ -135,11 +135,26 @@ struct LiveConvexTests {
       config, directory: directory)
 
     let title = "native-spike-\(UUID().uuidString.prefix(8))"
+    let documentUuid = UUID().uuidString
     let created = try await transport.createDocument(
-      title: title, documentUuid: UUID().uuidString)
+      title: title, documentUuid: documentUuid)
     defer {
       Task { try? await transport.remove(documentId: created.documentId) }
     }
+
+    let _: ConvexVoid = try await transport.mutation(
+      ConvexFunction.documentsCreate, args: ["documentUuid": .string(documentUuid)])
+
+    let appended = CommitEditRequest(
+      documentId: created.documentId, nodeId: ulid(), parentNodeId: created.rootNodeId,
+      patch: computePatch("", "off-head").encoded, snapshot: nil, selection: nil,
+      origin: "integration-test", createdAt: Date().timeIntervalSince1970 * 1000,
+      markdown: "off-head", wordCount: 1, expectedHeadNodeId: created.rootNodeId,
+      clientMutationId: ulid())
+    try await transport.appendNode(documentId: created.documentId, node: appended)
+    try await transport.rename(documentId: created.documentId, title: "\(title)-renamed")
+    #expect(try await transport.getDocument(documentId: created.documentId)?.title == "\(title)-renamed")
+    try await transport.recordWritingStat(date: "2026-12-27", words: 12)
 
     // Mirror it, then edit through the real session/outbox path.
     try await sync.mirrorLibrary([
@@ -171,9 +186,11 @@ struct LiveConvexTests {
 
     // The whole DAG is on the server, including the branch we undid past.
     let nodes = try await transport.history(documentId: created.documentId).nodes
-    #expect(nodes.count == 3)
+    #expect(nodes.count == 4)
+    #expect(nodes.contains { $0.nodeId == appended.nodeId })
 
-    try await transport.remove(documentId: created.documentId)
+    let _: ConvexVoid = try await transport.mutation(
+      ConvexFunction.documentsRemove, args: ["documentId": .string(created.documentId)])
     #expect(try await transport.getDocument(documentId: created.documentId) == nil)
   }
 
