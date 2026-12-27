@@ -143,9 +143,9 @@ function keepXmlText() {
 	};
 }
 
-const DEEPEST_WORD_LEVEL = 8;
+const DEEPEST_WORD_LEVEL = 5;
 
-/** Word has nine list levels, so a deeper list goes on the ninth. */
+/** remark-docx defines six list levels, so a deeper list goes on the sixth. */
 const keepListsInWordLevels: RemarkDocxPlugin = async () => ({
 	list: (node, ctx) => {
 		if (!ctx.list || ctx.list.level < DEEPEST_WORD_LEVEL) return null;
