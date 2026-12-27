@@ -40,12 +40,12 @@ vi.mock("convex/react", () => {
 	};
 	const mutate = async (name: string) => {
 		server.called.push(name);
-		return name === "ai/runs:cancel"
-			? { cancelled: false, reason: "not_found" }
-			: {
-					acknowledged: server.run !== null && server.run.status !== "failed",
-					...server.run,
-				};
+		if (name === "ai/runs:cancel") {
+			return { cancelled: false, reason: "not_found" };
+		}
+		const { run } = server;
+		server.run = null;
+		return { acknowledged: run !== null && run.status !== "failed", ...run };
 	};
 	return {
 		useConvex: () => convex,
@@ -198,6 +198,7 @@ describe("a rewrite that cannot go into the draft", () => {
 	beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
 	afterEach(() => {
 		server.run = null;
+		commitProgrammatic.mockClear();
 		vi.unstubAllGlobals();
 	});
 
@@ -235,6 +236,39 @@ describe("a rewrite that cannot go into the draft", () => {
 	});
 
 	const WITH_IMAGE = "A ![](https://c.example/x) draft";
+
+	it.each([
+		["that would hide the rest of the draft", "<script>"],
+		["with no words", " \n"],
+		["that adds an image", WITH_IMAGE],
+	])("leaves the way free for the next one after a reply %s", async (_, reply) => {
+		const replies = [reply, "A better draft"];
+		vi.stubGlobal("fetch", async () => {
+			if (server.run) {
+				const code = "request_in_progress";
+				return Response.json({ code }, { status: 409 });
+			}
+			server.run = { status: "succeeded" };
+			return new Response(replies.shift());
+		});
+		const request = await open(() => useTransformRequest());
+		await request.send();
+		expect(request.status()).toBe("error");
+		await request.send();
+		expect(request.status()).toBe("committed");
+		await request.close();
+	});
+
+	it.each([
+		"<script>",
+		" \n",
+	])("asks to check the status when the server does not settle the reply %j", async (reply) => {
+		vi.stubGlobal("fetch", async () => new Response(reply));
+		const request = await open(() => useTransformRequest());
+		await request.send();
+		expect(request.status()).toBe("outcome-unknown");
+		await request.close();
+	});
 
 	it("is settled on the server when it adds an image, so that it can be sent again", async () => {
 		server.run = { status: "succeeded" };
