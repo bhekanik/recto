@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation } from "convex/react";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
@@ -11,7 +11,15 @@ import { reconcileDeletedDocument } from "@/lib/workspace/operations";
 import { openDocumentIdsFromTree } from "@/lib/workspace/queries";
 import { useWorkspace } from "@/lib/workspace/workspace-context";
 
-export function useDocumentActions() {
+export type OpeningDraft = {
+	paneId: string;
+	target: Id<"documents"> | "waiting" | "failed";
+};
+
+export function useDocumentActions(acceptInput = false) {
+	const [draft, setDraft] = useState<OpeningDraft | null>(null);
+	const pending = useRef(false);
+	const finishDraft = useCallback(() => setDraft(null), []);
 	const { workspace, actions } = useWorkspace();
 	const [creating, setCreating] = useState(false);
 
@@ -66,16 +74,22 @@ export function useDocumentActions() {
 
 	const paneId = workspace?.activePaneId;
 	const create = useCallback(async () => {
+		if (pending.current || draft) return;
+		pending.current = true;
+		if (paneId && acceptInput) setDraft({ paneId, target: "waiting" });
 		setCreating(true);
 		try {
 			const { documentId } = await createDocument({});
 			if (paneId) actions.setPaneDocument(paneId, documentId);
+			setDraft((current) => current && { ...current, target: documentId });
 		} catch {
+			setDraft((current) => current && { ...current, target: "failed" });
 			toast("The document was not created. Try again.", "error");
 		} finally {
+			pending.current = false;
 			setCreating(false);
 		}
-	}, [actions, createDocument, paneId]);
+	}, [actions, createDocument, paneId, draft, acceptInput]);
 
 	const rename = useCallback(
 		async (documentId: Id<"documents">, current: string) => {
@@ -126,5 +140,5 @@ export function useDocumentActions() {
 		[actions, removeDocument, workspace],
 	);
 
-	return { create, creating, rename, remove };
+	return { create, creating, rename, remove, draft, finishDraft };
 }
