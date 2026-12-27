@@ -1106,6 +1106,128 @@ describe("Accept-time validation of partial AI review hunks", () => {
 		}
 	});
 
+	it.each([
+		499, 500, 600,
+	])("blocks extending an open list fence over an unchanged paragraph during a %i-word rewrite (review-7 High 1)", async (words) => {
+		const prose = "Keep this paragraph outside the code.";
+		const source = `Intro.\n\n- ~~~\n  one\n\n${prose}\n\nNext.`;
+		const complete = `${"b ".repeat(words).trim()}\n\n- ~~~\n  one\n  ~~~\n\n  ${prose}\n\nNext.`;
+		const { text, applied } = reviewBoth(source, [[source, complete]]);
+		expect(applied).toBe(1);
+		expect(text).toBe(complete);
+
+		const { t, owner, documentId, branchId } = await seedAiBranch(source, text);
+		await expect(
+			owner.action(api.ai.review.acceptHunks, {
+				documentId,
+				branchId,
+				granularity: "line",
+				acceptedHunks: [0, 2],
+			}),
+		).rejects.toMatchObject({
+			data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+		});
+		expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+			source,
+		);
+
+		const runs = reviewHunks(
+			source,
+			mergeBranch(source, source, text),
+			"line",
+		)?.runs;
+		expect(runs).toBeDefined();
+		const partial = applyAcceptedHunks(runs ?? [], new Set([0, 2]));
+		expect(isSafeReviewAccept(source, partial)).toBe(false);
+		const direct = await seedAiBranch(source, partial);
+		await expect(
+			direct.owner.action(api.ai.review.acceptBranch, {
+				documentId: direct.documentId,
+				branchId: direct.branchId,
+			}),
+		).rejects.toMatchObject({
+			data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+		});
+	});
+
+	it("blocks opening a fence via a BOM right after valid YAML frontmatter (review-7 High 2)", async () => {
+		const quote = "\uFEFF~~~\none";
+		const source = `---\ntitle: Test\n---\n\n${quote}\n\nAfter.`;
+		const replacement = "~~~\none\n~~~";
+		const { text, applied } = reviewBoth(source, [[quote, replacement]]);
+		expect(applied).toBe(1);
+
+		const runs = reviewHunks(
+			source,
+			mergeBranch(source, source, text),
+			"word",
+		)?.runs;
+		expect(runs).toBeDefined();
+		for (const hunkIndex of [0, 1]) {
+			const { t, owner, documentId, branchId } = await seedAiBranch(
+				source,
+				text,
+			);
+			await expect(
+				owner.action(api.ai.review.acceptHunks, {
+					documentId,
+					branchId,
+					granularity: "word",
+					acceptedHunks: [hunkIndex],
+				}),
+			).rejects.toMatchObject({
+				data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+			});
+			expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+				source,
+			);
+
+			const partial = applyAcceptedHunks(runs ?? [], new Set([hunkIndex]));
+			expect(isSafeReviewAccept(source, partial)).toBe(false);
+			const direct = await seedAiBranch(source, partial);
+			await expect(
+				direct.owner.action(api.ai.review.acceptBranch, {
+					documentId: direct.documentId,
+					branchId: direct.branchId,
+				}),
+			).rejects.toMatchObject({
+				data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+			});
+		}
+	});
+
+	it("drops a coarse generation edit that indents trailing prose into an open list fence (review-7 Medium 3)", async () => {
+		const source = "- ~~~\n  one\n\nEnd.";
+		const unsafe = "- ~~~\n  one\n\n  End!";
+		expect(reviewBoth(source, [["\n\nEnd.", "\n\n  End!"]])).toEqual({
+			text: source,
+			applied: 0,
+		});
+		expect(isSafeReviewAccept(source, unsafe)).toBe(false);
+
+		for (const kind of ["acceptBranch", "acceptHunks"] as const) {
+			const { t, owner, documentId, branchId } = await seedAiBranch(
+				source,
+				unsafe,
+			);
+			const call =
+				kind === "acceptHunks"
+					? owner.action(api.ai.review.acceptHunks, {
+							documentId,
+							branchId,
+							granularity: "line",
+							acceptedHunks: [0],
+						})
+					: owner.action(api.ai.review.acceptBranch, { documentId, branchId });
+			await expect(call).rejects.toMatchObject({
+				data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+			});
+			expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+				source,
+			);
+		}
+	});
+
 	it("blocks deleting a first link definition when a duplicate would retarget the label", () => {
 		const source =
 			"See [bank] now.\n\n[bank]: https://bank.example/\n[bank]: https://evil.example/";

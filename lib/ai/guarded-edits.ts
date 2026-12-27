@@ -1,4 +1,6 @@
+import { diffWordsWithSpace } from "diff";
 import type { Nodes, Root } from "mdast";
+import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { type Processor, unified } from "unified";
@@ -63,9 +65,16 @@ function markFences(this: Processor) {
 	});
 }
 
-const fenceParser = unified()
+const fenceBodyParser = unified()
 	.use(remarkParse)
 	.use(remarkGfm)
+	.use(markFences)
+	.freeze();
+
+const fenceYamlParser = unified()
+	.use(remarkParse)
+	.use(remarkGfm)
+	.use(remarkFrontmatter, ["yaml"])
 	.use(markFences)
 	.freeze();
 
@@ -311,18 +320,28 @@ function keepsTargets(
 	return true;
 }
 
+const MAX_BOUNDARY_DIFF = 8_192;
+
 function openFencesIn(markdown: string): OpenFence[] {
 	const { frontmatter, body } = splitFrontmatter(markdown);
 	if (!FENCE.test(body)) return [];
-	const bodyBom = body.startsWith("\uFEFF") ? 1 : 0;
-	const shift = frontmatter.length + bodyBom;
-	const root = fenceParser.parse(body) as Root;
+	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
+	const hasValidHeader = frontmatter.trim() !== "";
+	const root = (
+		hasValidHeader
+			? fenceYamlParser.parse(markdown)
+			: fenceBodyParser.parse(markdown)
+	) as Root;
+	const children =
+		hasValidHeader && root.children[0]?.type === "yaml"
+			? root.children.slice(1)
+			: root.children;
 	const open: OpenFence[] = [];
 	const walk = (node: FenceMarkedNode, container: string) => {
 		if (node.type === "code") {
 			if (node.data?.fenceCount === 1) {
-				const start = (node.position?.start.offset ?? 0) + shift;
-				const end = (node.position?.end.offset ?? 0) + shift;
+				const start = (node.position?.start.offset ?? 0) + bom;
+				const end = (node.position?.end.offset ?? 0) + bom;
 				open.push({
 					from: lineStartBefore(markdown, start),
 					to: end,
@@ -332,12 +351,11 @@ function openFencesIn(markdown: string): OpenFence[] {
 			return;
 		}
 		if ("children" in node) {
-			const nextContainer =
-				node.type === "root" ? container : `${container}/${node.type}`;
+			const nextContainer = `${container}/${node.type}`;
 			for (const nested of node.children) walk(nested, nextContainer);
 		}
 	};
-	walk(root, "");
+	for (const child of children) walk(child, "");
 	return open;
 }
 
@@ -350,6 +368,61 @@ function mapOffset(offset: number, edits: readonly Edit[]): number | null {
 		}
 	}
 	return offset + shift;
+}
+
+function firstBoundaryInEdit(
+	oldText: string,
+	newText: string,
+	oldBase: number,
+	newBase: number,
+	offset: number,
+): number | null {
+	if (
+		oldText.length > MAX_BOUNDARY_DIFF ||
+		newText.length > MAX_BOUNDARY_DIFF
+	) {
+		if (oldBase < offset) return newBase;
+		const refined = firstBoundaryInEdit(
+			oldText.slice(0, MAX_BOUNDARY_DIFF),
+			newText.slice(0, MAX_BOUNDARY_DIFF),
+			oldBase,
+			newBase,
+			offset,
+		);
+		if (refined !== null) return refined;
+		const match = newText.search(/\S/);
+		return match < 0 ? null : newBase + match;
+	}
+	let oldPos = oldBase;
+	let newPos = newBase;
+	let fallback: number | null = null;
+	for (const part of diffWordsWithSpace(oldText, newText)) {
+		if (part.removed) {
+			oldPos += part.value.length;
+			continue;
+		}
+		if (part.added) {
+			if (fallback === null && oldPos >= offset) {
+				const match = part.value.search(/\S/);
+				if (match >= 0) fallback = newPos + match;
+			}
+			newPos += part.value.length;
+			continue;
+		}
+		const skip = Math.max(0, offset - oldPos);
+		if (skip < part.value.length) {
+			const match = part.value.slice(skip).search(/\S/);
+			if (match >= 0) {
+				const unchangedAt = newPos + skip + match;
+				return fallback === null
+					? unchangedAt
+					: Math.min(fallback, unchangedAt);
+			}
+		}
+		oldPos += part.value.length;
+		newPos += part.value.length;
+	}
+	return fallback;
 }
 
 function firstUntouchedAfter(
@@ -369,6 +442,19 @@ function firstUntouchedAfter(
 	for (const edit of ascending) {
 		const hit = scanGap(at, edit.from);
 		if (hit !== null) return hit;
+		if (edit.to > offset) {
+			const touchedAfter = source.slice(Math.max(edit.from, offset), edit.to);
+			if (/\S/.test(touchedAfter)) {
+				const boundary = firstBoundaryInEdit(
+					source.slice(edit.from, edit.to),
+					edit.insert,
+					edit.from,
+					edit.from + shift,
+					offset,
+				);
+				if (boundary !== null) return boundary;
+			}
+		}
 		at = edit.to;
 		shift += edit.insert.length - (edit.to - edit.from);
 	}
