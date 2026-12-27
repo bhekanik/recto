@@ -320,9 +320,16 @@ export function useAlternatives({
 			const markdown = resolve()?.handle.getCanonicalMarkdown();
 			targetsRef.current = markdown === undefined ? null : { made, markdown };
 			setTargets(made);
+			resolve()?.handle.showRange?.(range.from, range.from);
 		},
 		[resolve],
 	);
+
+	/** Bring the passage into view, for a panel that covers part of the draft. */
+	const showPassage = useCallback(() => {
+		const range = targets?.ranges[targets.initial];
+		if (range) resolve()?.handle.showRange?.(range.from, range.from);
+	}, [targets, resolve]);
 
 	const follow = useCallback(
 		(range: Range): ((markdown: string) => Range | null) => {
@@ -749,6 +756,7 @@ export function useAlternatives({
 		shownAs,
 		open,
 		openAt,
+		showPassage,
 		follow,
 		close,
 		add,

@@ -20,7 +20,7 @@ export type MetaphorLab = Pick<
 >;
 
 export const BAR_TEXT =
-	"flex min-w-0 flex-1 basis-full flex-col gap-[2px] sm:basis-0";
+	"flex min-w-[min(100%,18rem)] flex-1 basis-full flex-col gap-[2px] sm:basis-0";
 
 type MetaphorWalkProps = { lab: MetaphorLab; review: LabReview };
 

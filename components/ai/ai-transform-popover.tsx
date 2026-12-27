@@ -32,6 +32,14 @@ export type AiTransformRequest = {
 	snapshot: AiTransformSnapshot;
 };
 
+function passageEnds(text: string): string {
+	const passage = text.trim().replace(/\s+/g, " ");
+	if (passage.length <= 140) return passage;
+	const start = passage.slice(0, 80).replace(/\s\S*$/, "");
+	const end = passage.slice(-50).replace(/^\S*\s/, "");
+	return `${start} … ${end}`;
+}
+
 type Props = {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
@@ -213,8 +221,13 @@ export function AiTransformPopover({
 							)}
 						</Command.List>
 						<div className="border-t border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-2)] text-[0.6875rem] text-[var(--color-ink-tertiary)]">
-							{selection.selection.length} characters selected. You can always
-							undo.
+							<p className="line-clamp-3 break-words text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]">
+								“{passageEnds(selection.selection)}”
+							</p>
+							<p>
+								{selection.selection.length.toLocaleString()} characters
+								selected. You can always undo.
+							</p>
 						</div>
 					</Command>
 				) : (

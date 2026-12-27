@@ -19,6 +19,15 @@ export type AssistAvailability =
 	| "not-owned"
 	| "unknown";
 
+/** Actions whose result shows in the draft, which this panel covers on a phone. */
+export function showsInDraft(id: ActionId): boolean {
+	return (
+		id === "ai-transform" ||
+		id === "ai-alternatives" ||
+		id.startsWith("lab-trim-")
+	);
+}
+
 type AssistPanelProps = {
 	availability: AssistAvailability;
 	/** Set when the check that decides `availability` failed. */

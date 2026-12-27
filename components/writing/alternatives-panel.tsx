@@ -120,7 +120,11 @@ export function AlternativesPanel({
 								{text}
 							</button>
 							{index === 0 && (
-								<span className="text-[var(--color-ink-tertiary)]">
+								<span
+									className={
+										shown ? undefined : "text-[var(--color-ink-tertiary)]"
+									}
+								>
 									original
 								</span>
 							)}

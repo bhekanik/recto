@@ -116,7 +116,7 @@ export function toggleCut(proposal: LabProposal, index: number): LabProposal {
 	return { ...proposal, kept };
 }
 
-/** Start at the first cut still faded, or the first cut when all are kept. */
+/** Start at the first cut still crossed out, or the first cut when all are kept. */
 export function walkThrough(proposal: LabProposal): LabProposal {
 	const first = proposal.cuts.findIndex(
 		(_, index) => !proposal.kept.includes(index),
@@ -263,7 +263,7 @@ export function passageScope(passage: string): Scope {
 }
 
 /**
- * What the editors draw for the Lab: cuts faded (kept ones only clickable, to
+ * What the editors draw for the Lab: cuts crossed out (kept ones only clickable, to
  * cut them again) and findings underlined. `index` is the cut's, so a click
  * can name it.
  */
