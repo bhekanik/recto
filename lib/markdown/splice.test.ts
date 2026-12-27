@@ -473,3 +473,17 @@ it.each([
 		to: placeOf("⟫"),
 	});
 });
+
+it.each([
+	["bank", '[bank]: https://bank.example "Line 1\n    >\n    Line 3"'],
+	["foo > bar", "[foo\n    > bar]: https://bank.example"],
+	["bank", "> [bank]:\n> https://bank.example"],
+])("keeps both halves of a link with definition %s across lines", (label, definition) => {
+	const rest = ` today.\n\nMiddle paragraph.\n\n${definition}\n`;
+	const markdown = `Pay [the very long bank][${label}]${rest}`;
+	const range = { from: 0, to: "Pay [the very".length };
+	const replacement = `See [the short][${label}]`;
+	expect(spliceMarkdown(markdown, range, replacement)?.markdown).toBe(
+		`${replacement} [long bank][${label}]${rest}`,
+	);
+});

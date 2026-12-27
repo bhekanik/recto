@@ -978,3 +978,23 @@ describe("AI wordings added together", () => {
 		).toBe(state);
 	});
 });
+
+it.each([
+	"style",
+	"script",
+	"pre",
+	"textarea",
+])("checks wordings after a blank line inside <%s>", (tag) => {
+	const markdown = `<${tag}>\nFirst.\n\nSecond.\n\n</${tag}>\n`;
+	const from = markdown.indexOf("Second.");
+	const texts = ["body { background: url(//cdn.example/photo); }"];
+	expect(
+		withoutNewTargets(
+			emptyWritingState(),
+			texts,
+			"word",
+			{ from, to: from + "Second.".length },
+			markdown,
+		),
+	).toEqual([]);
+});

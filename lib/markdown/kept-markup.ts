@@ -187,7 +187,9 @@ export function harmlessWords(
 	const [after = ""] = draft.slice(to).split(BLANK_LINE, 1);
 	const isInHeader =
 		/^\uFEFF?---/.test(draft) && !/\n---[ \t]*\r?\n/.test(earlier);
-	const isAlone = IS_IN_ONE_BLOCK.test(draft.slice(from, to)) && !isInHeader;
+	const mayBeInHtml = /<(?:script|style|pre|textarea)\b|<!|<\?/i.test(earlier);
+	const isAlone =
+		IS_IN_ONE_BLOCK.test(draft.slice(from, to)) && !isInHeader && !mayBeInHtml;
 	return (text) =>
 		isAlone &&
 		STARTS_AS_WORDS.test(text) &&

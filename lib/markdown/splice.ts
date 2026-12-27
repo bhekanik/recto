@@ -393,20 +393,20 @@ function definitionsIn(root: Readonly<Root>, markdown: string) {
 		source: string;
 		isNote: boolean;
 	})[] = [];
-	const walk = (node: Nodes) => {
+	const walk = (node: Nodes, nested = false) => {
 		if (node.type === "definition" || node.type === "footnoteDefinition") {
 			const { identifier } = node;
 			const source =
 				node.type === "definition"
-					? markdown
-							.slice(rangeOf(node).from, rangeOf(node).to)
-							.replace(/\n[ \t>]+/g, "\n")
+					? nested
+						? stringifyMdast({ type: "root", children: [node] }).trimEnd()
+						: markdown.slice(rangeOf(node).from, rangeOf(node).to)
 					: `[^${identifier}]: x`;
 			const isNote = node.type === "footnoteDefinition";
 			definitions.push({ ...rangeOf(node), identifier, source, isNote });
 		}
 		if ("children" in node && !TEXT_BLOCKS.has(node.type))
-			for (const child of node.children) walk(child);
+			for (const child of node.children) walk(child, node.type !== "root");
 	};
 	walk(root);
 	return definitions;
