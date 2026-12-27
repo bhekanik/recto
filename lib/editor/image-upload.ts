@@ -31,6 +31,7 @@ type UploadResponse = { storageId?: string; url?: string; error?: string };
 export async function uploadImage(
 	args: UploadImageArgs,
 ): Promise<{ url: string; alt: string }> {
+	let failure = "The image was not added. Try again.";
 	try {
 		const token = await args.getToken();
 		if (!token) throw new Error("Not signed in");
@@ -43,6 +44,7 @@ export async function uploadImage(
 			},
 			body: args.file,
 		});
+		if (res.status === 413) failure = "This image is over the 20 MB limit.";
 		const body = (await res.json().catch(() => ({}))) as UploadResponse;
 		if (!res.ok || !body.url) {
 			throw new Error(body.error ?? `Upload failed: ${res.status}`);
@@ -54,7 +56,7 @@ export async function uploadImage(
 				: "image";
 		return { url: body.url, alt };
 	} catch (error) {
-		toast("Image upload failed", "error");
+		toast(failure, "error");
 		throw error;
 	}
 }

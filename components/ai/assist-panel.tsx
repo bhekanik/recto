@@ -8,6 +8,9 @@ import { Switch } from "@/components/ui/switch";
 import type { ActionId } from "@/lib/keyboard/actions";
 import { REVIEW_PASSES, TRIM_PRESETS } from "@/lib/writing/lab";
 
+/** Where focus returns when the key dialog closes over this panel. */
+export const ASSIST_FOCUS_ID = "assist-focus";
+
 export type AssistView = "menu" | "review" | "related";
 export type AssistAvailability =
 	| "ready"
@@ -23,9 +26,11 @@ type AssistPanelProps = {
 	busy: boolean;
 	reviewFirst: boolean;
 	result: ReactNode | null;
+	savedKeyLast4: string | null | undefined;
 	onBack: () => void;
 	onReviewFirstChange: () => void;
 	onRun: (id: ActionId) => void;
+	onManageKey: () => void;
 };
 
 const UNAVAILABLE = {
@@ -37,7 +42,7 @@ const UNAVAILABLE = {
 function Group({ title, children }: { title: string; children: ReactNode }) {
 	return (
 		<section className="flex flex-col gap-[var(--space-1)]">
-			<h3 className="font-medium text-[var(--color-ink-tertiary)]">{title}</h3>
+			<h2 className="font-medium text-[var(--color-ink-tertiary)]">{title}</h2>
 			{children}
 		</section>
 	);
@@ -49,9 +54,11 @@ export function AssistPanel({
 	busy,
 	reviewFirst,
 	result,
+	savedKeyLast4,
 	onBack,
 	onReviewFirstChange,
 	onRun,
+	onManageKey,
 }: AssistPanelProps) {
 	const body = "flex flex-col gap-[var(--space-5)] p-[var(--space-4)]";
 	if (availability === "unknown") {
@@ -101,6 +108,7 @@ export function AssistPanel({
 		return (
 			<div className={body}>
 				<Button
+					id={ASSIST_FOCUS_ID}
 					variant="ghost"
 					size="sm"
 					className="-ml-2 self-start"
@@ -164,14 +172,29 @@ export function AssistPanel({
 					onCheckedChange={onReviewFirstChange}
 				/>
 			</div>
-			<Button
-				variant="ghost"
-				size="sm"
-				className="-ml-2 self-start text-[var(--color-ink-tertiary)]"
-				onClick={() => onRun("toggle-ai")}
-			>
-				Turn off Assist
-			</Button>
+			<div className="flex flex-col gap-[var(--space-1)]">
+				<Button
+					id={ASSIST_FOCUS_ID}
+					variant="ghost"
+					size="sm"
+					className="-ml-2 self-start text-[var(--color-ink-tertiary)]"
+					onClick={onManageKey}
+				>
+					{savedKeyLast4
+						? `OpenRouter key ending ${savedKeyLast4}`
+						: savedKeyLast4 === null
+							? "Add your OpenRouter key"
+							: "Your OpenRouter key"}
+				</Button>
+				<Button
+					variant="ghost"
+					size="sm"
+					className="-ml-2 self-start text-[var(--color-ink-tertiary)]"
+					onClick={() => onRun("toggle-ai")}
+				>
+					Turn off Assist
+				</Button>
+			</div>
 		</div>
 	);
 }
