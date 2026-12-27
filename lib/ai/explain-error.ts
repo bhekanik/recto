@@ -14,13 +14,27 @@ export const ASSIST_KEY_NEEDED_EVENT = "recto:assist-key-needed";
  * providers and nodes. The one exception is a text that is too long: there the
  * server writes for the writer, because only it knows which text was too long.
  */
-export function explainAiCode(code: string | undefined): string {
+export function explainAiCode(
+	code: string | undefined,
+	otherwise = "Assist could not finish. Try again.",
+): string {
 	switch (code) {
 		case "ai_consent_required":
 			return "Turn on Assist again, then try again.";
 		case "ai_credential_required":
 			window.dispatchEvent(new Event(ASSIST_KEY_NEEDED_EVENT));
 			return "Assist needs your OpenRouter key. Add it, then try again.";
+		case "ai_credential_refused":
+			window.dispatchEvent(new Event(ASSIST_KEY_NEEDED_EVENT));
+			return "OpenRouter refused your key. Replace it, then try again.";
+		case "ai_credit_required":
+			return "Your OpenRouter account has no credit left. Add credit there, then try again.";
+		case "ai_provider_unavailable":
+			return "OpenRouter could not answer. Try again in a minute.";
+		case "ai_request_invalid":
+			return "OpenRouter did not accept this request. The same request will fail again. A shorter passage may work.";
+		case "ai_request_refused":
+			return "OpenRouter blocked this request. Your key may be over its limit, or the text may break a content rule.";
 		case "ai_credential_unreadable":
 			window.dispatchEvent(new Event(ASSIST_KEY_NEEDED_EVENT));
 			return "Your saved OpenRouter key can no longer be read. Add it again, then try again.";
@@ -40,7 +54,7 @@ export function explainAiCode(code: string | undefined): string {
 		case "unauthenticated":
 			return "Sign in again to use Assist.";
 		default:
-			return "Assist could not finish. Try again.";
+			return otherwise;
 	}
 }
 
