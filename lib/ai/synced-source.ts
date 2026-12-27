@@ -1,5 +1,6 @@
 import type { EditorHandle } from "@/lib/editor/handle";
 import type { HistoryController } from "@/lib/history/use-document-history";
+import { isShownFormOf } from "@/lib/markdown/normalize";
 import { EDIT_FIRST } from "./held-text";
 import type { LabSource } from "./lab-request";
 
@@ -46,8 +47,9 @@ export async function readSyncedSource(
 			const markdown = handle.getCanonicalMarkdown();
 			const held = controller.getHeldText();
 			if (storesAnswer && held !== null) return { error: EDIT_FIRST };
-			return markdown === (held ?? controller.getRecordedText())
-				? { sourceNodeId, markdown }
+			const saved = held ?? controller.getRecordedText();
+			return saved !== null && isShownFormOf(markdown, saved)
+				? { sourceNodeId, markdown, saved }
 				: { error: NEEDS_EDIT };
 		}
 		if (Date.now() >= deadline) break;

@@ -282,6 +282,8 @@ it("keeps Assist off and offers another check when sharing is not known", async 
 	await show(
 		<AssistPanel
 			availability="unknown"
+			savedKeyLast4={undefined}
+			onManageKey={vi.fn()}
 			onCheckAgain={check}
 			busy={false}
 			reviewFirst={false}

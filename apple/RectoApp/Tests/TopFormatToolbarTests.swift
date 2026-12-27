@@ -22,13 +22,13 @@ struct TopFormatToolbarTests {
             "Bold", "Italic", "Strikethrough", "Inline code", "Link",
         ])
         #expect(TopFormatToolbar.blockActions.map(\.id) == [
-            "h1", "h2", "h3", "quote", "bulletList", "orderedList", "codeBlock",
+            "paragraph", "h1", "h2", "h3", "quote", "bulletList", "orderedList", "codeBlock",
         ])
         #expect(TopFormatToolbar.blockActions.map(\.label) == [
-            "Heading 1", "Heading 2", "Heading 3", "Quote", "Bullet list", "Numbered list", "Code block",
+            "Normal text", "Heading 1", "Heading 2", "Heading 3", "Quote", "Bullet list", "Numbered list", "Code block",
         ])
         #expect(TopFormatToolbar.blockActions.map(\.command) == [
-            .heading(level: 1), .heading(level: 2), .heading(level: 3), .blockquote,
+            .paragraph, .heading(level: 1), .heading(level: 2), .heading(level: 3), .blockquote,
             .bulletList, .orderedList, .codeBlock(language: ""),
         ])
     }
@@ -58,7 +58,7 @@ struct TopFormatToolbarTests {
     ]
 
     @Test("each button runs its command through the writing controls and hands focus back",
-          arguments: (TopFormatToolbar.inlineActions + TopFormatToolbar.blockActions).filter { $0.id != "link" },
+          arguments: (TopFormatToolbar.inlineActions + TopFormatToolbar.blockActions).filter { $0.id != "link" && $0.id != "paragraph" },
           [Presentation.rich, .raw])
     func buttonsDispatch(action: FormatToolbarAction, presentation: Presentation) async throws {
         let mounted = try await mount("hello", presentation: presentation, id: "toolbar-\(action.id)-\(presentation.rawValue)")
@@ -73,6 +73,17 @@ struct TopFormatToolbarTests {
         #expect(mounted.storage.markdown.contains(marker), "\(action.id) produced \(mounted.storage.markdown)")
         #expect(mounted.storage.markdown != "hello")
         #expect(mounted.window.firstResponder === textView, "the editor keeps focus after a toolbar press")
+    }
+
+    @Test("Normal text turns a heading back into plain words", arguments: [Presentation.rich, .raw])
+    func normalText(presentation: Presentation) async throws {
+        let mounted = try await mount("## hello", presentation: presentation, id: "toolbar-normal-\(presentation.rawValue)")
+        defer { mounted.window.close() }
+        #expect(mounted.window.makeFirstResponder(mounted.textView))
+        mounted.textView.setSelectedRange(NSRange(location: 5, length: 0))
+        mounted.chrome.formatToolbarActions.format(.paragraph)
+        #expect(mounted.storage.markdown == "hello")
+        #expect(mounted.textView.selectedRange() == NSRange(location: 2, length: 0))
     }
 
     @Test("bold on a selection edits the document and leaves the selection on the word")

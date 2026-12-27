@@ -1426,6 +1426,38 @@ Accepting also did not check what the owner had read. A suggestion that arrived 
 
 ---
 
+## ADR-31 — The web asks for the OpenRouter key where Assist needs it
+
+**Status:** Accepted (2026-12-26).
+
+### Context
+
+The server stores one OpenRouter key for each writer, and the Mac app has a screen for it. The web had none. A web writer could turn Assist on, but every request failed, and the message named server terms.
+
+### Decision
+
+1. **One dialog adds, replaces and removes the key** (`components/ai/assist-key-dialog.tsx`). The Assist panel always has a row that opens it. The row shows the last four characters of a saved key.
+2. **The dialog opens when the key is needed:** when the writer turns Assist on without a key, and when a request fails because the key is missing, refused or cannot be read. `lib/ai/explain-error.ts` sends the event and the studio listens.
+3. **The server's own message never shows.** `explainAiCode` turns an error code into words the writer can act on. A code that it does not know gets a general message.
+4. **The server names a refusal by OpenRouter** (`nameRefusal` in `convex/ai/provider.ts`): key refused, no credit, request blocked, request not accepted, too many requests, or no answer. A refusal of Recto's own key or credit counts as no answer, because the writer cannot fix it. `POST /ai/transform` sends its status only after the first text or a failure, because a 200 cannot be taken back. An error with an unknown outcome is never named as a refusal.
+5. **A rewrite that can run again has a Try again button.** If the text changed, the message asks the writer to select it again, because the old request can no longer apply.
+
+### Alternatives rejected
+
+- **A settings page.** Rejected: the web has no settings page, and the writer would have to leave the failed request to find it.
+- **OpenRouter sign-in instead of a pasted key.** Deferred: the server has the two calls (`beginOAuth`, `exchangeOAuthCode`), but neither app uses them. A pasted key needs no redirect away from an open draft, and it is what the Mac app does.
+
+### Consequences
+
+- A new server error code needs a line in `explainAiCode`.
+- Production needs `AI_CREDENTIAL_KEY`, or no key can be saved.
+
+### References
+
+- `convex/ai/credentials.ts` · `components/ai/assist-panel.tsx` · **ADR-50**
+
+---
+
 ## ADR-41 — A stored draft is judged by its place in the undo tree
 
 **Status:** Accepted (2026-12-25). Supports **D8**, **D10** and **D11**. Completes rule 8 of [ADR-19](#adr-19--one-edit-is-one-transaction-documentscommitedit): only a completed projection retires a draft.
@@ -1881,7 +1913,7 @@ Each feature had added its own button and its own panel. With one document open 
 
 ### Decision
 
-- Outline, Notes, Overflow, Comments, History and Assist are tabs of one **side panel** (`components/side-panel.tsx`). One is open at a time, the draft stays editable, and nothing is covered on a desktop.
+- Outline, Notes, Overflow, Comments, History and Assist are tabs of one **side panel** (`components/side-panel.tsx`). One is open at a time, the draft stays editable, and nothing is covered on a desktop. On a phone the panel fills the screen, and it closes when a tool acts on the draft or shows a passage. Wordings take the lower half of the screen, so the passage stays in view.
 - The top bar holds the document name, the command palette, three menus (**share and export**, **view options**, **account**) and the side panel button. Settings live in view options.
 - The formatting toolbar is **off by default** and can be switched on in view options. Selecting text still shows the contextual toolbar.
 - With more than one pane, every pane has the same slim header with a close button. A single pane has none.
@@ -2101,8 +2133,9 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 - **The metaphors result has a size limit.** A group keeps 20 phrases, and the result is cut at 256 KB, or less beside a large draft. The run row also holds the draft, and Convex stores at most 1 MiB in a row.
 - **Words that carry meaning are not marked**, such as "only", "probably" and "many". A word such as "particularly" is also not marked after "not", "without" or "no longer", because its removal would change the claim. A test makes sure that the check never offers a wording that it would mark again.
 - **A style card says why, with an example.** "Various is vague" left a writer to ask "like what?". Each group of words has its own reason and a short sentence before and after (`lib/proofing/reasons.ts`). The example is fixed text, so it needs no Assist.
-- **`Suggest a rewrite` shows whole sentences in the card.** Many style notes have no one-word answer, so a card that only named the problem left all of the work to the writer. Assist gets the draft, the sentence and the problem, and returns up to three sentences. The rewrites run without model thinking: they take about one second, and in six test sentences they were as good as with it. A rewrite that loses a link, a footnote, code or a flag, or that breaks the block, is not shown. A click on a marked word asks for them, if Assist is on. The owner chose this over a button, and accepts that each such click sends the draft. Pointing at a word, or going through the issues with the arrows, still needs the button. A request that the writer did not press for must not get in the way: it waits a quarter of a second, stops when the card closes, leaves the caret and the focus in the draft, and fails without a message. **It saves nothing**, because a click that saved the draft could move the head under another window that is still typing. It sends the draft only when the saved text and the text on screen are the same string. If they differ, the card offers the button. The button first saves what the writer typed in this window, never the words of another one, and then makes the same check. If the texts still differ, a message asks the writer to edit the draft once.
-- **A rewrite works only on the exact draft it was made for.** Any change to the draft removes the suggestions, and a rewrite that is chosen too late changes and saves nothing. An earlier version followed the sentence through edits, and could replace another copy of the same sentence.
+- **`Suggest a rewrite` shows whole sentences in the card.** Many style notes have no one-word answer, so a card that only named the problem left all of the work to the writer. Assist gets the draft, the sentence and the problem, and returns up to three sentences. The rewrites run without model thinking: they take about one second, and in six test sentences they were as good as with it. A rewrite that loses a link, a footnote, code or a flag, or that breaks the block, is not shown. A click on a marked word asks for them, if Assist is on. The owner chose this over a button, and accepts that each such click sends the draft. Pointing at a word, or going through the issues with the arrows, still needs the button. A request that the writer did not press for must not get in the way: it waits a quarter of a second, stops when the card closes, leaves the caret and the focus in the draft, and fails without a message. **It saves nothing**, because a click that saved the draft could move the head under another window that is still typing. It sends the draft only when the text on screen is the saved text, as it is or in normal form. If they differ, the card offers the button. The button first saves what the writer typed in this window, never the words of another one, and then makes the same check. If the texts still differ, a message asks the writer to edit the draft once.
+- **Assist reads the text that the writer sees.** Raw and Vim show a draft in normal form, so a draft saved with `*italic*` shows `_italic_`. Every request names the saved text by its hash, and the server checks only that. When the text on screen is another form of it, a Lab request also carries that text (`shown` in `convex/ai/lab.ts`), and Assist reads it and places its answers on it. The server does not check that the two texts match, because the draft belongs to the writer who sends it. An earlier version made the normal form on the server. That ran before the usage limits, and a short, deeply nested draft could stop it. No answer has to move, and nothing is saved before the request. Every later check compares the saved text. A wording that is stored with the normal form does not count as typed text, so it never wins over an edit from another window. Two alternatives were rejected. Saving the normal form first could win over an edit that another window had just saved. Moving the answers from the saved text to the screen lost marks. "Review the whole draft", "Add to search" and "Find related passages" send the saved text itself: the suggestions of a review are stored as changes to it, and each `*` shown as `_` would become a suggestion.
+- **An answer is kept until its own sentence changes** (`recallRewrites` in `lib/writing/use-lab.ts`). At first, any change to the draft lost the suggestions, and the writer had to ask and pay again. Now the open document remembers each answer by the words of the sentence and the problem. Any change still takes the suggestions out of an open card, but the next click on the marked word shows them at once, with no request. The place is read only at that click, from the mark that was clicked. A card that followed its sentence through edits was tried twice. A mark gets its number from its order in the draft, so after an edit the card could belong to another copy of the sentence, and it replaced that copy. Reading the place at each change also cost 65 ms for each key in a 60 KB draft. A rewrite works only on the exact draft that it was made for, and one that is chosen too late changes and saves nothing.
 - **The place of a marked word is found by counting the characters that show** (`rangeIn` in `lib/editor/checks.ts`). The whole text on screen must be the same as the visible text of the Markdown, or there is no rewrite. A caret sentinel was used first. After a reference link it pointed at another paragraph. Reading the place never moves the caret or the selection.
 - **A rewrite keeps the markup of its sentence** (`lib/markdown/kept-markup.ts`). Links, images, code, notes, flags and HTML must all be there in the same form. Only the words of a link may change. Outside them, the rewrite may not have more Markdown characters than the sentence had. The check reads only the sentence, so it takes the same time in a long draft.
 - **An answer that repeats the sentence beside the passage is dropped, not cut.** A cut could stop at an abbreviation and leave half a thought. The request shows the draft with a gap where the passage was, because the model then seldom repeats what is around it. In 210 live requests for each form, the writer got no suggestion once with the gap, and 10 times when the passage was marked in the draft.

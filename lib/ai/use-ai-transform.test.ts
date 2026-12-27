@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { ASSIST_STILL_RUNNING } from "./explain-error";
 import {
 	canRejectAiCommit,
 	commitTransformAfterAcknowledgement,
@@ -50,6 +51,17 @@ function pending(owner: PendingAiCommit["controller"]): PendingAiCommit {
 }
 
 describe("AI transform rejection ownership", () => {
+	it.each([
+		["in another form", "A *first* line.\n", true],
+		["with other words", "A *second* line.\n", false],
+	])("goes back to a draft that was saved %s: %s", (_how, source, isMade) => {
+		const navigateTo = vi.fn();
+		const owner = controller({ headNodeId: "ai-result", source, navigateTo });
+		const shown = { ...pending(owner), sourceMarkdown: "A _first_ line.\n" };
+		expect(rejectAiCommit(shown, documentId, owner, aiMarkdown)).toBe(isMade);
+		expect(navigateTo).toHaveBeenCalledTimes(isMade ? 1 : 0);
+	});
+
 	it("allows immediate rejection before rendered history catches up", () => {
 		const commitProgrammatic = () => "ai-result";
 		const staleNavigations: string[] = [];
@@ -269,9 +281,10 @@ describe("AI transform HTTP errors", () => {
 				),
 			),
 		).resolves.toEqual({
-			message: "This request may already have reached the provider.",
+			message: ASSIST_STILL_RUNNING,
 			outcomeUnknown: true,
 			retrySafe: false,
+			willFailAgain: false,
 			requestInProgress: false,
 		});
 	});
@@ -288,9 +301,10 @@ describe("AI transform HTTP errors", () => {
 				),
 			),
 		).resolves.toEqual({
-			message: "Another request is already in progress.",
+			message: ASSIST_STILL_RUNNING,
 			outcomeUnknown: false,
 			retrySafe: false,
+			willFailAgain: false,
 			requestInProgress: true,
 		});
 	});
@@ -304,20 +318,33 @@ describe("AI transform HTTP errors", () => {
 				),
 			),
 		).resolves.toEqual({
-			message: "The document changed.",
+			message: "The document changed while the request started. Try again.",
 			outcomeUnknown: false,
 			retrySafe: true,
+			willFailAgain: false,
 			requestInProgress: false,
 		});
+	});
+
+	it("does not offer to repeat a request that will fail again", async () => {
+		await expect(
+			readAiTransformError(
+				Response.json(
+					{ error: "Not accepted.", code: "ai_request_invalid" },
+					{ status: 400 },
+				),
+			),
+		).resolves.toMatchObject({ retrySafe: true, willFailAgain: true });
 	});
 
 	it("falls back safely for an unstructured non-2xx response", async () => {
 		await expect(
 			readAiTransformError(new Response("gateway", { status: 503 })),
 		).resolves.toEqual({
-			message: "AI request failed (503)",
+			message: "Assist could not finish. Try again.",
 			outcomeUnknown: false,
 			retrySafe: false,
+			willFailAgain: false,
 			requestInProgress: false,
 		});
 	});

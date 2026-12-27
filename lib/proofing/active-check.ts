@@ -24,6 +24,7 @@ export type OpenIssue = {
 	id: string;
 	by: "click" | "hover" | "keyboard";
 	wantsRewrite?: true;
+	isStopped?: true;
 };
 
 export function hasFailed(check: ActiveCheck | null): boolean {
@@ -110,7 +111,8 @@ export function askForRewrite(issue: Issue): void {
 
 export function stopRewrite(id: string): void {
 	const { open } = snapshot;
-	if (open?.id === id) update({ ...snapshot, open: { id, by: open.by } });
+	if (open?.id === id)
+		update({ ...snapshot, open: { id, by: open.by, isStopped: true } });
 }
 
 export function openOneOf(issues: readonly Issue[]): boolean {

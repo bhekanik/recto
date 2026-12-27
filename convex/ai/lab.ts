@@ -18,14 +18,17 @@ import {
 	AI_CHAT_MODEL,
 	createProvider,
 	flushProvider,
+	nameRefusal,
 	ProviderUsageSettlementError,
 	parseProviderUsage,
 	providerOutcomeIsUnknown,
 	replyTokensFor,
 } from "./provider";
 import {
+	MAX_AI_TEXT_BYTES,
 	requestHash,
 	requireActionUserId,
+	sha256,
 	utf8Length,
 	validateRequestIdentity,
 	verifySource,
@@ -151,6 +154,7 @@ const baseArgs = {
 	documentId: v.id("documents"),
 	sourceNodeId: v.string(),
 	sourceHash: v.string(),
+	shown: v.optional(v.string()),
 	platform: v.string(),
 	traceContent: v.boolean(),
 };
@@ -160,6 +164,7 @@ type BaseInput = {
 	documentId: Id<"documents">;
 	sourceNodeId: string;
 	sourceHash: string;
+	shown?: string;
 	platform: string;
 	traceContent: boolean;
 };
@@ -178,7 +183,7 @@ type LabPass<T extends object> = {
 		response_format: { type: "json_object" };
 	};
 	readings?: number;
-	parse: (replies: string[], source: string) => T;
+	parse: (replies: string[], source: string, stored: string) => T;
 };
 
 const DIRECT_JSON: LabPass<object>["extra"] = {
@@ -195,6 +200,8 @@ function validateBase(input: BaseInput): void {
 		utf8Length(input.platform) > MAX_PLATFORM_BYTES
 	)
 		aiError("invalid_argument", "Invalid Lab request.");
+	if (input.shown !== undefined && utf8Length(input.shown) > MAX_AI_TEXT_BYTES)
+		aiError("ai_text_too_long", "This draft is too long for Assist.");
 }
 
 function replay<T extends object>(run: {
@@ -261,13 +268,17 @@ async function runPass<T extends object>(
 ): Promise<{ runId: Id<"aiRuns"> } & T> {
 	const userId = await requireActionUserId(ctx);
 	const sourceMarkdown = await verifySource(ctx, { ...input, userId });
-	pass.check?.(sourceMarkdown);
+	const shown = input.shown ?? sourceMarkdown;
+	pass.check?.(shown);
 	const hash = await requestHash({
 		kind: "lab",
 		pass: pass.name,
 		documentId: input.documentId,
 		sourceNodeId: input.sourceNodeId,
 		sourceHash: input.sourceHash,
+		...(input.shown === undefined
+			? {}
+			: { shownHash: await sha256(input.shown) }),
 		...pass.identity,
 	});
 	const begun = await ctx.runMutation(internal.ai.runs.begin, {
@@ -342,7 +353,7 @@ async function runPass<T extends object>(
 					model: AI_CHAT_MODEL,
 					max_tokens: pass.maxTokens,
 					...pass.extra,
-					messages: pass.messages(sourceMarkdown),
+					messages: pass.messages(shown),
 				},
 				{ langsmithExtra: { metadata: { traceContent: input.traceContent } } },
 			);
@@ -387,6 +398,7 @@ async function runPass<T extends object>(
 		const metrics = reads[0].metrics;
 		const result = pass.parse(
 			reads.map(({ reply }) => reply),
+			shown,
 			sourceMarkdown,
 		);
 		const recorded = await ctx.runMutation(internal.ai.runs.succeed, {
@@ -406,15 +418,16 @@ async function runPass<T extends object>(
 	} catch (error) {
 		const failure =
 			error instanceof Error ? error : new Error("AI provider failed");
+		const reported = nameRefusal(failure, provider.keySource);
 		const refused = failure instanceof CallRefused || isTextTooLong(failure);
 		await ctx.runMutation(internal.ai.runs.finishError, {
 			runId,
 			userId,
-			errorCode: errorCode(failure),
+			errorCode: errorCode(reported),
 			outcomeUnknown: refused ? unsettled : providerOutcomeIsUnknown(failure),
 			refused,
 		});
-		throw error;
+		throw reported;
 	} finally {
 		await flushProvider(provider);
 	}
@@ -1083,8 +1096,8 @@ function joinSentences(
 	return [...stops, ...faint].sort((a, b) => startOf(a) - startOf(b));
 }
 
-function withinStorage(findings: readonly LabFinding[], source: string) {
-	let room = Math.min(MAX_METAPHOR_BYTES, MAX_RUN_BYTES - utf8Length(source));
+function withinStorage(findings: readonly LabFinding[], stored: string) {
+	let room = Math.min(MAX_METAPHOR_BYTES, MAX_RUN_BYTES - utf8Length(stored));
 	const end = findings.findIndex((finding) => {
 		room -= utf8Length(JSON.stringify(finding)) + 1;
 		return room < 0;
@@ -1095,6 +1108,7 @@ function withinStorage(findings: readonly LabFinding[], source: string) {
 export function parseMetaphors(
 	replies: readonly string[],
 	source: string,
+	stored = source,
 ): ReviewResult {
 	const readings: ReviewResult[] = [];
 	let failure: unknown;
@@ -1122,7 +1136,7 @@ export function parseMetaphors(
 	);
 	const kept = withinStorage(
 		findings.sort((a, b) => a.from - b.from),
-		source,
+		stored,
 	);
 	return {
 		assessment: "",
@@ -1213,9 +1227,9 @@ export const review = action({
 				{ role: "system", content: REVIEW_PROMPTS[pass] },
 				{ role: "user", content: `Draft:\n${source}` },
 			],
-			parse: (replies, source) =>
+			parse: (replies, source, stored) =>
 				pass === "metaphors"
-					? parseMetaphors(replies, source)
+					? parseMetaphors(replies, source, stored)
 					: parseReview(replies[0] ?? "", source, pass),
 		});
 	},

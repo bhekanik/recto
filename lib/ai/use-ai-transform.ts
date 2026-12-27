@@ -6,13 +6,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as z from "zod/v4-mini";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { PASSAGE_TOO_LONG } from "@/convex/ai/errors";
 import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
+import { isShownFormOf } from "@/lib/markdown/normalize";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { applyTransform, type TransformRange } from "./apply-transform";
 import { requireConvexSiteUrl } from "./convex-http";
+import { explainAiCode } from "./explain-error";
 import { AiRequestOwner, sha256Text } from "./request-owner";
 import { readSyncedSource } from "./synced-source";
 
@@ -31,6 +32,7 @@ export type AiTransformState = {
 	partial: string;
 	error: string | null;
 	awaitingDecision: boolean;
+	canRetry?: boolean;
 };
 
 const INITIAL: AiTransformState = {
@@ -284,10 +286,12 @@ export function canRejectAiCommit(
 			documentId === pending.documentId &&
 			controller.commitProgrammatic === pending.controller.commitProgrammatic &&
 			controller.getHeadNodeId() === pending.aiNodeId &&
-			controller.materializeAt(pending.sourceNodeId) ===
-				pending.sourceMarkdown &&
 			!controller.hasPendingDraft() &&
-			pending.aiMarkdown === currentMarkdown,
+			pending.aiMarkdown === currentMarkdown &&
+			isShownFormOf(
+				pending.sourceMarkdown,
+				controller.materializeAt(pending.sourceNodeId) ?? "",
+			),
 	);
 }
 
@@ -323,15 +327,21 @@ const aiTransformErrorSchema = z.object({
 });
 
 function refusalMessage(errorCode: string | undefined): string {
-	return errorCode === "ai_text_too_long"
-		? PASSAGE_TOO_LONG
-		: "The rewrite stopped before it finished. Try again.";
+	return explainAiCode(
+		errorCode,
+		"The rewrite stopped before it finished. Try again.",
+	);
+}
+
+function sameRequestWillFail(errorCode: string | undefined): boolean {
+	return errorCode === "ai_request_invalid" || errorCode === "ai_text_too_long";
 }
 
 export async function readAiTransformError(response: Response): Promise<{
 	message: string;
 	outcomeUnknown: boolean;
 	retrySafe: boolean;
+	willFailAgain: boolean;
 	requestInProgress: boolean;
 }> {
 	const body = await response
@@ -339,9 +349,7 @@ export async function readAiTransformError(response: Response): Promise<{
 		.then((value) => aiTransformErrorSchema.safeParse(value))
 		.catch(() => null);
 	return {
-		message: body?.success
-			? body.data.error
-			: `AI request failed (${response.status})`,
+		message: explainAiCode(body?.success ? body.data.code : undefined),
 		outcomeUnknown: Boolean(
 			body?.success && body.data.code === "request_outcome_unknown",
 		),
@@ -353,6 +361,9 @@ export async function readAiTransformError(response: Response): Promise<{
 				body.data.code &&
 				body.data.code !== "request_outcome_unknown" &&
 				body.data.code !== "request_in_progress",
+		),
+		willFailAgain: Boolean(
+			body?.success && sameRequestWillFail(body.data.code),
 		),
 	};
 }
@@ -499,7 +510,11 @@ export function useAiTransform(args: {
 				return;
 			}
 			if (!documentId) {
-				setState({ ...INITIAL, status: "error", error: "No active document" });
+				setState({
+					...INITIAL,
+					status: "error",
+					error: "Open a document first.",
+				});
 				return;
 			}
 			const controller = getController();
@@ -527,6 +542,7 @@ export function useAiTransform(args: {
 
 			let acc = "";
 			let retryIsKnownSafe = false;
+			let willFailAgain = false;
 			try {
 				const source = await readSyncedSource(
 					() => {
@@ -545,9 +561,13 @@ export function useAiTransform(args: {
 				) {
 					throw new Error(SELECT_AGAIN);
 				}
-				const sourceHash = await sha256Text(sourceMarkdown);
+				const sourceHash = await sha256Text(source.saved);
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
-				const token = await getToken({ template: "convex" });
+				const token = await getToken({ template: "convex" }).catch(() => {
+					throw new Error(
+						"Assist could not start. Check your connection, then try again.",
+					);
+				});
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
 				if (!token) throw new Error("Sign in to use Assist");
 				if (
@@ -627,10 +647,11 @@ export function useAiTransform(args: {
 						}
 					}
 					retryIsKnownSafe = failure.retrySafe;
+					willFailAgain = failure.willFailAgain;
 					throw new Error(failure.message);
 				}
 				if (!response.body) {
-					throw new Error(`AI request failed (${response.status})`);
+					throw new Error("Assist sent no text");
 				}
 				const reader = response.body.getReader();
 				const decoder = new TextDecoder();
@@ -664,6 +685,7 @@ export function useAiTransform(args: {
 						return;
 					}
 					message = refusalMessage(run.errorCode);
+					willFailAgain = sameRequestWillFail(run.errorCode);
 				}
 				ownerRef.current.finish(ticket);
 				unresolvedRef.current = null;
@@ -671,6 +693,7 @@ export function useAiTransform(args: {
 					...INITIAL,
 					status: "error",
 					error: message,
+					canRetry: !willFailAgain,
 				});
 				return;
 			}
@@ -683,7 +706,8 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error: "The model returned nothing",
+					error: "Assist sent no text back. Try again.",
+					canRetry: true,
 				});
 				return;
 			}
@@ -697,7 +721,8 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error: "The document changed. Run the transform again.",
+					error:
+						"The document changed while Assist was writing. Select the text again.",
 				});
 				return;
 			}
@@ -709,7 +734,7 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error: "Lost the selection. Select again and retry.",
+					error: "The selected text changed. Select it again, then try again.",
 				});
 				return;
 			}
@@ -756,7 +781,8 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error: "The document changed. Run the transform again.",
+					error:
+						"The document changed while Assist was writing. Select the text again.",
 				});
 				return;
 			}

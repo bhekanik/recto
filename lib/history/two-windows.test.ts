@@ -845,7 +845,7 @@ describe("Assist while the screen shows words that another device saved", () => 
 			askAi.mockImplementation(async ({ sourceNodeId, sourceHash }) => {
 				const isCurrent = async () =>
 					sourceNodeId === session.doc.currentNodeId &&
-					sourceHash === (await sha256Text(session.doc.markdown));
+					sourceHash === (await sha256Text(String(session.doc.markdown)));
 				if (!(await isCurrent())) throw new ConvexError({ code: CHANGED });
 				during();
 				await new Promise((resolve) => setTimeout(resolve, 500));
@@ -1172,20 +1172,114 @@ describe("Assist while the screen shows words that another device saved", () => 
 		own.close();
 	});
 
-	it.each([
+	const UNTIDY = "Start *here*.\n";
+	const TIDY = "Start _here_.\n";
+	const READS_SHOWN: Pass[] = [
 		"shorten",
 		"review",
 		"wordings",
-	] as const)("%s says to edit a draft that is not in normal form", async (name) => {
-		const opened = await open("Start *here*.\n", "Start *here*.\n");
-		opened.handle.seed("Start _here_.\n");
-		opened.answerWith(PASSES[name].reply);
-		await opened.run(() => PASSES[name].start(opened));
+		"a rewrite of a marked word",
+	];
+
+	it.each(
+		ALL,
+	)("%s works on a draft that is not in normal form, and stores nothing first", async (name) => {
+		const opened = await open(UNTIDY, UNTIDY);
+		const { session, own, handle, run, answerWith } = opened;
+		handle.seed(TIDY);
+		let stepsBefore = 0;
+		answerWith(PASSES[name].reply, () => {
+			stepsBefore = session.doc.nodes.length;
+		});
+		await run(() => PASSES[name].start(opened));
+		expect(askAi).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				sourceNodeId: ROOT,
+				sourceHash: await sha256Text(UNTIDY),
+			}),
+		);
+		expect(askAi.mock.calls[0]?.[0].shown).toBe(
+			READS_SHOWN.includes(name) ? TIDY : undefined,
+		);
+		expect(stepsBefore).toBe(1);
+		expect(session.readable[1]).toBe(UNTIDY);
+		expect(toast).not.toHaveBeenCalledWith(expect.anything(), "error");
+		own.close();
+	});
+
+	it("stores a wording together with the text that its place is for", async () => {
+		const saved = "Title\n=====\n\nStart *here*.\n";
+		const shown = "# Title\n\nStart _here_.\n";
+		const opened = await open(saved, saved);
+		const { session, own, handle, get, run, answerWith } = opened;
+		handle.seed(shown);
+		const from = shown.indexOf("Start");
+		answerWith(PASSES.wordings.reply);
+		await run(() => get().lab.suggest({ from, to: from + 5 }, "word"));
+		await wait(5_000);
+		expect(session.readable.at(-1)).toBe(shown);
+		expect(session.doc.markdown).toBe(shown);
+		expect(
+			JSON.parse(String(session.doc.nodes.at(-1)?.writing)).alternatives,
+		).toMatchObject([{ location: from, length: 5 }]);
+		own.close();
+	});
+
+	it.each([
+		"Title\n=====\n\nStart *here*. Their words.\n",
+		"Title\n=====\n\nChanged *here* with `&#x20;`.\n",
+	])("does not count a wording as typed text when another window saves %j first", async (theirs) => {
+		const saved = "Title\n=====\n\nStart *here*.\n";
+		const shown = "# Title\n\nStart _here_.\n";
+		const { session, own, handle, get } = await open(saved, saved);
+		handle.seed(shown);
+		const from = shown.indexOf("Start");
+		const range = { from, to: from + 5 };
+		await act(async () => {
+			await get().alternatives.add("Begin", "word", range);
+		});
+		session.writeElsewhere(COMMIT, {
+			markdown: theirs,
+			node: { nodeId: "theirs", parentNodeId: ROOT, snapshot: theirs },
+		});
+		await wait(5_000);
+		expect(handle.getCanonicalMarkdown()).toBe(theirs);
+		expect(vi.mocked(toast).mock.calls.flat()).not.toContain(
+			"Joined your text with changes from another window or device.",
+		);
+		expect(session.doc.currentNodeId).toBe("theirs");
+		expect(session.doc.markdown).toBe(theirs);
+		own.close();
+	});
+
+	it("keeps an edit that another window saves while Assist reads a draft that is not in normal form", async () => {
+		const opened = await open(UNTIDY, UNTIDY);
+		const { session, own, handle, get, run, answerWith } = opened;
+		const theirs = "Start *here*. Their words.\n";
+		handle.seed(TIDY);
+		answerWith(PASSES.wordings.reply, () => {
+			session.writeElsewhere(COMMIT, {
+				markdown: theirs,
+				node: { nodeId: "theirs", parentNodeId: ROOT, snapshot: theirs },
+			});
+		});
+		await run(() => PASSES.wordings.start(opened));
+		await wait(5_000);
+		expect(get().lab.busy).toBeNull();
+		expect(session.doc.markdown).toBe(theirs);
+		expect(handle.getCanonicalMarkdown()).toContain("Their words.");
+		own.close();
+	});
+
+	it("still asks for an edit when the screen shows other words than the saved draft", async () => {
+		const opened = await open(UNTIDY, UNTIDY);
+		opened.handle.seed("Start _there_.\n");
+		opened.answerWith(PASSES.shorten.reply);
+		await opened.run(() => PASSES.shorten.start(opened));
 		expect(askAi).not.toHaveBeenCalled();
 		expect(vi.mocked(toast).mock.calls.map(([said]) => said)).toEqual([
 			"Assist cannot read this draft until you edit it once. Change a word, then try again.",
 		]);
-		expect(opened.session.doc.nodes).toHaveLength(1);
 		opened.own.close();
 	});
 

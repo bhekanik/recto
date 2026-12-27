@@ -894,7 +894,7 @@ describe("a click on a marked word", () => {
 	});
 
 	it.each([
-		["is in another form", "A _first_ one.\n\n", "A *first* one.\n\n"],
+		["has other words", "A _first_ one.\n\n", "A *second* one.\n\n"],
 		["is older than the words on screen", "Held words.\n\n", ""],
 	])("sends and stores nothing when the saved draft %s", async (_how, shown, saved) => {
 		const { ask, draft } = await mount(shown + COPY, saved + COPY);
@@ -904,6 +904,26 @@ describe("a click on a marked word", () => {
 		expect(toast).toHaveBeenCalledExactlyOnceWith(NEEDS_EDIT, "info");
 		expect(draft.saved).toBe(saved + COPY);
 		expect(runReview).not.toHaveBeenCalled();
+	});
+
+	it("asks about the text on screen when the saved draft is the same in another form", async () => {
+		const shown = `A _first_ one.\n\n${COPY}\n`;
+		const saved = `A *first* one.\n\n${COPY}\n`;
+		const { ask, draft, flush, surface } = await mount(shown, saved);
+		Object.assign(surface.handle, { getCanonicalMarkdown: () => shown });
+		expect(await ask()).toMatchObject({
+			draft: shown,
+			passage: COPY,
+			texts: ["It has forms."],
+		});
+		expect(runReview).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				sourceHash: await sha256Text(saved),
+				shown,
+			}),
+		);
+		expect(flush).not.toHaveBeenCalled();
+		expect(draft.saved).toBe(saved);
 	});
 
 	it("stores typed words for the button, and waits for them after a click", async () => {
@@ -926,8 +946,70 @@ describe("a click on a marked word", () => {
 		expect(runReview).toHaveBeenCalledOnce();
 	});
 
-	it("shows nothing when the draft changed while Assist wrote", async () => {
+	const mark = (surface: Awaited<ReturnType<typeof open>>, at = 0) =>
+		Object.assign(surface.handle, {
+			checks: {
+				rangeIn: () =>
+					rangeOf(surface.read(), surface.read().indexOf("various", at)),
+			},
+		});
+
+	it("keeps an answer for its sentence, at the place of the mark", async () => {
+		const { ask, lab, surface, commitWriting } = await mount(COPY, COPY);
+		expect(lab().recallRewrites(issue)).toBeNull();
+		await ask();
+		const edited = `New words.\n\n${COPY}\n\n${COPY}`;
+		surface.type(COPY, edited);
+		const from = edited.lastIndexOf(COPY);
+		mark(surface, from);
+		const known = lab().recallRewrites(issue);
+		expect(known).toEqual({
+			documentId: "document",
+			draft: edited,
+			passage: COPY,
+			from,
+			texts: ["It has forms."],
+		});
+		expect(runReview).toHaveBeenCalledOnce();
+		if (!known) throw new Error("no answer");
+		expect(lab().applyRewrite(known, "It has forms.")).toBe(true);
+		expect(commitWriting).toHaveBeenCalledWith(
+			expect.any(String),
+			`New words.\n\n${COPY}\n\nIt has forms.`,
+		);
+	});
+
+	it("forgets an answer for a sentence or a problem that changed", async () => {
+		const { ask, lab, surface } = await mount(COPY, COPY);
+		await ask();
+		mark(surface);
+		const known = lab().recallRewrites(issue);
+		if (!known) throw new Error("no answer");
+		expect(lab().isCurrentRewrite(known)).toBe(true);
+		expect(lab().recallRewrites({ ...issue, message: "Too long." })).toBeNull();
+		surface.type("forms", "shapes");
+		expect(lab().isCurrentRewrite(known)).toBe(false);
+		expect(lab().recallRewrites(issue)).toBeNull();
+	});
+
+	it("shows nothing when other words changed while Assist wrote, and keeps the answer", async () => {
+		const { ask, lab, surface } = await mount(COPY, COPY);
+		mark(surface);
+		runReview.mockImplementationOnce(async () => {
+			surface.type(COPY, `New words.\n\n${COPY}`);
+			return { rewrites: ["It has forms."] };
+		});
+		expect(await ask()).toBeNull();
+		expect(lab().recallRewrites(issue)).toMatchObject({
+			draft: `New words.\n\n${COPY}`,
+			from: 12,
+			texts: ["It has forms."],
+		});
+	});
+
+	it("shows nothing when the sentence changed while Assist wrote", async () => {
 		const { ask, surface } = await mount(COPY, COPY);
+		mark(surface);
 		runReview.mockImplementationOnce(async () => {
 			surface.type("forms", "shapes");
 			return { rewrites: ["It has forms."] };

@@ -539,6 +539,19 @@ describe("the caret when the mode changes", () => {
 		expect(pmView.state.selection.head).toBe(inRich);
 	});
 
+	it("selects the right words when a panel shows a passage in Rich", async () => {
+		addDocument("a", TEXT);
+		await open(pane("1"));
+		const from = TEXT.indexOf("juliet");
+		studio.registry
+			?.getPrimaryHandle("a" as Id<"documents">, "1")
+			?.showRange?.(from, TEXT.indexOf("mike") + 4);
+		const { doc, selection } = editorsOf("1").pmView.state;
+		expect(doc.textBetween(selection.from, selection.to, " ")).toMatch(
+			/^juliet\s+Kilo lima mike$/,
+		);
+	});
+
 	it("survives a look at the preview", async () => {
 		addDocument("a", TEXT);
 		await open(pane("1", "raw"));
@@ -1058,6 +1071,37 @@ describe("a document whose history is still loading", () => {
 		expect(document.activeElement).toBe(
 			headerIn("2")?.querySelector("textarea"),
 		);
+	});
+
+	it.each([
+		"rich",
+		"raw",
+		"vim",
+		"preview",
+	] as const)("gives %s the focus when another document takes typing", async (mode) => {
+		addDocument("b", "Beta.\n");
+		show(pane("1", mode, "b"));
+		if (mode !== "preview") await takesTyping("1", mode);
+		await wait(150);
+		(document.activeElement as HTMLElement | null)?.blur();
+		const { finish } = addOpening("a", SAVED);
+		show(pane("1", mode));
+		await wait(200);
+		const text = () =>
+			mode === "preview"
+				? paneOf("1")?.querySelector("article")?.closest("[tabindex]")
+				: mode === "rich"
+					? richIn("1")
+					: codeIn("1");
+		finish();
+		if (mode !== "preview") await takesTyping("1", mode);
+		await vi.waitFor(() => {
+			expect(text()).toBeTruthy();
+			expect(
+				document.activeElement === text() ||
+					text()?.contains(document.activeElement),
+			).toBe(true);
+		});
 	});
 
 	it("keeps the text and gives another try when the history cannot load", async () => {

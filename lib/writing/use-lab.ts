@@ -24,6 +24,7 @@ import type { EditorHandle } from "@/lib/editor/handle";
 import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { findFlags } from "@/lib/markdown/flags";
+import { isShownFormOf } from "@/lib/markdown/normalize";
 import type { Mode } from "@/lib/modes/types";
 import type { Issue } from "@/lib/proofing/types";
 import { toast } from "@/lib/ui/toast";
@@ -94,7 +95,7 @@ const BUSY = "Assist is already reading the draft.";
 
 /**
  * The Lab on the web (plan 026, rung 11 onward), as `AIController` on the Mac:
- * trim proposals faded over the text they were made for, review findings
+ * trim proposals crossed out over the text they were made for, review findings
  * that follow the text, and AI wordings added as alternatives. Nothing here
  * changes the draft except `makeCuts` and the wordings, each one history node.
  */
@@ -140,6 +141,8 @@ export function useLab({
 		setReviewState(next);
 	}, []);
 
+	const answersRef = useRef(new Map<string, readonly string[]>());
+
 	const resolve = useCallback((): {
 		handle: EditorHandle;
 		controller: HistoryController;
@@ -157,6 +160,7 @@ export function useLab({
 		setBusy(null);
 		setProposal(null);
 		setReview(null);
+		answersRef.current.clear();
 	}, [activeDocId, enabled]);
 
 	useEffect(
@@ -191,15 +195,15 @@ export function useLab({
 					controller.hasPendingWrites || controller.hasQueuedWrites();
 				if (!isQuiet && !isWriting()) controller.flush({ typedOnly: true });
 				const sourceNodeId = controller.getHeadNodeId();
-				const markdown = controller.getRecordedText();
+				const saved = controller.getRecordedText();
 				if (
 					sourceNodeId &&
-					markdown !== null &&
+					saved !== null &&
 					!isWriting() &&
 					!controller.hasPendingDraft()
 				)
-					return markdown === shown
-						? { sourceNodeId, markdown }
+					return isShownFormOf(shown, saved)
+						? { sourceNodeId, markdown: shown, saved }
 						: { error: NEEDS_EDIT };
 				if (Date.now() >= deadline) break;
 				await sleep(100);
@@ -383,6 +387,40 @@ export function useLab({
 		[canStart, setBusy, request, runAlternatives, source],
 	);
 
+	const sentenceWith = useCallback(
+		(issue: Issue) => {
+			const draft = live() ?? "";
+			const marked = resolve()?.handle.checks?.rangeIn(issue.id, draft);
+			const range = marked && sentencesAt(draft, marked);
+			if (!range) return null;
+			const passage = draft.slice(range.from, range.to);
+			const problem = `${issue.message} (${issue.text})`.slice(0, 1_000);
+			const key = JSON.stringify([passage, problem]);
+			return { draft, range, passage, problem, key };
+		},
+		[live, resolve],
+	);
+
+	const recallRewrites = useCallback(
+		(issue: Issue): Rewrites | null => {
+			if (!enabled || !activeDocId || answersRef.current.size === 0)
+				return null;
+			const sentence = sentenceWith(issue);
+			const answer = sentence && answersRef.current.get(sentence.key);
+			if (!answer) return null;
+			const { draft, range, passage } = sentence;
+			const texts = fittingRewrites(draft, range, answer);
+			return {
+				documentId: activeDocId,
+				draft,
+				passage,
+				from: range.from,
+				texts,
+			};
+		},
+		[enabled, activeDocId, sentenceWith],
+	);
+
 	const rewriteIssue = useCallback(
 		async (
 			issue: Issue,
@@ -395,15 +433,13 @@ export function useLab({
 			if (!documentId) return null;
 			setBusy({ kind: "rewrite" });
 			if (!isQuiet) await alternativesRef.current.keep();
-			const draft = live() ?? "";
-			const marked = resolve()?.handle.checks?.rangeIn(issue.id, draft);
-			const range = marked && sentencesAt(draft, marked);
-			if (!range) {
+			const sentence = sentenceWith(issue);
+			if (!sentence) {
 				setBusy(null);
 				say("This passage cannot be rewritten here. Edit it instead.", "info");
 				return null;
 			}
-			const passage = draft.slice(range.from, range.to);
+			const { draft, range, passage, problem, key } = sentence;
 			const outcome = await request(
 				documentId,
 				(args) =>
@@ -411,7 +447,7 @@ export function useLab({
 						...args,
 						passage,
 						passageFrom: range.from,
-						problem: `${issue.message} (${issue.text})`.slice(0, 1_000),
+						problem,
 					}),
 				(signal) => savedAs(draft, { signal, isQuiet }),
 			);
@@ -421,6 +457,7 @@ export function useLab({
 				say(outcome.message, outcome.message === NEEDS_EDIT ? "info" : "error");
 				return null;
 			}
+			answersRef.current.set(key, outcome.result.rewrites);
 			if (live() !== draft) {
 				say(DRAFT_CHANGED, "info");
 				return null;
@@ -428,7 +465,13 @@ export function useLab({
 			const texts = fittingRewrites(draft, range, outcome.result.rewrites);
 			return { documentId, draft, passage, from: range.from, texts };
 		},
-		[canStart, setBusy, resolve, live, request, runRewrite, savedAs],
+		[canStart, setBusy, sentenceWith, live, request, runRewrite, savedAs],
+	);
+
+	const isCurrentRewrite = useCallback(
+		({ documentId, draft }: Rewrites) =>
+			documentRef.current === documentId && live() === draft,
+		[live],
 	);
 
 	const applyRewrite = useCallback(
@@ -521,7 +564,7 @@ export function useLab({
 	);
 
 	/**
-	 * Delete what is still faded as one history node, only while the draft is
+	 * Delete what is still crossed out as one history node, only while the draft is
 	 * exactly the text the Lab read; writing state follows each deletion.
 	 */
 	const makeCuts = useCallback(async () => {
@@ -747,7 +790,7 @@ export function useLab({
 		followText();
 	}, [projectionGeneration]);
 
-	// A click in a faded cut keeps its words; a click in a kept one cuts them
+	// A click in a crossed-out cut keeps its words; a click in a kept one cuts them
 	// again. Only the active pane draws cuts, so listening on the document
 	// survives the editor remounting on a mode switch.
 	const hasProposal = proposal !== null;
@@ -792,6 +835,8 @@ export function useLab({
 		suggest,
 		suggestAtCaret,
 		rewriteIssue,
+		recallRewrites,
+		isCurrentRewrite,
 		applyRewrite,
 		toggle,
 		walk,
