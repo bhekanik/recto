@@ -51,6 +51,34 @@ export async function runPaletteAction(
 }
 
 /**
+ * Turn Assist on and accept its notice. The server keeps both answers for the
+ * e2e user, so an earlier run or a retry can have given them already.
+ */
+export async function turnOnAssist(page: Page): Promise<void> {
+	await openPalette(page);
+	const palette = page.getByRole("dialog", { name: "Command palette" });
+	await palette
+		.getByPlaceholder("Search commands and documents…")
+		.fill("Assist");
+	const turnOn = palette.getByRole("option", { name: /^Turn on Assist/ });
+	const turnOff = palette.getByRole("option", { name: /^Turn off Assist/ });
+	await expect(turnOn.or(turnOff).first()).toBeVisible();
+	if (await turnOff.first().isVisible()) {
+		await page.keyboard.press("Escape");
+		await expect(palette).toBeHidden();
+		return;
+	}
+	await turnOn.first().click();
+	const accept = page.getByRole("button", { name: "Accept and turn on" });
+	const mustAccept = await accept.waitFor({ timeout: 3_000 }).then(
+		() => true,
+		() => false,
+	);
+	if (mustAccept) await accept.click();
+	await expect(accept).toBeHidden();
+}
+
+/**
  * Create a fresh document via the palette and give it a title through the
  * document-header field (rich lens). The title reaches the Convex row after
  * the 500 ms sync debounce — cleanup polls the switcher for it.

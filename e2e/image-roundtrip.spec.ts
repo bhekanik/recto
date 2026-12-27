@@ -47,16 +47,16 @@ test("image paste uploads to Convex storage and renders in preview", async ({
 	}, PIXEL_PNG_BASE64);
 
 	// Upload is async: the markdown reference appears once the blob is stored
-	// and the servable convex.cloud URL resolves.
+	// and the servable storage URL resolves.
 	await expect(cmContent(page)).toContainText(
-		/!\[e2e-pixel\]\(https:\/\/[^)]*convex\.cloud[^)]*\)/,
+		/!\[e2e-pixel\]\(https?:\/\/[^)]+\/api\/storage\/[^)]+\)/,
 		{
 			timeout: 30_000,
 		},
 	);
 
 	await switchMode(page, "preview");
-	const image = page.locator(".recto-preview img[src*='convex.cloud']").first();
+	const image = page.locator(".recto-preview img[src*='/api/storage/']").first();
 	await expect(image).toBeVisible({ timeout: 15_000 });
 	// naturalWidth > 0 ⇔ the browser fetched and decoded real image bytes.
 	await expect

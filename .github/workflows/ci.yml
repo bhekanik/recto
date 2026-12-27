@@ -258,8 +258,8 @@ jobs:
   #                              (@clerk/testing mints Testing Tokens with it,
   #                              and e2e/global-setup.ts creates/signs in the
   #                              dedicated e2e user)
-  #   OPENROUTER_API_KEY_CI      optional — without it the AI accept/reject
-  #                              spec self-skips (documented skip)
+  #
+  # The AI accept/reject spec skips itself: these runs have no OpenRouter key.
   #
   # Both keys belong to the Clerk application "Recto tests", which only these
   # tests use. Each run makes its own local Convex backend, so runs share no
@@ -267,6 +267,7 @@ jobs:
   # `convex/auth.config.ts` fails.
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -291,7 +292,6 @@ jobs:
           NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.CLERK_PUBLISHABLE_KEY_CI }}
           CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY_CI }}
           NEXT_PUBLIC_CLERK_SIGN_IN_URL: /login
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY_CI }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
