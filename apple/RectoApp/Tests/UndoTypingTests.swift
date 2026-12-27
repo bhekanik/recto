@@ -121,7 +121,19 @@ struct UndoTypingTests {
         await model.close()
     }
 
-    enum Step: Sendable { case undo, redo, key(String), type(String) }
+    enum Step: Sendable { case undo, redo, key(String), type(String), wait }
+
+    private func take(_ steps: [Step], in model: CloudDocumentModel) async {
+        for step in steps {
+            switch step {
+            case .undo: _ = model.performHistory(.undo)
+            case .redo: _ = model.performHistory(.redo)
+            case .key(let key): press(key, in: model)
+            case .type(let text): type(text, in: model, structural: true)
+            case .wait: await model.save()
+            }
+        }
+    }
 
     @Test("quick moves and keys take effect in the order they were pressed", arguments: [
         ([Step.undo, .undo, .key("q")], "One.q"),
@@ -132,14 +144,7 @@ struct UndoTypingTests {
     ])
     func orderOfMovesAndKeys(steps: [Step], expected: String) async throws {
         let model = try await open(["One.", "One. Two.", "One. Two. Three."]).model
-        for step in steps {
-            switch step {
-            case .undo: _ = model.performHistory(.undo)
-            case .redo: _ = model.performHistory(.redo)
-            case .key(let key): press(key, in: model)
-            case .type(let text): type(text, in: model, structural: true)
-            }
-        }
+        await take(steps, in: model)
         await model.save()
         #expect(model.storage.markdown == expected)
         #expect(model.state.markdown == expected)
@@ -160,17 +165,16 @@ struct UndoTypingTests {
         (["One.", "One. Two."], [.undo, .type("One. TXwo."), .redo], "One. TXwo.", "Undo", "One."),
         (["One.", "One. Two."], [.undo, .type("One. TXwo."), .undo], "One.", nil, ""),
         (["One."], [.undo, .undo, .type("One")], "One", "Undo", ""),
+        (["One.", "One. Two.", "One. Two. Three."], [.undo, .key("q"), .redo, .type("One. Two. ThXree.q")],
+         "One. Two. ThXree.q", "Undo", "One. Two.q"),
+        (["One.", "One. Two.", "One. Two. Three."], [.undo, .undo, .redo, .type("One. Two. ThXree.")],
+         "One. Two. ThXree.", "Undo", "One. Two."),
+        (["One. Mid. End.", "One new. Mid. End.", "One new. Mid. End2."], [.undo, .undo, .type("One nXew. Mid. End2.")],
+         "One nXew. Mid. End2.", "Undo", "One. Mid. End."),
     ] as [([String], [Step], String, String?, String)])
     func keyTouchingWaitingMoves(versions: [String], steps: [Step], expected: String, notice: String?, undone: String) async throws {
         let model = try await open(versions).model
-        for step in steps {
-            switch step {
-            case .undo: _ = model.performHistory(.undo)
-            case .redo: _ = model.performHistory(.redo)
-            case .key(let key): press(key, in: model)
-            case .type(let text): type(text, in: model, structural: true)
-            }
-        }
+        await take(steps, in: model)
         await model.save()
         #expect(model.storage.markdown == expected)
         #expect(model.state.markdown == expected)
@@ -178,6 +182,50 @@ struct UndoTypingTests {
         #expect(try await Set(versions).isSubset(of: history(of: model)))
         await model.undo()
         #expect(model.storage.markdown == undone)
+        await model.close()
+    }
+
+    @Test("keys between the places that quick moves change stay there, and every move lands", arguments: [
+        (["A. Mid. C.", "A1. Mid. C.", "A1. Mid. C2."], [Step.undo, .undo, .type("A1. MiXd. C2.")], "A. MiXd. C.", "A. Mid. C."),
+        (["A. Mid. C.", "A1. Mid. C.", "A1. Mid. C2."], [.undo, .undo, .type("A1. MiXd. C2."), .type("A1. MiX. C2.")],
+         "A. MiX. C.", "A. MiXd. C."),
+        (["A. Mid. C.", "A1. Mid. C.", "A1. Mid. C2."], [.undo, .undo, .type("zA1. Mid. C2."), .type("zA1. MiXd. C2.")],
+         "zA. MiXd. C.", "zA. Mid. C."),
+        (["A. Mid. C.", "A1. Mid. C.", "A1. Mid. C2."], [.undo, .undo, .type("A1. MiXd. C2."), .undo], "A. Mid. C.", ""),
+        (["A. Mid. C.", "A1. Mid. C.", "A1. Mid. C2."], [.undo, .undo, .wait, .redo, .redo, .type("A. MiXd. C.")],
+         "A1. MiXd. C2.", "A1. Mid. C2."),
+        (["A. Mid. C.", "A. new Mid. C.", "A1. new Mid. C.", "A1. new Mid. C2."],
+         [.undo, .undo, .undo, .type("A1. new MiXd. C2.")], "A. MiXd. C.", "A. Mid. C."),
+        (["A. Mid. C.", "A. new Mid. C.", "A1. new Mid. C.", "A1. new Mid. C2."],
+         [.undo, .undo, .undo, .redo, .type("A1. Xnew Mid. C2.")], "A. Xnew Mid. C.", "A. new Mid. C."),
+        (["One.", "One. Two.", "One. Two. Three."], [.undo, .undo, .type("One. Two.X Three.")], "One.X", "One."),
+    ] as [([String], [Step], String, String)])
+    func keyBetweenMovedPlaces(versions: [String], steps: [Step], expected: String, undone: String) async throws {
+        let model = try await open(versions).model
+        await take(steps, in: model)
+        await model.save()
+        #expect(model.storage.markdown == expected)
+        #expect(model.state.markdown == expected)
+        #expect(model.editError == nil)
+        #expect(try await Set(versions).isSubset(of: history(of: model)))
+        await model.undo()
+        #expect(model.storage.markdown == undone)
+        await model.close()
+    }
+
+    @Test("a key inside the words that a rewrite deletes does not blame a Redo that moved nothing")
+    func keyInsideRewrittenWordsBeforeAnIdleRedo() async throws {
+        let model = try await open(["Alpha. Old."]).model
+        let rewriting = Task { try await model.applyRewrite("Alpha.", of: "Alpha. Old.", origin: "ai:test") }
+        await Task.yield()
+        _ = model.performHistory(.redo)
+        type("Alpha. OXld.", in: model, structural: true)
+        try #require(model.state.markdown == "Alpha. Old." && model.pendingEditCount == 0)
+        #expect(try await rewriting.value != nil)
+        await model.save()
+        #expect(model.storage.markdown == "Alpha. OXld.")
+        #expect(model.editError == "You typed inside words that were changing, so Recto kept your text as it was.")
+        #expect(try await history(of: model).contains("Alpha."))
         await model.close()
     }
 
@@ -190,14 +238,7 @@ struct UndoTypingTests {
         let model = try await open(["Alpha. Old."]).model
         let rewriting = Task { try await model.applyRewrite("Alpha.", of: "Alpha. Old.", origin: "ai:test") }
         await Task.yield()
-        for step in steps {
-            switch step {
-            case .undo: _ = model.performHistory(.undo)
-            case .redo: _ = model.performHistory(.redo)
-            case .key(let key): press(key, in: model)
-            case .type(let text): type(text, in: model, structural: true)
-            }
-        }
+        await take(steps, in: model)
         try #require(model.state.markdown == "Alpha. Old." && model.pendingEditCount == 0)
         #expect(try await rewriting.value != nil)
         await model.save()

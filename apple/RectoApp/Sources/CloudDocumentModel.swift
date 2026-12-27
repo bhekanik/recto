@@ -284,7 +284,9 @@ final class CloudDocumentModel {
 
     private(set) var preview: AlternativePreview?
     private var keeping: Task<Void, Never>?
-    private var heldOver: String?
+    private typealias HeldStep = (text: String, move: RectoHistoryDirection?)
+    private var heldSteps: [HeldStep] = []
+    private var heldOver: String? { heldSteps.first?.text }
     private var heldEdits: [(edit: RectoEditorEdit, origin: String?)] = []
     private var heldMoves: [(direction: RectoHistoryDirection, after: Int)] = []
     private var idCounter = 0
@@ -403,16 +405,16 @@ final class CloudDocumentModel {
         guard keeping == nil else { return }
         guard let preview, edits.isAccepting else {
             restoreAlternative()
-            return startMove(from: storage.markdown, typingOver: storage.markdown)
+            return startMove(from: storage.markdown, typingOver: [(storage.markdown, nil)])
         }
-        heldOver = shownText(preview)
+        heldSteps = shownText(preview).map { [($0, nil)] } ?? []
         keeping = Task { await keep(preview) }
     }
 
-    private func startMove(from current: String, typingOver shown: String) {
+    private func startMove(from current: String, typingOver steps: [HeldStep]) {
         guard !heldMoves.isEmpty else { return }
         let direction = heldMoves.removeFirst().direction
-        heldOver = shown
+        heldSteps = steps
         keeping = Task { await move(direction, from: current) }
     }
 
@@ -429,17 +431,44 @@ final class CloudDocumentModel {
         if let updated { await adopt(updated) }
         var moved = current
         if didMove, !heldEdits.isEmpty, let updated, let text = try? await session.markdown(at: updated.head) { moved = text }
+        heldSteps = Self.adding((moved, direction), to: heldSteps)
         putBackHeldEdits(RectoTextStorage.replaying(
-            heldTexts(over: moved, insteadOf: heldOver ?? current, after: direction), typedOver: moved, onto: edits.lastAcceptedMarkdown))
+            heldTexts(over: moved), typedOver: moved, onto: edits.lastAcceptedMarkdown))
+    }
+
+    private static func adding(_ step: HeldStep, to steps: [HeldStep]) -> [HeldStep] {
+        guard let index = steps.firstIndex(where: { ($0.text as NSString).isEqual(to: step.text) }) else { return steps + [step] }
+        return Array(steps[...index])
     }
 
     private var readyEditCount: Int { heldMoves.first?.after ?? heldEdits.count }
 
-    private func heldTexts(over moved: String, insteadOf shown: String, after direction: RectoHistoryDirection) -> [String] {
+    private func heldTexts(over moved: String) -> [String] {
+        let typed = heldEdits.map(\.edit.markdown)
+        var texts = Self.placed(typed, typedOver: heldOver ?? moved, onto: moved)
+        if texts.count < typed.count {
+            let stepped = zip(heldSteps, heldSteps.dropFirst()).reduce(typed) {
+                Self.placed($0, typedOver: $1.0.text, onto: $1.1.text)
+            }
+            if stepped.count > texts.count { texts = stepped }
+        }
+        let ready = typed.prefix(readyEditCount)
+        if texts.count < ready.count, let last = ready.last, !(last as NSString).isEqual(to: moved) {
+            let words = switch heldSteps.last?.move {
+            case .undo: "the words that Undo changes"
+            case .redo: "the words that Redo changes"
+            case nil: "words that were changing"
+            }
+            actionError = "You typed inside \(words), so Recto kept your text as it was."
+        }
+        return texts + typed.dropFirst(texts.count)
+    }
+
+    private static func placed(_ edits: [String], typedOver shown: String, onto moved: String) -> [String] {
         var change = computePatch(shown, moved)
         var (old, new) = (JSString(shown), JSString(moved))
         var texts: [String] = []
-        for typed in heldEdits.map(\.edit.markdown) {
+        for typed in edits {
             var key = computePatch(old, JSString(typed))
             let growth = key.insert.count - (key.to - key.from)
             if key.from >= change.to {
@@ -457,12 +486,7 @@ final class CloudDocumentModel {
             texts.append(text)
             old = JSString(typed)
         }
-        let ready = heldEdits.prefix(readyEditCount).map(\.edit.markdown)
-        if texts.count < ready.count, let last = ready.last, !(last as NSString).isEqual(to: moved) {
-            let name = direction == .undo ? "Undo" : "Redo"
-            actionError = "You typed inside the words that \(name) changes, so Recto kept your text as it was."
-        }
-        return texts + heldEdits.dropFirst(texts.count).map(\.edit.markdown)
+        return texts
     }
 
     private static func key(from old: String, to new: String) -> (removed: JSString, inserted: JSString) {
@@ -522,10 +546,11 @@ final class CloudDocumentModel {
         let keepsPlaces = ready > 0 && (ready..<typed.count).allSatisfy {
             Self.key(from: typed[$0 - 1], to: typed[$0]) == Self.key(from: texts[$0 - 1], to: texts[$0])
         }
-        let shown = ready == 0 ? heldOver : (keepsPlaces ? texts : typed)[ready - 1]
+        let steps = ready == 0 ? heldSteps : [((keepsPlaces ? texts : typed)[ready - 1], nil)]
+        let move = heldSteps.last?.move
         heldEdits = Array((keepsPlaces ? held : heldEdits).dropFirst(ready))
         heldMoves = heldMoves.map { ($0.direction, $0.after - ready) }
-        heldOver = nil
+        heldSteps = []
         keeping = nil
         preview = nil
         for (edit, origin) in held.prefix(ready) {
@@ -534,14 +559,14 @@ final class CloudDocumentModel {
         }
         show(heldEdits.last?.edit.markdown ?? edits.lastAcceptedMarkdown)
         let current = edits.lastAcceptedMarkdown
-        startMove(from: current, typingOver: heldEdits.isEmpty ? current : shown ?? current)
+        startMove(from: current, typingOver: Self.adding((current, move), to: heldEdits.isEmpty ? [] : steps))
     }
 
     func applyRewrite(_ next: String, of markdown: String, origin: String) async throws -> String? {
         await edits.waitUntilDrained()
         guard edits.isAccepting else { throw SessionError.frozen }
         guard keeping == nil, preview == nil, (storage.markdown as NSString).isEqual(to: markdown) else { return nil }
-        heldOver = markdown
+        heldSteps = [(markdown, nil)]
         let commit = Task { () -> Result<String?, any Error> in
             defer { replayHeldEdits(changing: []) }
             let result: Result<String?, any Error>
