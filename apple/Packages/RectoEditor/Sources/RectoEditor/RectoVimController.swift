@@ -525,7 +525,12 @@ extension RectoVimController: MarkdownKeyInterceptor, CompositionReconciler {
         let explicitSelection = replacementRange.location != NSNotFound && replacementRange == textView.selectedRange()
         if replacementRange.location == NSNotFound || explicitSelection { finishComposition() }
         let range = explicitSelection ? textView.selectedRange() : replacementRange
-        let atSelection = range.location == NSNotFound || (range != replacementRange && status?.mode == "insert")
+        if text.isEmpty {
+            guard range != replacementRange else { return false }
+            if range.length > 0 { textView.delete(nil) }
+            return true
+        }
+        let atSelection = range.location == NSNotFound || (explicitSelection && status?.mode == "insert")
         do {
             let result = atSelection
                 ? try engine.insertText(text)

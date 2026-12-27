@@ -1239,6 +1239,75 @@ struct VimPresentationTests {
         #expect(mounted.failures.isEmpty)
     }
 
+    @Test("Explicit input in Insert advances past the replacement before and after idle",
+          arguments: [false, true], [false, true])
+    func explicitInsertAfterCancellation(idle: Bool, selected: Bool) throws {
+        let mounted = try mount("old\nabcd\n")
+        defer { mounted.harness.tearDown() }
+        let view = mounted.textView
+        view.setSelectedRange(NSRange(location: 4, length: 0))
+        try mounted.press("i")
+        beginComposition(mounted, "ni")
+        mounted.storage.markdown = "abcd\n"
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        if selected { view.setSelectedRange(NSRange(location: 5, length: 2)) }
+        if idle { mounted.harness.layout() }
+        #expect(mounted.storage.hasOpenComposition == !idle)
+
+        view.insertText("x", replacementRange: view.selectedRange())
+        #expect(view.selectedRange() == NSRange(location: selected ? 2 : 1, length: 0))
+        try mounted.press("y")
+        #expect(view.string == (selected ? "axyd\n" : "xyabcd\n"))
+        #expect(view.selectedRange() == NSRange(location: selected ? 3 : 2, length: 0))
+        #expect(mounted.vim.status?.mode == "insert")
+        #expect(mounted.mirrorMatchesStorage())
+    }
+
+    @Test("An empty replacement deletes only the selected text across a held edit",
+          arguments: [false, true], [false, true])
+    func emptyReplacementAfterCancellation(idle: Bool, removePrefix: Bool) throws {
+        let line = "abcd\ntrailing\n"
+        let mounted = try mount(removePrefix ? "old\n" + line : line)
+        defer { mounted.harness.tearDown() }
+        let view = mounted.textView
+        let start = removePrefix ? 4 : 0
+        view.setSelectedRange(NSRange(location: start, length: 0))
+        try mounted.press("i")
+        beginComposition(mounted, "ni")
+        let prefix = removePrefix ? "" : "new\n"
+        mounted.storage.markdown = prefix + line
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        view.setSelectedRange(NSRange(location: start + 1, length: 2))
+        if idle { mounted.harness.layout() }
+        #expect(mounted.storage.hasOpenComposition == !idle)
+
+        view.insertText("", replacementRange: view.selectedRange())
+        #expect(view.string == prefix + "ad\ntrailing\n")
+        #expect(view.selectedRange() == NSRange(location: prefix.utf16.count + 1, length: 0))
+        #expect(mounted.vim.status?.mode == "normal")
+        #expect(mounted.edits.count == 1)
+        #expect(mounted.mirrorMatchesStorage())
+    }
+
+    @Test("An empty replacement leaves the next letter alone when the web edit already removed the selection")
+    func emptyReplacementAfterRemoteDeletion() throws {
+        let mounted = try mount("abcd\n")
+        defer { mounted.harness.tearDown() }
+        let view = mounted.textView
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        try mounted.press("R")
+        beginComposition(mounted, "ni")
+        mounted.storage.markdown = "ad\n"
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        view.setSelectedRange(NSRange(location: 1, length: 2))
+
+        view.insertText("", replacementRange: view.selectedRange())
+        #expect(view.string == "ad\n")
+        #expect(view.selectedRange() == NSRange(location: 1, length: 0))
+        #expect(mounted.edits.isEmpty)
+        #expect(mounted.mirrorMatchesStorage())
+    }
+
     enum IncomingEdit: CaseIterable { case none, reverted, held }
 
     @Test("An explicit empty range inserts at the caret in Replace after cancellation",
