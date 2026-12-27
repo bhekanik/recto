@@ -124,18 +124,17 @@ public struct RectoEditorView: View {
     }
 
     private var attachmentObserver: (NSTextView?) -> Void {
-        let controller = storage.controller
-        return { [weak controller] textView in
+        { textView in
             storage.observeAcceptedChanges(in: textView) { markdown, structural in
                 onTextChange?(markdown)
                 onEdit?(RectoEditorEdit(markdown: markdown, structural: structural))
             }
-            guard let controller, textView != nil else {
+            guard textView != nil else {
                 writingController?.attach(nil)
                 onAttach?(nil)
                 return
             }
-            let seam = RectoTextView(controller: controller)
+            let seam = storage.textView
             writingController?.update(storage: storage, presentation: styler.presentation)
             writingController?.attach(seam)
             onAttach?(seam)
@@ -235,5 +234,5 @@ public struct RectoEditorEdit: Equatable, Sendable {
 
 public extension RectoTextStorage {
     /// The AppKit seam for this storage's editor.
-    var textView: RectoTextView { RectoTextView(controller: controller) }
+    var textView: RectoTextView { RectoTextView(storage: self) }
 }

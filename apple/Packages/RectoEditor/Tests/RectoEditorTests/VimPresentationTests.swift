@@ -859,11 +859,11 @@ struct VimPresentationTests {
 
     // MARK: - External changes
 
-    @Test("an external storage change returns to Normal without echoing back", arguments: [false, true])
-    func externalEditSync(inInsert: Bool) throws {
+    @Test("an external storage change returns to Normal without echoing back", arguments: ["", "i", "R"])
+    func externalEditSync(entry: String) throws {
         let mounted = try mount("one\n")
         defer { mounted.harness.tearDown() }
-        if inInsert { try mounted.press("i") }
+        try mounted.press(entry)
         mounted.storage.markdown = "one\ntwo\n"
         #expect(mounted.vim.status?.mode == "normal")
         mounted.textView.setSelectedRange(NSRange(location: 4, length: 0))
@@ -1094,6 +1094,72 @@ struct VimPresentationTests {
         #expect(mounted.mirrorMatchesStorage())
     }
 
+    enum WebEditEnding: CaseIterable { case commit, cancel, revertAndCancel }
+
+    @Test("Dot excludes web text and cancelled marks in Insert and Replace",
+          arguments: ["i", "R"], WebEditEnding.allCases)
+    func repeatAcrossWebEdit(command: String, ending: WebEditEnding) throws {
+        let mounted = try mount("ab\ncd\n")
+        defer { mounted.harness.tearDown() }
+        let view = mounted.textView
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        try mounted.press(command + "p")
+        let before = view.string
+        beginComposition(mounted, "ni")
+        mounted.storage.markdown = before + "web\n"
+        if ending == .revertAndCancel { mounted.storage.markdown = before }
+        mounted.harness.layout()
+        try #require(view.hasMarkedText())
+        if ending == .commit {
+            view.insertText("日", replacementRange: view.markedRange())
+        } else {
+            view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        }
+        try mounted.press("xy")
+        let local = ending == .commit ? "p日xy" : "pxy"
+        let first = command == "i" ? local + "ab" : local
+        let second = command == "i" ? local + "cd" : local
+        let suffix = ending == .revertAndCancel ? "\n" : "\nweb\n"
+        #expect(view.string == first + "\ncd" + suffix)
+        #expect(mounted.history.groupOpen)
+        try mounted.press("<Esc>j0.")
+        #expect(view.string == first + "\n" + second + suffix)
+        #expect(mounted.vim.status?.mode == "normal")
+        #expect(mounted.history.beginCalls == 1)
+        #expect(mounted.history.endCalls == 1)
+        #expect(mounted.mirrorMatchesStorage())
+        #expect(mounted.failures.isEmpty)
+    }
+
+    @Test("Redo caret placement keeps a composed letter and typing in one command",
+          arguments: ["i", "R"], ["é", "z"])
+    func repeatAcrossRedo(command: String, restored: String) throws {
+        let mounted = try mount("A.b\nabc\n")
+        defer { mounted.harness.tearDown() }
+        let view = mounted.textView
+        view.setSelectedRange(NSRange(location: 2, length: 0))
+        try mounted.press(command)
+        beginComposition(mounted, "に")
+        let target = "A." + restored
+        mounted.storage.applyHistory(target + "b\nabc\n", placingComposition: { text, range in
+            #expect(text == "A.éb\nabc\n")
+            #expect(range == NSRange(location: 2, length: 0))
+            return (target + "éb\nabc\n", NSRange(location: 3, length: 0), 4)
+        }, onOverlap: { Issue.record("Redo did not overlap the marked text") })
+        mounted.harness.layout()
+        try #require(view.hasMarkedText())
+        view.insertText("é", replacementRange: view.markedRange())
+        #expect(view.selectedRange() == NSRange(location: 4, length: 0))
+        #expect(mounted.history.groupOpen)
+        try mounted.press("x<Esc>j0.")
+        let expected = command == "i" ? "éxb\néxabc\n" : "éx\néxc\n"
+        #expect(view.string == target + expected)
+        #expect(mounted.history.beginCalls == 1)
+        #expect(mounted.history.endCalls == 1)
+        #expect(mounted.mirrorMatchesStorage())
+        #expect(mounted.failures.isEmpty)
+    }
+
     @Test("a web edit or Undo during composition keeps the next key in Insert", arguments: [false, true])
     func externalTextDuringComposition(undo: Bool) throws {
         let mounted = try mount(undo ? "old\nab\n" : "ab\n")
@@ -1135,6 +1201,137 @@ struct VimPresentationTests {
         try mounted.press("<Esc>x")
         #expect(mounted.vim.status?.mode == "normal")
         #expect(mounted.storage.markdown == "日" + tail)
+        #expect(mounted.mirrorMatchesStorage())
+    }
+
+    enum InputAfterCancellation: CaseIterable { case key, insertText, replaceSelection }
+
+    @Test("typing before idle after cancellation uses the updated caret", arguments: InputAfterCancellation.allCases)
+    func immediateInputAfterCancellation(input: InputAfterCancellation) throws {
+        let mounted = try mount("old\nab\n")
+        defer { mounted.harness.tearDown() }
+        let view = mounted.textView
+        view.setSelectedRange(NSRange(location: 4, length: 0))
+        try mounted.press("i")
+        beginComposition(mounted, "ni")
+        mounted.storage.markdown = "ab\n"
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        #expect(!view.hasMarkedText())
+        #expect(mounted.storage.hasOpenComposition)
+
+        switch input {
+        case .key:
+            try mounted.press("x")
+        case .insertText:
+            view.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        case .replaceSelection:
+            view.insertText("x", replacementRange: view.selectedRange())
+        }
+        #expect(!mounted.storage.hasOpenComposition)
+        #expect(mounted.vim.status?.mode == "insert")
+        #expect(view.selectedRange() == NSRange(location: 1, length: 0))
+        #expect(mounted.mirrorMatchesStorage())
+        try mounted.press("y")
+        #expect(mounted.vim.status?.mode == "insert")
+        #expect(view.selectedRange() == NSRange(location: 2, length: 0))
+        #expect(mounted.edits.map(\.markdown) == ["xab\n", "xyab\n"])
+        #expect(mounted.mirrorMatchesStorage())
+        #expect(mounted.failures.isEmpty)
+    }
+
+    enum IncomingEdit: CaseIterable { case none, reverted, held }
+
+    @Test("An explicit empty range inserts at the caret in Replace after cancellation",
+          arguments: IncomingEdit.allCases, ["", "q"])
+    func explicitReplacementAfterCancellation(edit: IncomingEdit, prefix: String) throws {
+        let mounted = try mount("abcd\n")
+        defer { mounted.harness.tearDown() }
+        let view = mounted.textView
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        try mounted.press("R")
+        beginComposition(mounted, "ni")
+        if edit != .none { mounted.storage.markdown += "web\n" }
+        if edit == .reverted { mounted.storage.markdown = "abcd\n" }
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        try mounted.press(prefix)
+        view.insertText("x", replacementRange: view.selectedRange())
+        let expected = prefix.isEmpty ? "xabcd\n" : "qxbcd\n"
+        #expect(view.string == expected + (edit == .held ? "web\n" : ""))
+        #expect(view.selectedRange() == NSRange(location: prefix.utf16.count, length: 0))
+        #expect(mounted.vim.status?.mode == "replace")
+        #expect(mounted.mirrorMatchesStorage())
+        mounted.storage.markdown += "remote\n"
+        #expect(mounted.vim.status?.mode == "normal")
+        #expect(mounted.mirrorMatchesStorage())
+    }
+
+    @Test("Moving the selection after cancelling a held edit keeps the next two keys",
+          arguments: [("i", 0, "axxbcd"), ("i", 2, "axxd"), ("R", 0, "axxd"), ("R", 2, "axx")])
+    func selectionMoveAfterCancellation(command: String, length: Int, expected: String) throws {
+        let mounted = try mount("old\nabcd\n")
+        defer { mounted.harness.tearDown() }
+        let view = mounted.textView
+        view.setSelectedRange(NSRange(location: 4, length: 0))
+        try mounted.press(command)
+        beginComposition(mounted, "ni")
+        mounted.storage.markdown = "abcd\n"
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        view.setSelectedRange(NSRange(location: 5, length: length))
+        try mounted.press("xx")
+        #expect(view.string == expected + "\n")
+        #expect(view.selectedRange() == NSRange(location: 3, length: 0))
+        #expect(mounted.vim.status?.mode == (command == "i" ? "insert" : "replace"))
+        #expect(!mounted.storage.hasOpenComposition)
+        #expect(mounted.mirrorMatchesStorage())
+    }
+
+    @Test("A committed newline keeps the CRLF caret and dot-repeat across a web edit",
+          arguments: [false, true])
+    func repeatAfterCRLFComposition(revert: Bool) throws {
+        let mounted = try mount("ab\r\ncd\r\n")
+        defer { mounted.harness.tearDown() }
+        let view = mounted.textView
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        try mounted.press("ip")
+        let before = view.string
+        beginComposition(mounted, "ni")
+        mounted.storage.markdown += "web\r\n"
+        if revert { mounted.storage.markdown = before }
+        view.insertText("日\n", replacementRange: view.markedRange())
+        #expect(view.selectedRange() == NSRange(location: 4, length: 0))
+        try mounted.press("x<Esc>j0.")
+        let expected = "p日\r\nxab\r\np日\r\nxcd\r\n" + (revert ? "" : "web\r\n")
+        #expect(view.string.utf16.elementsEqual(expected.utf16))
+        #expect(mounted.history.beginCalls == 1)
+        #expect(mounted.history.endCalls == 1)
+        #expect(mounted.mirrorMatchesStorage())
+    }
+
+    @Test("A real external edit after cancellation returns to Normal",
+          arguments: ["i", "R"], [false, true])
+    func externalEditAfterCancellation(command: String, revert: Bool) throws {
+        let mounted = try mount("ab\n")
+        defer { mounted.harness.tearDown() }
+        let view = mounted.textView
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        try mounted.press(command)
+        beginComposition(mounted, "ni")
+        if revert {
+            mounted.storage.markdown += "web\n"
+            mounted.storage.markdown = "ab\n"
+        }
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        if revert { mounted.harness.layout() }
+        try #require(!mounted.storage.hasOpenComposition)
+        if revert {
+            mounted.storage.markdown += "remote\n"
+        } else {
+            let patch = MarkdownTextPatch(range: NSRange(location: 3, length: 0), replacement: "remote\n")
+            #expect(mounted.storage.apply(patch))
+        }
+        #expect(mounted.vim.status?.mode == "normal")
+        try mounted.press("x")
+        #expect(view.string == "b\nremote\n")
         #expect(mounted.mirrorMatchesStorage())
     }
 

@@ -7,6 +7,12 @@ import AppKit
 import MarkdownEngine
 import Observation
 
+@MainActor
+protocol CompositionReconciler: AnyObject {
+    func willApplyExternalEdit()
+    func reconcileComposition(from original: String, _ reconcile: () -> Void)
+}
+
 /// One editor's text.
 ///
 /// The Markdown string is the document — there is no parallel model to keep in
@@ -58,6 +64,9 @@ public final class RectoTextStorage {
     }
 
     private var compositionHold: CompositionHold?
+    private var compositionReconciler: (any CompositionReconciler)? {
+        controller.keyInterceptor as? any CompositionReconciler
+    }
 
     public var hasOpenComposition: Bool {
         compositionHold != nil || controller.textView?.hasMarkedText() == true
@@ -159,6 +168,7 @@ public final class RectoTextStorage {
         isApplyingExternalEdit = true
         defer { isApplyingExternalEdit = false }
         if controller.isAttached {
+            compositionReconciler?.willApplyExternalEdit()
             guard controller.applyPatch(range: patch.range, replacement: patch.replacement) else {
                 return false
             }
@@ -311,6 +321,7 @@ public final class RectoTextStorage {
             hold(previous, in: textView)
             return
         }
+        compositionReconciler?.willApplyExternalEdit()
         patchEditor()
     }
 
@@ -327,7 +338,7 @@ public final class RectoTextStorage {
         }
     }
 
-    private func releaseComposition() {
+    func releaseComposition() {
         guard let compositionHold, let textView = controller.textView,
               !textView.hasMarkedText() else { return }
         compositionHold.end()
@@ -343,12 +354,20 @@ public final class RectoTextStorage {
                 accepted = normalized.mutation
             }
         }
-        if patchEditor() {
-            if let caret, accepted != nil, textView.selectedRange().length == 0, Self.hasSameUTF16(merged, markdown) {
-                textView.setSelectedRange(NSRange(location: caret, length: 0))
+        func reconcile() {
+            if patchEditor() {
+                if let caret, accepted != nil, textView.selectedRange().length == 0, Self.hasSameUTF16(merged, markdown) {
+                    textView.setSelectedRange(NSRange(location: caret, length: 0))
+                }
+            } else if textView.isEditable {
+                hold(textView.string, in: textView)
             }
-        } else if textView.isEditable {
-            hold(textView.string, in: textView)
+        }
+        if let compositionReconciler,
+           !editorHasSameUTF16(as: markdown), !editorHasSameUTF16(as: merged) {
+            compositionReconciler.reconcileComposition(from: compositionHold.viewText, reconcile)
+        } else {
+            reconcile()
         }
         if let accepted {
             onEdit?(accepted)

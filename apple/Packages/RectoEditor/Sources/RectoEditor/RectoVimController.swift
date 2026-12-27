@@ -202,6 +202,45 @@ public final class RectoVimController {
 
     // MARK: - Text and selection the layer did not produce
 
+    private var isInserting: Bool { status?.mode == "insert" || status?.mode == "replace" }
+
+    func willApplyExternalEdit() {
+        compositionWasActive = false
+    }
+
+    func reconcileComposition(from original: String, _ reconcile: () -> Void) {
+        guard !applyingEdits, let engine, let textView, isInserting else {
+            reconcile()
+            return
+        }
+        let local = textView.string
+        let selection = GraphemeClamp.range(in: local as NSString, textView.selectedRange())
+        applyingEdits = true
+        reconcile()
+        applyingEdits = false
+        compositionWasActive = false
+
+        do {
+            var result: VimResult?
+            if !RectoTextStorage.hasSameUTF16(original, local) {
+                openCommandGroup()
+                result = try engine.adoptText(local, anchor: selection.location, head: NSMaxRange(selection), composing: false)
+            }
+            if !RectoTextStorage.hasSameUTF16(local, textView.string) {
+                let range = textView.selectedRange()
+                let text = textView.string as NSString
+                let final = range.length == 0
+                    ? NSRange(location: GraphemeClamp.clusterEnd(in: text, offset: range.location), length: 0)
+                    : GraphemeClamp.range(in: text, range)
+                result = try engine.adoptText(
+                    textView.string, anchor: final.location, head: NSMaxRange(final), composing: true)
+            }
+            if let result { try apply(result) }
+        } catch {
+            Self.log.error("composition sync failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+
     /// Something changed the storage without going through vim: a composition,
     /// a menu command, a drag, a sync landing, a history jump.
     private func textDidChange() {
@@ -238,7 +277,7 @@ public final class RectoVimController {
                     textView.string, anchor: selection.location, head: NSMaxRange(selection),
                     composing: false))
             } else {
-                if status?.mode == "insert", selection == lastAppliedSelection,
+                if isInserting, selection == lastAppliedSelection,
                    RectoTextStorage.hasSameUTF16(textView.string, engine.text()) { return }
                 // Whatever command was in progress is over as far as undo goes.
                 closeCommandGroup()
@@ -452,7 +491,7 @@ public final class RectoVimController {
 
 // MARK: - MarkdownKeyInterceptor
 
-extension RectoVimController: MarkdownKeyInterceptor {
+extension RectoVimController: MarkdownKeyInterceptor, CompositionReconciler {
     public func interceptKeyDown(_ event: NSEvent, in textView: NSTextView) -> Bool {
         guard textView === self.textView,
               let (key, modifiers) = VimKeyEvent.translate(event) else { return false }
@@ -462,9 +501,15 @@ extension RectoVimController: MarkdownKeyInterceptor {
         return handle(key: key, modifiers: modifiers)
     }
 
+    private func finishComposition() {
+        seam?.releaseComposition()
+        compositionWasActive = false
+    }
+
     /// One key by DOM name. Returns whether vim consumed it.
     private func handle(key: String, modifiers: VimModifiers = []) -> Bool {
         guard let engine else { return false }
+        finishComposition()
         do {
             let result = try engine.handleKey(key, modifiers: modifiers)
             try apply(result)
@@ -477,10 +522,14 @@ extension RectoVimController: MarkdownKeyInterceptor {
 
     public func interceptInsertText(_ text: String, replacementRange: NSRange, in textView: NSTextView) -> Bool {
         guard let engine, textView === self.textView else { return false }
+        let explicitSelection = replacementRange.location != NSNotFound && replacementRange == textView.selectedRange()
+        if replacementRange.location == NSNotFound || explicitSelection { finishComposition() }
+        let range = explicitSelection ? textView.selectedRange() : replacementRange
+        let atSelection = range.location == NSNotFound || (range != replacementRange && status?.mode == "insert")
         do {
-            let result = replacementRange.location == NSNotFound
+            let result = atSelection
                 ? try engine.insertText(text)
-                : try engine.insertText(text, from: replacementRange.location, to: NSMaxRange(replacementRange))
+                : try engine.insertText(text, from: range.location, to: NSMaxRange(range))
             try apply(result)
             return result.handled
         } catch {
