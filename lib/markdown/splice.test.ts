@@ -481,6 +481,9 @@ it.each([
 	["a\\+b", "> [a\\+b]: https://bank.example"],
 	["&copy;", "- [&copy;]: https://bank.example"],
 	["foo _bar", "> [foo\n> _bar]: https://bank.example"],
+	["a\\ ", "> [a\\ ]: https://bank.example"],
+	[" ^foo ", "- [ ^foo ]: https://bank.example"],
+	["ß".repeat(500), `> [${"ß".repeat(500)}]: https://bank.example`],
 ])("keeps both halves of a link with definition %s", (label, definition) => {
 	const rest = ` today.\n\nMiddle paragraph.\n\n${definition}\n`;
 	const markdown = `Pay [the very long bank][${label}]${rest}`;

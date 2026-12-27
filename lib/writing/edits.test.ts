@@ -1017,3 +1017,42 @@ it.each([
 		),
 	).toEqual([]);
 });
+
+it.each([
+	["a\\ ", "> [a\\ ]: //cdn.example/p"],
+	[" ^foo ", "> [ ^foo ]: //cdn.example/p"],
+	[" ^foo ", "> [ ^foo\n> ]: //cdn.example/p"],
+	[
+		("ß".repeat(250) + " ").repeat(2).trim(),
+		`> [${"ß".repeat(250)}\n> ${"ß".repeat(250)}]: //cdn.example/p`,
+	],
+])("blocks a new image from a nested label %s", (label, definition) => {
+	const markdown = `Intro line.\n\nMiddle.\n\nAnother.\n\n${definition}\n`;
+	expect(
+		withoutNewTargets(
+			emptyWritingState(),
+			[`Intro ![x][${label}].`],
+			"paragraph",
+			{ from: 0, to: 11 },
+			markdown,
+		),
+	).toEqual([]);
+});
+
+it.each([
+	"> [bank]: ",
+	"> [bank]:\n> ",
+])("keeps the final nonbreaking space in the address after %s", (prefix) => {
+	const url = "https://cdn.example/p";
+	const markdown = `See [ok](${url}).\n\nIntro line.\n[safe]: https://safe.example\n\nMiddle.\n\n${prefix}${url}\u00a0\n`;
+	const from = markdown.indexOf("Intro line.");
+	expect(
+		withoutNewTargets(
+			emptyWritingState(),
+			["Intro [click][bank]."],
+			"paragraph",
+			{ from, to: from + 11 },
+			markdown,
+		),
+	).toEqual([]);
+});

@@ -387,33 +387,44 @@ function spliceIn(
 	return null;
 }
 
-function standaloneDefinition(node: Definition): string {
+function standaloneDefinition(node: Definition, raw: string): string | null {
+	if (!/[\r\n]/.test(raw)) return raw;
 	const suffix = stringifyMdast({
 		type: "root",
 		children: [{ ...node, identifier: "x", label: "x" }],
 	})
-		.trimEnd()
+		.replace(/\r?\n$/, "")
 		.slice("[x]".length);
-	return `[${node.identifier}]${suffix}`;
+	const source = `[ ${node.identifier} ]${suffix}`;
+	const { children } = parseMarkdown(source);
+	const [copy] = children;
+	return children.length === 1 &&
+		copy?.type === "definition" &&
+		copy.identifier === node.identifier &&
+		copy.url === node.url &&
+		copy.title === node.title
+		? source
+		: null;
 }
 
 function definitionsIn(root: Readonly<Root>, markdown: string) {
 	const definitions: (Range & {
 		identifier: string;
-		source: string;
+		source: string | null;
 		isNote: boolean;
 	})[] = [];
 	const walk = (node: Nodes, nested = false) => {
 		if (node.type === "definition" || node.type === "footnoteDefinition") {
 			const { identifier } = node;
-			const source =
-				node.type === "definition"
-					? nested
-						? standaloneDefinition(node)
-						: markdown.slice(rangeOf(node).from, rangeOf(node).to)
-					: `[^${identifier}]: x`;
+			const { from, to } = rangeOf(node);
+			const raw = markdown.slice(from, to);
 			const isNote = node.type === "footnoteDefinition";
-			definitions.push({ ...rangeOf(node), identifier, source, isNote });
+			const source = isNote
+				? `[^${identifier}]: x`
+				: nested
+					? standaloneDefinition(node, raw)
+					: raw;
+			definitions.push({ from, to, identifier, source, isNote });
 		}
 		if ("children" in node && !TEXT_BLOCKS.has(node.type))
 			for (const child of node.children) walk(child, node.type !== "root");
@@ -489,10 +500,25 @@ function surroundingsOf(
 	const to = isWide || !stop ? markdown.length : isFollowed ? next.to : stop.to;
 	const slice = markdown.slice(from, to);
 	const known = labelled(slice + texts.join(""));
-	const sources = definitions
-		.filter(({ identifier }) => known.includes(`${labelled(identifier)}]`))
-		.map(({ source }) => source)
-		.join("\n\n");
+	const used = definitions.filter(({ identifier }) =>
+		known.includes(`${labelled(identifier)}]`),
+	);
+	if (used.some(({ source }) => source === null)) {
+		return {
+			isWide: true,
+			first,
+			last,
+			start,
+			stop,
+			from: 0,
+			to: markdown.length,
+			slice: markdown,
+			sources: markdown,
+			lead: "",
+			tail: "\n\nx",
+		};
+	}
+	const sources = used.map(({ source }) => source).join("\n\n");
 	const lead = from === 0 ? "" : "x\n\n";
 	const tail = `\n\nx${isWide ? "" : `\n\n${sources}`}`;
 	return {
