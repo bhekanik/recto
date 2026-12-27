@@ -398,7 +398,9 @@ function definitionsIn(root: Readonly<Root>, markdown: string) {
 			const { identifier } = node;
 			const source =
 				node.type === "definition"
-					? markdown.slice(rangeOf(node).from, rangeOf(node).to)
+					? markdown
+							.slice(rangeOf(node).from, rangeOf(node).to)
+							.replace(/\n[ \t>]+/g, "\n")
 					: `[^${identifier}]: x`;
 			const isNote = node.type === "footnoteDefinition";
 			definitions.push({ ...rangeOf(node), identifier, source, isNote });
@@ -452,17 +454,19 @@ function surroundingsOf(
 	definitions: ReturnType<typeof definitionsIn>,
 	range: Range,
 	texts: readonly string[],
+	isLocal = false,
 ) {
 	const first = units.findLastIndex(({ from }) => from <= range.from);
 	const last = units.findIndex(({ to }) => to >= range.to);
 	const [start, stop] = [units[first], units[last]];
-	const isWide =
+	const mayReachFar =
 		!start ||
 		!stop ||
 		[markdown.slice(range.from, range.to), ...texts].some((part) =>
 			DEFINITION.test(part),
 		) ||
 		definitions.some(({ from, to }) => from < stop.to && start.from < to);
+	const isWide = mayReachFar && !isLocal;
 
 	const [previous, next] = [units[first - 1], units[last + 1]];
 	const isLed =
@@ -471,8 +475,8 @@ function surroundingsOf(
 		(previous.isList || !isApart(markdown, previous, start));
 	const isFollowed =
 		next && stop && (next.isList || !isApart(markdown, stop, next));
-	const from = isWide ? 0 : isLed ? previous.from : start.from;
-	const to = isWide ? markdown.length : isFollowed ? next.to : stop.to;
+	const from = isWide || !start ? 0 : isLed ? previous.from : start.from;
+	const to = isWide || !stop ? markdown.length : isFollowed ? next.to : stop.to;
 	const slice = markdown.slice(from, to);
 	const known = labelled(slice + texts.join(""));
 	const sources = definitions
@@ -504,6 +508,7 @@ export function surroundings(
 	markdown: string,
 	range: Range,
 	texts: readonly string[],
+	{ isLocal = false } = {},
 ): Surroundings {
 	const root = bodyOf(readTree(markdown), markdown);
 	const units = unitsIn(root, markdown);
@@ -513,9 +518,10 @@ export function surroundings(
 	const { from, slice, sources, lead, tail } = surroundingsOf(
 		markdown,
 		units,
-		definitions.filter((one) => !one.isNote || !isAround(one)),
+		definitions.filter((one) => !(one.isNote || isLocal) || !isAround(one)),
 		range,
 		texts,
+		isLocal,
 	);
 	return {
 		draft: lead + slice + tail,

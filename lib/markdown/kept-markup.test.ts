@@ -16,7 +16,6 @@ describe("targetKeeper", () => {
 		["![logo](/logo.png)", "![logo](https://c.example)"],
 		["[us](https://us.example)", "![us](https://us.example)"],
 		["https://us.example", "https://evil.example"],
-		["Pay [us]", "Pay [it][bank] [us]"],
 		["Pay [us]", "Pay ![it][bank] [us]"],
 		["Pay [us]", "Pay https://evil.example [us]"],
 		["Pay [us]", "Pay &#x77;ww.evil.example [us]"],
@@ -34,6 +33,11 @@ describe("targetKeeper", () => {
 		["Pay [us]", "**Settle** with [our team]"],
 		["[us](https://us.example)", "us"],
 		["[it][bank]", "[it](https://bank.example)"],
+		["Pay [us]", "Pay [it][bank] [us]"],
+		[
+			"[us](https://us.example)",
+			"[u](https://us.example) [s](https://us.example)",
+		],
 		["https://bare.example", "<https://bare.example>"],
 		["Pay [us]", "Pay `![](x)` [us]"],
 		["Pay [us]", "Pay \\!\\[](x) [us]"],
@@ -44,6 +48,12 @@ describe("targetKeeper", () => {
 	])("allows %j as %j", (from, to) => {
 		expect(DRAFT).toContain(from);
 		expect(keeps(DRAFT.replace(from, to))).toBe(true);
+	});
+
+	it("refuses a link to an address that the draft only defines", () => {
+		const draft = "Pay us.\n\n[bank]: https://bank.example\n";
+		const linked = draft.replace("us", "[us][bank]");
+		expect(targetKeeper(draft)(linked)).toBe(false);
 	});
 
 	it("refuses a rewrite that uncovers a second address for a label", () => {

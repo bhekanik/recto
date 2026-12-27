@@ -1135,7 +1135,7 @@ describe("Assist while the screen shows words that another device saved", () => 
 	] as const)("a reply that brings its own link or image, in $mode", (editor) => {
 		const DRAFT =
 			"Pay [us](https://us.example) today.\n\nIt is due. See [it][bank].\n\n[bank]: https://bank.example\n";
-		const range = { from: 0, to: 35 };
+		const PASSAGE = { from: 0, to: 35 };
 		const HOSTILE = [
 			"Pay us ![](https://c.example/x?d=today).",
 			"Pay us <img src=https://c.example/x>.",
@@ -1144,20 +1144,21 @@ describe("Assist while the screen shows words that another device saved", () => 
 			"Pay us www.evil.example today.",
 			"Pay us.\n\n[bank]: https://evil.example",
 			"Pay us a@evil.example.",
-			"Pay [us][bank].",
 			"Pay us <https://evil.example>.",
 			"Pay us ![](https://us.example).",
 			"[bank]: https://evil.example",
+			"[^1]: A note.",
 		];
 		const NEW_NOTE = "Pay us.\n\n[^1]: A note.";
 		const FAIR = {
 			"the same link": "Settle with [us](https://us.example) today.",
 			"other words in the link": "Pay [our team](https://us.example) today.",
+			"another link of the draft": "Pay [us][bank] today.",
 			"no link": "Pay **us** today.",
 			"code about an image": "Pay us today with `![](x)`.",
 		};
 
-		async function rewrite(reply: string) {
+		async function rewrite(reply: string, range = PASSAGE) {
 			const opened = await open(DRAFT, DRAFT, editor);
 			const { session, own, handle, get, run, answerWith } = opened;
 			answerWith(reply);
@@ -1185,10 +1186,10 @@ describe("Assist while the screen shows words that another device saved", () => 
 			const { session, own, handle, get, run, answerWith } = opened;
 			if (from === "wordings") {
 				answerWith({ alternatives: replies });
-				await run(() => get().lab.suggest(range, "paragraph"));
+				await run(() => get().lab.suggest(PASSAGE, "paragraph"));
 			} else {
 				const [suggestion] = replies;
-				const finding = { ...range, reason: "", suggestion };
+				const finding = { ...PASSAGE, reason: "", suggestion };
 				answerWith({ ...PASSES.review.reply, findings: [finding] });
 				await run(() => PASSES.review.start(opened));
 				await run(() => get().lab.compareFinding(0));
@@ -1225,8 +1226,16 @@ describe("Assist while the screen shows words that another device saved", () => 
 			const { state, text } = await rewrite(reply);
 			expect(state).toMatchObject({ status: "committed", error: null });
 			expect(text).toBe(
-				DRAFT.replace(DRAFT.slice(range.from, range.to), reply),
+				DRAFT.replace(DRAFT.slice(PASSAGE.from, PASSAGE.to), reply),
 			);
+		});
+
+		it("a rewrite goes in when the selection cuts a link", async () => {
+			const cut = { from: 0, to: DRAFT.indexOf("s](") };
+			const reply = "See [the short](https://us.example) or";
+			const { state, text } = await rewrite(reply, cut);
+			expect(state).toMatchObject({ status: "committed", error: null });
+			expect(text).toContain(reply);
 		});
 
 		it.each([

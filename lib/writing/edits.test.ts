@@ -71,32 +71,26 @@ function choose(from: { state: WritingState; markdown: string }, at: number) {
 
 describe("wordings that bring their own link or image", () => {
 	const passage = "Pay [us](https://us.example) today.";
-	const markdown = `One.\n\n${passage}\n\nTwo.\n\nSee [it][bank].\n\n[bank]: https://bank.example\n`;
+	const markdown = `One.\n\n${passage}\n\nTwo.\n\nSee [it][bank].\n\n[bank]: https://bank.example\n\n> [quoted]:\n> https://quoted.example\n`;
 	const fair = [
 		"Settle with [us](https://us.example) now.",
 		"Pay us in `![](x)`.",
+		"Pay [us][bank] today.",
 	];
 	const texts = [
 		...fair,
 		"Pay ![](https://c.example/x) now.",
-		"Pay [us][bank] today.",
 		"[bank]: https://evil.example",
+		"[^1]: A note.",
+		"Pay <b>us</b> now.",
+		"Pay ![it][quoted] now.",
 	];
-	const kept = (
-		from: { state: WritingState; markdown: string },
-		wordings = texts,
-	) => {
+	const kept = (from: { state: WritingState; markdown: string }) => {
 		const [group] = from.state.alternatives;
 		if (!group) throw new Error("no passage");
 		const { location, length } = group;
 		const range = { from: location, to: location + length };
-		return withoutNewTargets(
-			from.state,
-			wordings,
-			"word",
-			range,
-			from.markdown,
-		);
+		return withoutNewTargets(from.state, texts, "word", range, from.markdown);
 	};
 
 	it("are left out, and the others stay", () => {
@@ -109,14 +103,57 @@ describe("wordings that bring their own link or image", () => {
 		expect(kept(shown)).toEqual(fair.slice(1));
 	});
 
-	it("do not take long to find in a long draft", () => {
-		const long = "A [link](https://a.example) here.\n\n".repeat(3_000);
-		const from = start(markdown + long, passage, ["Pay us."]);
-		const wordings = texts.slice(0, -1);
-		kept(from, wordings);
-		const started = performance.now();
-		expect(kept(from, wordings)).toEqual(fair);
-		expect(performance.now() - started).toBeLessThan(1_000);
+	it("may take the place of an address that no link uses", () => {
+		const unused = "One.\n\n[bank]: https://bank.example\n";
+		const from = unused.indexOf("https");
+		const range = { from, to: unused.length - 1 };
+		const state = emptyWritingState();
+		expect(
+			withoutNewTargets(state, ["no address"], "word", range, unused),
+		).toEqual(["no address"]);
+	});
+
+	const LONG = "A [link](https://a.example) here.\n\n".repeat(3_000);
+	const plain = Array.from({ length: 10 }, (_, at) => `Plain wording ${at}.`);
+	const linked = plain.map((text) => `[Pay](https://a.example) ${text}`);
+	const BANK = "[bank]: https://bank.example";
+
+	it.each([
+		{ name: "plain", wordings: plain, passage: BANK, parses: 0 },
+		{ name: "linked", wordings: linked, passage: BANK, parses: 3 },
+		{
+			name: "defining",
+			wordings: [...linked, "[bank]: https://evil.example"],
+			passage: "Two.",
+			parses: 3,
+		},
+		{ name: "header", wordings: plain, passage: "Our title", parses: 3 },
+	])("do not take long to find among $name wordings in a long draft", ({
+		wordings,
+		passage,
+		parses,
+	}) => {
+		const long = `---\ntitle: Our title\n---\n\n${LONG}Two.\n\n${BANK}\n`;
+		const from = long.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		const timed = (work: () => void) => {
+			const started = performance.now();
+			work();
+			return performance.now() - started;
+		};
+		const parse = timed(() => parseMarkdown(`${long}\n`));
+		let found: string[] = [];
+		const taken = timed(() => {
+			found = withoutNewTargets(
+				emptyWritingState(),
+				wordings,
+				"paragraph",
+				range,
+				long,
+			);
+		});
+		expect(taken).toBeLessThan(100 + parses * parse);
+		expect(found).toEqual(wordings.slice(0, 10));
 	});
 });
 

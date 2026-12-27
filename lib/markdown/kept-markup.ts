@@ -9,6 +9,10 @@ const LABEL = /\[([^[\]]+)\]/g;
 const MARK = /\\[\s\S]|[\\`*_~[\]<>|]/g;
 const LITERAL = /[*_~`[\]]/g;
 const SOMETHING_TO_READ = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const BLANK_LINE = /\n[ \t\r]*\n/;
+const MAY_MAKE_A_TARGET = /[[\]<>\\`~&@]|:\/\/|www/i;
+const STARTS_AS_WORDS = /^[\p{L}"'“‘(]/u;
+const IS_IN_ONE_BLOCK = /^[\p{L}"'“‘([!][^\r\n`~<>]*$/u;
 const WHOLE = new Set<Nodes["type"]>([
 	"image",
 	"imageReference",
@@ -160,10 +164,32 @@ function targetsIn(markdown: string): Map<string, number> {
 	return targets;
 }
 
-export function targetKeeper(draft: string): (changed: string) => boolean {
-	const old = targetsIn(draft);
+export function targetKeeper(
+	passage: string,
+	draft = passage,
+): (changed: string) => boolean {
+	const known = targetsIn(draft);
+	const old = targetsIn(passage);
 	return (changed) =>
-		[...targetsIn(changed)].every(
-			([target, count]) => count <= (old.get(target) ?? 0),
+		[...targetsIn(changed)].every(([target, count]) =>
+			target.startsWith('["link"')
+				? known.has(target)
+				: count <= (old.get(target) ?? 0),
 		);
+}
+
+export function harmlessWords(
+	draft: string,
+	{ from, to }: { from: number; to: number },
+): (text: string) => boolean {
+	const earlier = draft.slice(0, from);
+	const before = earlier.split(BLANK_LINE).at(-1) ?? "";
+	const [after = ""] = draft.slice(to).split(BLANK_LINE, 1);
+	const isInHeader =
+		/^\uFEFF?---/.test(draft) && !/\n---[ \t]*\r?\n/.test(earlier);
+	const isAlone = IS_IN_ONE_BLOCK.test(draft.slice(from, to)) && !isInHeader;
+	return (text) =>
+		isAlone &&
+		STARTS_AS_WORDS.test(text) &&
+		!MAY_MAKE_A_TARGET.test(before + text + after);
 }

@@ -1,5 +1,5 @@
 import { type Edit, halfMarksFinder } from "../markdown/cut-marks";
-import { targetKeeper } from "../markdown/kept-markup";
+import { harmlessWords, targetKeeper } from "../markdown/kept-markup";
 import {
 	type Surroundings,
 	spliceBack,
@@ -177,22 +177,27 @@ export function withoutNewTargets(
 	range: { from: number; to: number },
 	markdown: string,
 ): string[] {
+	const isHarmless = harmlessWords(markdown, range);
+	const doubtful = texts.map(onOneLine).filter((text) => !isHarmless(text));
+	if (doubtful.length === 0) return [...texts];
 	const isHere = ({ detached, location, length }: AlternativeGroup) =>
 		!detached && location === range.from && location + length === range.to;
 	const groups = state.alternatives.filter(isHere);
 	const known = groups.flatMap(({ candidates }) => candidates);
-	const { draft, shift } = surroundings(markdown, range, [
-		...texts,
-		...known.map(({ text }) => text),
-	]);
+	const { draft, shift } = surroundings(
+		markdown,
+		range,
+		[...doubtful, ...known.map(({ text }) => text)],
+		{ isLocal: true },
+	);
 	const [from, to] = [range.from - shift, range.to - shift];
 	const local = {
 		...emptyWritingState(),
 		alternatives: groups.map((group) => ({ ...group, location: from })),
 	};
-	const keeps = targetKeeper(draft);
-	return texts.filter((typed) => {
-		const text = onOneLine(typed);
+	const keeps = targetKeeper(draft, markdown);
+	const isKept = (text: string) => {
+		if (!keeps(draft.slice(0, from) + text + draft.slice(to))) return false;
 		const added = adding(local, text, "ai", scope, from, to, draft, () =>
 			crypto.randomUUID(),
 		);
@@ -202,9 +207,11 @@ export function withoutNewTargets(
 			added && group && wording
 				? choosing(added, wording.id, group.id, draft)
 				: null;
-		return keeps(
-			chosen?.markdown ?? draft.slice(0, from) + text + draft.slice(to),
-		);
+		return !chosen || keeps(chosen.markdown);
+	};
+	return texts.filter((typed) => {
+		const text = onOneLine(typed);
+		return isHarmless(text) || isKept(text);
 	});
 }
 
