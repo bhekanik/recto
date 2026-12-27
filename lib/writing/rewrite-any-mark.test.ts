@@ -193,6 +193,7 @@ it.each([
 ])("changes the clicked sentence or nothing, for any mark and wording in %s", async (_mode, isRich) => {
 	let replaced = 0;
 	let asked = 0;
+	let kept = 0;
 	for (let seed = 1; seed <= DRAFTS; seed++) {
 		const pick = random(seed);
 		const draft = writeDraft(pick, !isRich);
@@ -247,6 +248,27 @@ it.each([
 					expect(written).toBe(
 						markdown.slice(0, from) + text + markdown.slice(to),
 					);
+				} else {
+					const shown = handle.getCanonicalMarkdown();
+					const moved = shown.length - markdown.length;
+					const now = [...shown.matchAll(/various/g)];
+					const nth = now.findIndex(({ index }) => index === at + moved);
+					const marked = markAll(handle, now.length)[nth];
+					if (!marked) throw new Error("no mark");
+					const passage = markdown.slice(from, to);
+					const start = from + moved;
+					const isSame = shown.slice(start, to + moved) === passage;
+					const known = lab.recallRewrites(marked);
+					if (!isSame) expect(known).toBeNull();
+					else {
+						kept++;
+						expect(known).toMatchObject({ passage, from: start });
+						if (!known?.texts.includes(text)) throw new Error("no answer");
+						expect(lab.applyRewrite(known, text)).toBe(true);
+						expect(commitWriting.mock.calls[0]?.[1]).toBe(
+							shown.slice(0, start) + text + shown.slice(to + moved),
+						);
+					}
 				}
 			}
 		}
@@ -254,4 +276,5 @@ it.each([
 	}
 	expect(asked).toBeGreaterThan(DRAFTS * 0.8);
 	expect(replaced).toBeGreaterThan(DRAFTS * 0.4);
+	expect(kept).toBeGreaterThan(5);
 });
