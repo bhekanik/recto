@@ -1,3 +1,5 @@
+import { targetKeeper } from "@/lib/markdown/kept-markup";
+import { normalizeMarkdown } from "@/lib/markdown/normalize";
 import { spliceMarkdown } from "@/lib/markdown/splice";
 
 /**
@@ -8,6 +10,27 @@ import { spliceMarkdown } from "@/lib/markdown/splice";
  */
 
 export type TransformRange = { from: number; to: number };
+
+export type Rewrite =
+	| { ok: true; markdown: string }
+	| { ok: false; reason: "empty" | "cannot_splice" | "target_added" };
+
+function splicedInto(
+	doc: string,
+	range: TransformRange,
+	aiText: string,
+): string | null {
+	const { from, to } = range;
+	if (!Number.isInteger(from) || !Number.isInteger(to)) {
+		throw new Error("applyTransform: range bounds must be integers");
+	}
+	if (from < 0 || to > doc.length || from > to) {
+		throw new Error(
+			`applyTransform: range out of bounds (from=${from}, to=${to}, len=${doc.length})`,
+		);
+	}
+	return spliceMarkdown(doc, range, aiText)?.markdown ?? null;
+}
 
 /**
  * Replace `doc[from..to)` with `aiText`. Throws on an invalid range so a bad
@@ -20,18 +43,23 @@ export function applyTransform(
 	range: TransformRange,
 	aiText: string,
 ): string {
-	const { from, to } = range;
-	if (!Number.isInteger(from) || !Number.isInteger(to)) {
-		throw new Error("applyTransform: range bounds must be integers");
-	}
-	if (from < 0 || to > doc.length || from > to) {
-		throw new Error(
-			`applyTransform: range out of bounds (from=${from}, to=${to}, len=${doc.length})`,
-		);
-	}
-	const splice = spliceMarkdown(doc, range, aiText);
-	if (!splice) {
+	const spliced = splicedInto(doc, range, aiText);
+	if (spliced === null) {
 		throw new Error("applyTransform: the text cannot replace this range");
 	}
-	return splice.markdown;
+	return spliced;
+}
+
+export function applyRewrite(
+	doc: string,
+	range: TransformRange,
+	aiText: string,
+): Rewrite {
+	if (!aiText.trim()) return { ok: false, reason: "empty" };
+	const spliced = splicedInto(doc, range, aiText);
+	if (spliced === null) return { ok: false, reason: "cannot_splice" };
+	const markdown = normalizeMarkdown(spliced);
+	return targetKeeper(doc)(markdown)
+		? { ok: true, markdown }
+		: { ok: false, reason: "target_added" };
 }

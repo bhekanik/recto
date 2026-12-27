@@ -5,18 +5,23 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 
 import { blockStarts, changedPassages, NEXT_BLOCK } from "./changed-passage";
+import { hasOpenHeader } from "./header";
 
 type Tree = { markdown: string; root: Root };
 type Shift = { lines: number; offset: number };
 
-const parser = unified()
-	.use(remarkParse)
-	.use(remarkGfm)
-	.use(remarkFrontmatter, ["yaml"]);
+const bodyParser = unified().use(remarkParse).use(remarkGfm).freeze();
+const parser = bodyParser().use(remarkFrontmatter, ["yaml"]);
+
+export function parseWithoutHeader(markdown: string): Root {
+	return bodyParser.parse(markdown);
+}
 
 /** Parse canonical Markdown into remark MDAST. */
 export function parseMarkdown(markdown: string): Root {
-	return parser.parse(markdown) as Root;
+	return hasOpenHeader(markdown.replace(/^\uFEFF/, ""))
+		? parseWithoutHeader(markdown)
+		: parser.parse(markdown);
 }
 
 function shifted<T extends Nodes>(node: T, by: Shift): T {

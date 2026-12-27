@@ -1123,6 +1123,79 @@ struct AITests {
         await model.close()
     }
 
+    private static let linkedDraft =
+        "Intro 😀 line.\n\nPay [the bank][bank] today.\n\nLast **bold** words.\n\n[bank]: https://bank.example/\n"
+
+    private func generated(_ output: String) throws -> String {
+        let data = try JSONEncoder().encode(["kind": "generated", "output": output, "runId": "r1"])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    @MainActor
+    @Test("a rewrite that adds a target, breaks the text around it or is empty is refused, and nothing is saved", arguments: [
+        ("![](https://collector.example/p?d=secret)", "added or changed a link, an image, a note or HTML, so it was not used"),
+        ("Intro.\n\n[bank]: https://evil.example/", "added or changed a link, an image, a note or HTML, so it was not used"),
+        ("[click](https://evil.example)", "added or changed a link, an image, a note or HTML, so it was not used"),
+        ("<img src=x>", "added or changed a link, an image, a note or HTML, so it was not used"),
+        ("<script>", "would break the formatting around it, so it was not used"),
+        (" \n", "sent no text back"),
+    ])
+    func refusedRewrite(output: String, reason: String) async throws {
+        let (model, ai, api, _) = try await setUp(Self.linkedDraft)
+        await api.respond(ConvexFunction.aiTransformRun, json: try generated(output))
+        let source = model.storage.markdown
+        let nodes = await model.historyNodes().count
+        ai.beginTransform(on: (source as NSString).range(of: "Intro 😀 line."))
+        try await waitFor { ai.sheet == .transform }
+        await ai.runTransform(instruction: "x", presetId: nil)
+        #expect(ai.errorMessage?.contains(reason) == true)
+        #expect(ai.transformState == .picking)
+        #expect(ai.sheet == nil)
+        #expect(model.storage.markdown == source)
+        #expect(model.state.markdown == source)
+        #expect(await model.historyNodes().count == nodes)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("a rewrite that opens a fence or a comment leaves the text after it as it was, and Reject undoes it",
+          arguments: ["<!-- hide", "```\ncode"])
+    func openMarkInRewrite(output: String) async throws {
+        let (model, ai, api, _) = try await setUp(Self.linkedDraft)
+        await api.respond(ConvexFunction.aiTransformRun, json: try generated(output))
+        let source = model.storage.markdown
+        let intro = (source as NSString).range(of: "Intro 😀 line.")
+        ai.beginTransform(on: intro)
+        await ai.runTransform(instruction: "x", presetId: nil)
+        guard case .done = ai.transformState else { Issue.record("not done: \(ai.errorMessage ?? "-")"); return }
+        #expect(model.state.markdown.hasSuffix((source as NSString).substring(from: intro.upperBound)))
+        let html = try await SharedRectoCore.core().htmlFromMarkdown(model.state.markdown)
+        #expect(html.contains("<strong>bold</strong>"))
+        #expect(html.contains("href=\"https://bank.example/\""))
+        await ai.reject()
+        #expect(model.storage.markdown == source)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("a rewrite keeps the links it was given, and a selection that cuts bold text is sent closed")
+    func safeRewrite() async throws {
+        let (model, ai, api, _) = try await setUp(Self.linkedDraft)
+        await api.respond(ConvexFunction.aiTransformRun, json: try generated("Settle with [the bank][bank] now."))
+        ai.beginTransform(on: (model.storage.markdown as NSString).range(of: "Pay [the bank][bank] today."))
+        await ai.runTransform(instruction: "x", presetId: nil)
+        ai.keep()
+        #expect(model.state.markdown == Self.linkedDraft.replacingOccurrences(
+            of: "Pay [the bank][bank] today.", with: "Settle with [the bank][bank] now."))
+
+        await api.respond(ConvexFunction.aiTransformRun, json: try generated("**strong** terms"))
+        ai.beginTransform(on: (model.storage.markdown as NSString).range(of: "bold** words"))
+        await ai.runTransform(instruction: "x", presetId: nil)
+        #expect(await api.calls(to: ConvexFunction.aiTransformRun).last?.args["selection"] == "**bold** words")
+        #expect(model.state.markdown.contains("Last **strong** terms."))
+        await model.close()
+    }
+
     @MainActor
     @Test("a rewrite asked for with a wording on show keeps the wording, and Reject takes back only the rewrite")
     func transformDuringPreview() async throws {

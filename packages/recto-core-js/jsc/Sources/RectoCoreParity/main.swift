@@ -93,7 +93,35 @@ struct Expected: Decodable {
 		let markdown: String
 		let issues: [LintIssue]
 	}
+	struct Rewrite: Decodable {
+		struct Result: Decodable {
+			let ok: Bool
+			let markdown: String?
+			let reason: String?
+		}
+		let markdown: String
+		let from: Int
+		let to: Int
+		let replacement: String
+		let rewrite: Result
+	}
+	struct Passage: Decodable {
+		let markdown: String
+		let from: Int
+		let to: Int
+		let text: String
+	}
+	struct FittingWordings: Decodable {
+		let markdown: String
+		let from: Int
+		let to: Int
+		let wordings: [String]
+		let fitting: [String]
+	}
 	let version: String
+	let rewrites: [Rewrite]
+	let passage: Passage
+	let fittingWordings: FittingWordings
 	let htmlFromMarkdown: HtmlFromMarkdown
 	let markdownFromHtml: MarkdownFromHtml
 	let lint: Lint
@@ -181,6 +209,34 @@ final class Core {
 
 	func markdownFromHtml(_ html: String) throws -> String {
 		try string("markdownFromHtml", [html])
+	}
+
+	func passage(_ markdown: String, _ from: Int, _ to: Int) throws -> String {
+		try string("passage", [markdown, from, to])
+	}
+
+	func applyRewrite(_ markdown: String, _ from: Int, _ to: Int, _ replacement: String) throws
+		-> (ok: Bool, value: String)
+	{
+		let result = try call("applyRewrite", [markdown, from, to, replacement])
+		guard let ok = result.objectForKeyedSubscript("ok"), ok.isBoolean,
+			let value = result.objectForKeyedSubscript(ok.toBool() ? "markdown" : "reason"),
+			value.isString, let string = value.toString()
+		else {
+			throw JSError(description: "applyRewrite returned \(result), expected a rewrite")
+		}
+		return (ok.toBool(), string)
+	}
+
+	func fittingWordings(_ markdown: String, _ from: Int, _ to: Int, _ wordings: [String]) throws
+		-> [String]
+	{
+		guard
+			let fitting = try array("fittingWordings", [markdown, from, to, wordings]) as? [String]
+		else {
+			throw JSError(description: "fittingWordings returned something that is not a string")
+		}
+		return fitting
 	}
 
 	private func int(_ method: String, _ arguments: [Any]) throws -> Int {
@@ -450,6 +506,23 @@ do {
 	expect(
 		try core.markdownFromHtml(expected.markdownFromHtml.html),
 		expected.markdownFromHtml.markdown, "markdownFromHtml")
+	for probe in expected.rewrites {
+		let what = "applyRewrite \(probe.replacement.debugDescription)"
+		let result = try core.applyRewrite(
+			probe.markdown, probe.from, probe.to, probe.replacement)
+		if result.ok != probe.rewrite.ok { failures.append("\(what): ok is \(result.ok)") }
+		expect(result.value, probe.rewrite.markdown ?? probe.rewrite.reason ?? "", what)
+	}
+	expect(
+		try core.passage(expected.passage.markdown, expected.passage.from, expected.passage.to),
+		expected.passage.text, "passage")
+	let wordings = expected.fittingWordings
+	let fitting = try core.fittingWordings(
+		wordings.markdown, wordings.from, wordings.to, wordings.wordings)
+	expect(fitting.count, wordings.fitting.count, "fittingWordings count")
+	for (actual, wanted) in zip(fitting, wordings.fitting) {
+		expect(actual, wanted, "fittingWordings")
+	}
 	let issues = try core.lint(expected.lint.markdown)
 	expect(issues, expected.lint.issues, "lint")
 	if expected.lint.issues.isEmpty {
@@ -500,7 +573,7 @@ for path in documentPaths {
 if failures.isEmpty {
 	let gates = corpus.cases.count + 1
 	print(
-		"parity   \(corpus.cases.count)/\(corpus.cases.count) corpus cases + idempotence sweep = \(gates)/\(gates) gates, \(corpus.unicode.count) unicode, \(streakFixture.cases.count) streak, all 7 globals byte-exact"
+		"parity   \(corpus.cases.count)/\(corpus.cases.count) corpus cases + idempotence sweep = \(gates)/\(gates) gates, \(corpus.unicode.count) unicode, \(streakFixture.cases.count) streak, all 10 checked globals byte-exact"
 	)
 } else {
 	for failure in failures { FileHandle.standardError.write(Data("FAIL \(failure)\n".utf8)) }
