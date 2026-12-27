@@ -613,6 +613,21 @@ public actor InMemoryTransport: RectoTransport {
     afterNextPage = change
   }
 
+  private var holdsPages = false
+  public private(set) var heldPageReads = 0
+
+  public func holdPages() { holdsPages = true }
+
+  public func releasePages() {
+    holdsPages = false
+    for id in nodeSubscribers.keys {
+      guard let subscriber = nodeSubscribers[id] else { continue }
+      let page = page(documentId: subscriber.documentId, range: subscriber.range)
+      nodeSubscribers[id]?.sent = page
+      subscriber.continuation.yield(page)
+    }
+  }
+
   public func setPageLimits(settled: Int, open: Int) { pageLimits = (settled, open) }
 
   /// Nodes a minute apart, so a client that steps back to read again gets one.
@@ -706,8 +721,12 @@ public actor InMemoryTransport: RectoTransport {
     let page = page(documentId: documentId, range: range)
     nodeSubscribers[id] = NodeSubscriber(
       documentId: documentId, range: range, continuation: continuation, sent: page)
-    nodesSent += page.nodes.count
-    continuation.yield(page)
+    if holdsPages {
+      heldPageReads += 1
+    } else {
+      nodesSent += page.nodes.count
+      continuation.yield(page)
+    }
     continuation.onTermination = { [weak self] _ in
       Task { await self?.dropNodeSubscriber(id) }
     }
