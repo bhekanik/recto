@@ -10,7 +10,7 @@
 		043EADA0F1ADE471289A688B /* RootLifecycleAttackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8DA1AB1DBA751F64421DC99 /* RootLifecycleAttackTests.swift */; };
 		05C91015428DB5062B792ABB /* ReviewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7F92E7C4F5C339CE42F93BB /* ReviewModelTests.swift */; };
 		0D1657826C73A405D99760A4 /* KeyboardNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42D652D53492C574A283241 /* KeyboardNavigationTests.swift */; };
-		0E6BB374C80683FFB87A5F1E /* RectoCoreJS in Frameworks */ = {isa = PBXBuildFile; productRef = 1BF5718BB87E5E0898876E6C /* RectoCoreJS */; };
+		0E6BB374C80683FFB87A5F1E /* RectoCore in Frameworks */ = {isa = PBXBuildFile; productRef = 6FE61B5A20173D75973EADEE /* RectoCore */; };
 		0ECC8D6650F2D2FBD84FD220 /* AlternativesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D824F0F684A871CADC626422 /* AlternativesTests.swift */; };
 		0F27E87B51814B552083A0D6 /* AutoVersioning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11E155B5B97B250D91DD9A8D /* AutoVersioning.swift */; };
 		12113DD6A2827A36EAFF075F /* CloudDocumentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29201557E3758137FD48E070 /* CloudDocumentView.swift */; };
@@ -21,13 +21,14 @@
 		16894C35A6742F13EF48D5D7 /* RectoDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 688482441E8C255771A630E8 /* RectoDocument.swift */; };
 		17680E8E8E1700E0B1E8BC4F /* WritingGoals.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15D45A5C4EDBD6AFF00A8600 /* WritingGoals.swift */; };
 		1804D6CE4FD24A216A3D7617 /* OutlinePanelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F42BFB0AFA4FA2B556E8AA99 /* OutlinePanelTests.swift */; };
-		1ABC8176E2DEE9DC2752BE49 /* RectoHistory in Frameworks */ = {isa = PBXBuildFile; productRef = 128BE45B523D74FA45DD41BB /* RectoHistory */; };
+		1A09F2D196F16108E04C5D89 /* RectoSync in Frameworks */ = {isa = PBXBuildFile; productRef = 84D6ED67B9C0E968AA84A94C /* RectoSync */; };
+		1ABC8176E2DEE9DC2752BE49 /* RectoEditor in Frameworks */ = {isa = PBXBuildFile; productRef = A060C6A5E130E049277D314E /* RectoEditor */; };
 		1AFE0F46610F4E1A37A062F0 /* PresentationPreferenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 452B50AD957A1DC21F1D722A /* PresentationPreferenceTests.swift */; };
 		210E09D9ACA16CAC3A4F8A04 /* CommentsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84FB5F625AF33871E9BF815A /* CommentsPanel.swift */; };
 		21A6C4AB51BF061B6A77E594 /* ApplicationModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C392C824BA3377AB65598207 /* ApplicationModelTests.swift */; };
 		243C0E64708D2DE3071D4BBE /* StudioSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 873CFE9D408A1611A230EF44 /* StudioSettings.swift */; };
 		287E6390F220D0E12AE94983 /* ProseLintingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15513CABF32B92EE2A0FD57 /* ProseLintingTests.swift */; };
-		375DE2A731A46C7AAF29B999 /* RectoEditor in Frameworks */ = {isa = PBXBuildFile; productRef = A060C6A5E130E049277D314E /* RectoEditor */; };
+		375DE2A731A46C7AAF29B999 /* RectoCoreJS in Frameworks */ = {isa = PBXBuildFile; productRef = 1BF5718BB87E5E0898876E6C /* RectoCoreJS */; };
 		37922CBF4C7301C6B0141D70 /* AIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EAA6744E41BCF30F17C9A05 /* AIClient.swift */; };
 		379B4433D3052BFEE2B4DA6E /* OverflowPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 596782682821CDEFEF050FCA /* OverflowPanel.swift */; };
 		37B76FF4F2D5115FA3D9FA37 /* ExportFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D555444683948EF0618D0AE /* ExportFile.swift */; };
@@ -47,6 +48,7 @@
 		57FCF6A7BFB1333924E4C57F /* EditorHostController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C615302D3E7E2CA08AD39F6 /* EditorHostController.swift */; };
 		58006658EEBBF3A6E9838451 /* AppConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD3F7F786A85496318A94A06 /* AppConfigurationTests.swift */; };
 		593DE7EC83C686EAEC33363B /* DocumentHistoryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A282BB58F2CBFAB242091377 /* DocumentHistoryModel.swift */; };
+		5DB993115F8609B25D20CBA8 /* AppUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BC424BBCD3F984B7386D565 /* AppUpdates.swift */; };
 		630041CC8F79B129D33CCB17 /* HiddenTestWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8A38C172703001455126C8B /* HiddenTestWindows.swift */; };
 		66EA966A8506D70C38405B71 /* CommandPaletteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F03D2999A598D80B0686FA9 /* CommandPaletteTests.swift */; };
 		69D25773E0AE440A6159F187 /* RectoSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E3D324F800F5CE7E4DED32D /* RectoSettingsView.swift */; };
@@ -60,7 +62,7 @@
 		77E33B5631C2073D2E8CF4F4 /* CommentAnchorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B781044004746ABEF39A4A3 /* CommentAnchorTests.swift */; };
 		82D138B8CC8E0043435622E1 /* ProseLinting.swift in Sources */ = {isa = PBXBuildFile; fileRef = D88EC0199D3061B9D5A33378 /* ProseLinting.swift */; };
 		840F1328B957A05D45E90150 /* OrderedDocumentEdits.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1016C956B2129F9E615F092 /* OrderedDocumentEdits.swift */; };
-		84424EF9E12A3D7DE5AD6CA2 /* RectoAuth in Frameworks */ = {isa = PBXBuildFile; productRef = 4DC894E55209EEC836FC3509 /* RectoAuth */; };
+		84424EF9E12A3D7DE5AD6CA2 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 435DF6E1148877C478ADB8F6 /* Sparkle */; };
 		86122FF82C29BCF53F7C770C /* AppearanceSettingsTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED6923F868328DA6A34A2A21 /* AppearanceSettingsTab.swift */; };
 		87C43C876F634C0552593789 /* HandoffEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02B6D7800E92A211EE1A23EB /* HandoffEnvironment.swift */; };
 		885D94683237079208EDA687 /* PaletteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76EE13261BC8A4CB8A758876 /* PaletteModel.swift */; };
@@ -95,7 +97,7 @@
 		B24A3B1FC7CA46D45EF1C453 /* OrderedDocumentEditsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA24465686AB4748FE498A70 /* OrderedDocumentEditsTests.swift */; };
 		B4732DE94027E2F60D77FAB1 /* ExportController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E283EF3CBDD2EE8864372778 /* ExportController.swift */; };
 		B4B334E2049526BC4B8A1CE3 /* RectoApplicationModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A3042458E2A75EB3A2D7391 /* RectoApplicationModel.swift */; };
-		B4FE92DC5819552B77D990D4 /* RectoSync in Frameworks */ = {isa = PBXBuildFile; productRef = 84D6ED67B9C0E968AA84A94C /* RectoSync */; };
+		B4FE92DC5819552B77D990D4 /* RectoStore in Frameworks */ = {isa = PBXBuildFile; productRef = F1EB6ECFD9B2455F40C0C47E /* RectoStore */; };
 		B6F058CCEDBB573B185703E5 /* ExportFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A55BCBBDB746B682E175C065 /* ExportFileTests.swift */; };
 		B7C17D95A863AF017CBF8C22 /* RectoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E4F2E4947A1F0496BA12943 /* RectoApp.swift */; };
 		B83919E109D2B6F4E7F1A8CB /* OverflowModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA239B9980C9D30E1F2E38EB /* OverflowModel.swift */; };
@@ -117,13 +119,13 @@
 		E2C8A1EB9E80686B323D0A61 /* AppConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E9FB961CB61B80D498AC7F0 /* AppConfiguration.swift */; };
 		E64E7A5238B9F99D7115731B /* PaneDocuments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D788A596A6070EF76840A51 /* PaneDocuments.swift */; };
 		E724056F89B96985B9A6DB0B /* EditorStatusBarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 250C2D1E689D4E327F47CA43 /* EditorStatusBarTests.swift */; };
-		EA64B27812C91F17C99640EC /* RectoCore in Frameworks */ = {isa = PBXBuildFile; productRef = 6FE61B5A20173D75973EADEE /* RectoCore */; };
+		EA64B27812C91F17C99640EC /* RectoAuth in Frameworks */ = {isa = PBXBuildFile; productRef = 4DC894E55209EEC836FC3509 /* RectoAuth */; };
 		ED99C6449F2609A3250222DB /* WindowSettingsTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 519EB914F6100E0B9B31F0D5 /* WindowSettingsTab.swift */; };
 		ED9D34A38A2C7FFAFF7329B3 /* GeneralSettingsTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E8BFA6E14BB3BA48D1DF795 /* GeneralSettingsTab.swift */; };
 		EF27CFAA742758F792BC9CA4 /* ReviewSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C4971B2E8CE1588AA6D8A24 /* ReviewSurface.swift */; };
 		F055B26F6E05A4866AC8000D /* FindingsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F83F71215F04AF49323A2F6 /* FindingsPanel.swift */; };
 		F43E7099F20D1ECC414204D9 /* SharedRectoCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9E0596B01A39521DDFD3990 /* SharedRectoCore.swift */; };
-		F5D056FD27B5B132534B6754 /* RectoStore in Frameworks */ = {isa = PBXBuildFile; productRef = F1EB6ECFD9B2455F40C0C47E /* RectoStore */; };
+		F5D056FD27B5B132534B6754 /* RectoHistory in Frameworks */ = {isa = PBXBuildFile; productRef = 128BE45B523D74FA45DD41BB /* RectoHistory */; };
 		F84E96206049779B646D8FCA /* WritingGoalsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1431D8EE1D0E47F5712E71A6 /* WritingGoalsTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -170,6 +172,7 @@
 		341717FE9FB8EA699E110104 /* r-dark-paper.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "r-dark-paper.png"; sourceTree = "<group>"; };
 		363C26A512770F4ABD73F2E9 /* OutlinePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutlinePanel.swift; sourceTree = "<group>"; };
 		36A1E659419C4C6FEBDA5FBE /* OfflineTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineTransport.swift; sourceTree = "<group>"; };
+		3BC424BBCD3F984B7386D565 /* AppUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdates.swift; sourceTree = "<group>"; };
 		452B50AD957A1DC21F1D722A /* PresentationPreferenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresentationPreferenceTests.swift; sourceTree = "<group>"; };
 		4917121300357E420890F37B /* DiffRunsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRunsView.swift; sourceTree = "<group>"; };
 		4BEA2AD7F2D906737F82E9F6 /* EditorHostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHostView.swift; sourceTree = "<group>"; };
@@ -271,13 +274,14 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				84424EF9E12A3D7DE5AD6CA2 /* RectoAuth in Frameworks */,
-				EA64B27812C91F17C99640EC /* RectoCore in Frameworks */,
-				0E6BB374C80683FFB87A5F1E /* RectoCoreJS in Frameworks */,
-				375DE2A731A46C7AAF29B999 /* RectoEditor in Frameworks */,
-				1ABC8176E2DEE9DC2752BE49 /* RectoHistory in Frameworks */,
-				F5D056FD27B5B132534B6754 /* RectoStore in Frameworks */,
-				B4FE92DC5819552B77D990D4 /* RectoSync in Frameworks */,
+				84424EF9E12A3D7DE5AD6CA2 /* Sparkle in Frameworks */,
+				EA64B27812C91F17C99640EC /* RectoAuth in Frameworks */,
+				0E6BB374C80683FFB87A5F1E /* RectoCore in Frameworks */,
+				375DE2A731A46C7AAF29B999 /* RectoCoreJS in Frameworks */,
+				1ABC8176E2DEE9DC2752BE49 /* RectoEditor in Frameworks */,
+				F5D056FD27B5B132534B6754 /* RectoHistory in Frameworks */,
+				B4FE92DC5819552B77D990D4 /* RectoStore in Frameworks */,
+				1A09F2D196F16108E04C5D89 /* RectoSync in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -328,6 +332,7 @@
 				1D3C3AAF003989583ACE7540 /* AlternativesPanel.swift */,
 				7E9FB961CB61B80D498AC7F0 /* AppConfiguration.swift */,
 				ED6923F868328DA6A34A2A21 /* AppearanceSettingsTab.swift */,
+				3BC424BBCD3F984B7386D565 /* AppUpdates.swift */,
 				11E155B5B97B250D91DD9A8D /* AutoVersioning.swift */,
 				8589138DCF2864A8EC5C41C9 /* CloudDocumentModel.swift */,
 				29201557E3758137FD48E070 /* CloudDocumentView.swift */,
@@ -497,6 +502,7 @@
 			);
 			name = Recto;
 			packageProductDependencies = (
+				435DF6E1148877C478ADB8F6 /* Sparkle */,
 				4DC894E55209EEC836FC3509 /* RectoAuth */,
 				6FE61B5A20173D75973EADEE /* RectoCore */,
 				1BF5718BB87E5E0898876E6C /* RectoCoreJS */,
@@ -556,6 +562,7 @@
 			mainGroup = 48783E51503B3F1CB5D41FDE;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				A864C205EA9659B948C3B3D6 /* XCRemoteSwiftPackageReference "Sparkle" */,
 				12B54D0221ED437C168DBFC1 /* XCLocalSwiftPackageReference "../Packages/RectoAuth" */,
 				3692BA7F930F64B513E02FE6 /* XCLocalSwiftPackageReference "../Packages/RectoCore" */,
 				2D79BFCECEEA862F172B3497 /* XCLocalSwiftPackageReference "../Packages/RectoCoreJS" */,
@@ -643,6 +650,7 @@
 				DB1507CE201C207D5F146FB6 /* AIViews.swift in Sources */,
 				A20FED2F4C94BE75AE6CDE4C /* AlternativesPanel.swift in Sources */,
 				E2C8A1EB9E80686B323D0A61 /* AppConfiguration.swift in Sources */,
+				5DB993115F8609B25D20CBA8 /* AppUpdates.swift in Sources */,
 				86122FF82C29BCF53F7C770C /* AppearanceSettingsTab.swift in Sources */,
 				0F27E87B51814B552083A0D6 /* AutoVersioning.swift in Sources */,
 				8C67170EE9A465BCAA518CC2 /* CloudDocumentModel.swift in Sources */,
@@ -992,6 +1000,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		A864C205EA9659B948C3B3D6 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.11.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		128BE45B523D74FA45DD41BB /* RectoHistory */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -1000,6 +1019,11 @@
 		1BF5718BB87E5E0898876E6C /* RectoCoreJS */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RectoCoreJS;
+		};
+		435DF6E1148877C478ADB8F6 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A864C205EA9659B948C3B3D6 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
 		};
 		4DC894E55209EEC836FC3509 /* RectoAuth */ = {
 			isa = XCSwiftPackageProductDependency;

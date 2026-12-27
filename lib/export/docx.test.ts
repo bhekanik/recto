@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { xml2js } from "xml-js";
 
 import { DOCX_MIME_TYPE, generateDocxBlob } from "./docx";
@@ -36,7 +36,72 @@ async function unzipEntry(blob: Blob, path: string): Promise<string> {
 	return entry.async("string");
 }
 
+const paragraphsOf = (xml: string) => xml.match(/<w:p>[\s\S]*?<\/w:p>/g) ?? [];
+const textOf = (xml: string) =>
+	[...xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>|<w:(br|tab)\/>/g)]
+		.map(([, text, element]) =>
+			element === "br" ? "\n" : element === "tab" ? "\t" : text,
+		)
+		.join("");
+
 describe("generateDocxBlob", () => {
+	it("keeps a code block in a fixed-width font with its lines, spaces and tabs", async () => {
+		const warn = vi.spyOn(console, "warn");
+		const code = "def f():\n    return  1\n\n\tif x:\n\t\ty()  ";
+		const blob = await generateDocxBlob(
+			`Before.\n\n\`\`\`py\n${code}\n\`\`\`\n\nAfter.\n`,
+			"T",
+		);
+		const xml = await unzipEntry(blob, "word/document.xml");
+		const [before = "", block = "", after = ""] = paragraphsOf(xml);
+		expect(textOf(block)).toBe(code);
+		expect(block).toMatch(/<w:t xml:space="preserve"> {4}return {2}1<\/w:t>/);
+		const runs = block.match(/<w:r>[\s\S]*?<\/w:r>/g) ?? [];
+		expect(runs).toHaveLength(5);
+		for (const run of runs) expect(run).toContain('w:ascii="Courier New"');
+		expect(block).toContain('<w:shd w:fill="F2F2F2"');
+		expect(block).toContain('<w:ind w:left="400"/>');
+		for (const prose of [before, after])
+			expect(prose).not.toMatch(/Courier New|<w:shd|<w:ind/);
+		expect(warn).not.toHaveBeenCalled();
+		warn.mockRestore();
+	});
+
+	it("indents code in a quote or a list, and keeps the marker of an item that starts with code", async () => {
+		const blob = await generateDocxBlob(
+			"> ```\n> quoted\n> ```\n\n1. one\n\n   ```\n   under one\n   ```\n\n2. ```\n   opens two\n   ```\n3. three\n\n- point\n- ```\n  dotted\n  ```\n",
+			"T",
+		);
+		const xml = await unzipEntry(blob, "word/document.xml");
+		const paragraph = (text: string) => {
+			const found = paragraphsOf(xml).find((one) => textOf(one) === text);
+			if (!found) throw new Error(`no paragraph ${text}`);
+			return found;
+		};
+		const numberOf = (text: string) =>
+			/<w:numId w:val="(\d+)"\/>/.exec(paragraph(text))?.[1];
+		expect(paragraph("quoted")).toContain('<w:ind w:left="800"/>');
+		expect(paragraph("under one")).toContain('<w:ind w:left="400"/>');
+		expect(numberOf("under one")).toBeUndefined();
+		expect(numberOf("one")).toBeDefined();
+		expect(numberOf("opens two")).toBe(numberOf("one"));
+		expect(numberOf("three")).toBe(numberOf("one"));
+		expect(numberOf("dotted")).toBe(numberOf("point"));
+		expect(numberOf("dotted")).not.toBe(numberOf("one"));
+		for (const text of ["quoted", "under one", "opens two", "dotted"])
+			expect(paragraph(text)).toContain('w:ascii="Courier New"');
+	});
+
+	it("keeps a code block that is in a footnote", async () => {
+		const blob = await generateDocxBlob(
+			"Text[^n].\n\n[^n]: Note.\n\n    ```\n    in a note\n    ```\n",
+			"T",
+		);
+		const xml = await unzipEntry(blob, "word/footnotes.xml");
+		expect(xml).toContain("in a note");
+		expect(xml).toContain('w:ascii="Courier New"');
+	});
+
 	it.each([
 		["bullet", "-", 2],
 		["numbered", "1.", 3],

@@ -35,7 +35,13 @@ export function LoadFailed({
 	);
 }
 
-export function EditorLoading({ load }: { load: () => Promise<unknown> }) {
+export function EditorLoading({
+	load,
+	onRetry,
+}: {
+	load: () => Promise<unknown>;
+	onRetry?: () => void;
+}) {
 	const [hasFailed, setHasFailed] = useState(false);
 	const start = useCallback(() => {
 		setHasFailed(false);
@@ -44,7 +50,11 @@ export function EditorLoading({ load }: { load: () => Promise<unknown> }) {
 	useEffect(start, [start]);
 
 	if (!hasFailed) return <EditorSkeleton />;
-	return <LoadFailed title="This view did not load" onRetry={start} />;
+	const retry = () => {
+		start();
+		onRetry?.();
+	};
+	return <LoadFailed title="This view did not load" onRetry={retry} />;
 }
 
 const NOTICE_DELAY_MS = 400;

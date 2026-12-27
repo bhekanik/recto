@@ -39,6 +39,7 @@ export type UseFlagsResult = {
 	 * Either way, back to the text after the flag.
 	 */
 	closeDraft: (id: number) => void;
+	discardDraft: (id: number) => void;
 	goToFlag: (index: number) => void;
 	resolveFlag: (index: number) => void;
 };
@@ -188,6 +189,13 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 		[findDraft, getHandle, refresh, showDraft],
 	);
 
+	const discardDraft = useCallback(
+		(id: number) => {
+			if (draftRef.current?.id === id) showDraft(null);
+		},
+		[showDraft],
+	);
+
 	const goToFlag = useCallback(
 		(index: number) => {
 			// The panel stays open: the writer is working down the list.
@@ -232,6 +240,7 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 		writeNote,
 		saveNote,
 		closeDraft,
+		discardDraft,
 		goToFlag,
 		resolveFlag,
 	};

@@ -1,6 +1,7 @@
 import { dump, load } from "js-yaml";
 import type { Root } from "mdast";
 
+import { headerOf } from "./header";
 import { parseMarkdown, parseWithoutHeader } from "./parse";
 
 /** The header/metadata fields Recto surfaces from YAML frontmatter. */
@@ -51,9 +52,6 @@ const META_KEYS = ["title", "subtitle", "subject", "preview"] as const;
 
 const BLOCK = /^(\uFEFF?---[^\S\r\n]*(?:\r\n?|\n))([\s\S]*[\r\n])?(---\s*)$/;
 
-const FIRST_BLOCK =
-	/^(\uFEFF?---[ \t]*(?:\r\n?|\n)((?:[\s\S]*?(?:\r\n?|\n))??)---[ \t]*)(?=[\r\n]|$)/;
-
 type YamlMap = Record<string, unknown>;
 
 function parseYaml(value: string): YamlMap | null {
@@ -103,9 +101,8 @@ function metaFrom(values: YamlMap): DocumentMeta {
  */
 export function splitFrontmatter(markdown: string): SplitDocument {
 	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
-	const first = markdown.startsWith("---", bom)
-		? parseMarkdown(markdown.slice(bom)).children[0]
-		: undefined;
+	const header = headerOf(bom ? markdown.slice(bom) : markdown);
+	const first = header ? parseMarkdown(header).children[0] : undefined;
 	const values = first?.type === "yaml" ? parseHeader(first.value) : null;
 	const end = values ? bom + (first?.position?.end.offset ?? 0) : 0;
 	const blankLines = /^(?:[^\S\r\n]*(?:\r\n?|\n))*/.exec(markdown.slice(end));
@@ -118,8 +115,7 @@ export function splitFrontmatter(markdown: string): SplitDocument {
 }
 
 export function hasHeader(markdown: string): boolean {
-	const [, block, yaml] = FIRST_BLOCK.exec(markdown) ?? [];
-	return Boolean(yaml?.trim() && block && splitFrontmatter(block).frontmatter);
+	return /[^\s-]/.test(splitFrontmatter(markdown).frontmatter);
 }
 
 export function addsHeader(old: string, changed: string): boolean {

@@ -1,8 +1,14 @@
-import type { Root } from "mdast";
+import type { Nodes, Root } from "mdast";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+
+import { blockStarts, changedPassages, NEXT_BLOCK } from "./changed-passage";
+import { hasOpenHeader } from "./header";
+
+type Tree = { markdown: string; root: Root };
+type Shift = { lines: number; offset: number };
 
 const bodyParser = unified().use(remarkParse).use(remarkGfm).freeze();
 const parser = bodyParser().use(remarkFrontmatter, ["yaml"]);
@@ -13,21 +19,84 @@ export function parseWithoutHeader(markdown: string): Root {
 
 /** Parse canonical Markdown into remark MDAST. */
 export function parseMarkdown(markdown: string): Root {
-	const root = parser.parse(markdown);
-	const isUnclosed =
-		/^\uFEFF?---[ \t]*(?:\r\n?|\n|$)/.test(markdown) &&
-		root.children[0]?.type !== "yaml";
-	return isUnclosed ? parseWithoutHeader(markdown) : root;
+	return hasOpenHeader(markdown.replace(/^\uFEFF/, ""))
+		? parseWithoutHeader(markdown)
+		: parser.parse(markdown);
 }
 
-let latest: { markdown: string; root: Root }[] = [];
+function shifted<T extends Nodes>(node: T, by: Shift): T {
+	if (by.lines === 0 && by.offset === 0) return node;
+	const moved = { ...node };
+	if (node.position) {
+		const { start, end } = node.position;
+		const move = ({ line, column, offset }: typeof start) => ({
+			line: line + by.lines,
+			column,
+			offset: (offset ?? 0) + by.offset,
+		});
+		moved.position = { start: move(start), end: move(end) };
+	}
+	if ("children" in moved)
+		moved.children = moved.children.map((child) =>
+			shifted(child as Nodes, by),
+		) as typeof moved.children;
+	return moved;
+}
+
+function lineOf(node: Nodes | undefined): number {
+	return node?.position?.start.line ?? 1;
+}
+
+function readChange(known: Tree, markdown: string): Root | null {
+	const { children, position } = known.root;
+	const text = { markdown: known.markdown, starts: blockStarts(known.root) };
+	for (const { from, to, before, after, isLast } of changedPassages(
+		text,
+		markdown,
+	)) {
+		if (from === 0 && isLast) return null;
+		const source = markdown.slice(from, to);
+		const read = parseMarkdown(isLast ? source : source + NEXT_BLOCK);
+		const next = isLast ? undefined : read.children.pop();
+		if (!isLast && next?.position?.start.offset !== source.length) continue;
+		const inPlace = {
+			lines: from === 0 ? 0 : lineOf(children[before]) - 1,
+			offset: from,
+		};
+		const below = {
+			lines: lineOf(next) + inPlace.lines - lineOf(children[after]),
+			offset: markdown.length - known.markdown.length,
+		};
+		const end = isLast
+			? shifted(read, inPlace).position?.end
+			: shifted({ type: "root", children: [], position }, below).position?.end;
+		const blocks = [
+			...children.slice(0, before),
+			...read.children.map((node) => shifted(node, inPlace)),
+			...children.slice(after).map((node) => shifted(node, below)),
+		];
+		if (!end) return null;
+		return {
+			type: "root",
+			children: blocks,
+			position: { start: { line: 1, column: 1, offset: 0 }, end },
+		};
+	}
+	return null;
+}
+
+let latest: Tree[] = [];
 
 export function knownTree(markdown: string): Readonly<Root> | undefined {
 	return latest.find((tree) => tree.markdown === markdown)?.root;
 }
 
 export function readTree(markdown: string): Readonly<Root> {
-	const root = knownTree(markdown) ?? parseMarkdown(markdown);
+	const [last] = latest;
+	const root =
+		knownTree(markdown) ??
+		(last && readChange(last, markdown)) ??
+		parseMarkdown(markdown);
 	const others = latest.filter((tree) => tree.markdown !== markdown);
 	latest = [{ markdown, root }, ...others].slice(0, 2);
 	return root;
