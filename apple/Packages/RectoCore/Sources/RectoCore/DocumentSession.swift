@@ -122,6 +122,7 @@ public actor DocumentSession {
   public let documentLocalId: String
 
   private var controller: GroupingController?
+  private var controllerDraftRevision = -1
   private var document: DocumentRecord?
   private var nodesById: [String: DocNode] = [:]
   private var syncBlock: SyncBlock?
@@ -260,6 +261,7 @@ public actor DocumentSession {
         markdown: draft, selection: document.draftSelection, now: now())
     }
     controller = restored
+    controllerDraftRevision = document.draftRevision
     var repairedRecoveredTitle = false
 
     // A synchronous editor ingress can survive a kill before its async worker
@@ -558,6 +560,7 @@ public actor DocumentSession {
         expectedGeneration = persisted.draftRevision
       }
       controller = staged
+      controllerDraftRevision = persistedGeneration ?? expectedGeneration
       if preserveAcceptedOrder, let persistedGeneration {
         lastOrderedIngressGeneration = persistedGeneration
       }
@@ -621,6 +624,31 @@ public actor DocumentSession {
         markdown: draft, selection: document.draftSelection, now: now())
     }
     controller = rebuilt
+    controllerDraftRevision = document.draftRevision
+  }
+
+  private func rebuildKeepingReplacedText() async throws {
+    try await commitReplacedText()
+    try await rebuildControllerFromStore()
+  }
+
+  private func commitReplacedText() async throws {
+    guard var staged = controller,
+      let stored = try await store.document(localId: documentLocalId),
+      stored.editorIngressRevision != nil, let newer = stored.draftMarkdown,
+      !Self.sameText(newer, staged.draft), let commit = staged.flush()
+    else { return }
+    do {
+      _ = try await persist(
+        commit, base: commit.parentNodeId, expectedDraftRevision: controllerDraftRevision,
+        includeDerivedTitle: false, retainNewerEditorIngress: true, at: now())
+    } catch let error as StoreError {
+      switch error {
+      case .staleGeneration, .headMoved, .parentMismatch: return
+      default: throw error
+      }
+    }
+    controller = staged
   }
 
   /// The idle boundary elapsed (500 ms since the last keystroke).
@@ -893,7 +921,7 @@ public actor DocumentSession {
         case .staleGeneration, .headMoved, .parentMismatch: break
         default: throw error
         }
-        try await rebuildControllerFromStore()
+        try await rebuildKeepingReplacedText()
         return try await attemptChange(expectedMarkdown, change)
       }
     }
@@ -1056,7 +1084,7 @@ public actor DocumentSession {
           case .staleGeneration, .headMoved, .parentMismatch, .resolutionRaced: break
           default: throw error
           }
-          try await rebuildControllerFromStore()
+          try await rebuildKeepingReplacedText()
           publish()
           // The writer chose a version that is no longer the other side. Trying
           // again would be a plain move to it, with the conflict still open.
@@ -1099,11 +1127,13 @@ public actor DocumentSession {
 
     // Commit any pending draft first, so we branch from a real node rather than
     // mid-edit text that would be lost.
-    if let document, let commit = controller?.flush() {
+    var staged = controller
+    if let document, let commit = staged?.flush() {
       _ = try await persist(
         commit, base: document.localHeadNodeId,
         expectedDraftRevision: document.draftRevision,
         includeDerivedTitle: !editorTitleLaneOwnsDraft, at: now())
+      controller = staged
       try await reload()
       editorTitleLaneOwnsDraft = self.document?.editorIngressRevision != nil
     }
@@ -1244,7 +1274,7 @@ public actor DocumentSession {
     do {
       // Hold the queue so the transaction cannot rewrite a row that is in flight.
       try await sync?.beginExclusiveQueue(localId: documentLocalId)
-      try await rebuildControllerFromStore()
+      try await rebuildKeepingReplacedText()
       guard let document, var staged = controller else {
         throw StoreError.documentNotFound(documentLocalId)
       }
@@ -1324,7 +1354,7 @@ public actor DocumentSession {
       }
     } catch {
       await sync?.endExclusiveQueue(localId: documentLocalId)
-      try? await rebuildControllerFromStore()
+      try? await rebuildKeepingReplacedText()
       publish()
       armIdleCommitForDraft()
       throw error
@@ -1385,7 +1415,7 @@ public actor DocumentSession {
     if let document, !document.holdsServerDraft, let draft = document.draftMarkdown,
       controller.map({ !Self.sameText($0.draft, draft) }) == true
     {
-      try await rebuildControllerFromStore()
+      try await rebuildKeepingReplacedText()
     }
   }
 
