@@ -238,6 +238,8 @@ public final class RectoVimController {
                     textView.string, anchor: selection.location, head: NSMaxRange(selection),
                     composing: false))
             } else {
+                if status?.mode == "insert", selection == lastAppliedSelection,
+                   RectoTextStorage.hasSameUTF16(textView.string, engine.text()) { return }
                 // Whatever command was in progress is over as far as undo goes.
                 closeCommandGroup()
                 try apply(engine.setText(

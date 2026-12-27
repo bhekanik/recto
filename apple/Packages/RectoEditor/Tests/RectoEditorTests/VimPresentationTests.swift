@@ -859,11 +859,13 @@ struct VimPresentationTests {
 
     // MARK: - External changes
 
-    @Test("an external storage change is adopted without echoing back")
-    func externalEditSync() throws {
+    @Test("an external storage change returns to Normal without echoing back", arguments: [false, true])
+    func externalEditSync(inInsert: Bool) throws {
         let mounted = try mount("one\n")
         defer { mounted.harness.tearDown() }
+        if inInsert { try mounted.press("i") }
         mounted.storage.markdown = "one\ntwo\n"
+        #expect(mounted.vim.status?.mode == "normal")
         mounted.textView.setSelectedRange(NSRange(location: 4, length: 0))
 
         try mounted.press("x")
@@ -1092,23 +1094,48 @@ struct VimPresentationTests {
         #expect(mounted.mirrorMatchesStorage())
     }
 
-    @Test("text held during a composition reaches vim's mirror once it commits")
-    func externalTextDuringComposition() throws {
-        let mounted = try mount("ab\n")
+    @Test("a web edit or Undo during composition keeps the next key in Insert", arguments: [false, true])
+    func externalTextDuringComposition(undo: Bool) throws {
+        let mounted = try mount(undo ? "old\nab\n" : "ab\n")
         defer { mounted.harness.tearDown() }
-        mounted.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        let view = mounted.textView
+        view.setSelectedRange(NSRange(location: undo ? 4 : 0, length: 0))
         try mounted.press("i")
         beginComposition(mounted, "ni")
 
-        mounted.storage.markdown = "ab\nweb\n"
+        if undo {
+            mounted.storage.applyHistory("ab\n", placingComposition: { text, range in
+                #expect(text == "old\n日ab\n")
+                #expect(range == NSRange(location: 4, length: 0))
+                return (String(text.dropFirst(4)), NSRange(location: 0, length: 0), 1)
+            }, onOverlap: { Issue.record("Undo did not touch the marked text") })
+        } else {
+            mounted.storage.markdown = "ab\nweb\n"
+        }
         mounted.harness.layout()
-        mounted.textView.insertText("\u{65E5}", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(view.hasMarkedText())
+        view.insertText("日", replacementRange: NSRange(location: NSNotFound, length: 0))
         mounted.harness.layout()
 
-        #expect(mounted.storage.markdown == "\u{65E5}ab\nweb\n")
-        #expect(mounted.textView.string == mounted.storage.markdown)
+        let tail = undo ? "ab\n" : "ab\nweb\n"
+        #expect(!view.hasMarkedText())
+        #expect(mounted.vim.status?.mode == "insert")
+        #expect(mounted.storage.markdown == "日" + tail)
+        #expect(view.string == mounted.storage.markdown)
         #expect(mounted.mirrorMatchesStorage())
+        #expect(view.selectedRange() == NSRange(location: 1, length: 0))
+
+        try mounted.press("x")
+        #expect(mounted.vim.status?.mode == "insert")
+        #expect(mounted.storage.markdown == "日x" + tail)
+        #expect(mounted.mirrorMatchesStorage())
+        #expect(view.selectedRange() == NSRange(location: 2, length: 0))
         #expect(mounted.failures.isEmpty)
+
+        try mounted.press("<Esc>x")
+        #expect(mounted.vim.status?.mode == "normal")
+        #expect(mounted.storage.markdown == "日" + tail)
+        #expect(mounted.mirrorMatchesStorage())
     }
 
     @Test("a cancelled composition does not swallow the next caret move")
