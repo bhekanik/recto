@@ -152,4 +152,19 @@ describe("alternatives panel", () => {
 		expect(host.textContent).toContain("Finding other wordings…");
 		expect(suggestButton(host)?.disabled).toBe(true);
 	});
+
+	it("takes the focus, but not from a dialog that is open", async () => {
+		const { field } = await render(controller());
+		expect(document.activeElement).toBe(field);
+		await act(async () => root?.unmount());
+		document.body.replaceChildren();
+
+		const dialog = document.body.appendChild(document.createElement("div"));
+		dialog.setAttribute("role", "dialog");
+		const key = dialog.appendChild(document.createElement("input"));
+		key.focus();
+		await render(controller());
+
+		expect(document.activeElement).toBe(key);
+	});
 });

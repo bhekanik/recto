@@ -1,10 +1,16 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BlockedWrite } from "@/lib/history/use-document-history";
+import { studioDialogs } from "@/lib/studio/load";
 
 import { SyncStatusBar } from "./sync-status-bar";
+
+vi.mock(
+	"@/components/studio-dialogs",
+	() => import("@/components/sync/blocked-write-dialog"),
+);
 
 /**
  * The status bar's own props are noise here — the point is the SYNC wiring, so
@@ -96,6 +102,10 @@ function mount(sync: {
 }
 
 describe("SyncStatusBar", () => {
+	beforeAll(async () => {
+		await studioDialogs.load();
+	});
+
 	beforeEach(() => {
 		(
 			globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
