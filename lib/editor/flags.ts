@@ -14,17 +14,17 @@ export type FlagEditing = {
 	caretAnchor: () => { at: number; rect: DOMRect } | null;
 	/**
 	 * Insert a flag with its note at an anchor's `at`, as one edit, caret
-	 * after it. Returns its index, or null.
+	 * after it. Returns its index, or null when the text did not take it.
 	 */
 	insertAt: (at: number, note: string) => number | null;
 	/**
-	 * Keep an anchor's `at`, or a flag, while a note is written for it. `take`
-	 * gives it back once, as it is now: null when it is gone or when another
-	 * editor holds it.
+	 * Keep an anchor's `at`, or a flag, while a note is written for it. `find`
+	 * gives it as it is now: null when it is gone or when another editor holds
+	 * it.
 	 */
 	hold: (target: { at: number } | { index: number }) => HeldPlace | null;
-	take: (place: HeldPlace) => number | null;
-	setNote: (index: number, note: string) => void;
+	find: (place: HeldPlace) => number | null;
+	setNote: (index: number, note: string) => boolean;
 	/** Resolve: remove the flag from the text. */
 	remove: (index: number) => void;
 	/** Caret just after the flag, scrolled into view, editor focused. */

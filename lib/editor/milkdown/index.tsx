@@ -332,7 +332,7 @@ function insertUploadedImage(
 	const place = places.hold(pos);
 	void uploader(file)
 		.then(({ url, alt }) => {
-			const at = places.take(place);
+			const at = places.find(place);
 			const view = getView();
 			if (!view) return;
 			const imageType = view.state.schema.nodes.image;
@@ -343,11 +343,25 @@ function insertUploadedImage(
 			}
 			const node = imageType.create({ src: url, alt });
 			reportLastEdit();
-			view.dispatch(view.state.tr.insert(at, node).setMeta("uiEvent", "paste"));
+			const { selection, tr } = view.state;
+			tr.insert(at, node).setMeta("uiEvent", "paste");
+			if (selection instanceof TextSelection && !selection.empty) {
+				const { anchor, head } = selection;
+				const side = anchor < head ? 1 : -1;
+				tr.setSelection(
+					TextSelection.create(
+						tr.doc,
+						tr.mapping.map(anchor, side),
+						tr.mapping.map(head, -side),
+					),
+				);
+			}
+			view.dispatch(tr);
 		})
 		.catch(() => {
 			// uploadImage already surfaced a toast; nothing to insert.
-		});
+		})
+		.finally(place.release);
 }
 
 type InnerProps = {
@@ -858,6 +872,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			return () => {
 				window.removeEventListener("pagehide", reportLastEdit);
 				reportLastEdit();
+				placesRef.current.releaseAll();
 			};
 		}, [reportLastEdit]);
 
@@ -944,28 +959,32 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			}
 		};
 
+		const holdDocument = (markdown: string) => {
+			// Peel off frontmatter: ProseMirror only renders the body; the header
+			// inputs reflect title/subtitle via onMeta.
+			const { meta, frontmatter, body } = splitFrontmatter(markdown);
+			metaRef.current = meta;
+			seededRef.current = {
+				frontmatter,
+				body,
+				canonical: normalizeMarkdown(markdown) === markdown,
+			};
+			lastReadRef.current = {
+				seeded: seededRef.current,
+				meta,
+				body,
+				markdown,
+			};
+			bridgeSessionRef.current?.setMarkdown(markdown);
+			onMetaRef.current?.(meta);
+		};
+
 		useImperativeHandle(ref, () => ({
 			reportLastEdit,
 			hasUnreportedEdit: () => unreportedEditRef.current !== null,
 			seed(markdown: string, opts?: { programmatic?: boolean }) {
 				reportLastEdit();
-				// Peel off frontmatter: ProseMirror only renders the body; the header
-				// inputs reflect title/subtitle via onMeta.
-				const { meta, frontmatter, body } = splitFrontmatter(markdown);
-				metaRef.current = meta;
-				seededRef.current = {
-					frontmatter,
-					body,
-					canonical: normalizeMarkdown(markdown) === markdown,
-				};
-				lastReadRef.current = {
-					seeded: seededRef.current,
-					meta,
-					body,
-					markdown,
-				};
-				bridgeSessionRef.current?.setMarkdown(markdown);
-				onMetaRef.current?.(meta);
+				holdDocument(markdown);
 				showSeedRef.current(opts?.programmatic ?? false);
 			},
 			takeChanges(this: EditorHandle, markdown: string) {
@@ -973,9 +992,12 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				const before = readDocumentRef.current();
 				const [sentinel] = sentinelsFor(before + markdown) ?? [];
 				const marked = sentinel ? markCaretRef.current(sentinel) : null;
-				this.seed(markdown, { programmatic: true });
-				if (!sentinel || marked === null) return;
-				if (!splitFrontmatter(before).body.trim()) return;
+				const isEmpty = !splitFrontmatter(before).body.trim();
+				if (!sentinel || marked === null || isEmpty) {
+					this.seed(markdown, { programmatic: true });
+					return;
+				}
+				holdDocument(markdown);
 
 				const edits = carryEdits(marked, before, markdown);
 				const { body } = splitFrontmatter(applyEdits(marked, edits));

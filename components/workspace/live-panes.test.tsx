@@ -17,6 +17,7 @@ import {
 
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
+import { HeldPlaces } from "@/lib/editor/held-places";
 import { GroupingController } from "@/lib/history/grouping";
 import type { Mode } from "@/lib/modes/types";
 import {
@@ -45,6 +46,7 @@ const studio = vi.hoisted(() => ({
 	activePaneId: "1",
 	setMode: (_paneId: string, _mode: string) => {},
 	finishUpload: (_image: Image) => {},
+	failUpload: (_error: Error) => {},
 	toasts: [] as string[],
 }));
 
@@ -65,8 +67,9 @@ vi.mock("@/lib/ui/toast", () => ({
 vi.mock("@/lib/editor/image-upload", async (original) => ({
 	...(await original<typeof import("@/lib/editor/image-upload")>()),
 	uploadImage: () =>
-		new Promise<Image>((resolve) => {
+		new Promise<Image>((resolve, reject) => {
 			studio.finishUpload = resolve;
+			studio.failUpload = reject;
 		}),
 }));
 vi.mock("@/lib/workspace/workspace-context", async () => {
@@ -667,6 +670,58 @@ describe("an image that finishes uploading", () => {
 		await wait(20);
 		expect(textIn("1")).toBe(`Hello.\n\n${IMAGE}\n`);
 		expect(studio.toasts).toEqual([]);
+	});
+
+	it("lands on the empty last line in Rich when another window edits above", async () => {
+		const doc = addDocument("a", "Hello.\n");
+		await open(pane("1"));
+		const { pmView, registration } = editorsOf("1");
+		putCaret("1", "Hello.");
+		const enter = new KeyboardEvent("keydown", { key: "Enter" });
+		pmView.someProp("handleKeyDown", (press) => press(pmView, enter));
+		pasteImage("1");
+		const handle = registration.richRef.current;
+		if (handle) doc.receive(handle, "Hello from another window.\n");
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		expect(textIn("1")).toBe(`Hello from another window.\n\n${IMAGE}\n`);
+		expect(studio.toasts).toEqual([]);
+	});
+
+	it.each([
+		["Second", "Second line", `SecondX${IMAGE} here.`],
+		["Second line", "Second", `SecondX${IMAGE} here.`],
+		["Second line", "Second line he", `Second line${IMAGE}Xre.`],
+		["Second line he", "Second line", `Second line${IMAGE}Xre.`],
+	])("stays out of a selection beside it in Rich from %j to %j", async (anchorAfter, headAfter, expected) => {
+		await pasteAfterSecondLine("rich");
+		const { pmView } = editorsOf("1");
+		const anchor = positionAfter("1", anchorAfter);
+		const head = positionAfter("1", headAfter);
+		const { doc, tr } = pmView.state;
+		pmView.dispatch(tr.setSelection(TextSelection.create(doc, anchor, head)));
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		typeAtCaret("1", "X");
+		expect(textIn("1")).toBe(`First line here.\n\n${expected}\n`);
+	});
+
+	it.each(
+		MODES.flatMap((mode) => [
+			[mode, "its upload fails"] as const,
+			[mode, "its editor closes"] as const,
+		]),
+	)("holds no place in %s after %s", async (mode, end) => {
+		const hold = vi.spyOn(HeldPlaces.prototype, "hold");
+		await pasteAfterSecondLine(mode);
+		const places = hold.mock.contexts[0] as HeldPlaces;
+		const place = hold.mock.results[0]?.value;
+		hold.mockRestore();
+		expect(places.find(place)).not.toBeNull();
+		if (end === "its upload fails") studio.failUpload(new Error("no network"));
+		else root.render(null);
+		await wait(50);
+		expect(places.find(place)).toBeNull();
 	});
 
 	it.each([

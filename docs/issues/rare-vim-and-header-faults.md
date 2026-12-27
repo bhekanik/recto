@@ -16,6 +16,16 @@ These steps delete or keep the wrong number of characters. In the first row, put
 
 The fix is to store and repeat both counts in whole characters, with `nextCluster` from `packages/recto-vim-js/src/grapheme.js`.
 
+## Vim on the web: a repeat also inserts an image that arrived while you typed
+
+Found by the review of pull request #190. It was there before that pull request.
+
+1. Open a document in Vim on the web, paste an image, and move to another line while it uploads.
+2. Press `i` and type ` abc`. Let the upload finish, type ` def`, and press `<Esc>`.
+3. Press `.` somewhere else. The text gets ` abc`, the image and ` def`. It must get only ` abc def`.
+
+`@replit/codemirror-vim` records each change in Insert mode, and it has no supported way to leave one out. Its `onChange` ignores a change with an `origin` it does not know, but the adapter never sets `origin`, also not from the `source` of `replaceRange`. The fix is an option upstream. Recto could also set `origin` on the event in its own `change` listener, but that works only while its listener runs before Vim's.
+
 ## Vim on the web: arrows and Backspace in Insert mode split a few characters
 
 CodeMirror's own keys decide here, not Vim. They differ from `Intl.Segmenter` for Hangul letters in parts, for some Indic vowels and for a prefix mark.

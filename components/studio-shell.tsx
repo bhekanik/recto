@@ -111,7 +111,7 @@ import { useAiFeatures } from "@/lib/studio/use-ai-features";
 import { useCommentHighlights } from "@/lib/studio/use-comment-highlights";
 import { useDocumentActions } from "@/lib/studio/use-document-actions";
 import { useDocumentSharing } from "@/lib/studio/use-document-sharing";
-import { draftKey, useFlags } from "@/lib/studio/use-flags";
+import { useFlags } from "@/lib/studio/use-flags";
 import { useIsMobile } from "@/lib/studio/use-is-mobile";
 import { useOutline } from "@/lib/studio/use-outline";
 import { useQuietChrome } from "@/lib/studio/use-quiet-chrome";
@@ -1675,8 +1675,9 @@ function StudioWorkspace() {
 
 				{flagState.draft && (
 					<FlagNoteField
-						key={draftKey(flagState.draft)}
+						key={flagState.draft.id}
 						draft={flagState.draft}
+						onWrite={flagState.writeNote}
 						onSave={flagState.saveNote}
 						onClose={flagState.closeDraft}
 					/>
