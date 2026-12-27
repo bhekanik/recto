@@ -181,6 +181,11 @@ enum CommandRegistry {
         CommandAction(id: "toggle-spellcheck", label: "Spelling check", section: .view,
                       aliases: ["spellcheck", "typos", "spelling", "squiggles", "toggle spellcheck"], shortcut: "⌘;",
                       toggle: .init(whenOff: "Turn on spelling check", whenOn: "Turn off spelling check")),
+        CommandAction(id: "writing-check", label: "Writing check", section: .review,
+                      aliases: ["spelling", "grammar", "style", "readability", "grade", "dictionary", "proofread"], shortcut: "⇧⌘;",
+                      toggle: .init(whenOff: "Show writing check", whenOn: "Hide writing check")),
+        CommandAction(id: "next-issue", label: "Go to the next issue", section: .review,
+                      aliases: ["next error", "next suggestion", "fix", "spelling", "grammar", "correct"], shortcut: "⌥⌘;"),
         CommandAction(id: "toggle-lint-passive", label: "Style check: passive voice", section: .view,
                       aliases: ["passive", "lint", "prose", "lint: toggle passive voice"], shortcut: "",
                       toggle: .init(whenOff: "Mark passive voice", whenOn: "Stop marking passive voice")),
@@ -312,6 +317,7 @@ enum CommandRegistry {
         case "toggle-sheet": settings.showsSheet
         case "toggle-focus": editor?.zen?.isOn
         case "toggle-font": settings.readingFont == .serif
+        case "writing-check": editor?.checker?.isOpen
         case "toggle-spellcheck": settings.spellcheck
         case "toggle-smart-paste": settings.smartPaste
         case "toggle-lint": settings.lint

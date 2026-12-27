@@ -191,7 +191,7 @@ final class CommandPaletteController {
                 actions = actions.filter { $0.id == "toggle-ai" || ($0.id == "toggle-assist" && editor?.ai != nil) }
             }
             // Writing flags and Overflow do not need the server's review hooks.
-            let localReviewIds: Set<String> = ["add-flag", "toggle-notes", "toggle-notes-pin", "toggle-overflow", "stash-in-overflow", "alternatives", "ghost"]
+            let localReviewIds: Set<String> = ["writing-check", "next-issue", "add-flag", "toggle-notes", "toggle-notes-pin", "toggle-overflow", "stash-in-overflow", "alternatives", "ghost"]
             if section == .review, editor?.review == nil {
                 actions.removeAll { !localReviewIds.contains($0.id) }
             }
@@ -212,7 +212,7 @@ final class CommandPaletteController {
             }
             // A flag is written into the text; preview can't take one.
             if section == .review, editor.map({ !$0.currentPresentation().isEditable }) ?? true {
-                actions.removeAll { $0.id == "add-flag" }
+                actions.removeAll { ["add-flag", "writing-check", "next-issue"].contains($0.id) }
             }
             // Panes live in the library window; a file document's window has none.
             if section == .panes, editor?.panes == nil {
@@ -287,7 +287,7 @@ final class CommandPaletteController {
         }
         guard let editor else { return ("No document is open.", nil) }
         if action.section == .ai, editor.ai != nil { return ("Assist is off.", "toggle-ai") }
-        if action.section == .format || action.id == "add-flag" {
+        if action.section == .format || ["add-flag", "writing-check", "next-issue"].contains(action.id) {
             return ("Preview shows the finished text, so it can’t be edited.", "mode-rich")
         }
         return editor.cloud == nil
@@ -333,6 +333,10 @@ final class CommandPaletteController {
             library.viewSource()
         case "sign-out":
             library.signOut()
+        case "writing-check":
+            editor?.checker?.isOpen.toggle()
+        case "next-issue":
+            editor?.checker?.step(1)
         case "toggle-lint":
             settings.toggleLint()
         case "toggle-quiet-chrome":

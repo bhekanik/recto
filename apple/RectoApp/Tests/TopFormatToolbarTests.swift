@@ -133,13 +133,13 @@ struct TopFormatToolbarTests {
         #expect(log == ["undo", "redo"])
     }
 
-    @Test("spellcheck and typewriter settings reach the live text view")
+    @Test("Recto handles spelling while the text view handles typewriter scrolling")
     func settingsReachTextView() async throws {
         scratch.set(true, forKey: StudioSettings.Key.spellcheck)
         let mounted = try await mount("hello", presentation: .rich, id: "toolbar-settings")
         defer { mounted.window.close() }
         let textView = mounted.textView
-        #expect(textView.isContinuousSpellCheckingEnabled)
+        #expect(!textView.isContinuousSpellCheckingEnabled)
         #expect(!mounted.chrome.typewriter.isEnabled)
 
         mounted.settings.toggleSpellcheck()
@@ -151,42 +151,41 @@ struct TopFormatToolbarTests {
 
         mounted.settings.toggleSpellcheck()
         mounted.chrome.applySettings()
-        #expect(textView.isContinuousSpellCheckingEnabled)
+        #expect(!textView.isContinuousSpellCheckingEnabled)
     }
 
-    /// P2-2: inside a code span the engine forces the squiggles off, so the
-    /// view's live value is not the writer's choice; the setting must still
-    /// reach the engine's snapshot, or leaving the span brings spellcheck back.
-    @Test("spellcheck turned off inside a code span stays off after leaving it")
-    func spellcheckOffInsideCodeSpanSticks() async throws {
-        scratch.set(true, forKey: StudioSettings.Key.spellcheck)
-        let markdown = "word `code` word"
-        let mounted = try await mount(markdown, presentation: .rich, id: "toolbar-spellcheck-code")
+    @Test("the Mac spelling fallback stays off after leaving code when Recto takes over")
+    func systemFallbackInsideCode() async throws {
+        let mounted = try await mount("word `code` word", presentation: .rich, id: "writing-fallback")
         defer { mounted.window.close() }
         let textView = mounted.textView
         #expect(mounted.window.makeFirstResponder(textView))
-        textView.setSelectedRange(NSRange(location: 7, length: 0))
-        await drainMainQueue()
-        #expect(!textView.isContinuousSpellCheckingEnabled, "the engine suppresses spelling inside a code span")
-
-        mounted.settings.toggleSpellcheck()
-        mounted.chrome.applySettings()
-        #expect(!textView.isContinuousSpellCheckingEnabled)
-
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
-        await drainMainQueue()
-        #expect(!textView.isContinuousSpellCheckingEnabled, "off is the writer's choice, not the span's")
-        #expect(!textView.isGrammarCheckingEnabled)
-
-        mounted.settings.toggleSpellcheck()
-        mounted.chrome.applySettings()
+        mounted.chrome.useSystemSpelling(true)
         #expect(textView.isContinuousSpellCheckingEnabled)
         textView.setSelectedRange(NSRange(location: 7, length: 0))
         await drainMainQueue()
-        #expect(!textView.isContinuousSpellCheckingEnabled, "the span still suppresses")
+        #expect(!textView.isContinuousSpellCheckingEnabled)
+        mounted.chrome.useSystemSpelling(false)
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         await drainMainQueue()
-        #expect(textView.isContinuousSpellCheckingEnabled, "and on comes back outside it")
+        #expect(!textView.isContinuousSpellCheckingEnabled)
+        #expect(!textView.isGrammarCheckingEnabled)
+    }
+
+    @Test("a writing correction checks its source before applying a batch", arguments: [Presentation.rich, .raw, .vim])
+    func writingCorrection(presentation: Presentation) async throws {
+        let source = "A **cat** and a cat."
+        let mounted = try await mount(source, presentation: presentation, id: "writing-fix")
+        defer { mounted.window.close() }
+        let check = ProseLint()
+        check.chrome = mounted.chrome
+        check.start(source, documentId: "writing-fix", active: true)
+        let fixes = [4, 16].map { WritingFix(from: $0, to: $0 + 3, text: "kitten", label: "kitten", suggestion: "kitten") }
+        check.apply(fixes)
+        #expect(mounted.storage.markdown == "A **kitten** and a kitten.")
+        check.apply(fixes)
+        #expect(check.notice != nil)
+        #expect(mounted.storage.markdown == "A **kitten** and a kitten.")
     }
 
     // MARK: - Harness

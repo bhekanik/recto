@@ -20,8 +20,6 @@ import MarkdownEngine
 /// underline rendering attributes (FB9692714).
 @MainActor
 public final class RectoDecorationController: NSObject {
-    /// One lint finding: a UTF-16 source range, one of the web's four
-    /// categories, and the message shown on hover.
     public struct LintMark: Equatable, Sendable {
         public var range: NSRange
         public var category: String
@@ -337,7 +335,14 @@ public final class RectoDecorationController: NSObject {
         } else {
             underlines = lintMarks
                 .filter { NSMaxRange($0.range) <= text.length && $0.range.length > 0 }
-                .map { MarkdownUnderline(range: $0.range, color: Self.lintColor($0.category, dark: dark)) }
+                .map { mark in
+                    let color: NSColor = switch mark.category {
+                    case "spelling": .systemRed
+                    case "grammar", "punctuation": theme.accent
+                    default: Self.lintColor(mark.category, dark: dark)
+                    }
+                    return MarkdownUnderline(range: mark.range, color: color)
+                }
         }
         seam.underlines = underlines + alternativeMarks
             .filter { NSMaxRange($0.range) <= text.length && $0.range.length > 0 }

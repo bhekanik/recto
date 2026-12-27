@@ -94,6 +94,8 @@ struct CommandRegistryTests {
         ("zoom-out", .view, "Make text smaller", ""),
         ("zoom-reset", .view, "Reset text size", ""),
         ("toggle-spellcheck", .view, "Spelling check", "⌘;"),
+        ("writing-check", .review, "Writing check", "⇧⌘;"),
+        ("next-issue", .review, "Go to the next issue", "⌥⌘;"),
         ("toggle-lint-passive", .view, "Style check: passive voice", ""),
         ("toggle-lint-readability", .view, "Style check: hard sentences", ""),
         ("toggle-lint-adverb", .view, "Style check: adverbs", ""),

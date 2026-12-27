@@ -46,6 +46,7 @@ struct CloudDocumentContext {
 final class EditorHostController {
     let settings: StudioSettings
     let writingController = RectoWritingController()
+    weak var checker: ProseLint?
     let find = RectoFindController()
     let decorations = RectoDecorationController()
     let typewriter: RectoTypewriterController
@@ -151,6 +152,9 @@ final class EditorHostController {
                     self.registry.noteFocused(self)
                     self.onFocus()
                     self.openNoteIfFlagClicked(in: textView)
+                    if NSApp.currentEvent?.type == .leftMouseDown, textView.selectedRange().length == 0 {
+                        self.checker?.pick(at: textView.selectedRange().location)
+                    }
                 }
             }
         }
@@ -221,7 +225,7 @@ final class EditorHostController {
     }
 
     /// Push the settings that reach into the live text view. Run on attach and
-    /// whenever spellcheck or typewriter change.
+    /// whenever typewriter settings change.
     func applySettings() {
         // Focus blur is typewriter mode with the other lines blurred: the
         // caret line has to stay put for the blur to read as focus.
@@ -233,6 +237,9 @@ final class EditorHostController {
         // Nothing to dim around in a read-only preview, as on the web.
         decorations.focusDim = settings.focusDim && currentPresentation() != .preview
             ? settings.focusDimScope : nil
+    }
+
+    func useSystemSpelling(_ enabled: Bool) {
         guard let textView = seam?.nsTextView else { return }
         // The engine reads its spellcheck policy once, when it builds the view,
         // and from then on keeps a snapshot it takes after each of NSTextView's
@@ -241,10 +248,10 @@ final class EditorHostController {
         // inside a span the engine has forced it off — so the toggles run
         // whether or not the view already agrees: twice when it does, which
         // leaves the view as it was and the snapshot equal to the setting.
-        Self.drive(textView.isContinuousSpellCheckingEnabled, to: settings.spellcheck) {
+        Self.drive(textView.isContinuousSpellCheckingEnabled, to: enabled) {
             textView.toggleContinuousSpellChecking(nil)
         }
-        Self.drive(textView.isGrammarCheckingEnabled, to: settings.spellcheck) {
+        Self.drive(textView.isGrammarCheckingEnabled, to: enabled) {
             textView.toggleGrammarChecking(nil)
         }
     }

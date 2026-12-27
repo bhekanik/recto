@@ -189,7 +189,7 @@ struct StudioSettingsTests {
         #expect(settings.readingScale == 1)
     }
 
-    @Test("the styler carries theme, scale and spellcheck into the editor")
+    @Test("the styler carries theme and scale and leaves spelling to Recto")
     func stylerReflectsSettings() {
         let settings = settings(systemAppearance: .light)
         settings.zoomIn()
@@ -199,10 +199,10 @@ struct StudioSettingsTests {
         #expect(styler.theme == .paper)
         #expect(styler.typography.scale == 1.1)
         #expect(styler.typography.family == RectoFonts.sourceFamily)
-        #expect(styler.spellChecking)
+        #expect(!styler.spellChecking)
         let configuration = styler.engineConfiguration()
-        #expect(configuration.spellChecking.continuousSpellChecking)
-        #expect(configuration.spellChecking.grammarChecking)
+        #expect(!configuration.spellChecking.continuousSpellChecking)
+        #expect(!configuration.spellChecking.grammarChecking)
     }
 
     /// P2-1: `.shared` is created before `NSApplication.shared` exists, so the

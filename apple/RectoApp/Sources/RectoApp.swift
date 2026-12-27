@@ -289,6 +289,10 @@ private struct StudioCommands: Commands {
                 .keyboardShortcut("d", modifiers: [.control, .shift])
             Button(title("toggle-focus-blur"), action: settings.toggleFocusBlur)
                 .keyboardShortcut("b", modifiers: [.control, .shift])
+            Button(title("writing-check")) { editors.controller(in: NSApp.keyWindow)?.checker?.isOpen.toggle() }
+                .keyboardShortcut(";", modifiers: [.command, .shift])
+            Button(title("next-issue")) { editors.controller(in: NSApp.keyWindow)?.checker?.step(1) }
+                .keyboardShortcut(";", modifiers: [.command, .option])
             Button(title("toggle-lint"), action: settings.toggleLint)
             Divider()
             // Writing flags: a note at the caret, and the panel that lists them.

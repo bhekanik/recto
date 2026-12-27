@@ -1,6 +1,18 @@
 # Check spelling, grammar and style
 
-The writing check works on the web when you write in rich text, Markdown or Vim. It is off until you turn it on.
+Recto checks rich text, Markdown and Vim on the web and on Mac. Both checks start off.
+
+## Check a draft on Mac
+
+Press `⇧⌘;` or click the writing check button in the status bar. Choose `Check this draft` for both checks, or turn on `Spelling and grammar` or `Style` alone. The Mac app includes the checker. It works offline in library drafts and local files.
+
+Click a marked word to open its issue. Press `⌥⌘;` to go to the next issue. Use the arrows to go back or forward. Select a correction, or choose `Edit it` to select the text in the editor. For a repeated mistake, `Change all` applies the same correction throughout the draft. Press `⌘Z` to undo the change.
+
+Choose `Dismiss` to hide an issue. Under `More`, add an unknown word to the dictionary or turn off a rule. Open `Check settings` in the panel or `Settings → Writing` to change the English variety, reading audience, style checks, dictionary or disabled rules. Automatic English follows your system language.
+
+Recto uses Mac spelling when it cannot load the English checker or detects another language. Preview has no marks.
+
+## Check a draft on the web
 
 - Press `⌘;` (`Ctrl+;` on Windows and Linux) to turn spelling and grammar on or off.
 - Press `⇧⌘;` (`Ctrl+Shift+;`) to open the Writing check tab in the side panel. Choose `Check this draft` to turn on both checks, or turn on `Style` alone.
@@ -9,7 +21,7 @@ When you turn on a check, the Writing check tab opens in the side panel with eve
 
 The first check downloads about 8 MB. After that, the browser keeps it. The checks run on your device. You can use them with Assist off. Sync still saves library drafts to your account.
 
-## Fix an issue
+## Fix an issue on the web
 
 Point at a marked word or sentence. A card explains the problem and shows the possible corrections. Choose one to replace the word. Undo brings the old word back. `Edit it` selects the words when there is no short correction. On a touch screen, tap an underlined word, or use the list in the panel.
 
@@ -26,7 +38,7 @@ A card has these other choices. `Undo` appears for a few seconds after you dismi
 - `Add to dictionary` accepts the word in all your documents.
 - `Turn off this check` stops one grammar or style rule in all your documents.
 
-## Rewrite a sentence with Assist
+## Rewrite a sentence with Assist on the web
 
 1. Open the Assist tab and choose `Turn on Assist`. Read the notice and choose `Accept and turn on` to continue. If Recto asks for your OpenRouter key, enter it and choose `Save key`.
 2. Click a marked style issue or a mistake with no short correction. If you opened the card by hovering or using the arrows, choose `Suggest a rewrite`. A new request sends the draft, sentence and issue to OpenRouter and the model provider. LangSmith also receives the request and reply. If you use your own key, OpenRouter can charge your account.
@@ -40,7 +52,7 @@ An edit in either window clears the suggestions from the open card. Click the ma
 
 To compare several wordings over time, [keep alternatives with the draft](compare-wordings-with-alternatives.md).
 
-## Read the marks
+## Read the marks on the web
 
 | Mark | Meaning |
 |---|---|
@@ -54,7 +66,7 @@ The status bar shows how many issues there are, or says that the check failed. C
 
 The panel also shows the reading grade, how many sentences are hard to read, and the number of paragraphs and characters. The grade is the Automated Readability Index: the number of years of school a reader needs. Lower is easier.
 
-## Change what it checks
+## Change what the web checks
 
 Open the panel and choose `Check settings`.
 
@@ -65,7 +77,7 @@ Open the panel and choose `Check settings`.
 
 To bring back the issues you dismissed, choose `Show again` under the issues.
 
-## Know the limits
+## Know the limits on the web
 
 The check uses rules, so it misses some errors that depend on meaning. For a deeper read, choose `Proofread with Assist` in the panel. That sends the draft to the AI service. Assist must be on.
 

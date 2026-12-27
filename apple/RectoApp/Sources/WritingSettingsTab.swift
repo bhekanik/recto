@@ -11,9 +11,10 @@ struct WritingSettingsTab: View {
     var body: some View {
         Form {
             Section {
-                toggle("Spelling check", caption: "Underline words the dictionary doesn’t know.",
+                toggle("Spelling check", caption: "Check spelling, grammar and punctuation on this Mac.",
                        symbol: "textformat.abc.dottedunderline", isOn: $settings.spellcheck,
                        command: "toggle-spellcheck")
+                WritingCheckSettings(settings: settings)
                 toggle("Tidy pasted text", caption: "Turn text pasted from Word, Docs or the web into clean Markdown.",
                        symbol: "doc.on.clipboard", isOn: $settings.smartPaste,
                        command: "toggle-smart-paste")

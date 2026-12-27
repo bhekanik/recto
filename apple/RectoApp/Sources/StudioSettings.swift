@@ -226,6 +226,22 @@ final class StudioSettings {
         didSet { defaults.set(readingScale, forKey: Key.readingScale) }
     }
 
+    var englishVariety: WritingPreferences.Variety = .auto {
+        didSet { syncedSettingChanged() }
+    }
+
+    var readingAudience: WritingPreferences.Audience = .general {
+        didSet { syncedSettingChanged() }
+    }
+
+    var dictionary: [String] = [] {
+        didSet { syncedSettingChanged() }
+    }
+
+    var checksOff: [String] = [] {
+        didSet { syncedSettingChanged() }
+    }
+
     var spellcheck: Bool {
         didSet { storeSynced(spellcheck, key: Key.spellcheck) }
     }
@@ -485,20 +501,12 @@ final class StudioSettings {
             theme: theme,
             typography: .forPresentation(presentation, scale: readingScale, readingFont: readingFont),
             readingFont: readingFont,
-            spellChecking: spellcheck,
+            spellChecking: false,
             undo: .external,
             convertsPastedHTML: smartPaste,
             showsSheet: showsSheet
         )
     }
-}
-
-@MainActor
-protocol StudioProofingFields: AnyObject {
-    var syncedVariety: String { get set }
-    var syncedAudience: String { get set }
-    var dictionary: [String] { get set }
-    var checksOff: [String] { get set }
 }
 
 extension StudioSettings {
@@ -529,7 +537,9 @@ extension StudioSettings {
     }
 
     var syncedValues: [String: Any] {
-        var values: [String: Any] = [
+        [
+            "englishVariety": englishVariety.rawValue, "readingAudience": readingAudience.rawValue,
+            "dictionary": dictionary, "checksOff": checksOff,
             "theme": palette.rawValue, "readingFont": readingFont.rawValue,
             "spellcheck": spellcheck, "smartPaste": smartPaste,
             "diffGranularity": diffGranularity.rawValue, "diffLayout": diffLayout.rawValue,
@@ -542,13 +552,6 @@ extension StudioSettings {
             }),
             "previewVariant": previewVariant.rawValue, "aiEnabled": aiEnabled, "aiTransformMode": aiTransformMode.rawValue
         ]
-        if let fields = self as? any StudioProofingFields {
-            values["englishVariety"] = fields.syncedVariety
-            values["readingAudience"] = fields.syncedAudience
-            values["dictionary"] = fields.dictionary
-            values["checksOff"] = fields.checksOff
-        }
-        return values
     }
 
     fileprivate func applySynced(_ values: [String: Any]) {
@@ -591,11 +594,13 @@ extension StudioSettings {
                 if enabled { lintCategories.insert(category) } else { lintCategories.remove(category) }
             }
         }
-        if let fields = self as? any StudioProofingFields {
-            if let value = values["englishVariety"] as? String { fields.syncedVariety = value }
-            if let value = values["readingAudience"] as? String { fields.syncedAudience = value }
-            if let value = values["dictionary"] as? [String] { fields.dictionary = value }
-            if let value = values["checksOff"] as? [String] { fields.checksOff = value }
+        choice("englishVariety", \.englishVariety)
+        choice("readingAudience", \.readingAudience)
+        if let words = values["dictionary"] as? [Any] {
+            dictionary = WritingPreferences.clean(words.compactMap { $0 as? String }, dictionary: true)
+        }
+        if let rules = values["checksOff"] as? [Any] {
+            checksOff = WritingPreferences.clean(rules.compactMap { $0 as? String }, dictionary: false)
         }
     }
 }

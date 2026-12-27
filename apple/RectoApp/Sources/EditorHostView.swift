@@ -116,8 +116,11 @@ struct EditorHostView: View {
                     onEdit: history.accept,
                     writingController: chrome.writingController
                 )
-                .frame(minWidth: 720, minHeight: 540)
+                .frame(minWidth: lint.isOpen ? 400 : 720, minHeight: 540)
                 .background(WritingControlsHost(controller: chrome.writingController))
+                if lint.isOpen, styler.presentation != .preview, !zen.hidesChrome {
+                    WritingCheckPanel(check: lint, settings: settings)
+                }
                 if chrome.notes.isVisible(settings), !zen.hidesChrome {
                     NotesPanel(
                         storage: storage, theme: styler.theme, settings: settings,
@@ -150,7 +153,7 @@ struct EditorHostView: View {
         .background {
             LintTracker(
                 storage: storage, settings: settings, decorations: chrome.decorations,
-                result: lint, isLintable: presentation != .preview)
+                result: lint, isLintable: presentation != .preview, chrome: chrome)
         }
         .onAppear {
             if chosenPresentation == nil {
@@ -184,7 +187,6 @@ struct EditorHostView: View {
             history.adoptExternal(markdown.value)
             chrome.documentTitle = RectoDocumentTitle.derive(markdown.value)
         }
-        .onChange(of: settings.spellcheck) { chrome.applySettings() }
         .onChange(of: settings.focusDim) { chrome.applySettings() }
         .onChange(of: settings.focusDimScope) { chrome.applySettings() }
         .onChange(of: settings.theme) { chrome.applySettings() }

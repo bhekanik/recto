@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { $ } from "bun";
+import { slimBinary } from "harper.js/slimBinary";
 
 import { loadCoreFromSource } from "./bare-realm";
 
@@ -106,4 +107,24 @@ await writeFile(
 
 console.log(
 	`recto-core ${version}: ${(Buffer.byteLength(code) / 1024).toFixed(1)} kB, sha256 ${sha256.slice(0, 16)}…`,
+);
+
+const proofing = await Bun.build({
+	entrypoints: [join(packageDir, "proofing.ts")],
+	target: "browser",
+	conditions: ["worker"],
+	format: "iife",
+	throw: true,
+});
+const checker = proofing.outputs[0];
+if (!checker || proofing.outputs.length !== 1)
+	throw new Error("The writing check must fit in one offline bundle");
+await Bun.write(join(packageDir, "dist", "proofing.js"), checker);
+await Bun.write(
+	join(packageDir, "dist", "harper.wasm"),
+	Bun.file(new URL(slimBinary.url)),
+);
+await Bun.write(
+	join(packageDir, "dist", "harper.LICENSE.txt"),
+	Bun.file(new URL("../LICENSE", slimBinary.url)),
 );

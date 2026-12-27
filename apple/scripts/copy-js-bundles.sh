@@ -166,3 +166,9 @@ install_bundle recto-vim-js recto-vim.js vim:build \
 # spike. Already verified and scanned above.
 stage_copy "$repo/packages/recto-core-js/dist/recto-core.js" \
 	"$repo/apple/Spikes/JSCPerf/Tests/JSCPerfTests/JS"
+
+checker="$repo/packages/recto-core-js/dist/proofing.js"
+recto_scan_file proofing.js "$checker"
+stage_copy "$checker" "$repo/apple/Packages/RectoCoreJS/Sources/RectoCoreJS/JS"
+stage_copy "$repo/packages/recto-core-js/dist/harper.wasm" "$repo/apple/Packages/RectoCoreJS/Sources/RectoCoreJS/JS"
+stage_copy "$repo/packages/recto-core-js/dist/harper.LICENSE.txt" "$repo/apple/Packages/RectoCoreJS/Sources/RectoCoreJS/JS"

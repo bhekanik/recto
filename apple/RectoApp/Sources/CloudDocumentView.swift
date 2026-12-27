@@ -157,7 +157,8 @@ struct CloudDocumentView: View {
         .background {
             LintTracker(
                 storage: paneStorage(model), settings: settings, decorations: chrome.decorations,
-                result: lint, isLintable: styler.presentation != .preview)
+                result: lint, isLintable: styler.presentation != .preview && ai?.lab == nil && ai?.labReview == nil,
+                chrome: chrome)
         }
         .onDisappear { WritingStatsModel.shared.flush() }
         .preference(key: ZenPreferenceKey.self, value: zen.isOn)
@@ -198,7 +199,6 @@ struct CloudDocumentView: View {
         .modifier(DocumentChanges(model: model, react: { react($0, model) }, panesActive: panes?.isActive, historyView: historyView))
         // The linked document was already open here: no open event comes.
         .onChange(of: panes?.pendingCaret) { placeHandedOverCaret(model) }
-        .onChange(of: settings.spellcheck) { chrome.applySettings() }
         .onChange(of: settings.focusDim) { chrome.applySettings() }
         .onChange(of: settings.focusDimScope) { chrome.applySettings() }
         .onChange(of: settings.theme) { chrome.applySettings() }
@@ -510,6 +510,9 @@ struct CloudDocumentView: View {
                 }
             }
             .onChange(of: model.storage.markdown) { _, text in ai?.followText(text) }
+            if lint.isOpen, styler.presentation != .preview, !zen.hidesChrome {
+                WritingCheckPanel(check: lint, settings: settings)
+            }
             if let ai, ai.showsRelated, !zen.hidesChrome {
                 RelatedPanel(ai: ai, theme: styler.theme) { passage in
                     panes?.openDocument(passage.documentId, Int(passage.charStart))
