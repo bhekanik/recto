@@ -2,6 +2,7 @@ import Foundation
 import RectoHistory
 import RectoStore
 import RectoSyncTesting
+import Synchronization
 import Testing
 
 @testable import RectoCore
@@ -152,6 +153,64 @@ struct ResolutionTextTests {
     #expect(try await historyTexts(mac.store, localId).contains(typed))
     #expect(await session.currentState?.markdown == (keepingLocal ? typed : "one web"))
     #expect(try await mac.store.document(localId: localId)?.syncState != .diverged)
+  }
+
+  enum OpenRequest: CaseIterable { case commit, pointerMove }
+
+  @Test("a choice stops a history read that has no end, and the request's text stays in the history",
+    arguments: OpenRequest.allCases, [true, false])
+  func choiceStopsTheHistoryRead(open request: OpenRequest, keepingLocal: Bool) async throws {
+    let (server, mac, session, localId) = try await diverged()
+    let documentId = try #require(try await mac.store.document(localId: localId)?.convexId)
+    if request == .commit {
+      try await session.applyLocalChange(markdown: "one mac two", selection: nil, structural: true)
+    } else {
+      #expect(try await session.undo())
+      let web = try #require(await server.documents[documentId]?.currentNodeId)
+      _ = try await server.commitFromOtherClient(
+        documentId: documentId, parentNodeId: web, markdown: "one web again")
+    }
+    let shown = await session.currentState?.markdown
+    await server.holdPages()
+    try await mac.store.setQueueBlocked(documentLocalId: localId, reason: nil)
+    let draining = Task { await mac.sync.drainOneJob(localId: localId) }
+    for _ in 0..<1_000 where await server.heldPageReads == 0 {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(await server.heldPageReads == 1)
+    try await mac.store.setQueueBlocked(
+      documentLocalId: localId, reason: QueueBlockReason.diverged.rawValue)
+
+    let finished = Mutex(false)
+    let resolving = Task {
+      try await resolve(session, keepingLocal: keepingLocal)
+      try await session.flush()
+      finished.withLock { $0 = true }
+    }
+    for _ in 0..<400 where !finished.withLock({ $0 }) {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(finished.withLock { $0 }, "the choice and the save must not wait for the read")
+    await server.releasePages()
+    _ = await draining.value
+    try await resolving.value
+
+    #expect(await session.currentState?.markdown == (keepingLocal ? shown : "one web"))
+    for _ in 0..<20 where try await mac.store.document(localId: localId)?.syncState != .synced {
+      await mac.sync.drainNow()
+      if try await mac.store.document(localId: localId)?.syncState == .diverged {
+        try await resolve(session, keepingLocal: keepingLocal)
+      }
+    }
+    let settled = try #require(try await mac.store.document(localId: localId))
+    #expect(settled.syncState == .synced)
+    #expect(await server.documents[documentId]?.markdown == settled.displayMarkdown)
+    var sent: [String] = []
+    for node in await server.nodes[documentId, default: []] {
+      sent.append(try await server.materializeRemote(documentId: documentId, nodeId: node.nodeId))
+    }
+    #expect(sent.contains("one mac"))
+    if request == .commit { #expect(sent.contains("one mac two")) }
   }
 
   @Test("a choice in History overtaken by a newer conflict moves nothing")

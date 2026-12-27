@@ -69,6 +69,7 @@ public actor SyncEngine: SyncControlling {
   private var settleRequests: Set<String> = []
   /// Documents with a request open right now.
   private var sending: Set<String> = []
+  private var openReads: [String: @Sendable () -> Void] = [:]
 
   /// A per-device provenance id, stored in `docNodes.origin`. The web keeps its
   /// own in localStorage; here it lives in the settings table so it survives a
@@ -1128,6 +1129,8 @@ public actor SyncEngine: SyncControlling {
       case .stop:
         return false
       }
+    } catch is CancellationError where exclusiveQueues.contains(localId) {
+      return false
     } catch {
       guard isCurrent(generation) else { return false }
       await handleSendFailure(job: job, jobId: jobId, error: error, generation: generation)
@@ -1137,7 +1140,11 @@ public actor SyncEngine: SyncControlling {
 
   private func reconcileHeldQueue(localId: String, generation: Int) async {
     do {
-      try await reconcileHead(localId: localId, generation: generation)
+      try await stoppableRead(localId: localId) {
+        try await self.reconcileHead(localId: localId, generation: generation)
+      }
+    } catch is CancellationError where exclusiveQueues.contains(localId) {
+      return
     } catch {
       storeFailed(error, while: "reconciling \(localId) after its queue was held")
       sweepBarriers(failures: 1)
@@ -1302,7 +1309,22 @@ public actor SyncEngine: SyncControlling {
     }
     // Only this document's own request. A request without a connection stays open
     // until the network returns, and another document's must not hold this one.
+    openReads[localId]?()
     while sending.contains(localId) { await waitForSignal() }
+  }
+
+  private func stoppableRead<T: Sendable>(
+    localId: String, _ read: @escaping @Sendable () async throws -> T
+  ) async throws -> T {
+    guard !exclusiveQueues.contains(localId) else { throw CancellationError() }
+    let task = Task { try await read() }
+    openReads[localId] = { task.cancel() }
+    defer { openReads[localId] = nil }
+    return try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
   }
 
   public func endExclusiveQueue(localId: String) async {
@@ -1386,9 +1408,11 @@ public actor SyncEngine: SyncControlling {
         }
         // The ancestry has to be local before anything is decided, and pulling
         // it is safe with the job still queued.
-        try await pullNodes(
-          reaching: remoteHeadNodeId, localId: document.localId, convexId: convexId,
-          generation: generation)
+        try await stoppableRead(localId: document.localId) {
+          try await self.pullNodes(
+            reaching: remoteHeadNodeId, localId: document.localId, convexId: convexId,
+            generation: generation)
+        }
         try requireCurrent(generation)
         guard remoteHeadNodeId != document.localHeadNodeId else {
           // The server's head is where we already are — nothing is contended.
@@ -1498,7 +1522,9 @@ public actor SyncEngine: SyncControlling {
         return .completedAndBlock(reason: .draftHeadMoved, reconcile: true)
       }
       if response.stale, repeatsHead {
-        let remote = try await transport.getDocument(documentId: convexId)
+        let remote = try await stoppableRead(localId: document.localId) {
+          try await self.transport.getDocument(documentId: convexId)
+        }
         try requireCurrent(generation)
         guard let remote, remote.currentNodeId == job.baseHeadNodeId,
           remote.markdownHeadNodeId != remote.currentNodeId
