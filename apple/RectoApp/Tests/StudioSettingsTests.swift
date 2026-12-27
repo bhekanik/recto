@@ -285,3 +285,71 @@ struct ReadingTimeTests {
         #expect(ReadingTime.format(minutes: minutes) == expected)
     }
 }
+
+extension StudioSettingsTests {
+    private func waitForSync(_ condition: () async -> Bool) async throws {
+        for _ in 0..<300 {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("Timed out waiting for settings sync")
+    }
+
+    @Test("offline changes survive a restart and merge with newer fields on the server")
+    func offlineMerge() async throws {
+        let api = ScriptedAPI()
+        await api.respond("settings:get", json: #"{"json":"{\"theme\":\"aurora\",\"appearance\":\"light\",\"readingScale\":2,\"future\":{\"x\":[true,null]},\"aiEnabled\":1}","updatedAt":7}"#)
+        await api.respond("settings:save", json: #"{"saved":true,"updatedAt":8}"#)
+        let first = settings()
+        first.appearance = .dark
+        first.follow(owner: "a", api: api)
+        first.typewriter = true
+        first.stopFollowing()
+        #expect(!first.typewriter)
+        let next = settings()
+        defer { next.stopFollowing() }
+        next.follow(owner: "b", api: api)
+        #expect(!next.typewriter)
+        next.follow(owner: "a", api: api)
+        #expect(next.typewriter)
+        try await waitForSync { !(await api.calls(to: "settings:save")).isEmpty }
+        #expect(next.palette == .aurora)
+        #expect(next.appearance == .dark)
+        #expect(next.readingScale == 1)
+        #expect(!next.aiEnabled)
+        let calls = await api.calls(to: "settings:save")
+        let args = try #require(calls.first?.args)
+        #expect(args["expectedUpdatedAt"] == .number(7))
+        #expect(args["expectedUserId"] == .string("a"))
+        guard case .string(let json) = args["json"] else {
+            Issue.record("Missing settings payload")
+            return
+        }
+        let row = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        #expect(row["typewriter"] as? Bool == true)
+        #expect(row["appearance"] == nil && row["readingScale"] == nil)
+        #expect((row["future"] as? [String: [Any]])?["x"]?.count == 2)
+        await api.push("settings:get", json: #"{"json":"{\"theme\":\"moonlit\",\"typewriter\":false}","updatedAt":9}"#)
+        try await waitForSync { next.palette == .moonlit && !next.typewriter }
+        next.stopFollowing()
+        #expect(next.palette == .twilight)
+    }
+
+    @Test("a concurrent first save takes the other device's settings and retries only local edits")
+    func firstSaveConflict() async throws {
+        let api = ScriptedAPI()
+        await api.respond("settings:save", json: #"{"saved":false,"json":"{\"theme\":\"dawn\",\"future\":2}","updatedAt":3}"#)
+        let studio = settings()
+        defer { studio.stopFollowing() }
+        studio.follow(owner: "a", api: api)
+        studio.lint = true
+        try await waitForSync { studio.palette == .dawn }
+        await api.respond("settings:save", json: #"{"saved":true,"updatedAt":4}"#)
+        try await waitForSync { await api.calls(to: "settings:save").count == 2 }
+        let calls = await api.calls(to: "settings:save")
+        #expect(calls.first?.args["expectedUpdatedAt"] == .null)
+        #expect(calls.last?.args["expectedUpdatedAt"] == .number(3))
+        #expect(studio.lint)
+        #expect(studio.palette == .dawn)
+    }
+}

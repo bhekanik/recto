@@ -6,6 +6,8 @@ import SwiftUI
 struct CloudLibraryView: View {
     let model: RectoApplicationModel
     @State private var layout = PaneLayout()
+    @State private var owner: String?
+    @State private var frames: [UUID: CGRect] = [:]
     @State private var documents = PaneDocuments()
     /// A citation to land on once its document opens.
     @State private var pendingJump: (localId: String, offset: Int)?
@@ -89,11 +91,35 @@ struct CloudLibraryView: View {
             // the window is one surface rather than a grey band over the page.
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         }
-        .onAppear {
-            if layout.activePane?.documentId == nil { layout.setActiveDocument(model.selectedDocumentId) }
+        .onChange(of: documentIds, initial: true) { _, ids in
+            guard let account = model.authStatus.userId, let ids else { return }
+            if owner == nil {
+                owner = account
+                if var saved = PaneLayout.restore(owner: account) {
+                    saved.reconcile(ids)
+                    if model.pendingCaret != nil || model.keyboardRequest?.kind == .focusEditor {
+                        saved.setActiveDocument(model.selectedDocumentId)
+                    }
+                    layout = saved
+                    model.selectedDocumentId = saved.activePane?.documentId
+                } else {
+                    layout.setActiveDocument(model.selectedDocumentId)
+                }
+            } else if owner == account {
+                let waiting = layout.activePane?.documentId == nil && layout.activePane?.serverId != nil
+                layout.reconcile(ids)
+                if waiting { model.selectedDocumentId = layout.activePane?.documentId }
+            }
+        }
+        .onChange(of: layout) { _, current in
+            guard let owner, owner == model.authStatus.userId, let documentIds else { return }
+            var saved = current
+            saved.reconcile(documentIds)
+            saved.save(owner: owner)
         }
         .onChange(of: model.selectedDocumentId) { _, selected in
             // The sidebar and the palette open documents in the active pane.
+            guard model.selectedDocumentId == selected, model.authStatus.userId == owner else { return }
             if layout.activePane?.documentId != selected { layout.setActiveDocument(selected) }
         }
         .onChange(of: layout.activePane?.documentId) { _, active in
@@ -135,9 +161,23 @@ struct CloudLibraryView: View {
 }
 
 extension CloudLibraryView {
+    private var documentIds: [String: String?]? {
+        guard model.loadedLibraryOwner != nil else { return nil }
+        return Dictionary(uniqueKeysWithValues: model.documents.map { ($0.localId, $0.convexId) })
+    }
+
     private func documentRow(_ document: DocumentRecord) -> some View {
         let isSelected = document.localId == model.selectedDocumentId
-        return DocumentRow(document: document)
+        return HStack {
+            DocumentRow(document: document)
+            Button("Open beside", systemImage: "rectangle.split.2x1") {
+                if layout.openBeside(document.localId) { editorWantsKeyboard = true }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .help("Open beside")
+            .disabled(layout.panes.count >= PaneLayout.maxPanes)
+        }
             .tag(document.localId)
             .background(SystemSelectionHidden())
             // The design's accent wash instead of the system's solid
@@ -177,9 +217,16 @@ extension CloudLibraryView {
 
     private var commands: PaneCommands {
         PaneCommands(
-            split: { axis in layout.split(axis) },
+            split: { axis in if layout.split(axis) { editorWantsKeyboard = true } },
             close: { layout.closeActive() },
-            focus: { step in layout.focus(by: step) }
+            directional: { direction in
+                layout.focus(direction, frames: frames)
+                editorWantsKeyboard = true
+            },
+            focus: { step in
+                layout.focus(by: step)
+                editorWantsKeyboard = true
+            }
         )
     }
 
@@ -194,6 +241,8 @@ extension CloudLibraryView {
                     panes: PaneContext(
                         documents: documents, paneId: pane.id, isActive: isActive,
                         activate: { layout.activate(pane.id) }, commands: commands,
+                        state: pane,
+                        update: { change in layout.update(pane.id, documentId: localId, change: change) },
                         openDocument: openCitation,
                         pendingJump: isActive && pendingJump?.localId == localId ? pendingJump?.offset : nil,
                         clearJump: { pendingJump = nil },
@@ -215,6 +264,10 @@ extension CloudLibraryView {
                 .onTapGesture { layout.activate(pane.id) }
             }
         }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            frames[pane.id] = frame
+        }
+        .onDisappear { frames.removeValue(forKey: pane.id) }
         // With more than one pane, the one the palette and menus act on is marked.
         .overlay {
             if multiple, isActive {

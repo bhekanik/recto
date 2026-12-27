@@ -35,6 +35,7 @@ final class RectoApplicationModel {
     private(set) var startupState: StartupState = .idle
     private(set) var authStatus: AuthStatus = .loading
     private(set) var documents: [DocumentRecord] = []
+    private(set) var loadedLibraryOwner: String?
     var selectedDocumentId: String?
     var errorMessage: String?
 
@@ -183,14 +184,18 @@ final class RectoApplicationModel {
     }
 
     func refreshDocuments() async {
-        guard case .signedIn = authStatus, let library else {
+        guard case .signedIn(let owner) = authStatus, let library else {
+            loadedLibraryOwner = nil
             documents = []
             selectedDocumentId = nil
             await applyPendingOpen()
             return
         }
         do {
-            documents = try await library.documents()
+            let records = try await library.documents()
+            guard authStatus == .signedIn(userId: owner) else { return }
+            documents = records
+            loadedLibraryOwner = owner
             if selectedDocumentId == nil
                 || !documents.contains(where: { $0.localId == selectedDocumentId }) {
                 selectedDocumentId = documents.first?.localId
@@ -372,7 +377,21 @@ final class RectoApplicationModel {
     }
 
     func receiveAuthStatus(_ status: AuthStatus) async {
+        if status.userId != authStatus.userId {
+            loadedLibraryOwner = nil
+            documents = []
+            selectedDocumentId = nil
+            keyboardRequest = nil
+            pendingCaret = nil
+        }
         authStatus = status
+        if let api {
+            if case .signedIn(let userId) = status {
+                StudioSettings.shared.follow(owner: userId, api: api)
+            } else {
+                StudioSettings.shared.stopFollowing()
+            }
+        }
         followWritingStats(status)
         if case .signedOut = status { emailChallenge = nil }
         await refreshDocuments()
@@ -433,7 +452,10 @@ final class RectoApplicationModel {
         )
         store = components.store
         auth = components.auth
-        components.auth.onAccountEnd = { VimMemory.shared.forget() }
+        components.auth.onAccountEnd = {
+            StudioSettings.shared.stopFollowing()
+            VimMemory.shared.forget()
+        }
         sync = components.sync
         followNetwork()
         registry = components.registry

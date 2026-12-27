@@ -46,6 +46,7 @@ struct CloudDocumentView: View {
     @State private var chosenPresentation: Presentation?
     /// The text view is attached and in a window, so it can take the keyboard.
     @State private var editorOnScreen = false
+    @State private var viewport = PaneViewport()
 
     init(
         localId: String,
@@ -78,7 +79,8 @@ struct CloudDocumentView: View {
         }
         .onAppear {
             if chosenPresentation == nil {
-                chosenPresentation = PresentationPreference.choice(from: storedPresentation)
+                chosenPresentation = panes?.state?.mode ?? PresentationPreference.choice(from: storedPresentation)
+                if panes?.state?.mode == nil { panes?.update { $0.mode = chosenPresentation } }
             }
         }
         .task(id: localId) {
@@ -93,7 +95,7 @@ struct CloudDocumentView: View {
             let closingStorage = storage
             model = nil
             storage = nil
-            if let documents = panes?.documents {
+            if let documents = panes?.documents, closingStorage != nil {
                 Task { await documents.release(localId, storage: closingStorage) }
             } else {
                 Task { await closing?.close() }
@@ -115,6 +117,7 @@ struct CloudDocumentView: View {
 
     private func choose(_ presentation: Presentation) {
         chosenPresentation = presentation
+        panes?.update { $0.mode = presentation }
         if PresentationPreference.isStorable(presentation) {
             storedPresentation = presentation.rawValue
         }
@@ -474,6 +477,7 @@ struct CloudDocumentView: View {
                 styler: styler,
                 placeholder: "Start writing…   ⌘K for commands",
                 onAttach: { seam in
+                    viewport.attach(seam?.nsTextView, context: panes, reader: previewsReader(model, styler))
                     chrome.attach(seam)
                     vim.sync(seam: seam, presentation: styler.presentation)
                     editorOnScreen = seam != nil

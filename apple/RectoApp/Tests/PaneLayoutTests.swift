@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Recto
@@ -79,5 +80,88 @@ struct PaneLayoutTests {
         let overLimit = layout.split(.rows)
         #expect(!overLimit)
         #expect(layout.panes.count == PaneLayout.maxPanes)
+    }
+}
+
+extension PaneLayoutTests {
+    @Test("restore each pane for its account and resolve new local document IDs")
+    func restorePanes() throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var layout = PaneLayout(documentId: "a")
+        let first = layout.activePaneId
+        layout.update(first, documentId: "a") {
+            $0.mode = .vim
+            $0.selection = NSRange(location: 6, length: 3)
+            $0.scrollTop = 97
+        }
+        layout.split(.columns)
+        #expect(layout.activePane?.selection == layout.panes.first?.selection)
+        layout.update(layout.activePaneId, documentId: "a") { $0.mode = .preview }
+        layout.openBeside("b")
+        #expect(layout.activePane?.selection == nil)
+        #expect(layout.activePane?.scrollTop == 0)
+        #expect(layout.activePane?.mode == .preview)
+        layout.reconcile(["a": "serverA", "b": nil])
+        layout.save(owner: "one", defaults: defaults)
+        #expect(PaneLayout.restore(owner: "two", defaults: defaults) == nil)
+        var restored = try #require(PaneLayout.restore(owner: "one", defaults: defaults))
+        #expect(restored == layout)
+        restored.reconcile([:])
+        #expect(restored.panes.allSatisfy { $0.documentId == nil })
+        restored.reconcile(["new": "serverA"])
+        #expect(restored.panes.map(\.documentId) == ["new", "new", nil])
+        #expect(restored.panes.first?.scrollTop == 97)
+        #expect(restored.panes.first?.mode == .vim)
+    }
+
+    @Test("the nearest pane wins even when it is not next in tree order")
+    func spatial() {
+        var layout = PaneLayout(documentId: "a")
+        layout.openBeside("b")
+        layout.split(.rows)
+        let ids = layout.panes.map(\.id)
+        let frames = [ids[0]: CGRect(x: 0, y: 0, width: 100, height: 200),
+                      ids[1]: CGRect(x: 100, y: 0, width: 100, height: 100),
+                      ids[2]: CGRect(x: 100, y: 100, width: 100, height: 100)]
+        layout.focus(.left, frames: frames)
+        #expect(layout.activePaneId == ids[0])
+        layout.focus(.right, frames: frames)
+        #expect(layout.activePaneId == ids[1])
+        layout.focus(.down, frames: frames)
+        #expect(layout.activePaneId == ids[2])
+        layout.focus(.up, frames: frames)
+        #expect(layout.activePaneId == ids[1])
+        layout.focus(.left, frames: [:])
+        layout.focus(.up, frames: frames)
+        #expect(layout.activePaneId == ids[2])
+        for _ in 0..<3 { layout.split(.rows) }
+        let before = layout
+        let success = layout.openBeside("c")
+        #expect(!success)
+        #expect(layout == before)
+    }
+}
+
+extension PaneLayoutTests {
+    @MainActor
+    @Test("restore a selection safely after a remote edit and record later movements")
+    func viewport() {
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 600))
+        view.string = "draft"
+        var pane = PaneLayout.Pane(id: UUID(), documentId: "doc", selection: NSRange(location: 3, length: 20))
+        let context = PaneContext(documents: PaneDocuments(), paneId: pane.id, isActive: true,
+                                  activate: {}, commands: PaneCommands(), state: pane, update: { $0(&pane) })
+        let viewport = PaneViewport()
+        viewport.attach(view, context: context, reader: false)
+        #expect(view.selectedRange() == NSRange(location: 3, length: 2))
+        view.setSelectedRange(NSRange(location: 1, length: 0))
+        NotificationCenter.default.post(name: NSTextView.didChangeSelectionNotification, object: view)
+        #expect(pane.selection == NSRange(location: 1, length: 0))
+        viewport.attach(nil, context: nil, reader: false)
+        view.setSelectedRange(NSRange(location: 5, length: 0))
+        NotificationCenter.default.post(name: NSTextView.didChangeSelectionNotification, object: view)
+        #expect(pane.selection == NSRange(location: 1, length: 0))
     }
 }

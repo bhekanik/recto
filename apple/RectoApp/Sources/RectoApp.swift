@@ -246,9 +246,15 @@ private struct StudioCommands: Commands {
             Button(title("close-pane")) { editors.controller(in: NSApp.keyWindow)?.panes?.close() }
                 .keyboardShortcut("w", modifiers: [.control, .shift])
             Button(title("focus-next")) { editors.controller(in: NSApp.keyWindow)?.panes?.focus(1) }
-                .keyboardShortcut(.rightArrow, modifiers: [.control, .shift])
             Button(title("focus-prev")) { editors.controller(in: NSApp.keyWindow)?.panes?.focus(-1) }
+            Button(title("focus-left")) { editors.controller(in: NSApp.keyWindow)?.panes?.directional(.left) }
                 .keyboardShortcut(.leftArrow, modifiers: [.control, .shift])
+            Button(title("focus-right")) { editors.controller(in: NSApp.keyWindow)?.panes?.directional(.right) }
+                .keyboardShortcut(.rightArrow, modifiers: [.control, .shift])
+            Button(title("focus-up")) { editors.controller(in: NSApp.keyWindow)?.panes?.directional(.up) }
+                .keyboardShortcut(.upArrow, modifiers: [.control, .shift])
+            Button(title("focus-down")) { editors.controller(in: NSApp.keyWindow)?.panes?.directional(.down) }
+                .keyboardShortcut(.downArrow, modifiers: [.control, .shift])
             Divider()
             Button(title("undo-tree")) { editors.controller(in: NSApp.keyWindow)?.openHistory?(.tree) }
                 .keyboardShortcut("u", modifiers: [.control, .shift])

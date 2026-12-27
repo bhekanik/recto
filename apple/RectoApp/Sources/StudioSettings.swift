@@ -3,13 +3,12 @@ import Observation
 import RectoCoreJS
 import RectoEditor
 import RectoHistory
+import RectoSync
 import SwiftUI
 
 /// The writer's studio knobs, after the web app's `useStudioSettings`: one
 /// app-wide value, remembered across documents and launches.
 ///
-/// Each setting is its own `UserDefaults` key rather than the web's single JSON
-/// blob, so a bad value costs the writer one setting instead of all of them.
 /// Anything unreadable falls back to the web's default.
 @MainActor
 @Observable
@@ -135,51 +134,55 @@ final class StudioSettings {
     }
 
     var palette: Palette {
-        didSet { defaults.set(palette.rawValue, forKey: Key.palette) }
+        didSet { storeSynced(palette.rawValue, key: Key.palette) }
     }
 
     /// Serif by default on the Mac, unlike the web's sans: Source Serif 4 is
     /// what the native editor was designed around, and changing a writer's
     /// face on update is not this setting's job.
     var readingFont: ReadingFont {
-        didSet { defaults.set(readingFont.rawValue, forKey: Key.readingFont) }
+        didSet { storeSynced(readingFont.rawValue, key: Key.readingFont) }
     }
 
     /// AI is opt-in, off until the writer turns it on and accepts the notice.
     var aiEnabled: Bool {
-        didSet { defaults.set(aiEnabled, forKey: Key.aiEnabled) }
+        didSet { storeSynced(aiEnabled, key: Key.aiEnabled) }
     }
 
     var aiTransformMode: AITransformMode {
-        didSet { defaults.set(aiTransformMode.rawValue, forKey: Key.aiTransformMode) }
+        didSet { storeSynced(aiTransformMode.rawValue, key: Key.aiTransformMode) }
     }
 
     /// Compare splits by word or by line.
     var diffGranularity: DiffGranularity {
-        didSet { defaults.set(diffGranularity.rawValue, forKey: Key.diffGranularity) }
+        didSet { storeSynced(diffGranularity.rawValue, key: Key.diffGranularity) }
     }
 
     var diffLayout: DiffLayout {
-        didSet { defaults.set(diffLayout.rawValue, forKey: Key.diffLayout) }
+        didSet { storeSynced(diffLayout.rawValue, key: Key.diffLayout) }
     }
 
     /// Dim everything but the sentence or paragraph being written (plan 003).
     var focusDim: Bool {
-        didSet { defaults.set(focusDim, forKey: Key.focusDim) }
+        didSet { storeSynced(focusDim, key: Key.focusDim) }
     }
 
     var focusDimScope: FocusDimScope {
-        didSet { defaults.set(focusDimScope.rawValue, forKey: Key.focusDimScope) }
+        didSet { storeSynced(focusDimScope.rawValue, key: Key.focusDimScope) }
     }
 
     /// The prose linter's master switch; off until the writer wants it (plan 004).
     var lint: Bool {
-        didSet { defaults.set(lint, forKey: Key.lint) }
+        didSet { storeSynced(lint, key: Key.lint) }
     }
 
     /// Per-category switches, all on, so turning the linter on shows everything.
     private(set) var lintCategories: Set<LintCategory> {
         didSet {
+            if sync != nil || applying {
+                syncedSettingChanged()
+                return
+            }
             for category in LintCategory.allCases {
                 defaults.set(lintCategories.contains(category), forKey: Key.lintCategory(category))
             }
@@ -188,34 +191,34 @@ final class StudioSettings {
 
     /// Rich paste turns HTML (Word, Docs, the web) into Markdown (plan 007).
     var smartPaste: Bool {
-        didSet { defaults.set(smartPaste, forKey: Key.smartPaste) }
+        didSet { storeSynced(smartPaste, key: Key.smartPaste) }
     }
 
     var previewVariant: PreviewVariant {
-        didSet { defaults.set(previewVariant.rawValue, forKey: Key.previewVariant) }
+        didSet { storeSynced(previewVariant.rawValue, key: Key.previewVariant) }
     }
 
     /// Per-document word goal. 0 = no goal, which hides the widget.
     private(set) var wordGoalTarget: Int {
-        didSet { defaults.set(wordGoalTarget, forKey: Key.wordGoalTarget) }
+        didSet { storeSynced(wordGoalTarget, key: Key.wordGoalTarget) }
     }
 
     /// Daily word goal. 0 = no daily goal.
     private(set) var dailyGoalTarget: Int {
-        didSet { defaults.set(dailyGoalTarget, forKey: Key.dailyGoalTarget) }
+        didSet { storeSynced(dailyGoalTarget, key: Key.dailyGoalTarget) }
     }
 
     /// Direction of both goals.
     var wordGoalKind: GoalKind {
-        didSet { defaults.set(wordGoalKind.rawValue, forKey: Key.wordGoalKind) }
+        didSet { storeSynced(wordGoalKind.rawValue, key: Key.wordGoalKind) }
     }
 
     var goalScope: GoalScope {
-        didSet { defaults.set(goalScope.rawValue, forKey: Key.goalScope) }
+        didSet { storeSynced(goalScope.rawValue, key: Key.goalScope) }
     }
 
     var goalStyle: GoalStyle {
-        didSet { defaults.set(goalStyle.rawValue, forKey: Key.goalStyle) }
+        didSet { storeSynced(goalStyle.rawValue, key: Key.goalStyle) }
     }
 
     /// Text-zoom multiplier for the reading column, 0.8…2.0.
@@ -224,11 +227,11 @@ final class StudioSettings {
     }
 
     var spellcheck: Bool {
-        didSet { defaults.set(spellcheck, forKey: Key.spellcheck) }
+        didSet { storeSynced(spellcheck, key: Key.spellcheck) }
     }
 
     var typewriter: Bool {
-        didSet { defaults.set(typewriter, forKey: Key.typewriter) }
+        didSet { storeSynced(typewriter, key: Key.typewriter) }
     }
 
     var showToolbar: Bool {
@@ -246,9 +249,9 @@ final class StudioSettings {
     }
 
     /// The toolbar and status bar fade while the writer types and come back
-    /// when the pointer moves. Native only; on by default.
+    /// when the pointer moves.
     var quietChrome: Bool {
-        didSet { defaults.set(quietChrome, forKey: Key.quietChrome) }
+        didSet { storeSynced(quietChrome, key: Key.quietChrome) }
     }
 
     /// The notes (writing flags) panel stays open through Go to and document
@@ -272,15 +275,17 @@ final class StudioSettings {
 
     /// Focus blur: the caret's line sharp and centred, every other line
     /// blurred more the further away it is. Brings typewriter scrolling with
-    /// it while on. Native only; off by default.
+    /// it while on.
     var focusBlur: Bool {
-        didSet { defaults.set(focusBlur, forKey: Key.focusBlur) }
+        didSet { storeSynced(focusBlur, key: Key.focusBlur) }
     }
 
     /// What the OS is showing right now; only consulted while `appearance` is
     /// `.system`.
     private(set) var systemAppearance: ResolvedAppearance
 
+    @ObservationIgnored private var sync: StudioSettingsSync?
+    @ObservationIgnored private var applying = false
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let readSystemAppearance: @MainActor () -> ResolvedAppearance
     @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
@@ -485,5 +490,263 @@ final class StudioSettings {
             convertsPastedHTML: smartPaste,
             showsSheet: showsSheet
         )
+    }
+}
+
+@MainActor
+protocol StudioProofingFields: AnyObject {
+    var syncedVariety: String { get set }
+    var syncedAudience: String { get set }
+    var dictionary: [String] { get set }
+    var checksOff: [String] { get set }
+}
+
+extension StudioSettings {
+    private func storeSynced(_ value: Any, key: String) {
+        guard !applying else { return }
+        if sync != nil { syncedSettingChanged() }
+        else { defaults.set(value, forKey: key) }
+    }
+
+    func syncedSettingChanged() {
+        guard !applying else { return }
+        sync?.changed()
+    }
+
+    func follow(owner: String, api: any RectoAPI) {
+        if sync?.owner == owner, sync?.api === api { return }
+        stopFollowing()
+        let session = StudioSettingsSync(settings: self, defaults: defaults, owner: owner, api: api)
+        sync = session
+        session.start()
+    }
+
+    func stopFollowing() {
+        guard let sync else { return }
+        sync.stop()
+        self.sync = nil
+        applySynced(sync.local)
+    }
+
+    var syncedValues: [String: Any] {
+        var values: [String: Any] = [
+            "theme": palette.rawValue, "readingFont": readingFont.rawValue,
+            "spellcheck": spellcheck, "smartPaste": smartPaste,
+            "diffGranularity": diffGranularity.rawValue, "diffLayout": diffLayout.rawValue,
+            "wordGoalTarget": wordGoalTarget, "wordGoalKind": wordGoalKind.rawValue,
+            "dailyGoalTarget": dailyGoalTarget, "goalStyle": goalStyle.rawValue, "goalScope": goalScope.rawValue,
+            "typewriter": typewriter, "focusDim": focusDim, "focusDimScope": focusDimScope.rawValue,
+            "focusBlur": focusBlur, "quietChrome": quietChrome,
+            "lint": lint, "lintCategories": Dictionary(uniqueKeysWithValues: LintCategory.allCases.map {
+                ($0.rawValue, lintCategories.contains($0))
+            }),
+            "previewVariant": previewVariant.rawValue, "aiEnabled": aiEnabled, "aiTransformMode": aiTransformMode.rawValue
+        ]
+        if let fields = self as? any StudioProofingFields {
+            values["englishVariety"] = fields.syncedVariety
+            values["readingAudience"] = fields.syncedAudience
+            values["dictionary"] = fields.dictionary
+            values["checksOff"] = fields.checksOff
+        }
+        return values
+    }
+
+    fileprivate func applySynced(_ values: [String: Any]) {
+        applying = true
+        defer { applying = false }
+        func choice<T: RawRepresentable>(_ key: String, _ property: ReferenceWritableKeyPath<StudioSettings, T>) where T.RawValue == String {
+            if let raw = values[key] as? String, let value = T(rawValue: raw) { self[keyPath: property] = value }
+        }
+        func boolean(_ value: Any?) -> Bool? {
+            guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+            return n.boolValue
+        }
+        func goal(_ key: String) -> Int? {
+            guard let n = values[key] as? NSNumber, boolean(n) == nil, n.doubleValue < Double(Int.max) else { return nil }
+            return WritingGoals.clampTarget(n.doubleValue)
+        }
+        choice("theme", \.palette)
+        choice("readingFont", \.readingFont)
+        choice("diffGranularity", \.diffGranularity)
+        choice("diffLayout", \.diffLayout)
+        choice("wordGoalKind", \.wordGoalKind)
+        choice("goalStyle", \.goalStyle)
+        choice("goalScope", \.goalScope)
+        choice("focusDimScope", \.focusDimScope)
+        choice("previewVariant", \.previewVariant)
+        choice("aiTransformMode", \.aiTransformMode)
+        if let target = goal("wordGoalTarget") { wordGoalTarget = target }
+        if let target = goal("dailyGoalTarget") { dailyGoalTarget = target }
+        if let value = boolean(values["spellcheck"]) { spellcheck = value }
+        if let value = boolean(values["smartPaste"]) { smartPaste = value }
+        if let value = boolean(values["typewriter"]) { typewriter = value }
+        if let value = boolean(values["focusDim"]) { focusDim = value }
+        if let value = boolean(values["focusBlur"]) { focusBlur = value }
+        if let value = boolean(values["quietChrome"]) { quietChrome = value }
+        if let value = boolean(values["lint"]) { lint = value }
+        if let value = boolean(values["aiEnabled"]) { aiEnabled = value }
+        if let categories = values["lintCategories"] as? [String: Any] {
+            for category in LintCategory.allCases {
+                guard let enabled = boolean(categories[category.rawValue]) else { continue }
+                if enabled { lintCategories.insert(category) } else { lintCategories.remove(category) }
+            }
+        }
+        if let fields = self as? any StudioProofingFields {
+            if let value = values["englishVariety"] as? String { fields.syncedVariety = value }
+            if let value = values["readingAudience"] as? String { fields.syncedAudience = value }
+            if let value = values["dictionary"] as? [String] { fields.dictionary = value }
+            if let value = values["checksOff"] as? [String] { fields.checksOff = value }
+        }
+    }
+}
+
+@MainActor
+private final class StudioSettingsSync {
+    struct Row: Decodable {
+        let json: String
+        let updatedAt: Double
+    }
+
+    struct Result: Decodable {
+        let saved: Bool
+        let json: String?
+        let updatedAt: Double?
+    }
+
+    let owner: String
+    let api: any RectoAPI
+    let local: [String: Any]
+    private weak var settings: StudioSettings?
+    private let defaults: UserDefaults
+    private var key: String { "studio.account.\(owner)" }
+    private var previous: [String: Any] = [:]
+    private var dirty: Set<String> = []
+    private var remote: [String: Any]?
+    private var stamp: Double?
+    private var subscription: Task<Void, Never>?
+    private var writer: Task<Void, Never>?
+
+    init(settings: StudioSettings, defaults: UserDefaults, owner: String, api: any RectoAPI) {
+        self.settings = settings
+        self.defaults = defaults
+        self.owner = owner
+        self.api = api
+        local = settings.syncedValues
+    }
+
+    func start() {
+        if let cache = defaults.dictionary(forKey: key), let values = cache["values"] as? [String: Any] {
+            dirty = Set(cache["dirty"] as? [String] ?? []).intersection(local.keys)
+            settings?.applySynced(values)
+        }
+        previous = settings?.syncedValues ?? local
+        subscription = Task { [weak self, api, owner] in
+            while !Task.isCancelled {
+                let rows: AsyncThrowingStream<Row?, any Error> = await api.subscribe(
+                    "settings:get", args: ["expectedUserId": .string(owner)])
+                do {
+                    for try await row in rows {
+                        guard !Task.isCancelled, let self else { return }
+                        try receive(row)
+                    }
+                } catch {}
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    func stop() {
+        subscription?.cancel()
+        subscription = nil
+        writer?.cancel()
+    }
+
+    deinit {
+        subscription?.cancel()
+        writer?.cancel()
+    }
+
+    func changed() {
+        guard let settings else { return }
+        let current = settings.syncedValues
+        for (key, value) in current where (value as? NSObject)?.isEqual(previous[key]) != true {
+            dirty.insert(key)
+        }
+        previous = current
+        persist()
+        schedule()
+    }
+
+    private func persist() {
+        defaults.set(["values": previous, "dirty": Array(dirty)], forKey: key)
+    }
+
+    private func receive(_ row: Row?) throws {
+        if let stamp, (row?.updatedAt ?? 0) <= stamp { return }
+        if let row {
+            guard let fields = try JSONSerialization.jsonObject(with: Data(row.json.utf8)) as? [String: Any] else {
+                throw CocoaError(.propertyListReadCorrupt)
+            }
+            remote = fields
+            stamp = row.updatedAt
+            settings?.applySynced(fields.filter { !dirty.contains($0.key) })
+            previous = settings?.syncedValues ?? previous
+        } else {
+            remote = [:]
+        }
+        persist()
+        schedule()
+    }
+
+    private func schedule() {
+        guard subscription != nil, writer == nil, (!dirty.isEmpty || stamp == nil), remote != nil else { return }
+        writer = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            defer {
+                writer = nil
+                schedule()
+            }
+            do {
+                try await save()
+            } catch {
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    private func save() async throws {
+        guard var payload = remote else { return }
+        let edits = previous.filter { stamp == nil || dirty.contains($0.key) }
+        for (name, value) in edits {
+            if name == "lintCategories", let old = payload[name] as? [String: Any], let new = value as? [String: Any] {
+                payload[name] = old.merging(new) { _, value in value }
+            } else {
+                payload[name] = value
+            }
+        }
+        for name in ["appearance", "readingScale", "formattingToolbar", "sideTool"] { payload[name] = nil }
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let result: Result = try await api.mutation("settings:save", args: [
+            "expectedUserId": .string(owner),
+            "expectedUpdatedAt": stamp.map(ConvexValue.number) ?? .null,
+            "json": .string(String(decoding: data, as: UTF8.self))
+        ])
+        try Task.checkCancellation()
+        if result.saved, let updated = result.updatedAt {
+            for (name, value) in edits where (value as? NSObject)?.isEqual(previous[name]) == true {
+                dirty.remove(name)
+            }
+            if (stamp ?? 0) <= updated {
+                stamp = updated
+                remote = payload
+            } else if let remote {
+                settings?.applySynced(remote.filter { !dirty.contains($0.key) })
+                previous = settings?.syncedValues ?? previous
+            }
+            persist()
+        } else if let json = result.json, let updated = result.updatedAt {
+            try receive(Row(json: json, updatedAt: updated))
+        }
     }
 }

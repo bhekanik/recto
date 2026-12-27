@@ -5,6 +5,7 @@ import SwiftUI
 struct PaneCommands {
     var split: (PaneLayout.Axis) -> Void = { _ in }
     var close: () -> Void = {}
+    var directional: (PaneLayout.Direction) -> Void = { _ in }
     var focus: (Int) -> Void = { _ in }
 }
 
@@ -16,6 +17,8 @@ struct PaneContext {
     /// The writer moved into this pane (a click, the caret).
     let activate: () -> Void
     let commands: PaneCommands
+    var state: PaneLayout.Pane?
+    var update: ((inout PaneLayout.Pane) -> Void) -> Void = { _ in }
     /// Open another synced document (by server id) in the active pane, at a
     /// UTF-16 offset: a related passage's citation.
     var openDocument: (String, Int) -> Void = { _, _ in }
@@ -42,18 +45,19 @@ struct PaneTreeView<Leaf: View>: View {
         switch node {
         case .pane(let pane):
             leaf(pane)
-        case .split(_, let axis, let children):
+        case .split(let id, let axis, let children):
             if axis == .columns {
-                HSplitView { branches(children) }
+                HSplitView { branches(children, id: id) }
             } else {
-                VSplitView { branches(children) }
+                VSplitView { branches(children, id: id) }
             }
         }
     }
 
-    private func branches(_ children: [PaneLayout.Node]) -> some View {
+    private func branches(_ children: [PaneLayout.Node], id: UUID) -> some View {
         ForEach(children, id: \.key) { child in
             PaneTreeView(node: child, leaf: leaf)
+                .background(SplitPersistence(id: id))
         }
     }
 }
@@ -64,6 +68,80 @@ extension PaneLayout.Node {
         switch self {
         case .pane(let pane): pane.id
         case .split(let id, _, _): id
+        }
+    }
+}
+
+private struct SplitPersistence: NSViewRepresentable {
+    let id: UUID
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func updateNSView(_ view: Probe, context: Context) {
+        view.name = "Recto.split.\(id)"
+        view.connect()
+    }
+
+    final class Probe: NSView {
+        var name = ""
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            connect()
+        }
+
+        func connect() {
+            var ancestor = superview
+            while let view = ancestor {
+                if let split = view as? NSSplitView {
+                    if split.autosaveName != name { split.autosaveName = name }
+                    return
+                }
+                ancestor = view.superview
+            }
+        }
+    }
+}
+
+@MainActor
+final class PaneViewport: NSObject {
+    private weak var text: NSTextView?
+    private var context: PaneContext?
+
+    func attach(_ view: NSTextView?, context: PaneContext?, reader: Bool) {
+        NotificationCenter.default.removeObserver(self)
+        self.context = nil
+        text = view
+        guard let view, let context, let pane = context.state, !reader else { return }
+        if context.pendingCaret == nil, context.pendingJump == nil {
+            if let selection = pane.selection {
+                let count = view.string.utf16.count
+                let start = min(max(0, selection.location), count)
+                view.setSelectedRange(NSRange(location: start, length: min(max(0, selection.length), count - start)))
+            }
+            if let clip = view.enclosingScrollView?.contentView, pane.scrollTop > 0 {
+                view.layoutSubtreeIfNeeded()
+                var bounds = clip.bounds
+                bounds.origin.y = pane.scrollTop
+                clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            }
+        }
+        self.context = context
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(capture), name: NSTextView.didChangeSelectionNotification, object: view)
+        if let clip = view.enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            center.addObserver(self, selector: #selector(capture), name: NSView.boundsDidChangeNotification, object: clip)
+        }
+    }
+
+    @objc private func capture() {
+        guard let text else { return }
+        let selection = text.selectedRange()
+        let scrollTop = max(0, text.enclosingScrollView?.contentView.bounds.minY ?? 0)
+        context?.update {
+            $0.selection = selection
+            $0.scrollTop = scrollTop
         }
     }
 }

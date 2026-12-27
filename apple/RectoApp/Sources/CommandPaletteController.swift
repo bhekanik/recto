@@ -376,6 +376,10 @@ final class CommandPaletteController {
             editor?.panes?.focus(1)
         case "focus-prev":
             editor?.panes?.focus(-1)
+        case "focus-left": editor?.panes?.directional(.left)
+        case "focus-right": editor?.panes?.directional(.right)
+        case "focus-up": editor?.panes?.directional(.up)
+        case "focus-down": editor?.panes?.directional(.down)
         case "checkpoint":
             // After the palette's close, so the name prompt is not modal over it.
             Task { @MainActor in editor?.checkpoint?() }
