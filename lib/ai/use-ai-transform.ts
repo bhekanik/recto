@@ -9,6 +9,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
+import { targetKeeper } from "@/lib/markdown/kept-markup";
 import { isShownFormOf } from "@/lib/markdown/normalize";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { applyTransform, type TransformRange } from "./apply-transform";
@@ -19,6 +20,9 @@ import { readSyncedSource } from "./synced-source";
 
 const SELECT_AGAIN =
 	"The document changed after you selected the text. Select it again.";
+
+const ADDS_A_TARGET =
+	"The rewrite added or changed a link, an image, a note or HTML, so it was not used. Try again.";
 
 export type AiTransformStatus =
 	| "idle"
@@ -96,6 +100,7 @@ type TransformCommitController = Pick<
 
 type TransformCommitResult =
 	| { status: "source-changed" }
+	| { status: "target-added" }
 	| {
 			status: "committed";
 			nodeId: string | null;
@@ -120,6 +125,9 @@ function commitTransformAtCurrentSource(args: {
 		return { status: "source-changed" };
 	}
 	const aiMarkdown = normalizeMarkdown(args.nextMarkdown);
+	if (!targetKeeper(args.sourceMarkdown)(aiMarkdown)) {
+		return { status: "target-added" };
+	}
 	const nodeId = args.controller.commitProgrammatic(aiMarkdown, {
 		origin: args.origin,
 	});
@@ -775,6 +783,17 @@ export function useAiTransform(args: {
 				);
 				return;
 			}
+			if (commit.status === "target-added") {
+				ownerRef.current.finish(ticket);
+				unresolvedRef.current = null;
+				setState({
+					...INITIAL,
+					status: "error",
+					error: ADDS_A_TARGET,
+					canRetry: true,
+				});
+				return;
+			}
 			if (commit.status === "source-changed") {
 				ownerRef.current.finish(ticket);
 				unresolvedRef.current = null;
@@ -944,6 +963,16 @@ export function useAiTransform(args: {
 				nextMarkdown,
 				origin: `ai:${unresolved.instructionLabel}`,
 			});
+			if (commit.status === "target-added") {
+				unresolvedRef.current = null;
+				setState({
+					...INITIAL,
+					status: "error",
+					error: ADDS_A_TARGET,
+					canRetry: true,
+				});
+				return;
+			}
 			if (commit.status === "source-changed") {
 				unresolvedRef.current = null;
 				setState({

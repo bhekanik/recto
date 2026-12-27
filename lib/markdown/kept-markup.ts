@@ -1,6 +1,7 @@
 import type { Nodes } from "mdast";
 import { visit } from "unist-util-visit";
 
+import { bodyOf } from "./frontmatter";
 import { parseMarkdown, readTree } from "./parse";
 import { textOf } from "./visible-text";
 
@@ -120,4 +121,49 @@ export function markupKeeper(
 			)
 		);
 	};
+}
+
+function targetsIn(markdown: string): Map<string, number> {
+	const root = bodyOf(readTree(markdown), markdown);
+	const addresses = new Map<string, string>();
+	visit(root, "definition", ({ identifier, url }) => {
+		if (!addresses.has(identifier)) addresses.set(identifier, url);
+	});
+	const targets = new Map<string, number>();
+	const count = (...target: (string | undefined)[]) => {
+		const key = JSON.stringify(target);
+		targets.set(key, (targets.get(key) ?? 0) + 1);
+	};
+	visit(root, (node) => {
+		switch (node.type) {
+			case "image":
+			case "link":
+				count(node.type, node.url);
+				break;
+			case "imageReference":
+				count("image", addresses.get(node.identifier));
+				break;
+			case "linkReference":
+				count("link", addresses.get(node.identifier));
+				break;
+			case "definition":
+				count(node.type, node.identifier, node.url);
+				break;
+			case "footnoteDefinition":
+				count(node.type, node.identifier);
+				break;
+			case "html":
+				count(node.type, node.value);
+				break;
+		}
+	});
+	return targets;
+}
+
+export function targetKeeper(draft: string): (changed: string) => boolean {
+	const old = targetsIn(draft);
+	return (changed) =>
+		[...targetsIn(changed)].every(
+			([target, count]) => count <= (old.get(target) ?? 0),
+		);
 }

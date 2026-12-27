@@ -11,7 +11,13 @@ import type { Mode } from "@/lib/modes/types";
 import { textEdits } from "@/lib/review/merge";
 import { toast } from "@/lib/ui/toast";
 import type { DocumentModelRegistry } from "@/lib/workspace/document-registry";
-import { adding, addingAll, choosing, removing } from "./edits";
+import {
+	adding,
+	addingAll,
+	choosing,
+	removing,
+	withoutNewTargets,
+} from "./edits";
 import { followThroughBlocks, isSamePassage } from "./follow";
 import {
 	type AlternativeGroup,
@@ -44,6 +50,8 @@ const PASSAGE_CHANGED = "The passage changed. Select it again.";
 const ONE_PARAGRAPH = "Select words in one paragraph to compare.";
 const BREAKS_FORMATTING =
 	"This wording would break the formatting around it, so it was not used.";
+const ADDS_A_TARGET =
+	"A wording that added or changed a link, an image, a note or HTML was left out.";
 const NOT_KEPT =
 	"The draft changed, so the wording was not kept. Choose it again.";
 
@@ -661,9 +669,12 @@ export function useAlternatives({
 				return false;
 			}
 			const state = stateOn(markdown, target.controller);
+			const fair = withoutNewTargets(state, texts, scope, range, markdown);
+			if (fair.length < texts.length) toast(ADDS_A_TARGET, "info");
+			if (fair.length === 0) return false;
 			const next = addingAll(
 				state,
-				texts,
+				fair,
 				"ai",
 				scope,
 				range.from,

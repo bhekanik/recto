@@ -15,6 +15,7 @@ import {
 	removing,
 	removingRanges,
 	reviving,
+	withoutNewTargets,
 } from "./edits";
 import {
 	emptyWritingState,
@@ -67,6 +68,57 @@ function choose(from: { state: WritingState; markdown: string }, at: number) {
 	if (!group || !id) throw new Error("no wording");
 	return choosing(from.state, id, group.id, from.markdown);
 }
+
+describe("wordings that bring their own link or image", () => {
+	const passage = "Pay [us](https://us.example) today.";
+	const markdown = `One.\n\n${passage}\n\nTwo.\n\nSee [it][bank].\n\n[bank]: https://bank.example\n`;
+	const fair = [
+		"Settle with [us](https://us.example) now.",
+		"Pay us in `![](x)`.",
+	];
+	const texts = [
+		...fair,
+		"Pay ![](https://c.example/x) now.",
+		"Pay [us][bank] today.",
+		"[bank]: https://evil.example",
+	];
+	const kept = (
+		from: { state: WritingState; markdown: string },
+		wordings = texts,
+	) => {
+		const [group] = from.state.alternatives;
+		if (!group) throw new Error("no passage");
+		const { location, length } = group;
+		const range = { from: location, to: location + length };
+		return withoutNewTargets(
+			from.state,
+			wordings,
+			"word",
+			range,
+			from.markdown,
+		);
+	};
+
+	it("are left out, and the others stay", () => {
+		expect(kept(start(markdown, passage, ["Pay us."]))).toEqual(fair);
+	});
+
+	it("are measured against the wording that is in the text", () => {
+		const shown = choose(start(markdown, passage, ["Pay us."]), 1);
+		if (!shown) throw new Error("not chosen");
+		expect(kept(shown)).toEqual(fair.slice(1));
+	});
+
+	it("do not take long to find in a long draft", () => {
+		const long = "A [link](https://a.example) here.\n\n".repeat(3_000);
+		const from = start(markdown + long, passage, ["Pay us."]);
+		const wordings = texts.slice(0, -1);
+		kept(from, wordings);
+		const started = performance.now();
+		expect(kept(from, wordings)).toEqual(fair);
+		expect(performance.now() - started).toBeLessThan(1_000);
+	});
+});
 
 describe("alternative edits on the web, as on the Mac", () => {
 	const text = "Like a thumbtack, for example, and the tension.";

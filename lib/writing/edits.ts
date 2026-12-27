@@ -1,4 +1,5 @@
 import { type Edit, halfMarksFinder } from "../markdown/cut-marks";
+import { targetKeeper } from "../markdown/kept-markup";
 import {
 	type Surroundings,
 	spliceBack,
@@ -167,6 +168,44 @@ export function addingAll(
 			next;
 	}
 	return next;
+}
+
+export function withoutNewTargets(
+	state: WritingState,
+	texts: readonly string[],
+	scope: AlternativeGroup["scope"],
+	range: { from: number; to: number },
+	markdown: string,
+): string[] {
+	const isHere = ({ detached, location, length }: AlternativeGroup) =>
+		!detached && location === range.from && location + length === range.to;
+	const groups = state.alternatives.filter(isHere);
+	const known = groups.flatMap(({ candidates }) => candidates);
+	const { draft, shift } = surroundings(markdown, range, [
+		...texts,
+		...known.map(({ text }) => text),
+	]);
+	const [from, to] = [range.from - shift, range.to - shift];
+	const local = {
+		...emptyWritingState(),
+		alternatives: groups.map((group) => ({ ...group, location: from })),
+	};
+	const keeps = targetKeeper(draft);
+	return texts.filter((typed) => {
+		const text = onOneLine(typed);
+		const added = adding(local, text, "ai", scope, from, to, draft, () =>
+			crypto.randomUUID(),
+		);
+		const group = added?.alternatives[0];
+		const wording = group?.candidates.find((one) => one.text === text);
+		const chosen =
+			added && group && wording
+				? choosing(added, wording.id, group.id, draft)
+				: null;
+		return keeps(
+			chosen?.markdown ?? draft.slice(0, from) + text + draft.slice(to),
+		);
+	});
 }
 
 /**
