@@ -1138,7 +1138,9 @@ public actor DocumentSession {
       editorTitleLaneOwnsDraft = self.document?.editorIngressRevision != nil
     }
     guard let document else { return }
-    guard !document.hasLocalDraft else { throw StoreError.hasLocalWork(documentLocalId) }
+    guard !document.hasLocalDraft, !document.holdsServerDraft else {
+      throw StoreError.hasLocalWork(documentLocalId)
+    }
     let base = document.localHeadNodeId
     let draftRevision = document.draftRevision
 
