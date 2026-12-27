@@ -1,11 +1,9 @@
-import {
-	bodyIn,
-	type Edit,
-	halfMarksFinder,
-	marksCutBy,
-} from "../markdown/cut-marks";
+import { type Edit, halfMarksFinder } from "../markdown/cut-marks";
+import { addsHeader } from "../markdown/frontmatter";
 import { harmlessWords, targetKeeper } from "../markdown/kept-markup";
+import { normalizeMarkdown } from "../markdown/normalize";
 import {
+	fitsAsWritten,
 	type Surroundings,
 	spliceBack,
 	spliceMarkdown,
@@ -23,6 +21,9 @@ import type {
 import { emptyWritingState, mapWritingState } from "./state";
 
 type Place = { location: number; length: number };
+const STARTS_WITH_RULE =
+	/^\uFEFF?\s*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})(?:[\r\n]|$)/;
+
 type Turn = { group: AlternativeGroup; around: Surroundings; edits: Edit[] };
 
 /** The ghost under `location`, edges included (`WritingState.ghost(containing:)`). */
@@ -225,30 +226,26 @@ export function fittingAsWritten(
 	range: { from: number; to: number },
 	texts: readonly string[],
 ): string[] {
-	const isHarmless = harmlessWords(markdown, range);
-	const doubtful = texts.filter((text) => !isHarmless(text));
-	if (doubtful.length === 0) return [...texts];
-	const around = surroundings(markdown, range, doubtful, { isLocal: true });
+	const around = surroundings(markdown, range, texts, { isLocal: true });
 	const { draft, shift } = around;
-	const [from, to] = [range.from - shift, range.to - shift];
-	const { starts, ends, shared } = marksCutBy(bodyIn(draft), draft, {
-		from,
-		to,
-	});
-	const whole = {
-		from: Math.min(from, ...starts.slice(shared).map((mark) => mark.from)),
-		to: Math.max(to, ...ends.slice(shared).map((mark) => mark.to)),
-	};
+	const place = { from: range.from - shift, to: range.to - shift };
 	const keeps = targetKeeper(draft, markdown);
-	return texts.filter((text) => {
-		if (isHarmless(text)) return true;
-		const written = draft.slice(0, from) + text + draft.slice(to);
-		const passage =
-			draft.slice(whole.from, from) + text + draft.slice(to, whole.to);
-		return (
-			keeps(written) && spliceBack(around, whole, passage)?.markdown === written
-		);
-	});
+	const putIn = (
+		into: string,
+		{ from, to }: { from: number; to: number },
+		text: string,
+	) => into.slice(0, from) + text + into.slice(to);
+	const hidesText = (written: string) =>
+		STARTS_WITH_RULE.test(written) &&
+		(addsHeader(markdown, written) ||
+			addsHeader(markdown, normalizeMarkdown(written)));
+	return texts.filter(
+		(text) =>
+			text.trim() !== "" &&
+			keeps(putIn(draft, place, text)) &&
+			fitsAsWritten(around, place, text) &&
+			!hidesText(putIn(markdown, range, text)),
+	);
 }
 
 /**
@@ -462,6 +459,7 @@ export function choosing(
 		})),
 		groupId,
 	);
+	if (addsHeader(markdown, next.markdown)) return null;
 	const alternatives = next.state.alternatives.map((one) =>
 		one.id === groupId ? moved(shift, turn.group) : one,
 	);

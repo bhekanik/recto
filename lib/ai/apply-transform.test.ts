@@ -262,6 +262,67 @@ describe("applyRewrite", () => {
 		});
 	});
 
+	it.each([
+		"![old]",
+		"[old]",
+		"![x][old]",
+		"[x][old]",
+	])("does not let a plain word turn %j into a link or an image", (reference) => {
+		const doc = `See ${reference} here.\n\n[bank]: https://bank.example/p.png\n`;
+		const from = doc.indexOf("old");
+		const rewrite = applyRewrite(doc, { from, to: from + 3 }, "bank");
+		const html = rewrite.ok ? renderPreviewHtml(rewrite.markdown) : "";
+		expect(html).not.toMatch(/<img|<a /);
+		if (rewrite.ok) expect(html).toContain("bank]");
+	});
+
+	it.each([
+		["a rule", "Intro.\n\nBody: important.\n\n---\n\nAfter.\n"],
+		["a rule of stars", "Intro.\n\nBody: important.\n\n***\n\nAfter.\n"],
+		[
+			"Windows line ends",
+			"Intro.\r\n\r\nBody: important.\r\n\r\n---\r\n\r\nAfter.\r\n",
+		],
+		[
+			"a byte order mark",
+			"\uFEFFIntro.\n\nBody: important.\n\n---\n\nAfter.\n",
+		],
+	])("does not let a reply start a header in a draft with %s", (_, doc) => {
+		const from = doc.indexOf("Intro.");
+		for (const reply of ["---\ntitle: Title", "***\ntitle: Title"]) {
+			expect(applyRewrite(doc, { from, to: from + 6 }, reply)).toEqual({
+				ok: false,
+				reason: "cannot_splice",
+			});
+		}
+	});
+
+	it("does not let a reply turn text between two rules into a header", () => {
+		const doc = "***\n\nIntro.\n\n***\n\nAfter.\n";
+		const from = doc.indexOf("Intro.");
+		expect(applyRewrite(doc, { from, to: from + 6 }, "title: x")).toEqual({
+			ok: false,
+			reason: "cannot_splice",
+		});
+	});
+
+	it("keeps the lists below a rule that the reply starts with", () => {
+		const doc = "Intro.\n\n- one\n- two\n";
+		expect(applyRewrite(doc, { from: 0, to: 6 }, "---\n\nNew.")).toEqual({
+			ok: true,
+			markdown: "---\n\nNew.\n\n- one\n- two\n",
+		});
+	});
+
+	it("still rewrites the text below a header that the draft has", () => {
+		const doc = "---\ntitle: Old\n---\n\nBody.\n";
+		const from = doc.indexOf("Body.");
+		expect(applyRewrite(doc, { from, to: from + 5 }, "New.")).toEqual({
+			ok: true,
+			markdown: doc.replace("Body.", "New."),
+		});
+	});
+
 	it("throws on a range outside the draft", () => {
 		expect(() => applyRewrite("abc", { from: 0, to: 9 }, "x")).toThrow(
 			/out of bounds/,

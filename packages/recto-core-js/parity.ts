@@ -225,6 +225,26 @@ expect(
 	wordings.slice(0, 1),
 	"fittingWordings leaves out the unsafe replies",
 );
+const bypasses = [
+	["See ![old].\n\n[bank]: https://bank.example/p.png\n", "old", "bank"],
+	["First. Second **important** one.\n", "First.", "First.\n\n    New"],
+	["I **like this** now.\n", "like", "love**"],
+	["Intro.\n\nBody: a.\n\n---\n\nAfter.\n", "Intro.", "---\ntitle: Title"],
+] as const;
+for (const [markdown, passage, wording] of bypasses) {
+	const from = markdown.indexOf(passage);
+	const to = from + passage.length;
+	expect(
+		core.fittingWordings(markdown, from, to, [wording]),
+		[],
+		`fittingWordings leaves out ${JSON.stringify(wording)}`,
+	);
+	expect(
+		core.applyRewrite(markdown, from, to, wording),
+		applyRewrite(markdown, { from, to }, wording),
+		`applyRewrite ${JSON.stringify(wording)} in ${JSON.stringify(markdown)}`,
+	);
+}
 // The probe has to actually produce issues, or the JSC gate would be asserting
 // that two empty arrays match.
 expect(

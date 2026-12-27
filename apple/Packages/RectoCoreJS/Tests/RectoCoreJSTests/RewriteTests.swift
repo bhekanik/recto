@@ -88,6 +88,37 @@ struct RewriteTests {
         #expect(fitting == ["Hello *there*.", "See [the bank][bank]."])
     }
 
+    @Test("a plain word does not complete a label that the draft defines",
+          arguments: ["![old]", "[old]", "![x][old]", "[x][old]"])
+    func completedLabel(reference: String) async throws {
+        let markdown = "See \(reference) here.\n\n[bank]: https://bank.example/p.png\n"
+        let range = (markdown as NSString).range(of: "old")
+        #expect(try await core.fittingWordings(["bank", "new"], in: markdown, range: range) == ["new"])
+        if case .applied(let next) = try await core.applyRewrite("bank", to: markdown, range: range) {
+            let html = try await core.htmlFromMarkdown(next)
+            #expect(!html.contains("<img"))
+            #expect(!html.contains("<a "))
+        }
+    }
+
+    @Test("a wording that changes the words beside the selection is left out", arguments: [
+        ("First. Second **important** sentence.\n", "First.", "First.\n\n    New", "New *one*."),
+        ("I **like this** now.\n", "like", "love**", "love"),
+    ])
+    func changedNeighbours(markdown: String, passage: String, unsafe: String, safe: String) async throws {
+        let range = (markdown as NSString).range(of: passage)
+        #expect(try await core.fittingWordings([unsafe, safe], in: markdown, range: range) == [safe])
+    }
+
+    @Test("a reply or a wording may not start a header that hides the draft", arguments: ["---", "***"])
+    func newHeader(rule: String) async throws {
+        let markdown = "Intro.\n\nBody: important.\n\n\(rule)\n\nAfter.\n"
+        let range = (markdown as NSString).range(of: "Intro.")
+        let header = "---\ntitle: Title"
+        #expect(try await core.applyRewrite(header, to: markdown, range: range) == .refused(.cannotSplice))
+        #expect(try await core.fittingWordings([header, "New."], in: markdown, range: range) == ["New."])
+    }
+
     @Test("a range outside the text throws")
     func badRange() async throws {
         for range in [NSRange(location: 0, length: 99), NSRange(location: NSNotFound, length: 0)] {

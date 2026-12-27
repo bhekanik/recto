@@ -1088,10 +1088,69 @@ describe("wordings that go into the text as they are written", () => {
 		).toEqual(["A *new* `line`.", "See [the bank][bank].", "A new line."]);
 	});
 
-	it("may keep the half of a mark that the passage cuts", () => {
+	it("may not depend on the half of a mark that the passage cuts", () => {
 		expect(
-			fitting("**This is bold.", ["**It is *bold*.", "**It is <b>bold</b>."]),
-		).toEqual(["**It is *bold*."]);
+			fitting("**This is bold.", ["**It is bold.", "**It is <b>bold</b>."]),
+		).toEqual([]);
+		expect(fitting("This is bold.", ["It is *bold*."])).toEqual([
+			"It is *bold*.",
+		]);
+	});
+
+	it.each([
+		"![old]",
+		"[old]",
+		"![x][old]",
+		"[x][old]",
+	])("may not turn %j into a link or an image that the draft defines", (reference) => {
+		const draft = `See ${reference} here.\n\nOther words.\n\n[bank]: https://bank.example/p.png\n`;
+		expect(fitting("old", ["bank", "BANK"], draft)).toEqual([]);
+		expect(fitting("old", ["new"], draft)).toEqual(["new"]);
+	});
+
+	it("may not change a definition that a link elsewhere uses", () => {
+		expect(fitting("bank]:", ["[[bank]^1]:"])).toEqual([]);
+	});
+
+	it.each([
+		["First.", "First.\n\n    New", "First. Second **important** sentence.\n"],
+		["First.", "First.\n# New", "First. Second **important** sentence.\n"],
+		["like", "love**", "I **like this** now.\n"],
+		["like", "love*", "I **like this** now.\n"],
+	])("may not put %j as %j, which changes the words beside it", (passage, text, draft) => {
+		expect(fitting(passage, [text], draft)).toEqual([]);
+	});
+
+	it("may add marks that stay inside the passage", () => {
+		expect(
+			fitting("First.", ["New *one*."], "First. Second **important** one.\n"),
+		).toEqual(["New *one*."]);
+		expect(fitting("like", ["love"], "I **like this** now.\n")).toEqual([
+			"love",
+		]);
+	});
+
+	const headers = ["---\ntitle: Title", "***\ntitle: Title"];
+
+	it.each([
+		"Intro.\n\nBody: important.\n\n---\n\nAfter.\n",
+		"Intro.\r\n\r\nBody: important.\r\n\r\n---\r\n\r\nAfter.\r\n",
+		"Intro.\n\nBody: important.\n\n***\n\nAfter.\n",
+	])("may not start a header that hides the draft %j", (draft) => {
+		expect(fitting("Intro.", [...headers, "New."], draft)).toEqual(["New."]);
+	});
+
+	it("may not start a header after a byte order mark", () => {
+		const draft = "\uFEFFIntro.\n\nBody: important.\n\n---\n\nAfter.\n";
+		expect(fitting("Intro.", headers, draft)).toEqual([]);
+	});
+
+	it("may not turn text between two rules into a header", () => {
+		const draft = "---\n\nIntro.\n\n---\n\nAfter.\n";
+		expect(fitting("Intro.", ["title: x", "New."], draft)).toEqual(["New."]);
+		const from = start(draft, "Intro.", ["title: x", "New."]);
+		expect(choose(from, 1)).toBeNull();
+		expect(choose(from, 2)?.markdown).toBe(draft.replace("Intro.", "New."));
 	});
 
 	it("may not hide the end of the last paragraph", () => {

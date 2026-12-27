@@ -16,7 +16,7 @@ import {
 	rangeOf,
 	withStars,
 } from "./cut-marks";
-import { bodyOf } from "./frontmatter";
+import { bodyOf, headerLength } from "./frontmatter";
 import { parseMarkdown, readTree } from "./parse";
 import { stringifyMdast } from "./serialize";
 import {
@@ -500,7 +500,11 @@ function surroundingsOf(
 	const from = isWide || !start ? 0 : isLed ? previous.from : start.from;
 	const to = isWide || !stop ? markdown.length : isFollowed ? next.to : stop.to;
 	const slice = markdown.slice(from, to);
-	const known = labelled(slice + texts.join(""));
+	const before = markdown.slice(from, range.from);
+	const after = markdown.slice(range.to, to);
+	const known = labelled(
+		slice + texts.map((text) => before + text + after).join(""),
+	);
 	const used = definitions.filter(({ identifier }) =>
 		known.includes(`${labelled(identifier)}]`),
 	);
@@ -646,7 +650,22 @@ export function spliceMarkdown(
 	{ isVerbatim = false } = {},
 ): Splice | null {
 	if (!areInOrder(markdown, [range])) return null;
-	return checked(markdown, splice(markdown, [range], text, isVerbatim));
+	const spliced = checked(
+		markdown,
+		splice(markdown, [range], text, isVerbatim),
+	);
+	return spliced && !takesTextIntoHeader(markdown, range, spliced)
+		? spliced
+		: null;
+}
+
+function takesTextIntoHeader(
+	markdown: string,
+	range: Range,
+	{ markdown: written, edits }: Splice,
+): boolean {
+	const header = headerLength(written);
+	return header > follow(range, edits).to && !headerLength(markdown);
 }
 
 function isBlockMarked(markdown: string, { from, to }: Range): boolean {
@@ -912,6 +931,34 @@ export function spliceBack(
 	text: string,
 ): Splice | null {
 	return spliceIn(around, range, text, { isVerbatim: true });
+}
+
+export function fitsAsWritten(
+	around: Surroundings,
+	range: Range,
+	text: string,
+): boolean {
+	const { draft, read } = around;
+	const written = draft.slice(0, range.from) + text + draft.slice(range.to);
+	if (spliceBack(around, range, text)?.markdown !== written) return false;
+	const old = read(draft);
+	const now = read(written);
+	const defined = new Set(
+		definitionsIn(now.root, written).map(({ source }) => source),
+	);
+	const keepsDefinitions = definitionsIn(old.root, draft).every(({ source }) =>
+		defined.has(source),
+	);
+	if (!keepsDefinitions) return false;
+	const growth = written.length - draft.length;
+	const placeOf = ({ from, to, text, marks, kind }: Shown, shift = 0) =>
+		JSON.stringify([from + shift, to + shift, text, marks, kind]);
+	const places = new Set(now.shown.map((shown) => placeOf(shown)));
+	return old.shown.every((shown) => {
+		if (shown.to <= range.from) return places.has(placeOf(shown));
+		if (shown.from >= range.to) return places.has(placeOf(shown, growth));
+		return true;
+	});
 }
 
 export function spliceOut(

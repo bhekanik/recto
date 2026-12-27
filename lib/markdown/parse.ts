@@ -4,14 +4,19 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-const parser = unified()
-	.use(remarkParse)
-	.use(remarkGfm)
-	.use(remarkFrontmatter, ["yaml"]);
+const bodyParser = unified().use(remarkParse).use(remarkGfm).freeze();
+const parser = bodyParser().use(remarkFrontmatter, ["yaml"]);
+
+export function parseWithoutHeader(markdown: string): Root {
+	return bodyParser.parse(markdown);
+}
 
 /** Parse canonical Markdown into remark MDAST. */
 export function parseMarkdown(markdown: string): Root {
-	return parser.parse(markdown) as Root;
+	const root = parser.parse(markdown);
+	const isUnclosed =
+		/^\uFEFF?---/.test(markdown) && root.children[0]?.type !== "yaml";
+	return isUnclosed ? parseWithoutHeader(markdown) : root;
 }
 
 let latest: { markdown: string; root: Root }[] = [];
