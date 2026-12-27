@@ -1,9 +1,11 @@
 import type { RootContent } from "mdast";
+import { splitFrontmatter } from "@/lib/markdown";
 import {
-	normalizeMarkdown,
-	parseMarkdown,
-	splitFrontmatter,
-} from "@/lib/markdown";
+	normalizePieces,
+	type Piece,
+	readPieces,
+	sharingPieces,
+} from "@/lib/markdown/pieces";
 import { mergeBranch, type Range } from "@/lib/review/merge";
 
 /** One mark for `&#x20;`, the space Markdown writes at the edge of a paragraph. */
@@ -22,9 +24,21 @@ const toLine = (block: RootContent, isTextHidden = false) =>
 		return isTextHidden && value?.type === "text" ? "text" : value;
 	})}\n`;
 
+const lines = new WeakMap<Piece, string>();
+const linesWithoutText = new WeakMap<Piece, string>();
+
+function linesOf(piece: Piece, isTextHidden: boolean): string {
+	const known = isTextHidden ? linesWithoutText : lines;
+	const text =
+		known.get(piece) ??
+		piece.root.children.map((block) => toLine(block, isTextHidden)).join("");
+	known.set(piece, text);
+	return text;
+}
+
 const blocksOf = (text: string, isTextHidden = false) =>
-	parseMarkdown(asWritten(text))
-		.children.map((block) => toLine(block, isTextHidden))
+	readPieces(asWritten(text))
+		.map((piece) => linesOf(piece, isTextHidden))
 		.join("");
 
 /** Whether each part is whole blocks, the same alone as together. */
@@ -60,7 +74,7 @@ const isBlank = (text: string) => asSeen(text).trim() === "";
 const spellsEdgeSpace = (text: string) => blocksOf(text).includes("&#x20;");
 
 const hasFrontmatter = (text: string) =>
-	splitFrontmatter(text).frontmatter.trim() !== "";
+	splitFrontmatter(readPieces(text)[0]?.source ?? "").frontmatter.trim() !== "";
 
 /** Both insertions at one place, or null unless each can stay whole. */
 function keepBoth(base: string, place: Range, theirs: string, typed: string) {
@@ -131,10 +145,9 @@ function keepBoth(base: string, place: Range, theirs: string, typed: string) {
 	);
 }
 
-/** The text of two windows that both typed after `base`. Where both cannot stay whole, `typed` does. */
-export function joinTyped(base: string | null, theirs: string, typed: string) {
+function join(base: string | null, theirs: string, typed: string) {
 	const texts = [base ?? "", theirs, typed].map((text) =>
-		normalizeMarkdown(text),
+		normalizePieces(text),
 	);
 	const [before = "", there = "", here = ""] = texts.map((text) =>
 		text.replaceAll("&#x20;", EDGE_SPACE),
@@ -150,8 +163,12 @@ export function joinTyped(base: string | null, theirs: string, typed: string) {
 	const [had, theyHave, typedHas] = texts.map(hasFrontmatter);
 	return base !== null &&
 		!texts.some(spellsEdgeSpace) &&
-		normalizeMarkdown(markdown) === markdown &&
+		normalizePieces(markdown) === markdown &&
 		hasFrontmatter(markdown) === (theyHave === had ? typedHas : theyHave)
 		? { markdown, isTheirTextReplaced: conflicts.length > 0 }
 		: { markdown: typed, isTheirTextReplaced: typed !== theirs };
 }
+
+/** The text of two windows that both typed after `base`. Where both cannot stay whole, `typed` does. */
+export const joinTyped = (base: string | null, theirs: string, typed: string) =>
+	sharingPieces(() => join(base, theirs, typed));

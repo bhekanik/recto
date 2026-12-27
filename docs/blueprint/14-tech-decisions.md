@@ -1049,6 +1049,14 @@ headless saves outright. That is a follow-up, deliberately not in this change.
   other window moves words of this window and later deletes them, no notice says
   so. When one update has more than 1,000 changes, the diff gives up, and the
   notice can be wrong.
+  The join reads long texts piece by piece, and equal pieces once
+  (`lib/markdown/pieces.ts`). A piece ends at a blank line with a letter after it.
+  That closes every block but the header, a code fence and HTML with no end, so a
+  piece that ends in one of these takes in the text after it. Two kinds of text
+  are read whole: one with `]:`, because a definition can change any block, and
+  one whose first `---` has no second, because the parser then reads no list or
+  quote in it. The blocks and the canonical text are the same as for the whole
+  text, byte for byte.
   The join never builds text from pieces of the two additions; that broke
   tables, code and emoji. The joined text goes out as an ordinary child of the
   new head, and the draft copy in the browser holds it until the server has it.
