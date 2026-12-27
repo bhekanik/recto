@@ -258,21 +258,16 @@ jobs:
   #                              (@clerk/testing mints Testing Tokens with it,
   #                              and e2e/global-setup.ts creates/signs in the
   #                              dedicated e2e user)
-  #   CONVEX_DEPLOY_KEY_CI       a dev deploy key so `convex dev` (inside
-  #                              `bun run dev`, Playwright's webServer) can
-  #                              authenticate headlessly and push functions
-  #   CONVEX_URL_CI              https://<deployment>.convex.cloud
-  #   CONVEX_SITE_URL_CI         https://<deployment>.convex.site
-  #   OPENROUTER_API_KEY_CI      optional — without it the AI accept/reject
-  #                              spec self-skips (documented skip)
   #
-  # CAUTION: the deployment CONVEX_DEPLOY_KEY_CI points at is NOT isolated
-  # per-run. Specs write real rows there (scoped to the dedicated e2e user,
-  # titles prefixed "e2e-", deleted by the tests on success). Point it at a
-  # dedicated CI dev deployment — not at a personal dev deployment and never
-  # at prod.
+  # The AI accept/reject spec skips itself: these runs have no OpenRouter key.
+  #
+  # Both keys belong to the Clerk application "Recto tests", which only these
+  # tests use. Each run makes its own local Convex backend, so runs share no
+  # data. The backend must know the Clerk address before the first push, or
+  # `convex/auth.config.ts` fails.
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -281,15 +276,22 @@ jobs:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
       - run: bunx playwright install --with-deps chromium
+      - name: Make a local Convex backend that accepts the test sign-in
+        env:
+          CONVEX_AGENT_MODE: anonymous
+          CLERK_PUBLISHABLE_KEY: ${{ secrets.CLERK_PUBLISHABLE_KEY_CI }}
+        run: |
+          set -euo pipefail
+          issuer="https://$(base64 -d <<< "${CLERK_PUBLISHABLE_KEY#pk_test_}" | tr -d '$')"
+          bunx convex dev --once --skip-push
+          bunx convex env set CLERK_JWT_ISSUER_DOMAIN "$issuer"
+          pkill -f convex-local-backend
       - run: bun run test:e2e
         env:
+          CONVEX_AGENT_MODE: anonymous
           NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.CLERK_PUBLISHABLE_KEY_CI }}
           CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY_CI }}
-          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY_CI }}
-          NEXT_PUBLIC_CONVEX_URL: ${{ secrets.CONVEX_URL_CI }}
-          NEXT_PUBLIC_CONVEX_SITE_URL: ${{ secrets.CONVEX_SITE_URL_CI }}
           NEXT_PUBLIC_CLERK_SIGN_IN_URL: /login
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY_CI }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

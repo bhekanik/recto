@@ -36,5 +36,6 @@ export default defineConfig({
 		url: "http://localhost:3000",
 		reuseExistingServer: true,
 		timeout: 180_000,
+		gracefulShutdown: { signal: "SIGINT", timeout: 10_000 },
 	},
 });
