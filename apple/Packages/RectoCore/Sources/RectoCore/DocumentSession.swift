@@ -1081,7 +1081,7 @@ public actor DocumentSession {
           return try await move()
         } catch let error as StoreError {
           switch error {
-          case .staleGeneration, .headMoved, .parentMismatch, .resolutionRaced: break
+          case .staleGeneration, .headMoved, .parentMismatch, .resolutionRaced, .hasLocalWork: break
           default: throw error
           }
           try await rebuildKeepingReplacedText()
@@ -1137,13 +1137,15 @@ public actor DocumentSession {
       try await reload()
       editorTitleLaneOwnsDraft = self.document?.editorIngressRevision != nil
     }
-    guard let base = document?.localHeadNodeId, let draftRevision = document?.draftRevision
-    else { return }
+    guard let document else { return }
+    guard !document.hasLocalDraft else { throw StoreError.hasLocalWork(documentLocalId) }
+    let base = document.localHeadNodeId
+    let draftRevision = document.draftRevision
 
     let markdown = try await store.materializedMarkdown(
       documentLocalId: documentLocalId, nodeId: nodeId)
     if try await isOnlyInLocalHistory(nodeId) {
-      try await commitCopy(of: nodeId, markdown: markdown, base: base)
+      try await commitCopy(of: nodeId, markdown: markdown, from: document)
       return
     }
     let words = countWords(markdown)
@@ -1189,15 +1191,15 @@ public actor DocumentSession {
     }
   }
 
-  private func commitCopy(of nodeId: String, markdown: String, base: String) async throws {
-    guard nodeId != base, let document, var staged = controller else { return }
+  private func commitCopy(of nodeId: String, markdown: String, from document: DocumentRecord) async throws {
+    guard nodeId != document.localHeadNodeId, var staged = controller else { return }
     let state = writing(at: nodeId)
     let commits = staged.record(
       markdown: markdown, selection: nodesById[nodeId]?.selection, structural: true, now: now())
     for commit in commits {
       let persisted = try await persist(
-        commit, base: base, expectedDraftRevision: document.draftRevision,
-        replacesDraft: !document.hasLocalDraft, live: state, at: now())
+        commit, base: document.localHeadNodeId, expectedDraftRevision: document.draftRevision,
+        replacesDraft: true, live: state, at: now())
       lastOrderedIngressGeneration = max(lastOrderedIngressGeneration, persisted.draftRevision)
     }
     controller = staged

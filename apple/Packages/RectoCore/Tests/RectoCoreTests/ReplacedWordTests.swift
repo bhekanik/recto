@@ -94,6 +94,63 @@ struct ReplacedWordTests {
     }
   }
 
+  private final class AfterCommit: TaskExecutor {
+    let check: @Sendable () -> Void
+    let queue = DispatchQueue(label: "after-commit")
+
+    init(_ check: @escaping @Sendable () -> Void) { self.check = check }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+      let job = UnownedJob(job)
+      queue.async { [self] in
+        check()
+        job.runSynchronously(on: asUnownedTaskExecutor())
+      }
+    }
+  }
+
+  enum HistoryMove: CaseIterable, Sendable { case jump, localCopy, undo }
+
+  @Test("a History move stops when the editor saves a key after the pending word commits",
+    arguments: HistoryMove.allCases, [ReplacedWordTests.typed + "x", ReplacedWordTests.base, ""])
+  func keyAfterCommit(move: HistoryMove, newer: String) async throws {
+    let (draft, startNode) = try await open()
+    if move == .localCopy {
+      let jobs = try await draft.store.pendingJobs(documentLocalId: draft.localId)
+      let job = try #require(jobs.first { (try? OutboxPayload.decode($0.payload))?.nodeId == startNode })
+      try await draft.store.completeJob(id: try #require(job.id))
+    }
+    let generation = Mutex<Result<Int, Error>?>(nil)
+    let executor = AfterCommit {
+      generation.withLock { result in
+        guard result == nil else { return }
+        do {
+          let saved = try draft.store.documentSynchronously(localId: draft.localId)
+          if saved?.markdown == Self.typed { result = .success(try draft.press(newer)) }
+        } catch {
+          result = .failure(error)
+        }
+      }
+    }
+    let moved = try await withTaskExecutorPreference(executor) {
+      try await run(move == .undo ? .undo : .history, on: draft, to: startNode)
+    }
+
+    let revision = try #require(generation.withLock { $0 }).get()
+    let stored = try await draft.document()
+    #expect(!moved)
+    #expect(stored.markdown == Self.typed)
+    #expect(stored.draftRevision == revision)
+    #expect(stored.displayMarkdown == newer)
+    #expect(await draft.session.currentState?.markdown == newer)
+
+    try await draft.take(newer, revision)
+    try await draft.session.flush()
+    #expect(try await draft.document().markdown == newer)
+    #expect(try await draft.session.undo())
+    #expect(await draft.session.currentState?.markdown == Self.typed)
+  }
+
   @Test("stays in History, and the newer text is not lost",
     arguments: Command.allCases, [ReplacedWordTests.base, "", "Start. Base other"])
   func replacedBeforeTheCommand(command: Command, newer: String) async throws {
