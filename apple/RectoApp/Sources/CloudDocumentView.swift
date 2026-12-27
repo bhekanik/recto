@@ -479,7 +479,7 @@ struct CloudDocumentView: View {
                     viewport.attach(seam?.nsTextView, context: panes, reader: previewsReader(model, styler))
                     chrome.attach(seam)
                     vim.sync(seam: seam, presentation: styler.presentation)
-                    editorOnScreen = seam != nil
+                    DispatchQueue.main.async { editorOnScreen = chrome.seam != nil }
                 },
                 onEdit: { [storage = paneStorage(model)] edit in model.accept(edit, from: storage) },
                 writingController: chrome.writingController

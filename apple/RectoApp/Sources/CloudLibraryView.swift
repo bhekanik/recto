@@ -296,7 +296,11 @@ extension CloudLibraryView {
                         documents: documents, paneId: pane.id, isActive: isActive,
                         activate: { layout.activate(pane.id) }, commands: commands,
                         state: pane,
-                        update: { change in layout.update(pane.id, documentId: localId, change: change) },
+                        update: { change in
+                            var next = layout
+                            next.update(pane.id, documentId: localId, change: change)
+                            if next != layout { layout = next }
+                        },
                         openDocument: openCitation,
                         pendingJump: isActive && pendingJump?.localId == localId ? pendingJump?.offset : nil,
                         clearJump: { pendingJump = nil },

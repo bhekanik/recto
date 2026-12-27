@@ -29,6 +29,7 @@ struct KeyboardNavigationTests {
         await model.start()
         auth.convexAuthProvider.activeSessionID = { "session-keyboard" }
         auth.convexAuthProvider.cachedLogin = { true }
+        UserDefaults.standard.removeObject(forKey: "workspace.v1.keyboard")
         await auth.restoreSessionForTesting(userId: "keyboard")
         await sync.stop()
         for _ in 0..<documents { await model.createDocument() }
@@ -407,6 +408,8 @@ struct ShortcutHintTests {
                 let key: String = switch item.keyEquivalent {
                 case String(UnicodeScalar(NSRightArrowFunctionKey)!): "→"
                 case String(UnicodeScalar(NSLeftArrowFunctionKey)!): "←"
+                case String(UnicodeScalar(NSUpArrowFunctionKey)!): "↑"
+                case String(UnicodeScalar(NSDownArrowFunctionKey)!): "↓"
                 default: item.keyEquivalent
                 }
                 chords[normalized(glyphs + key)] = item.title

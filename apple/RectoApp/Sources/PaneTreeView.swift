@@ -107,6 +107,7 @@ private struct SplitPersistence: NSViewRepresentable {
 final class PaneViewport: NSObject {
     private weak var text: NSTextView?
     private var context: PaneContext?
+    private var capturePending = false
 
     func attach(_ view: NSTextView?, context: PaneContext?, reader: Bool) {
         NotificationCenter.default.removeObserver(self)
@@ -136,6 +137,15 @@ final class PaneViewport: NSObject {
     }
 
     @objc private func capture() {
+        guard !capturePending else { return }
+        capturePending = true
+        DispatchQueue.main.async { [weak self] in
+            self?.capturePending = false
+            self?.saveViewport()
+        }
+    }
+
+    private func saveViewport() {
         guard let text else { return }
         let selection = text.selectedRange()
         let scrollTop = max(0, text.enclosingScrollView?.contentView.bounds.minY ?? 0)

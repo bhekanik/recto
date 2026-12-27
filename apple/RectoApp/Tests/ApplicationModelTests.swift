@@ -623,7 +623,9 @@ struct HandoffModelTests {
         let model = RectoApplicationModel(components: components)
         await model.start()
         await waitForAuthStatus(.signedOut, in: model)
-        await model.receiveAuthStatus(.signedIn(userId: "first"))
+        let reviewer = UUID().uuidString
+        defer { try? GuestReview.forgetAccount(reviewer) }
+        await model.receiveAuthStatus(.signedIn(userId: reviewer))
         await model.createDocument()
         let owned = try #require(model.selectedDocumentId)
         model.webURL = URL(string: "https://recto.example")

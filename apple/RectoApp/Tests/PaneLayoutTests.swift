@@ -147,7 +147,7 @@ extension PaneLayoutTests {
 extension PaneLayoutTests {
     @MainActor
     @Test("restore a selection safely after a remote edit and record later movements")
-    func viewport() {
+    func viewport() async {
         let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 600))
         view.string = "draft"
         var pane = PaneLayout.Pane(id: UUID(), documentId: "doc", selection: NSRange(location: 3, length: 20))
@@ -158,10 +158,12 @@ extension PaneLayoutTests {
         #expect(view.selectedRange() == NSRange(location: 3, length: 2))
         view.setSelectedRange(NSRange(location: 1, length: 0))
         NotificationCenter.default.post(name: NSTextView.didChangeSelectionNotification, object: view)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
         #expect(pane.selection == NSRange(location: 1, length: 0))
         viewport.attach(nil, context: nil, reader: false)
         view.setSelectedRange(NSRange(location: 5, length: 0))
         NotificationCenter.default.post(name: NSTextView.didChangeSelectionNotification, object: view)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
         #expect(pane.selection == NSRange(location: 1, length: 0))
     }
 }
