@@ -56,7 +56,9 @@ test("image paste uploads to Convex storage and renders in preview", async ({
 	);
 
 	await switchMode(page, "preview");
-	const image = page.locator(".recto-preview img[src*='/api/storage/']").first();
+	const image = page
+		.locator(".recto-preview img[src*='/api/storage/']")
+		.first();
 	await expect(image).toBeVisible({ timeout: 15_000 });
 	// naturalWidth > 0 ⇔ the browser fetched and decoded real image bytes.
 	await expect
