@@ -2,10 +2,10 @@
 
 import { ClerkProvider, useAuth } from "@clerk/nextjs";
 import { dark } from "@clerk/themes";
-import { ConvexReactClient } from "convex/react";
 import { ConvexProviderWithClerk } from "convex/react-clerk";
 import { type ReactNode, useMemo } from "react";
 import { useAppliedAppearance } from "@/lib/studio/use-resolved-appearance";
+import { createConvexClient } from "@/lib/sync/convex-client";
 import { RECTO_HEX } from "@/packages/design-tokens/generated/tokens";
 
 const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
@@ -13,7 +13,7 @@ if (!convexUrl) {
 	throw new Error("NEXT_PUBLIC_CONVEX_URL is not set");
 }
 
-const convex = new ConvexReactClient(convexUrl);
+const convex = createConvexClient(convexUrl);
 
 /**
  * Clerk's widgets get the Recto palette for the resolved appearance. Clerk parses
