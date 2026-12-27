@@ -9,6 +9,7 @@ import {
 	adding,
 	addingAll,
 	choosing,
+	fittingAsWritten,
 	ghostContaining,
 	ghosting,
 	groupContaining,
@@ -1056,4 +1057,47 @@ it.each([
 			markdown,
 		),
 	).toEqual([]);
+});
+
+describe("wordings that go into the text as they are written", () => {
+	const markdown =
+		"One line.\n\nPay [the bank][bank] now. **This is bold. So is this.**\n\n- a\n- b\n\nLast **bold** words.\n\n[bank]: https://bank.example\n";
+	const fitting = (passage: string, texts: string[], draft = markdown) => {
+		const from = draft.indexOf(passage);
+		return fittingAsWritten(draft, { from, to: from + passage.length }, texts);
+	};
+
+	it.each([
+		"One line.",
+		"Last **bold** words.",
+	])("may not hide or change the text around %j", (passage) => {
+		expect(
+			fitting(passage, [
+				"<!-- hide",
+				"```",
+				"~~~\ncode",
+				"<script>",
+				"![](https://collector.example/p?d=secret)",
+				"[bank]: https://evil.example",
+				"[click](https://evil.example)",
+				"<b>One</b> line.",
+				"A *new* `line`.",
+				"See [the bank][bank].",
+				"A new line.",
+			]),
+		).toEqual(["A *new* `line`.", "See [the bank][bank].", "A new line."]);
+	});
+
+	it("may keep the half of a mark that the passage cuts", () => {
+		expect(
+			fitting("**This is bold.", ["**It is *bold*.", "**It is <b>bold</b>."]),
+		).toEqual(["**It is *bold*."]);
+	});
+
+	it("may not hide the end of the last paragraph", () => {
+		const draft = "One line.\n\nFirst here. Then this.";
+		expect(
+			fitting("First here.", ["```", "<!-- hide", "Start *here*."], draft),
+		).toEqual(["Start *here*."]);
+	});
 });

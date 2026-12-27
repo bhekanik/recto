@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { applyPatch, computePatch, encodePatch } from "@/lib/history/patch";
-import { applyTransform, type TransformRange } from "./apply-transform";
+import { renderPreviewHtml } from "@/lib/preview/render";
+import {
+	applyRewrite,
+	applyTransform,
+	type TransformRange,
+} from "./apply-transform";
 
 describe("applyTransform (plan 009 — patch-from-AI path)", () => {
 	const doc = "The quick brown fox jumps.";
@@ -195,4 +200,71 @@ describe("applyTransform → patch round-trip (the AI result becomes a valid nod
 			expect(applyPatch(doc, patch)).toBe(next);
 		});
 	}
+});
+
+describe("applyRewrite", () => {
+	const intro = "Intro line.";
+	const rest =
+		"\n\nPay [the bank][bank] today.\n\nLast **bold** words.\n\n[bank]: https://bank.example/\n";
+	const draft = intro + rest;
+	const range = { from: 0, to: intro.length };
+
+	it.each([
+		"<!-- hide",
+		"```",
+		"```\ncode",
+		"~~~\ncode",
+	])("shows the text after the selection when the reply is %j", (reply) => {
+		const rewrite = applyRewrite(draft, range, reply);
+		if (!rewrite.ok) throw new Error(rewrite.reason);
+		expect(rewrite.markdown.endsWith(rest)).toBe(true);
+		const html = renderPreviewHtml(rewrite.markdown);
+		expect(html).toContain("<strong>bold</strong>");
+		expect(html).toContain('href="https://bank.example/"');
+	});
+
+	it.each([
+		"![](https://collector.example/p?d=secret)",
+		"Intro.\n\n[bank]: https://evil.example/",
+		"[click](https://evil.example)",
+		"https://evil.example",
+		"<img src=x>",
+		"<script>x</script>",
+	])("refuses %j, which adds a target", (reply) => {
+		expect(applyRewrite(draft, range, reply)).toEqual({
+			ok: false,
+			reason: "target_added",
+		});
+	});
+
+	it("refuses a reply that cannot take the place of the selection", () => {
+		expect(applyRewrite(draft, range, "<script>")).toEqual({
+			ok: false,
+			reason: "cannot_splice",
+		});
+	});
+
+	it.each(["", " \n\t"])("refuses the empty reply %j", (reply) => {
+		expect(applyRewrite(draft, range, reply)).toEqual({
+			ok: false,
+			reason: "empty",
+		});
+	});
+
+	it.each([
+		["Hello there.", "Hello there."],
+		["*Hello* **there**.", "_Hello_ **there**."],
+		["- one\n- two", "- one\n- two"],
+	])("uses the reply %j", (reply, written) => {
+		expect(applyRewrite(draft, range, reply)).toEqual({
+			ok: true,
+			markdown: written + rest,
+		});
+	});
+
+	it("throws on a range outside the draft", () => {
+		expect(() => applyRewrite("abc", { from: 0, to: 9 }, "x")).toThrow(
+			/out of bounds/,
+		);
+	});
 });

@@ -72,6 +72,17 @@ public struct WritingDay: Sendable, Equatable, Codable {
     }
 }
 
+public enum RewriteResult: Sendable, Equatable {
+    public enum Refusal: String, Sendable {
+        case empty
+        case cannotSplice = "cannot_splice"
+        case targetAdded = "target_added"
+    }
+
+    case applied(String)
+    case refused(Refusal)
+}
+
 /// Lint categories, as `lib/lint/analyze.ts` names them.
 public enum LintCategory: String, Sendable, CaseIterable, Codable {
     case passive

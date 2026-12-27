@@ -1,4 +1,9 @@
-import { type Edit, halfMarksFinder } from "../markdown/cut-marks";
+import {
+	bodyIn,
+	type Edit,
+	halfMarksFinder,
+	marksCutBy,
+} from "../markdown/cut-marks";
 import { harmlessWords, targetKeeper } from "../markdown/kept-markup";
 import {
 	type Surroundings,
@@ -212,6 +217,37 @@ export function withoutNewTargets(
 	return texts.filter((typed) => {
 		const text = onOneLine(typed);
 		return isHarmless(text) || isKept(text);
+	});
+}
+
+export function fittingAsWritten(
+	markdown: string,
+	range: { from: number; to: number },
+	texts: readonly string[],
+): string[] {
+	const isHarmless = harmlessWords(markdown, range);
+	const doubtful = texts.filter((text) => !isHarmless(text));
+	if (doubtful.length === 0) return [...texts];
+	const around = surroundings(markdown, range, doubtful, { isLocal: true });
+	const { draft, shift } = around;
+	const [from, to] = [range.from - shift, range.to - shift];
+	const { starts, ends, shared } = marksCutBy(bodyIn(draft), draft, {
+		from,
+		to,
+	});
+	const whole = {
+		from: Math.min(from, ...starts.slice(shared).map((mark) => mark.from)),
+		to: Math.max(to, ...ends.slice(shared).map((mark) => mark.to)),
+	};
+	const keeps = targetKeeper(draft, markdown);
+	return texts.filter((text) => {
+		if (isHarmless(text)) return true;
+		const written = draft.slice(0, from) + text + draft.slice(to);
+		const passage =
+			draft.slice(whole.from, from) + text + draft.slice(to, whole.to);
+		return (
+			keeps(written) && spliceBack(around, whole, passage)?.markdown === written
+		);
 	});
 }
 

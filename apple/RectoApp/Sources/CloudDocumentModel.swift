@@ -336,6 +336,16 @@ final class CloudDocumentModel {
 
     /// Add Assist wordings for `range` as one history step, so one Undo removes them.
     func addSuggestedAlternatives(_ texts: [String], at range: NSRange, scope: AlternativeGroup.Scope, on base: String) async {
+        let fitting: [String]
+        do {
+            fitting = try await SharedRectoCore.core().fittingWordings(texts, in: base, range: range)
+        } catch {
+            actionError = writerMessage(error, otherwise: "Recto couldn’t check the wordings, so none were added. Try again.")
+            return
+        }
+        let notice = fitting.count < texts.count
+            ? "A wording that would add or change a link, an image, a note or HTML, or break the formatting around it, was left out."
+            : nil
         await keepAlternative()
         await edits.waitUntilDrained()
         guard (storage.markdown as NSString).isEqual(to: base) else {
@@ -343,13 +353,16 @@ final class CloudDocumentModel {
             return
         }
         var next = writing
-        for text in texts {
+        for text in fitting {
             guard let added = next.adding(text, author: .ai, scope: scope, at: next.group(covering: range)?.range ?? range,
                                           in: base, newId: newId) else { continue }
             next = added
         }
-        guard next != writing else { return }
-        await perform {
+        guard next != writing else {
+            if let notice { actionError = notice }
+            return
+        }
+        await perform(keeping: notice) {
             guard try await session.applyWriting(expectedMarkdown: base, writing: next) else {
                 throw AlternativeFailure.draftChanged
             }
