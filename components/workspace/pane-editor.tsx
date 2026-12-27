@@ -336,7 +336,7 @@ export function PaneEditor({
 		[handleEditorChange],
 	);
 	const handleCodeChange = useCallback(
-		() => handleEditorChange(cmRef.current),
+		(change?: EditorChange) => handleEditorChange(cmRef.current, change),
 		[handleEditorChange],
 	);
 

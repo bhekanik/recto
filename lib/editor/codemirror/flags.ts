@@ -9,6 +9,7 @@ import {
 } from "@codemirror/view";
 
 import type { FlagEditing } from "@/lib/editor/flags";
+import type { HeldPlaces } from "@/lib/editor/held-places";
 import {
 	findFlags,
 	flagInsertion,
@@ -41,6 +42,7 @@ export function flagHighlight(): Extension {
 /** `FlagEditing` over a CodeMirror view: the document is the Markdown. */
 export function codeMirrorFlagEditing(
 	getView: () => EditorView | null,
+	places: HeldPlaces,
 ): FlagEditing {
 	const flagAt = (view: EditorView, index: number) =>
 		findFlags(view.state.doc.toString())[index];
@@ -70,6 +72,20 @@ export function codeMirrorFlagEditing(
 			return findFlags(view.state.doc.toString()).findIndex(
 				(flag) => flag.to === at + insert.length,
 			);
+		},
+		hold(target) {
+			if ("at" in target) return places.hold(target.at);
+			const view = getView();
+			const flag = view && flagAt(view, target.index);
+			return flag ? places.hold(flag.tokenFrom, 1) : null;
+		},
+		take(place) {
+			const at = places.take(place);
+			const view = getView();
+			if (at === null || !view || place.side === -1) return at;
+			const flags = findFlags(view.state.doc.toString());
+			const index = flags.findIndex(({ tokenFrom }) => tokenFrom === at);
+			return index < 0 ? null : index;
 		},
 		setNote(index, note) {
 			const view = getView();

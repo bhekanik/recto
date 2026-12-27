@@ -7,7 +7,7 @@ import type { FlagNoteDraft } from "@/lib/studio/use-flags";
 
 type FlagNoteFieldProps = {
 	draft: FlagNoteDraft;
-	onSave: (note: string) => void;
+	onSave: (note: string) => boolean;
 	onClose: () => void;
 };
 
@@ -17,7 +17,7 @@ const WIDTH = 288;
  * The one-line note under a flag that was just dropped (or clicked). Enter
  * saves, Escape leaves the note as it was, and either way the writer is back
  * in the sentence right after the flag. Clicking away saves too, so a half
- * written note is never lost.
+ * written note is never lost. A note that can't be saved stays in the field.
  */
 export function FlagNoteField({ draft, onSave, onClose }: FlagNoteFieldProps) {
 	const [note, setNote] = useState(draft.note);
@@ -37,7 +37,7 @@ export function FlagNoteField({ draft, onSave, onClose }: FlagNoteFieldProps) {
 	const finish = (save: boolean) => {
 		if (doneRef.current) return;
 		doneRef.current = true;
-		if (save) onSave(note);
+		if (save) doneRef.current = onSave(note);
 		else onClose();
 	};
 

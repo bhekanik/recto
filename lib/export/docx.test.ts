@@ -37,6 +37,24 @@ async function unzipEntry(blob: Blob, path: string): Promise<string> {
 }
 
 describe("generateDocxBlob", () => {
+	it.each([
+		["bullet", "-", 2],
+		["numbered", "1.", 3],
+		["task", "- [ ]", 2],
+	])("keeps every word of a %s list deeper than Word's nine levels", async (_, marker, indent) => {
+		const words = Array.from({ length: 12 }, (_, at) => `level-${at + 1}`);
+		const list = words
+			.map((word, at) => `${" ".repeat(indent * at)}${marker} ${word}`)
+			.join("\n");
+		const blob = await generateDocxBlob(`${list}\n`, "Deep");
+		const documentXml = await unzipEntry(blob, "word/document.xml");
+		const levels = [...documentXml.matchAll(/<w:ilvl w:val="(\d+)"\/>/g)];
+		expect(levels.map(([, level]) => Number(level))).toEqual([
+			0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8,
+		]);
+		for (const word of words) expect(documentXml).toContain(`>${word}<`);
+	});
+
 	it("produces a non-empty blob with the Word MIME type", async () => {
 		const blob = await generateDocxBlob(FIXTURE, "Fallback");
 		expect(blob.type).toBe(DOCX_MIME_TYPE);

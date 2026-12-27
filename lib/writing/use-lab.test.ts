@@ -17,6 +17,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Text } from "@/lib/ai/request-owner";
 import { codeMirrorFlagEditing } from "@/lib/editor/codemirror/flags";
 import { createPreviewHandle, type EditorHandle } from "@/lib/editor/handle";
+import { HeldPlaces } from "@/lib/editor/held-places";
 import { canonicalCommonmark } from "@/lib/editor/milkdown/commonmark";
 import { flagPlugin, milkdownFlagEditing } from "@/lib/editor/milkdown/flags";
 import { canonicalGfm } from "@/lib/editor/milkdown/gfm";
@@ -106,7 +107,7 @@ async function openRich(markdown: string): Promise<Surface> {
 		handle: {
 			...createPreviewHandle(read),
 			readOnly: false,
-			flags: milkdownFlagEditing(() => view),
+			flags: milkdownFlagEditing(() => view, new HeldPlaces()),
 			metaphor: {
 				reveal() {},
 				flagPlace: (markdown, range) =>
@@ -146,7 +147,7 @@ function openCode(mode: Mode, doc: string): Surface {
 		handle: {
 			...createPreviewHandle(canonical),
 			readOnly: false,
-			flags: codeMirrorFlagEditing(() => view),
+			flags: codeMirrorFlagEditing(() => view, new HeldPlaces()),
 			metaphor: {
 				reveal() {},
 				flagPlace: (markdown, range, note) =>

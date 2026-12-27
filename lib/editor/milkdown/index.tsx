@@ -60,7 +60,8 @@ import { blocksInRamp, focusBlurStyle } from "@/lib/editor/focus-blur";
 import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
 import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
-import { isImageFile } from "@/lib/editor/image-upload";
+import { HeldPlaces } from "@/lib/editor/held-places";
+import { isImageFile, tellImagePlaceIsGone } from "@/lib/editor/image-upload";
 import {
 	caretOffsetIn,
 	rangeBetween,
@@ -314,30 +315,35 @@ function focusBlurDecorations(state: PMEditorState): DecorationSet {
 
 /**
  * Upload an image, then insert a canonical inline `image` node (`![alt](src)`) at
- * `pos`. Mirrors the CodeMirror image path (plan 008): the upload is async, so it
- * reads the view back from the ref on resolve (the view may have unmounted or the
- * doc shifted) and clamps the position. `uploadImage` already toasts + rethrows on
- * failure, so a failed upload silently leaves the doc untouched. The image insert
- * is a normal user edit (no programmaticRef / BRIDGE_META), reported like a paste.
+ * `pos`. Mirrors the CodeMirror image path (plan 008): the place moves with the
+ * text while the upload runs, and the focus stays where it is. `uploadImage`
+ * already toasts + rethrows on failure, so a failed upload silently leaves the doc
+ * untouched. The image insert is a normal user edit (no programmaticRef /
+ * BRIDGE_META), reported like a paste.
  */
 function insertUploadedImage(
 	getView: () => PMEditorView | null,
+	places: HeldPlaces,
 	uploader: (file: File | Blob) => Promise<{ url: string; alt: string }>,
 	file: File | Blob,
 	pos: number,
 	reportLastEdit: () => void,
 ): void {
+	const place = places.hold(pos);
 	void uploader(file)
 		.then(({ url, alt }) => {
+			const at = places.take(place);
 			const view = getView();
 			if (!view) return;
 			const imageType = view.state.schema.nodes.image;
 			if (!imageType) return;
+			if (at === null || !view.editable) {
+				tellImagePlaceIsGone();
+				return;
+			}
 			const node = imageType.create({ src: url, alt });
-			const at = Math.min(Math.max(0, pos), view.state.doc.content.size);
 			reportLastEdit();
 			view.dispatch(view.state.tr.insert(at, node).setMeta("uiEvent", "paste"));
-			view.focus();
 		})
 		.catch(() => {
 			// uploadImage already surfaced a toast; nothing to insert.
@@ -377,6 +383,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		ref,
 	) {
 		const editorRef = useRef<Editor | null>(null);
+		const placesRef = useRef(new HeldPlaces());
 		const rootRef = useRef<HTMLElement | null>(null);
 		const onChangeRef = useRef(onChange);
 		const bridgeSessionRef = useRef(bridgeSession);
@@ -594,6 +601,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 								event.preventDefault();
 								insertUploadedImage(
 									getViewRef.current,
+									placesRef.current,
 									uploader,
 									imageFile,
 									view.state.selection.head,
@@ -650,6 +658,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 								event.preventDefault();
 								insertUploadedImage(
 									getViewRef.current,
+									placesRef.current,
 									uploader,
 									file,
 									pos,
@@ -788,6 +797,10 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 								state: {
 									init: () => null,
 									apply: (tr) => {
+										placesRef.current.move((at, side) => {
+											const moved = tr.mapping.mapResult(at, side);
+											return moved.deletedAcross ? null : moved.pos;
+										});
 										if (!isEdit(tr)) return null;
 										const cause = tr.getMeta("appendedTransaction") ?? tr;
 										bridgeSessionRef.current?.supersedeRawUpdates();
@@ -1183,7 +1196,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					// editor still mounting / command unavailable — ignore
 				}
 			},
-			flags: milkdownFlagEditing(getViewRef.current),
+			flags: milkdownFlagEditing(getViewRef.current, placesRef.current),
 			checks: milkdownChecks(getViewRef.current),
 			metaphor: {
 				reveal() {
