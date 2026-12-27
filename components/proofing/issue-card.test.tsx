@@ -249,13 +249,21 @@ describe("suggested rewrites", () => {
 	const ask = vi.fn(
 		async (_: Issue): Promise<Rewrites | null> => structuredClone(rewrites),
 	);
+	const recall = vi.fn((_: Issue): Rewrites | null => null);
+	const isCurrent = vi.fn((_: Rewrites) => true);
 	const apply = vi.fn(() => true);
 	const turnOn = vi.fn();
 	const open = async (availability: RewriteSource["availability"]) => {
 		ask.mockClear();
+		recall.mockReset();
+		recall.mockReturnValue(null);
+		isCurrent.mockReset();
+		isCurrent.mockReturnValue(true);
 		await act(async () => {
 			publish([VAGUE, FIRST]);
-			root.render(panel({}, { availability, turnOn, ask, apply }));
+			root.render(
+				panel({}, { availability, turnOn, ask, recall, isCurrent, apply }),
+			);
 		});
 		await act(async () => pick(VAGUE));
 	};
@@ -357,13 +365,81 @@ describe("suggested rewrites", () => {
 		expect(card()?.textContent).toContain("Both exist.");
 	});
 
+	const change = (documentId = "doc") =>
+		act(async () => {
+			window.dispatchEvent(
+				new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
+			);
+		});
+	it("keeps the rewrites when a new check reads the same draft", async () => {
+		await open("ready");
+		await settle();
+		await act(async () => publish([{ ...VAGUE }, FIRST]));
+		await inCard("Both exist.");
+		expect(apply).toHaveBeenLastCalledWith(rewrites, "Both exist.");
+	});
+
+	it("shows known rewrites again after a change only when the word is clicked", async () => {
+		await open("ready");
+		await settle();
+		recall.mockClear();
+		recall.mockReturnValue(rewrites);
+		await change();
+		await change();
+		await act(async () => publish([{ ...VAGUE }, FIRST]));
+		await settle();
+		expect(recall).not.toHaveBeenCalled();
+		expect(card()?.textContent).not.toContain("Both exist.");
+		await act(async () => pick(VAGUE));
+		expect(card()?.textContent).toContain("Both exist.");
+		expect(ask).toHaveBeenCalledOnce();
+	});
+
+	it("reads the place again when the writer comes back to a word", async () => {
+		const OTHER = issue("stuff", { ...VAGUE, id: "stuff", text: "stuff" });
+		await open("ready");
+		await settle();
+		await act(async () => publish([VAGUE, OTHER]));
+		await act(async () => pick(OTHER));
+		await settle();
+		await act(async () => pick(VAGUE));
+		expect(card()?.textContent).not.toContain("Both exist.");
+		await settle();
+		expect(ask).toHaveBeenCalledTimes(3);
+		expect(card()?.textContent).toContain("Both exist.");
+	});
+
+	it("shows known rewrites at once, without asking again", async () => {
+		await open("ready");
+		await act(async () => closeIssue());
+		recall.mockReturnValue(rewrites);
+		await act(async () => pick(VAGUE));
+		expect(card()?.textContent).toContain("Both exist.");
+		await settle();
+		expect(ask).not.toHaveBeenCalled();
+	});
+
+	it("asks again for a sentence that had no better wording", async () => {
+		await open("ready");
+		await act(async () => closeIssue());
+		recall.mockReturnValue({ ...rewrites, texts: [] });
+		await act(async () => pick(VAGUE));
+		await settle();
+		expect(ask).toHaveBeenCalledOnce();
+	});
+
+	it("takes the rewrites away when a new check reads a changed draft", async () => {
+		await open("ready");
+		await settle();
+		isCurrent.mockReturnValue(false);
+		await act(async () => publish([{ ...VAGUE }, FIRST]));
+		await settle();
+		expect(ask).toHaveBeenCalledOnce();
+		expect(card()?.textContent).not.toContain("Both exist.");
+		expect(card()?.textContent).toContain("Suggest a rewrite");
+	});
+
 	it("takes the rewrites away when the draft changes, and offers the button", async () => {
-		const change = (documentId: string) =>
-			act(async () => {
-				window.dispatchEvent(
-					new CustomEvent(EDITOR_CHANGE_EVENT, { detail: { documentId } }),
-				);
-			});
 		await open("ready");
 		await settle();
 		await change("another");
@@ -395,7 +471,12 @@ describe("suggested rewrites", () => {
 		await inCard("Turn on Assist");
 		expect(turnOn).toHaveBeenCalledOnce();
 		await act(async () =>
-			root.render(panel({}, { availability: "ready", turnOn, ask, apply })),
+			root.render(
+				panel(
+					{},
+					{ availability: "ready", turnOn, ask, recall, isCurrent, apply },
+				),
+			),
 		);
 		await settle();
 		expect(card()?.textContent).toContain("Desire exists.");
