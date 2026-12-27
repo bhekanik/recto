@@ -56,6 +56,7 @@ import { TopFormatToolbar } from "@/components/top-format-toolbar";
 import { Button } from "@/components/ui/button";
 import { ViewMenu } from "@/components/view-menu";
 import { EditorLoading } from "@/components/workspace/editor-loading";
+import { OpeningDocument } from "@/components/workspace/opening-document";
 import { RenderPaneNode } from "@/components/workspace/render-pane-node";
 import { AlternativesPanel } from "@/components/writing/alternatives-panel";
 import { api } from "@/convex/_generated/api";
@@ -204,7 +205,10 @@ function StudioWorkspace() {
 		{},
 	);
 	const { data: sharedWithMe } = useLiveQuery(api.review.listSharedWithMe, {});
-	const documentActions = useDocumentActions();
+	const activeLeaf = workspace ? getActiveLeaf(workspace) : null;
+	const documentActions = useDocumentActions(
+		activeLeaf?.mode === "rich" || activeLeaf?.mode === "raw",
+	);
 	const {
 		create: createDocument,
 		creating,
@@ -254,7 +258,6 @@ function StudioWorkspace() {
 	// the page fullscreen; leaving fullscreen leaves zen.
 	const { zen, setZen, chromeRevealed, chromeHoverProps } = useZenMode();
 
-	const activeLeaf = workspace ? getActiveLeaf(workspace) : null;
 	const activeMode = activeLeaf?.mode ?? "rich";
 	// Zen already hides the chrome, and there is no typing in Preview.
 	const quiet = useQuietChrome(
@@ -570,8 +573,8 @@ function StudioWorkspace() {
 
 	const handleCreate = useCallback(async () => {
 		await createDocument();
-		dispatchFocusEditor();
-	}, [createDocument]);
+		if (activeMode === "vim" || activeMode === "preview") dispatchFocusEditor();
+	}, [activeMode, createDocument]);
 
 	const { signOut } = useClerk();
 	const { userId } = useAuth();
@@ -1469,12 +1472,18 @@ function StudioWorkspace() {
 				<div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
 					<main
 						inert={isMobile && sideTool !== null && !wordingsOpen}
-						className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--color-bg-app)]"
+						className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--color-bg-app)]"
 					>
 						{showEmpty ? (
 							<EmptyState onCreate={handleCreate} pending={creating} />
 						) : (
-							<div className="min-h-0 flex-1">
+							<div
+								className="min-h-0 flex-1"
+								inert={
+									documentActions.draft !== null &&
+									documentActions.draft?.target !== activeDocId
+								}
+							>
 								{/* Mobile: side-by-side splits don't fit, so render only the active
 							    pane full-screen. The split tree still persists and returns on a
 							    wider viewport; panes are reachable via "Focus next/prev pane". */}
@@ -1487,6 +1496,15 @@ function StudioWorkspace() {
 									onCompareDraft={compareDraft}
 								/>
 							</div>
+						)}
+						{documentActions.draft && (
+							<OpeningDocument
+								draft={documentActions.draft}
+								finish={documentActions.finishDraft}
+								activeId={activeDocId}
+								paneId={activePaneId}
+								registry={registry}
+							/>
 						)}
 					</main>
 					<SidePanel

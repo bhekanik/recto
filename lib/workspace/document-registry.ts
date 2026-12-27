@@ -91,6 +91,10 @@ export class DocumentModelRegistry {
 		entry.bridge = bridge;
 	}
 
+	getRegistration(documentId: Id<"documents">, paneId: string) {
+		return this.entries.get(documentId)?.registrations.get(paneId);
+	}
+
 	getPrimaryHandle(
 		documentId: Id<"documents">,
 		activePaneId: string | null,
