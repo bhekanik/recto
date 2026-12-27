@@ -77,6 +77,9 @@ export type ActionId =
 	| "export-html"
 	| "export-docx"
 	| "find-replace"
+	| "toggle-sheet"
+	| "toggle-compact-status"
+	| "toggle-notes-pin"
 	| "toggle-status"
 	| "toggle-focus"
 	| "toggle-font"
@@ -438,6 +441,14 @@ export const ACTIONS: ActionDef[] = [
 		shortcut: { mac: `${M}${S}X`, other: "Ctrl+Shift+X" },
 	},
 	{
+		id: "toggle-notes-pin",
+		toggle: { whenOff: "Keep notes open", whenOn: "Stop keeping notes open" },
+		label: "Keep notes open",
+		section: "Notes and review",
+		aliases: ["pin", "flags", "revision"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
 		id: "toggle-notes",
 		label: "Notes",
 		section: "Notes and review",
@@ -735,6 +746,28 @@ export const ACTIONS: ActionDef[] = [
 		section: "Display",
 		aliases: ["search", "replace", "regex", "find"],
 		shortcut: { mac: `${M}F`, other: "Ctrl+F" },
+	},
+	{
+		id: "toggle-sheet",
+		toggle: {
+			whenOff: "Show the page as a sheet",
+			whenOn: "Show the page without a sheet",
+		},
+		label: "Page sheet",
+		section: "Display",
+		aliases: ["paper", "background", "atmosphere"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "toggle-compact-status",
+		toggle: {
+			whenOff: "Use a compact status bar",
+			whenOn: "Show display controls in the status bar",
+		},
+		label: "Compact status bar",
+		section: "Display",
+		aliases: ["display controls", "inline"],
+		shortcut: { mac: "", other: "" },
 	},
 	{
 		id: "toggle-status",

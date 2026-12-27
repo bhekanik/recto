@@ -31,6 +31,9 @@ function makeDeps(overrides: Partial<ActionMapDeps> = {}): ActionMapDeps {
 			toggleFocusDim: vi.fn(),
 			toggleFocusBlur: vi.fn(),
 			toggleQuietChrome: vi.fn(),
+			toggleSheet: vi.fn(),
+			toggleCompactStatusBar: vi.fn(),
+			toggleNotesPinned: vi.fn(),
 			cycleFocusDimScope: vi.fn(),
 			togglePreviewVariant: vi.fn(),
 			toggleGoalStyle: vi.fn(),
@@ -197,6 +200,16 @@ describe("createActionMap", () => {
 		expect(on.showWritingCheck).not.toHaveBeenCalled();
 	});
 
+	it("toggles the sheet, status controls and notes pin from the palette", () => {
+		const deps = makeDeps();
+		const map = createActionMap(deps);
+		map["toggle-sheet"]();
+		map["toggle-compact-status"]();
+		map["toggle-notes-pin"]();
+		expect(deps.settings.toggleSheet).toHaveBeenCalledOnce();
+		expect(deps.settings.toggleCompactStatusBar).toHaveBeenCalledOnce();
+		expect(deps.settings.toggleNotesPinned).toHaveBeenCalledOnce();
+	});
 	it("focus blur and quiet chrome toggle their settings", () => {
 		const deps = makeDeps();
 		const map = createActionMap(deps);
