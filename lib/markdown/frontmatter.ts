@@ -10,6 +10,7 @@ export type DocumentMeta = {
 	subtitle: string;
 	subject: string; // newsletter subject line (email "Subject:")
 	preview: string; // newsletter preview / preheader text (inbox snippet)
+	lang: string;
 };
 
 export type SplitDocument = {
@@ -25,6 +26,7 @@ export const EMPTY_META: DocumentMeta = {
 	subtitle: "",
 	subject: "",
 	preview: "",
+	lang: "",
 };
 
 function toStringField(
@@ -48,7 +50,7 @@ function toStringField(
 		: String(value);
 }
 
-const META_KEYS = ["title", "subtitle", "subject", "preview"] as const;
+const META_KEYS = ["title", "subtitle", "subject", "preview", "lang"] as const;
 
 const BLOCK = /^(\uFEFF?---[^\S\r\n]*(?:\r\n?|\n))([\s\S]*[\r\n])?(---\s*)$/;
 
@@ -90,6 +92,7 @@ function metaFrom(values: YamlMap): DocumentMeta {
 		subtitle: toStringField(values.subtitle),
 		subject: toStringField(values.subject),
 		preview: toStringField(values.preview),
+		lang: toStringField(values.lang),
 	};
 }
 

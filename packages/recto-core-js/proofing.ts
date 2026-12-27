@@ -1,4 +1,5 @@
 import { createBinaryModuleFromUrl } from "harper.js";
+import { splitFrontmatter } from "@/lib/markdown/frontmatter";
 import { runStyle, toResult } from "@/lib/proofing/check";
 import { createProofreader } from "@/lib/proofing/harper";
 import {
@@ -8,7 +9,7 @@ import {
 	ruleLabel,
 } from "@/lib/proofing/labels";
 import type { CheckOptions, CorrectnessEngine } from "@/lib/proofing/types";
-import { resolveVariety } from "@/lib/proofing/variety";
+import { resolveDocumentLanguage } from "@/lib/proofing/variety";
 
 declare const wasm: string;
 const binary = createBinaryModuleFromUrl(
@@ -19,15 +20,23 @@ let reader: Awaited<ReturnType<typeof createProofreader>> | undefined;
 let queue = Promise.resolve();
 
 async function check(markdown: string, options: CheckOptions) {
-	options.variety = resolveVariety(options.variety);
+	const resolved = resolveDocumentLanguage(
+		splitFrontmatter(markdown).meta.lang,
+		options.variety,
+	);
+	options.variety = resolved.variety;
 	const style = await runStyle(markdown, options);
 	let engine: CorrectnessEngine;
-	try {
-		reader ??= await createProofreader(binary);
-		engine = await reader.proofread(markdown, options);
-	} catch {
-		reader = undefined;
-		engine = { state: "unavailable", issues: [] };
+	if (resolved.isOtherLanguage) {
+		engine = { state: "not-english", issues: [] };
+	} else {
+		try {
+			reader ??= await createProofreader(binary);
+			engine = await reader.proofread(markdown, options);
+		} catch {
+			reader = undefined;
+			engine = { state: "unavailable", issues: [] };
+		}
 	}
 	const result = toResult(markdown, options, style, engine);
 	return JSON.stringify({

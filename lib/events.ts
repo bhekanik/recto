@@ -29,3 +29,13 @@ export const LAB_MARKS_EVENT = "recto:lab-marks";
 
 /** PaneEditor → studio-shell: the writer changed a document's text. */
 export const EDITOR_CHANGE_EVENT = "recto:editor-change";
+
+export const SET_DOCUMENT_LANGUAGE_EVENT = "recto:set-document-language";
+
+export function dispatchSetDocumentLanguage(lang: string): void {
+	window.dispatchEvent(
+		new CustomEvent<{ lang: string }>(SET_DOCUMENT_LANGUAGE_EVENT, {
+			detail: { lang },
+		}),
+	);
+}

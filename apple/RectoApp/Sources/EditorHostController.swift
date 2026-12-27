@@ -267,6 +267,36 @@ final class EditorHostController {
         }
     }
 
+    @discardableResult
+    func setPieceLanguage(_ lang: String) async -> String? {
+        guard let source = markdown else { return "The document is no longer open." }
+        do {
+            var fields = try await SharedRectoCore.core().documentFields(source)
+            fields.lang = lang
+            let prefix = try await SharedRectoCore.core().updatedHeader(source, fields: fields)
+            guard let seam, seam.text.utf8.elementsEqual(source.utf8),
+                  let view = seam.nsTextView, !view.hasMarkedText() else {
+                return "The draft changed. Choose the language again."
+            }
+            if !prefix.utf8.elementsEqual(fields.frontmatter.utf8) {
+                let previous = fields.frontmatter.utf16.count
+                let range = seam.selectedRange
+                let selection = range.location >= previous
+                    ? NSRange(location: range.location - previous + prefix.utf16.count, length: range.length)
+                    : NSRange(location: prefix.utf16.count, length: 0)
+                guard writingController.replace(
+                    NSRange(location: 0, length: previous), with: prefix,
+                    selection: selection, actionName: "Set piece language")
+                else {
+                    return "Couldn’t update the piece language."
+                }
+            }
+            return nil
+        } catch {
+            return "Couldn’t update the piece language."
+        }
+    }
+
     var formatToolbarActions: FormatToolbarActions {
         FormatToolbarActions(
             undo: { [weak self] in self?.performUndo() },

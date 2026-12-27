@@ -37,6 +37,7 @@ nonisolated public struct Frontmatter: Sendable, Equatable {
     public var subject: String? { self["subject"] }
     /// Newsletter inbox preview text.
     public var preview: String? { self["preview"] }
+    public var lang: String? { self["lang"] }
 
     public subscript(key: String) -> String? {
         fields.first { $0.key == key }.map(\.value).flatMap { $0.isEmpty ? nil : $0 }
@@ -97,7 +98,7 @@ nonisolated public struct Frontmatter: Sendable, Equatable {
         return nil
     }
 
-    private static let headerKeys: Set = ["title", "subtitle", "subject", "preview"]
+    private static let headerKeys: Set = ["title", "subtitle", "subject", "preview", "lang"]
 
     private static func trimmed(_ ns: NSString, _ range: NSRange) -> String {
         ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)

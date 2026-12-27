@@ -218,7 +218,10 @@ final class CommandPaletteController {
                 actions.removeAll()
             }
             if section == .view, editor == nil {
-                actions.removeAll { $0.id == "edit-email-fields" }
+                actions.removeAll { $0.id == "edit-email-fields" || $0.id.hasPrefix("piece-lang-") }
+            }
+            if section == .view, let editor, !editor.currentPresentation().isEditable {
+                actions.removeAll { $0.id.hasPrefix("piece-lang-") }
             }
             if section == .copyExport, editor == nil {
                 actions.removeAll { $0.id == "export-docx" }
@@ -293,7 +296,7 @@ final class CommandPaletteController {
         }
         guard let editor else { return ("No document is open.", nil) }
         if action.section == .ai, editor.ai != nil { return ("Assist is off.", "toggle-ai") }
-        if action.section == .format || ["add-flag", "writing-check", "next-issue"].contains(action.id) {
+        if action.section == .format || action.id.hasPrefix("piece-lang-") || ["add-flag", "writing-check", "next-issue"].contains(action.id) {
             return ("Preview shows the finished text, so it can’t be edited.", "mode-rich")
         }
         return editor.cloud == nil
@@ -502,6 +505,30 @@ final class CommandPaletteController {
             settings.toggleLintCategory(.adverb)
         case "toggle-lint-weasel":
             settings.toggleLintCategory(.weasel)
+        case "piece-lang-default":
+            if let editor { Task { await editor.setPieceLanguage("") } }
+        case "piece-lang-british":
+            if let editor { Task { await editor.setPieceLanguage(WritingPreferences.Variety.british.langTag) } }
+        case "piece-lang-american":
+            if let editor { Task { await editor.setPieceLanguage(WritingPreferences.Variety.american.langTag) } }
+        case "piece-lang-australian":
+            if let editor { Task { await editor.setPieceLanguage(WritingPreferences.Variety.australian.langTag) } }
+        case "piece-lang-canadian":
+            if let editor { Task { await editor.setPieceLanguage(WritingPreferences.Variety.canadian.langTag) } }
+        case "piece-lang-indian":
+            if let editor { Task { await editor.setPieceLanguage(WritingPreferences.Variety.indian.langTag) } }
+        case "default-lang-auto":
+            settings.englishVariety = .auto
+        case "default-lang-british":
+            settings.englishVariety = .british
+        case "default-lang-american":
+            settings.englishVariety = .american
+        case "default-lang-australian":
+            settings.englishVariety = .australian
+        case "default-lang-canadian":
+            settings.englishVariety = .canadian
+        case "default-lang-indian":
+            settings.englishVariety = .indian
         case "toggle-focus-dim":
             settings.toggleFocusDim()
         case "cycle-dim-scope":

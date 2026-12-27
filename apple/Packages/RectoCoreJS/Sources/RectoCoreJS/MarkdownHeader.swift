@@ -45,7 +45,7 @@ private final class JavaScriptHeaderParser: @unchecked Sendable {
                     const document = jsyaml.load(yaml);
                     if (Object.prototype.toString.call(document) !== "[object Object]") return text;
                     const isOurs = key => Object.prototype.hasOwnProperty.call(document, key);
-                    if (startsBlank && !["title", "subtitle", "subject", "preview"].some(isOurs)) return text;
+                    if (startsBlank && !["title", "subtitle", "subject", "preview", "lang"].some(isOurs)) return text;
                     const activeArrays = new WeakSet();
                     const stringify = value => {
                       if (typeof value === "string") return value;

@@ -129,12 +129,12 @@ const RectoCore = {
 
 	updateDocumentFields(
 		markdown: string,
-		fields: [string, string, string, string],
+		fields: [string, string, string, string, string?],
 	): string {
 		const { frontmatter, body } = splitFrontmatter(markdown);
-		const [title, subtitle, subject, preview] = fields;
+		const [title, subtitle, subject, preview, lang = ""] = fields;
 		const result = composeFrontmatter(
-			{ title, subtitle, subject, preview },
+			{ title, subtitle, subject, preview, lang },
 			body,
 			frontmatter,
 		);

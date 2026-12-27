@@ -47,6 +47,8 @@ import {
 import { dispatchOpenSearch } from "@/lib/editor/codemirror";
 import { editorForMode } from "@/lib/editor/load";
 import {
+	dispatchSetDocumentLanguage,
+	EDITOR_CHANGE_EVENT,
 	EMAIL_FIELDS_EVENT,
 	HISTORY_REDO_EVENT,
 	HISTORY_UNDO_EVENT,
@@ -74,7 +76,7 @@ import {
 import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import { useLazyModule } from "@/lib/loading/lazy-module";
 import { whenIdle } from "@/lib/loading/when-idle";
-import { readingTimeMinutes } from "@/lib/markdown";
+import { readingTimeMinutes, splitFrontmatter } from "@/lib/markdown";
 import { headingsWithFlags } from "@/lib/outline/flagged-headings";
 import { useOverflowMoves } from "@/lib/overflow/use-overflow-moves";
 import { useOverflowNotes } from "@/lib/overflow/use-overflow-notes";
@@ -487,6 +489,24 @@ function StudioWorkspace() {
 		);
 		return handle?.getCanonicalMarkdown() ?? activeSync?.markdown ?? "";
 	}, [activeDocId, workspace, registry, activeSync]);
+
+	const [pieceLangTick, setPieceLangTick] = useState(0);
+	useEffect(() => {
+		if (!activeDocId) return;
+		const onEdit = (event: Event) => {
+			const { detail } = event as CustomEvent<{ documentId?: string }>;
+			if (!detail?.documentId || detail.documentId === activeDocId) {
+				setPieceLangTick((n) => n + 1);
+			}
+		};
+		window.addEventListener(EDITOR_CHANGE_EVENT, onEdit);
+		return () => window.removeEventListener(EDITOR_CHANGE_EVENT, onEdit);
+	}, [activeDocId]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: pieceLangTick re-reads frontmatter lang after edits
+	const activePieceLanguage = useMemo(
+		() => splitFrontmatter(getActiveMarkdown()).meta.lang,
+		[getActiveMarkdown, pieceLangTick],
+	);
 
 	const getActiveCaretSection = useCallback((): string => {
 		if (!activeDocId || !workspace) return "";
@@ -1028,6 +1048,15 @@ function StudioWorkspace() {
 					: { reason: "This colour theme is for dark mode only." };
 			}
 			if (OWNER_ACTIONS.has(id)) return notOwned;
+			if (id.startsWith("piece-lang-")) {
+				if (noDocument) return noDocument;
+				return activeMode === "preview"
+					? {
+							reason:
+								"Switch to rich text, Markdown or Vim to change the piece language.",
+						}
+					: null;
+			}
 			if (DOCUMENT_ACTIONS.has(id) || id.startsWith("format-")) {
 				return noDocument;
 			}
@@ -1037,6 +1066,7 @@ function StudioWorkspace() {
 			activeDocId,
 			activeDocIsOwned,
 			activeDocShared,
+			activeMode,
 			isSharingUnknown,
 			isConsentUnknown,
 			areBranchesUnread,
@@ -1221,6 +1251,12 @@ function StudioWorkspace() {
 						return;
 					case "find-replace":
 						dispatchRef.current("find-replace");
+						return;
+					case "format-bold":
+						dispatchRef.current("format-bold");
+						return;
+					case "format-italic":
+						dispatchRef.current("format-italic");
 						return;
 					case "ai-transform":
 						dispatchRef.current("ai-transform");
@@ -1594,6 +1630,8 @@ function StudioWorkspace() {
 									<checkUi.CheckPanel
 										key={activeDocId}
 										isPreview={activeMode === "preview"}
+										pieceLanguage={activePieceLanguage}
+										onPieceLanguageChange={dispatchSetDocumentLanguage}
 										onGoTo={goFromPanel}
 										canRewrite={activeDocIsOwned}
 										onProofread={

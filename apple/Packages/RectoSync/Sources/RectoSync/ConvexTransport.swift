@@ -369,7 +369,8 @@ public actor ConvexTransport: RectoTransport {
 
   public func appendNode(documentId: String, node: CommitEditRequest) async throws {
     do {
-      try await client.mutation(ConvexFunction.docNodesAppend, with: node.appendArgs)
+      let _: ConvexVoid = try await client.mutation(
+        ConvexFunction.docNodesAppend, with: node.appendArgs)
     } catch {
       throw Self.mapped(error)
     }
@@ -377,7 +378,7 @@ public actor ConvexTransport: RectoTransport {
 
   public func rename(documentId: String, title: String) async throws {
     do {
-      try await client.mutation(
+      let _: ConvexVoid = try await client.mutation(
         ConvexFunction.documentsRename, with: ["documentId": documentId, "title": title])
     } catch {
       throw Self.mapped(error)
@@ -386,7 +387,7 @@ public actor ConvexTransport: RectoTransport {
 
   public func remove(documentId: String) async throws {
     do {
-      try await client.mutation(
+      let _: ConvexVoid = try await client.mutation(
         ConvexFunction.documentsRemove, with: ["documentId": documentId])
     } catch {
       throw Self.mapped(error)
@@ -395,7 +396,7 @@ public actor ConvexTransport: RectoTransport {
 
   public func recordWritingStat(date: String, words: Int) async throws {
     do {
-      try await client.mutation(
+      let _: ConvexVoid = try await client.mutation(
         ConvexFunction.writingStatsRecord, with: ["date": date, "words": Double(words)])
     } catch {
       throw Self.mapped(error)

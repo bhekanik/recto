@@ -1,4 +1,4 @@
-import type { LintCategory, LintOptions } from "@/lib/lint/types";
+import type { LintCategory, LintOptions } from "../lint/types";
 
 export type Range = { from: number; to: number };
 
@@ -18,6 +18,7 @@ export const ENGLISH_VARIETIES = [
 	"indian",
 ] as const;
 export type EnglishVariety = (typeof ENGLISH_VARIETIES)[number];
+export type EnglishVarietySetting = "auto" | EnglishVariety;
 
 export const READING_AUDIENCES = ["general", "informed", "expert"] as const;
 export type ReadingAudience = (typeof READING_AUDIENCES)[number];

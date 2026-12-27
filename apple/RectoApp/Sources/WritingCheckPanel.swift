@@ -4,12 +4,15 @@ import SwiftUI
 
 struct WritingCheckSettings: View {
     @Bindable var settings: StudioSettings
+    var showsDefaultLanguage = true
     @State private var word = ""
 
     var body: some View {
-        Picker("English", selection: $settings.englishVariety) {
-            ForEach(WritingPreferences.Variety.allCases, id: \.self) { variety in
-                Text(variety == .auto ? "Automatic" : variety.rawValue.capitalized).tag(variety)
+        if showsDefaultLanguage {
+            Picker("Default language", selection: $settings.englishVariety) {
+                ForEach(WritingPreferences.Variety.allCases, id: \.self) { variety in
+                    Text(variety.displayLabel).tag(variety)
+                }
             }
         }
         Picker("Written for", selection: $settings.readingAudience) {
@@ -55,6 +58,12 @@ struct WritingCheckSettings: View {
 struct WritingCheckPanel: View {
     let check: ProseLint
     @Bindable var settings: StudioSettings
+    @State private var pieceLanguage = ""
+    @State private var savingLanguage = false
+
+    private var currentPieceTag: String {
+        check.pieceLanguage
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -71,6 +80,38 @@ struct WritingCheckPanel: View {
             HStack {
                 Toggle("Spelling and grammar", isOn: $settings.spellcheck)
                 Toggle("Style", isOn: $settings.lint)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                if check.chrome != nil {
+                    Picker("This piece", selection: Binding(
+                        get: { pieceLanguage },
+                        set: { next in
+                            guard next != pieceLanguage, !savingLanguage else { return }
+                            pieceLanguage = next
+                            savingLanguage = true
+                            Task { await applyPieceLanguage(next) }
+                        }
+                    )) {
+                        Text("Default (\(settings.englishVariety.displayLabel))").tag("")
+                        ForEach(WritingPreferences.Variety.explicit, id: \.self) { variety in
+                            Text(variety.displayLabel).tag(variety.langTag)
+                        }
+                        if !pieceLanguage.isEmpty,
+                           !WritingPreferences.Variety.explicit.contains(where: { $0.langTag == pieceLanguage }) {
+                            Text("Other (\(pieceLanguage))").tag(pieceLanguage)
+                        }
+                    }
+                    .disabled(savingLanguage)
+                }
+                Picker("Default language", selection: $settings.englishVariety) {
+                    ForEach(WritingPreferences.Variety.allCases, id: \.self) { variety in
+                        Text(variety.displayLabel).tag(variety)
+                    }
+                }
+            }
+            .onAppear { pieceLanguage = currentPieceTag }
+            .onChange(of: currentPieceTag) { _, next in
+                if !savingLanguage { pieceLanguage = next }
             }
             if !settings.spellcheck && !settings.lint {
                 Button("Check this draft") {
@@ -90,7 +131,7 @@ struct WritingCheckPanel: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         DisclosureGroup("Check settings") {
                             VStack(alignment: .leading) {
-                                WritingCheckSettings(settings: settings)
+                                WritingCheckSettings(settings: settings, showsDefaultLanguage: false)
                                 ForEach(LintCategory.allCases, id: \.self) { category in
                                     Toggle(WritingSettingsTab.lintLabel(category), isOn: Binding(
                                         get: { settings.lintCategories.contains(category) },
@@ -203,6 +244,20 @@ struct WritingCheckPanel: View {
                     }
                 }
             }
+        }
+    }
+
+    private func applyPieceLanguage(_ lang: String) async {
+        defer { savingLanguage = false }
+        guard let chrome = check.chrome else {
+            pieceLanguage = currentPieceTag
+            return
+        }
+        if let error = await chrome.setPieceLanguage(lang) {
+            pieceLanguage = currentPieceTag
+            check.notice = error
+        } else {
+            check.notice = nil
         }
     }
 

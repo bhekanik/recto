@@ -2,6 +2,7 @@ import rehypeStringify from "rehype-stringify";
 import { unified } from "unified";
 
 import { type DocumentMeta, splitFrontmatter } from "@/lib/markdown";
+import { normalizeLangTag } from "@/lib/proofing/variety";
 import { addHeadingIds, exportBody } from "./body";
 
 const stringifier = unified().use(rehypeStringify);
@@ -39,9 +40,13 @@ function escapeHtml(text: string): string {
 		.replace(/>/g, "&gt;");
 }
 
-function wrapSelfContainedHtml(body: string, title: string): string {
+function wrapSelfContainedHtml(
+	body: string,
+	title: string,
+	lang: string,
+): string {
 	return `<!doctype html>
-<html lang="en">
+<html lang="${escapeHtml(lang)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -75,8 +80,10 @@ export function generateExportHtml(markdown: string, title: string): string {
 	addHeadingIds(tree);
 	const body = stringifier.stringify(tree);
 	const docTitle = meta.title.trim() || title;
+	const lang = normalizeLangTag(meta.lang, "en");
 	return wrapSelfContainedHtml(
 		`${header}${header ? "\n" : ""}${body}`,
 		docTitle,
+		lang,
 	);
 }

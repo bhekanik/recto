@@ -153,7 +153,22 @@ public final class RectoCore: @unchecked Sendable {
         public var subtitle: String
         public var subject: String
         public var preview: String
+        public var lang: String
         public let frontmatter: String
+
+        enum CodingKeys: String, CodingKey {
+            case title, subtitle, subject, preview, lang, frontmatter
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            title = try container.decode(String.self, forKey: .title)
+            subtitle = try container.decode(String.self, forKey: .subtitle)
+            subject = try container.decode(String.self, forKey: .subject)
+            preview = try container.decode(String.self, forKey: .preview)
+            lang = try container.decodeIfPresent(String.self, forKey: .lang) ?? ""
+            frontmatter = try container.decode(String.self, forKey: .frontmatter)
+        }
     }
 
     public func documentFields(_ markdown: String) async throws -> DocumentFields {
@@ -167,7 +182,8 @@ public final class RectoCore: @unchecked Sendable {
             throw RectoCoreError.unexpectedResult(call: "updateDocumentFields", detail: "the header changed")
         }
         return try await string("updateDocumentFields", [
-            .string(markdown), .strings([fields.title, fields.subtitle, fields.subject, fields.preview])
+            .string(markdown),
+            .strings([fields.title, fields.subtitle, fields.subject, fields.preview, fields.lang])
         ])
     }
 

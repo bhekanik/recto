@@ -7,6 +7,8 @@ import {
 	applyGuardedEdits,
 	isSafeReviewAccept,
 } from "../../lib/ai/guarded-edits";
+import { splitFrontmatter } from "../../lib/markdown/frontmatter";
+import { aiLanguageInstruction } from "../../lib/proofing/variety";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { action } from "../_generated/server";
@@ -225,10 +227,15 @@ export async function reviewWithTools(args: {
 		reasoningTokens: 0,
 		costMicros: 0,
 	};
+	const languageNote = aiLanguageInstruction(
+		splitFrontmatter(args.text).meta.lang,
+	);
 	const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
 		{
 			role: "system",
-			content: REVIEW_SYSTEM,
+			content: languageNote
+				? `${REVIEW_SYSTEM}\n\n${languageNote}`
+				: REVIEW_SYSTEM,
 		},
 		{ role: "user", content: args.text },
 	];

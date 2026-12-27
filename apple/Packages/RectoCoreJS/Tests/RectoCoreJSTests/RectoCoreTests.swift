@@ -20,11 +20,13 @@ struct RectoCoreTests {
         #expect(fields.subject == "old")
         fields.subject = "Hello: world"
         fields.preview = "👋"
+        fields.lang = "en-GB"
         let header = try await core.updatedHeader(before + "new text", fields: fields)
         #expect(header.contains("tags: [news]\r\n"))
         let after = try await core.documentFields(header + "new text")
         #expect(after.preview == fields.preview)
         #expect(after.subject == fields.subject)
+        #expect(after.lang == "en-GB")
         await #expect(throws: RectoCoreError.self) {
             try await core.updatedHeader(header + "new text", fields: fields)
         }
