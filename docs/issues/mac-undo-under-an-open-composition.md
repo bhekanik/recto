@@ -1,19 +1,15 @@
-# Undo is lost when an input method is still open as it lands
+# Finishing a letter keeps the result of Undo on the Mac
 
-Status: open. Mac only. No letter is lost.
-
-An input method, such as Japanese input or an accent key, keeps a letter open until the writer confirms it. If the letter is still open when Undo lands, and it touches the words that Undo removes, the words come back. No message tells the writer.
+Fixed on this branch. The bug affects Recto for Mac 0.1.14.
 
 1. Open a document with `Alpha.`, then add ` Undone1` as its own step.
 2. Press ⌘Z and start an accent at the end of the text at once.
-3. Wait until Undo lands, then finish the letter `é`.
+3. Wait until Undo finishes, then finish the letter `é`.
 
-The text is `Alpha. Undone1é`. The expected text is `Alpha.é`. Rich, Raw and Vim do the same.
+Rich, Raw and Vim now show `Alpha.é` with the caret after the letter. Before the fix, all three showed `Alpha. Undone1é`.
 
-A letter that is finished before Undo lands is correct. A letter that does not touch the undone words is also correct.
+Recto places the finished letter by position across Undo and Redo. If you type inside words the move removes, Recto keeps your text and tells you why. Cancelling the letter leaves the move in place.
 
-The model puts held keys back by their place. An open letter does not go through the model. The editor holds it, and `releaseComposition` in `RectoTextStorage.swift` puts it back with the word merge that also serves text from the web. That merge treats a letter which touches a removed word as a change to the word.
+Incoming web edits still merge by word. If the web removes ` Undone1` while you finish `é` at its end, Recto keeps `Alpha. Undone1é`.
 
-There are two ways to fix it. Give the editor the place rule for Undo and Redo, or show the message that a key typed inside the undone words gets. The word merge must stay as it is for text from the web.
-
-`inTheEditor` in `UndoTypingTests.swift` records this as a known issue.
+[UndoTypingTests](../../apple/RectoApp/Tests/UndoTypingTests.swift) covers the history steps and caret. [CompositionTests](../../apple/Packages/RectoEditor/Tests/RectoEditorTests/CompositionTests.swift) checks the web merge.

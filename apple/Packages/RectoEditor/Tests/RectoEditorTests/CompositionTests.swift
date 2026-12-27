@@ -73,9 +73,12 @@ struct CompositionTests {
         #expect(recorder.edits == (ending == .cancel ? [] : [expected]))
     }
 
-    @Test("a word composed between two changes of the web on one line keeps the writer's line")
-    func composedOnAChangedLine() throws {
-        let storage = RectoTextStorage(documentId: UUID().uuidString, markdown: "A tiny plan here.")
+    @Test("a composition that touches a web edit keeps the writer's words", arguments: [
+        ("A tiny plan here.", 7, "A small plan there.", "\u{65E5} ", "A tiny \u{65E5} plan here."),
+        ("Alpha. Undone1", 14, "Alpha.", "é", "Alpha. Undone1é"),
+    ])
+    func composedOnAChangedLine(base: String, location: Int, web: String, letter: String, expected: String) throws {
+        let storage = RectoTextStorage(documentId: UUID().uuidString, markdown: base)
         let harness = WindowHarness(
             RectoEditorView(
                 storage: storage, styler: MarkdownStyler(presentation: .rich, theme: .twilight), onEdit: { _ in }),
@@ -83,15 +86,15 @@ struct CompositionTests {
         defer { harness.tearDown() }
         let view = try #require(harness.editorTextView)
         _ = harness.window.makeFirstResponder(view)
-        view.setSelectedRange(NSRange(location: 7, length: 0))
+        view.setSelectedRange(NSRange(location: location, length: 0))
         view.setMarkedText(
             "\u{306B}", selectedRange: NSRange(location: 1, length: 0),
             replacementRange: NSRange(location: NSNotFound, length: 0))
-        storage.markdown = "A small plan there."
+        storage.markdown = web
         harness.layout()
-        view.insertText("\u{65E5} ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        view.insertText(letter, replacementRange: NSRange(location: NSNotFound, length: 0))
         harness.layout()
-        #expect(storage.markdown == "A tiny \u{65E5} plan here.")
+        #expect(storage.markdown == expected)
         #expect(view.string == storage.markdown)
     }
 }
