@@ -1,21 +1,3 @@
-/**
- * Pure edit application for the AI reviewer (plan 011, Phase B). Turns the AI's
- * resolved `quote → replacement` suggestions into a new markdown string that
- * becomes the AI suggestion BRANCH head — the owner reviews the branch's
- * word-level diff and accepts/rejects it in plan 010's review surface, exactly
- * like a human reviewer's branch.
- *
- * Anchoring reuses plan 010's `locateAnchor` verbatim (the SAME locator humans'
- * comments + suggestions use). The load-bearing contracts:
- *   - Unlocatable edits are DROPPED and COUNTED, never mis-applied.
- *   - Overlapping edits never both apply — the later (by start offset) overlapping
- *     edit is DROPPED and COUNTED.
- *   - Surviving edits go through `applyGuardedEdits`, which drops and counts any
- *     edit that the markdown splice refuses, or that adds a target, HTML or a
- *     header.
- * Pure + thoroughly unit-tested (lib/ai/review-apply.test.ts).
- */
-
 import { type CommentAnchor, locateAnchor } from "@/lib/review/anchor";
 import {
 	applyGuardedEdits,
@@ -47,14 +29,6 @@ function overlaps(a: ResolvedEdit, b: ResolvedEdit): boolean {
 	return a.from < b.to && b.from < a.to;
 }
 
-/**
- * Apply a batch of AI suggestions to `markdown`, resolving each anchor via
- * `resolveEdit` (→ `locateAnchor`). Drops + counts unlocatable, overlapping AND
- * refused edits.
- *
- * @returns the new markdown + how many edits were `applied` and `dropped`.
- * Pure — no I/O, no Convex, no clock.
- */
 export function applyEdits(
 	markdown: string,
 	edits: { anchor: CommentAnchor; replacement: string }[],

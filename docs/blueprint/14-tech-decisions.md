@@ -2195,18 +2195,24 @@ The `errorPage` group in `next.config.ts` puts every first-party module of `app/
 - If a Next upgrade changes the chunk name `app/error`, the copies come back. The pages still work. Only the download gets larger.
 - To check, build with source maps and look for `lib/sync/tab-identity.ts` in more than one chunk of `/`.
 
-## ADR-57 — A model's review edits go through the splice and one check of the result
+## ADR-59 — A model's review edits add no address, and are checked alone and together
 
 `applyGuardedEdits` (`lib/ai/guarded-edits.ts`) is the only way review suggestions reach a draft. The server action and `applyEdits` both use it.
 
-- Each edit goes through `spliceMarkdown` against the original draft. So every offset is in the original, and one edit cannot move another. Two edits whose changes touch the same span do not both apply.
-- The combined result must add no image, link target, definition or raw HTML, and must not start or change a header. A header field can change when the body stays the same.
-- The check reads the result as written and in its normalized form. A deletion can leave a block that becomes a header only after normalizing.
-- If the check fails, the edits are tried again in halves until the unsafe ones are alone. Those are dropped and counted.
+The owner accepts a suggestion branch one diff hunk at a time, and `acceptHunks` does not check the result again. A hunk is not an edit. So a safe branch is not enough: a code span or a second edit can hide an image in the branch, and one accepted hunk sets it free.
 
-- The review action runs in the Node runtime. The check parses the whole draft. With 100 edits, a 100 KB draft fits a 64 MB heap, a 250 KB draft does not, and a 940 KB draft needs more than 256 MB. The Convex runtime has 64 MiB and the Node runtime has 512 MiB.
+- No edit can add the text of a URL, a link or image target, a definition, an HTML tag, an email address or a `---` line, also where it has no effect. Markup characters are removed before the comparison, so they cannot split an address.
+- Each edit is checked alone against the original draft. It goes through `spliceMarkdown`, must add no target, and must not start a header. A header field can change when the body stays the same. The target check reads only the blocks around the edit.
+- The edits that pass are then checked together. Text that no edit changed must keep its place in the document tree, so two edits cannot wrap it in a fence, a code span or a strikethrough, or break a bold mark. No code fence is left open.
+- When the combined check fails, the edit nearest before the first changed place is dropped. Failures without a place are found by halving.
 
 ### Alternatives rejected
 
-- **Splice one edit after another.** Each splice then reads a new draft. On a 940 KB draft, 20 edits took 34 s instead of 7 s.
-- **Check each edit on its own.** Each check reads the whole draft twice.
+- **Check only the combined result.** One edit can hide another.
+- **Check again in `acceptHunks`.** It runs in a mutation, which has 1 second and 64 MiB. It cannot parse a large draft.
+- **Splice one edit after another.** Each splice then reads a new draft.
+
+### Consequences
+
+- A review cannot add a link or an email address, even a correct one. The suggestion is dropped and counted.
+- The review action runs in the Node runtime. The check parses the whole draft, and the Convex runtime has 64 MiB. A 940 KB draft needs a 448 MB heap, close to the Node limit of 512 MiB.

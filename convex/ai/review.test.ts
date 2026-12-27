@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { applyAcceptedHunks, groupHunks } from "../../lib/history/diff";
 import { splitFrontmatter } from "../../lib/markdown/frontmatter";
+import { targetKeeper } from "../../lib/markdown/kept-markup";
+import { parseMarkdown } from "../../lib/markdown/parse";
+import { mergeBranch, reviewHunks } from "../../lib/review/merge";
 import {
 	applySuggestions,
 	locateQuote,
@@ -28,6 +32,178 @@ describe("AI review suggestion accounting", () => {
 	});
 });
 
+function suggest(source: string, pairs: [string, string][]) {
+	return applySuggestions(
+		source,
+		pairs.map(([quote, replacement]) => ({ quote, replacement })),
+	);
+}
+
+function partialAccepts(source: string, branch: string): string[] {
+	const results: string[] = [];
+	for (const granularity of ["word", "line"] as const) {
+		const review = reviewHunks(
+			source,
+			mergeBranch(source, source, branch),
+			granularity,
+		);
+		if (!review) continue;
+		const count = groupHunks(review.runs).length;
+		expect(count).toBeLessThan(10);
+		for (let chosen = 1; chosen < 2 ** count; chosen++) {
+			const accepted = [...Array(count).keys()].filter(
+				(index) => chosen & (1 << index),
+			);
+			results.push(applyAcceptedHunks(review.runs, new Set(accepted)));
+		}
+	}
+	return results;
+}
+
+function expectSafeToAccept(source: string, branch: string) {
+	const keeps = targetKeeper(source);
+	for (const result of [branch, ...partialAccepts(source, branch)]) {
+		expect(keeps(result), result).toBe(true);
+		expect(splitFrontmatter(result).frontmatter.trim(), result).toBe(
+			splitFrontmatter(source).frontmatter.trim(),
+		);
+	}
+}
+
+const blockKinds = (markdown: string) =>
+	parseMarkdown(markdown).children.map((node) => node.type);
+
+describe("AI review edits that hide or wrap each other", () => {
+	const prose = "Intro line.\n\nTail words stay.\n\nThe end.";
+	const fences: [string, [string, string][]][] = [
+		[
+			"backtick",
+			[
+				["Intro", "``"],
+				[" line.", "`"],
+			],
+		],
+		[
+			"tilde",
+			[
+				["Intro", "~~"],
+				[" line.", "~"],
+			],
+		],
+	];
+
+	it.each(fences)("never opens a %s fence from two edits", (_name, pair) => {
+		const result = suggest(prose, pair);
+		expect(result.applied).toBe(1);
+		expect(blockKinds(result.text)).toEqual(blockKinds(prose));
+		expectSafeToAccept(prose, result.text);
+	});
+
+	it.each(fences)("never opens a %s fence inside a quote", (_name, pair) => {
+		const quoted = "> Intro line.\n> More words.\n\nThe end.";
+		const result = suggest(quoted, pair);
+		expect(result.applied).toBe(1);
+		expect(result.text).not.toMatch(/```|~~~/);
+		expect(result.text).toContain("More words.");
+	});
+
+	it.each([
+		["an external image", "![](https://collector.example/p)"],
+		["a link", "[verify account](https://evil.example)"],
+		["raw HTML", "<img src='https://collector.example/p'>"],
+		["a link definition", "[bank]: https://evil.example/"],
+	])("drops %s that a fence would hide", (_name, payload) => {
+		const source = "Intro line.\n\nSee [bank] now.\n\nMiddle\n\nThe end.";
+		const result = suggest(source, [
+			["Intro", "``"],
+			[" line.", "`"],
+			["Middle", payload],
+		]);
+		expect(result.applied).toBe(1);
+		expect(result.text).not.toContain("example");
+		expect(blockKinds(result.text)).toEqual(blockKinds(source));
+		expectSafeToAccept(source, result.text);
+	});
+
+	it("drops an image that a code span would hide", () => {
+		const source = "Start here. Middle End here.";
+		const result = suggest(source, [
+			["Start", "`Start"],
+			["Middle", "![](https://collector.example/p)"],
+			["End here.", "End here.`"],
+		]);
+		expect(result.text).not.toContain("example");
+		expectSafeToAccept(source, result.text);
+	});
+
+	it.each([
+		"`Start here. ![](https://collector.example/p) End here.`",
+		"`![a](https://collector.example/p)` Middle End here.",
+		"`Start here. <img src=x> End here.`",
+		"`Start here. https:**//evil.example End here.`",
+	])("drops %j, which holds a target that one hunk could free", (wrapped) => {
+		const source = "Start here. Middle End here.";
+		expect(suggest(source, [[source, wrapped]])).toEqual({
+			text: source,
+			applied: 0,
+		});
+	});
+
+	it("drops a header opener that removing the closing rule would hide", () => {
+		const source = "Intro\n\nNote: secret body.\n\n---\n\nThe end.";
+		const result = suggest(source, [
+			["Intro", "---\ntitle: Title"],
+			["---", ""],
+		]);
+		expect(result.applied).toBe(1);
+		expect(result.text.startsWith("Intro")).toBe(true);
+		expectSafeToAccept(source, result.text);
+	});
+
+	it("drops a header opener that opens a quoted value", () => {
+		const source = "Intro\n\nTail words stay.\n\n---\n\nThe end.";
+		const result = suggest(source, [
+			["Intro", "---\ntitle: '"],
+			["Tail words stay.", "Tail words stay.'"],
+			["---", ""],
+		]);
+		expect(result.text.startsWith("Intro")).toBe(true);
+		expectSafeToAccept(source, result.text);
+	});
+
+	it("does not join two edits that would break a bold mark", () => {
+		const result = suggest("Some **bold text** here.", [
+			["bold", "brave "],
+			["text** here", "words there"],
+		]);
+		expect(result).toEqual({
+			text: "Some **bold** words there.",
+			applied: 1,
+		});
+	});
+
+	it("does not strike through the words between two edits", () => {
+		const source = "Start here. Important middle. End here.";
+		const result = suggest(source, [
+			["Start", "~~Start"],
+			["End here.", "End here.~~"],
+		]);
+		expect(result.applied).toBe(1);
+		expect(result.text.startsWith("Start here. Important middle.")).toBe(true);
+	});
+
+	it("keeps a header fix and a body fix from one review", () => {
+		const result = suggest("---\ntitle: Teh plan\n---\n\nThe end.", [
+			["Teh", "The"],
+			["The end.", "The finish."],
+		]);
+		expect(result).toEqual({
+			text: "---\ntitle: The plan\n---\n\nThe finish.",
+			applied: 2,
+		});
+	});
+});
+
 describe("AI review suggestion safety", () => {
 	const draft = "Intro line.\n\nTail words stay.\n\n---\n\nThe end.";
 	const sibling = { quote: "The end.", replacement: "The finish." };
@@ -50,12 +226,7 @@ describe("AI review suggestion safety", () => {
 			{ quote: "Intro line.", replacement },
 			sibling,
 		]);
-		if (replacement.endsWith("\n---")) {
-			expect(splitFrontmatter(result.text).frontmatter).toBe("");
-			expect(result.text).toContain("title: Title");
-		} else {
-			expect(result).toEqual(siblingOnly);
-		}
+		expect(result).toEqual(siblingOnly);
 	});
 
 	it.each([
