@@ -133,11 +133,13 @@ struct CommandRegistryTests {
     }
 
     @Test("the Mac palette covers all shared commands and accounts for Mac commands")
+    @MainActor
     func sharedCommands() throws {
         struct Inventory: Decodable {
             let shared: [String]
             let mac: [String]
             let web: [String]
+            let synced: [String]
         }
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -147,6 +149,7 @@ struct CommandRegistryTests {
         let registered = CommandRegistry.allActions.map(\.id).sorted()
         #expect(registered == (inventory.shared + inventory.mac).sorted())
         #expect(Set(registered).isDisjoint(with: inventory.web))
+        #expect(StudioSettings.shared.syncedValues.keys.sorted() == inventory.synced)
     }
 
     @Test("sections follow SECTION_ORDER and ids are unique")

@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		043EADA0F1ADE471289A688B /* RootLifecycleAttackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8DA1AB1DBA751F64421DC99 /* RootLifecycleAttackTests.swift */; };
+		0581212ABA58B3442C68A29F /* WritingPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 147FE741D90AE07F7FAA971B /* WritingPreferences.swift */; };
 		05C91015428DB5062B792ABB /* ReviewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7F92E7C4F5C339CE42F93BB /* ReviewModelTests.swift */; };
 		0D1657826C73A405D99760A4 /* KeyboardNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42D652D53492C574A283241 /* KeyboardNavigationTests.swift */; };
 		0E6BB374C80683FFB87A5F1E /* RectoCore in Frameworks */ = {isa = PBXBuildFile; productRef = 6FE61B5A20173D75973EADEE /* RectoCore */; };
@@ -105,6 +106,7 @@
 		BD0BB267D3FA29633D32B897 /* VimHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EF8528C9DE808904C45C672 /* VimHistoryTests.swift */; };
 		BF7B536CD3D010ADC992918E /* RectoCloudRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A889A25CDE48A7DD348070E0 /* RectoCloudRootView.swift */; };
 		C111D28857D095B976198334 /* OutlinePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 363C26A512770F4ABD73F2E9 /* OutlinePanel.swift */; };
+		C1388496E5AFFEF54A665E04 /* WritingCheckPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A740CDE9073A113660FD64EA /* WritingCheckPanel.swift */; };
 		C6E25DBA4B7F8A25D2C0A230 /* CloudLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0312E63D64B606C069224BD2 /* CloudLibraryView.swift */; };
 		C9C44DD951DC7D78F335D887 /* ReviewModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABC6BF956FC964E066400CF5 /* ReviewModels.swift */; };
 		CA5CE73AF6951C8A1C0A9874 /* StudioSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E1ECC25183D46D1E47201DE /* StudioSettingsTests.swift */; };
@@ -153,6 +155,7 @@
 		0F83F71215F04AF49323A2F6 /* FindingsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindingsPanel.swift; sourceTree = "<group>"; };
 		11E155B5B97B250D91DD9A8D /* AutoVersioning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoVersioning.swift; sourceTree = "<group>"; };
 		1431D8EE1D0E47F5712E71A6 /* WritingGoalsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WritingGoalsTests.swift; sourceTree = "<group>"; };
+		147FE741D90AE07F7FAA971B /* WritingPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WritingPreferences.swift; sourceTree = "<group>"; };
 		15D45A5C4EDBD6AFF00A8600 /* WritingGoals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WritingGoals.swift; sourceTree = "<group>"; };
 		1624C1F53E5C33BDBF21C699 /* r-dark-accent.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "r-dark-accent.png"; sourceTree = "<group>"; };
 		19640BE1E6FD08CAE6A3C02F /* CommentsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentsModel.swift; sourceTree = "<group>"; };
@@ -236,6 +239,7 @@
 		A282BB58F2CBFAB242091377 /* DocumentHistoryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentHistoryModel.swift; sourceTree = "<group>"; };
 		A55BCBBDB746B682E175C065 /* ExportFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportFileTests.swift; sourceTree = "<group>"; };
 		A590B381E4ADB80E8BB25065 /* PaneLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneLayout.swift; sourceTree = "<group>"; };
+		A740CDE9073A113660FD64EA /* WritingCheckPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WritingCheckPanel.swift; sourceTree = "<group>"; };
 		A889A25CDE48A7DD348070E0 /* RectoCloudRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RectoCloudRootView.swift; sourceTree = "<group>"; };
 		ABC6BF956FC964E066400CF5 /* ReviewModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewModels.swift; sourceTree = "<group>"; };
 		AEC879F82FF05BFC0DEA9666 /* RectoCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = RectoCore; path = ../Packages/RectoCore; sourceTree = SOURCE_ROOT; };
@@ -394,9 +398,11 @@
 				526C9D721D8D013900C03100 /* TopFormatToolbar.swift */,
 				519EB914F6100E0B9B31F0D5 /* WindowSettingsTab.swift */,
 				9368B38C653A8BC56D4AB7AA /* WordCountTracking.swift */,
+				A740CDE9073A113660FD64EA /* WritingCheckPanel.swift */,
 				C23DDE416656399FB4E41FEF /* WritingControlsHost.swift */,
 				9950D10682901CB3F007A201 /* WritingFlags.swift */,
 				15D45A5C4EDBD6AFF00A8600 /* WritingGoals.swift */,
+				147FE741D90AE07F7FAA971B /* WritingPreferences.swift */,
 				74A4C6FC5F98C41BD07E4141 /* WritingSettingsTab.swift */,
 				203C1E04C76AF6896D9C490A /* WritingStatsModel.swift */,
 				CA3A74D0D69F9E702408570F /* ZenMode.swift */,
@@ -714,9 +720,11 @@
 				56B00C95C1D0711D83C520C3 /* TopFormatToolbar.swift in Sources */,
 				ED99C6449F2609A3250222DB /* WindowSettingsTab.swift in Sources */,
 				A00A4B74222E46F4A09BFD3F /* WordCountTracking.swift in Sources */,
+				C1388496E5AFFEF54A665E04 /* WritingCheckPanel.swift in Sources */,
 				E02A3B1FE8A01024A31CBDC5 /* WritingControlsHost.swift in Sources */,
 				9AF40BFB7CA85CFB8EE89F11 /* WritingFlags.swift in Sources */,
 				17680E8E8E1700E0B1E8BC4F /* WritingGoals.swift in Sources */,
+				0581212ABA58B3442C68A29F /* WritingPreferences.swift in Sources */,
 				A347F6A7844DF668348C8C80 /* WritingSettingsTab.swift in Sources */,
 				D0FE0DD743EAFF6392F14E52 /* WritingStatsModel.swift in Sources */,
 				9FB703FFE9E9279098841DC8 /* ZenMode.swift in Sources */,
