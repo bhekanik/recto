@@ -569,6 +569,111 @@ struct UndoTypingTests {
         await model.close()
     }
 
+    @Test("Replace overwrites both letters after a web edit or Undo during composition", arguments: [false, true])
+    func replaceAfterComposition(undo: Bool) async throws {
+        let model = try await open(undo ? ["ab\n", "ab\nold\n"] : ["ab\n"]).model
+        let (window, view, vim) = try await mount(model, .vim)
+        defer { window.close() }
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        press("R", on: view)
+        try #require(vim.status?.mode == "replace")
+        if undo { _ = model.performHistory(.undo) }
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: view.selectedRange())
+        if !undo { model.storage.markdown = "ab\nweb\n" }
+        await model.save()
+        try #require(view.hasMarkedText())
+        let suffix = undo ? "\n" : "\nweb\n"
+        #expect(model.storage.markdown == "ab" + suffix)
+        view.insertText("日", replacementRange: view.markedRange())
+        #expect(vim.status?.mode == "replace")
+        #expect(view.string == "日ab" + suffix)
+        #expect(view.selectedRange() == NSRange(location: 1, length: 0))
+
+        for (key, expected, caret) in [("x", "日xb", 2), ("y", "日xy", 3)] {
+            press(key, on: view)
+            await model.save()
+            #expect(vim.status?.mode == "replace")
+            #expect(view.string == expected + suffix)
+            #expect(view.selectedRange() == NSRange(location: caret, length: 0))
+            #expect(model.storage.markdown == view.string)
+            #expect(model.state.markdown == view.string)
+            #expect(model.editError == nil)
+        }
+        press("\u{1B}", on: view)
+        press(".", on: view)
+        await model.save()
+        #expect(vim.status?.mode == "normal")
+        #expect(view.string == "日x日xy" + suffix)
+        #expect(view.selectedRange() == NSRange(location: 4, length: 0))
+        #expect(model.state.markdown == view.string)
+        #expect(model.editError == nil)
+        await model.close()
+    }
+
+    @Test("Dot repeats only the composed letter and subsequent typing across Redo",
+          arguments: ["é", "z"], ["", "x"])
+    func repeatAfterRedo(restored: String, typed: String) async throws {
+        let model = try await open(["A.", "A." + restored]).model
+        await model.undo()
+        let (window, view, vim) = try await mount(model, .vim)
+        defer { window.close() }
+        press("A", on: view)
+        _ = model.performHistory(.redo)
+        view.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+        await model.save()
+        try #require(view.hasMarkedText())
+        #expect(model.state.markdown == "A." + restored)
+
+        view.insertText("é", replacementRange: view.markedRange())
+        #expect(view.selectedRange() == NSRange(location: 4, length: 0))
+        if !typed.isEmpty { press(typed, on: view) }
+        let local = "é" + typed
+        let first = "A." + restored + local
+        #expect(vim.status?.mode == "insert")
+        #expect(view.string == first)
+        press("\u{1B}", on: view)
+        press(".", on: view)
+        await model.save()
+        let expected = first + local
+        #expect(vim.status?.mode == "normal")
+        #expect(view.string == expected)
+        #expect(view.selectedRange() == NSRange(location: expected.utf16.count - 1, length: 0))
+        #expect(model.storage.markdown == expected)
+        #expect(model.state.markdown == expected)
+        #expect(model.editError == nil)
+        await model.close()
+    }
+
+    @Test("Insert keeps both keys typed immediately after cancelling across Undo", arguments: ["", "Z"])
+    func insertAfterCancellation(suffix: String) async throws {
+        let model = try await open(["A." + suffix, "A. New" + suffix]).model
+        let (window, view, vim) = try await mount(model, .vim)
+        defer { window.close() }
+        view.setSelectedRange(NSRange(location: 6, length: 0))
+        press(suffix.isEmpty ? "A" : "i", on: view)
+        _ = model.performHistory(.undo)
+        view.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+        await model.save()
+        try #require(view.hasMarkedText())
+        #expect(model.state.markdown == "A." + suffix)
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        #expect(!view.hasMarkedText())
+        #expect(model.storage.hasOpenComposition)
+
+        for (expected, caret) in [("A.x", 3), ("A.xx", 4)] {
+            press("x", on: view)
+            #expect(!model.storage.hasOpenComposition)
+            #expect(vim.status?.mode == "insert")
+            #expect(view.selectedRange() == NSRange(location: caret, length: 0))
+            await model.save()
+            #expect(view.string == expected + suffix)
+            #expect(model.storage.markdown == view.string)
+            #expect(model.state.markdown == view.string)
+            #expect(model.editError == nil)
+        }
+        await model.close()
+    }
+
     @Test("Typing immediately after cancellation keeps Undo and adds one step")
     func keyAfterCancellation() async throws {
         let model = try await open(["A.", "A. New"]).model

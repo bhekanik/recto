@@ -26,12 +26,18 @@ import MarkdownEngine
 @MainActor
 public struct RectoTextView {
     private let controller: MarkdownEditorController
+    private weak var storage: RectoTextStorage?
 
     /// The engine's controller, for this package's own layers (focus blur).
     var editorController: MarkdownEditorController { controller }
 
-    init(controller: MarkdownEditorController) {
-        self.controller = controller
+    init(storage: RectoTextStorage) {
+        self.storage = storage
+        controller = storage.controller
+    }
+
+    func releaseComposition() {
+        storage?.releaseComposition()
     }
 
     /// The live text view, or `nil` when no editor is on screen.
