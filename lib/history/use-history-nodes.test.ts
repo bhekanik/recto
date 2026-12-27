@@ -1,7 +1,7 @@
 import { getFunctionName } from "convex/server";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorHandle } from "@/lib/editor/handle";
 
@@ -35,11 +35,16 @@ const node = (nodeId: string) => ({ nodeId });
 const A = "doc-a" as Id<"documents">;
 const B = "doc-b" as Id<"documents">;
 
+afterEach(() => {
+	vi.useRealTimers();
+	answers.clear();
+});
+
 it("exposes whole histories only, and keeps the last one while more loads", async () => {
 	Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 	let seen: string[] | undefined;
 	function Host({ documentId }: { documentId: Id<"documents"> }) {
-		seen = useHistoryNodes(documentId)?.map((row) => row.nodeId);
+		seen = useHistoryNodes(documentId, "root")?.map((row) => row.nodeId);
 		return null;
 	}
 	const root = createRoot(document.createElement("div"));
@@ -75,6 +80,51 @@ it("exposes whole histories only, and keeps the last one while more loads", asyn
 	await show(A);
 	expect(seen).toEqual(["root", "b", "c", "d"]);
 	act(() => root.unmount());
+});
+
+it("waits again for the head of each document that opens", async () => {
+	Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+	vi.useFakeTimers();
+	let seen: string[] | undefined;
+	function Host({ id, head }: { id: Id<"documents">; head: string }) {
+		seen = useHistoryNodes(id, head)?.map((row) => row.nodeId);
+		return null;
+	}
+	const root = createRoot(document.createElement("div"));
+	const show = (id: Id<"documents">, head: string) =>
+		act(async () => root.render(createElement(Host, { id, head })));
+	const wait = (ms: number) =>
+		act(async () => {
+			await vi.advanceTimersByTimeAsync(ms);
+		});
+	for (const id of [A, B]) {
+		answers.set(`${id}/0:open`, { nodes: [node("root")], next: null });
+	}
+
+	await show(A, "gone");
+	await wait(2_000);
+	await show(B, "late");
+	await wait(2_000);
+	expect(seen).toBeUndefined();
+	answers.set(`${B}/0:open`, {
+		nodes: [node("root"), node("late")],
+		next: null,
+	});
+	await show(B, "late");
+	expect(seen).toEqual(["root", "late"]);
+
+	await show(A, "gone");
+	await wait(2_999);
+	expect(seen).toBeUndefined();
+	await wait(1);
+	expect(seen).toEqual(["root"]);
+	await show(A, "newer");
+	expect(seen).toEqual(["root"]);
+
+	await show(B, "root");
+	expect(seen).toEqual(["root", "late"]);
+	expect(vi.getTimerCount()).toBe(0);
+	await act(async () => root.unmount());
 });
 
 it.each([
@@ -151,14 +201,15 @@ it.each([
 		recoveryReady: true,
 	};
 	await show(returned);
+	expect(text).toBe("");
+	answers.set(`${A}/0:open`, { nodes: [rootNode, later], next: null });
+	await show(returned);
+	expect(text).toBe("one two three");
 	text = "one two three four";
 	await act(async () => {
 		history?.recordChange();
 		history?.flush();
 	});
-	answers.set(`${A}/0:open`, { nodes: [rootNode, later], next: null });
-	await show(returned);
-	await act(async () => history?.flush());
 
 	const head = history?.currentNodeId;
 	expect(head && history?.materializeAt(head)).toBe("one two three four");

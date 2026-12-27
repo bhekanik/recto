@@ -26,7 +26,14 @@ type Loading = {
 	documentId: Id<"documents"> | null;
 	ranges: HistoryRange[];
 	opened: boolean;
+	isHeadSettled: boolean;
 };
+
+/**
+ * How long a whole history may lack the document's head. One answer from the
+ * server updates both, so a head that is still missing after this has no row.
+ */
+const HEAD_WAIT_MS = 3_000;
 
 const NEWEST = "newest";
 
@@ -47,18 +54,21 @@ export function useHistoryFailure(documentId: Id<"documents">) {
 	};
 }
 
+const startLoading = (documentId: Id<"documents"> | null): Loading => ({
+	documentId,
+	ranges: OPENING_RANGES,
+	opened: false,
+	isHeadSettled: false,
+});
+
+/** The whole history, or undefined until it is loaded and holds the head. */
 export function useHistoryNodes(
 	documentId: Id<"documents"> | null,
+	headNodeId: string | undefined,
 ): StoredNode[] | undefined {
-	const [stored, setLoading] = useState<Loading>({
-		documentId,
-		ranges: OPENING_RANGES,
-		opened: false,
-	});
+	const [stored, setLoading] = useState(() => startLoading(documentId));
 	const loading =
-		stored.documentId === documentId
-			? stored
-			: { documentId, ranges: OPENING_RANGES, opened: false };
+		stored.documentId === documentId ? stored : startLoading(documentId);
 	const { ranges, opened } = loading;
 	const key = documentId === null ? null : historyKey(documentId);
 	const client = useConvex();
@@ -141,13 +151,40 @@ export function useHistoryNodes(
 	}, [key]);
 
 	const nextOpened = opened || (documentId !== null && covered.nodes !== null);
+	const nodes = lastComplete.current;
+	const isHeadSettled =
+		loading.isHeadSettled ||
+		(headNodeId !== undefined &&
+			Boolean(nodes?.some(({ nodeId }) => nodeId === headNodeId)));
+	const isLegacy = nodes?.length === 0;
+	const isHeadMissing =
+		covered.nodes !== null &&
+		headNodeId !== undefined &&
+		!isHeadSettled &&
+		!isLegacy;
+	useEffect(() => {
+		if (!isHeadMissing || !headNodeId) return;
+		const timer = setTimeout(() => {
+			setLoading((now) =>
+				now.documentId === documentId ? { ...now, isHeadSettled: true } : now,
+			);
+		}, HEAD_WAIT_MS);
+		return () => clearTimeout(timer);
+	}, [documentId, headNodeId, isHeadMissing]);
+
 	if (
 		stored !== loading ||
 		covered.ranges !== ranges ||
-		nextOpened !== opened
+		nextOpened !== opened ||
+		isHeadSettled !== loading.isHeadSettled
 	) {
-		setLoading({ documentId, ranges: covered.ranges, opened: nextOpened });
+		setLoading({
+			documentId,
+			ranges: covered.ranges,
+			opened: nextOpened,
+			isHeadSettled,
+		});
 	}
 
-	return lastComplete.current;
+	return isHeadSettled || isLegacy ? nodes : undefined;
 }

@@ -63,6 +63,33 @@ describe("writing state, shared with the Mac", () => {
 		expect(materializeWriting("typed", nodes)).toEqual(first.expected);
 	});
 
+	it("keeps the other wordings, not in place, when the node's text cannot be read", () => {
+		const group = {
+			id: "g",
+			location: 0,
+			length: 3,
+			activeId: "a",
+			candidates: [
+				{ id: "a", text: "Old" },
+				{ id: "b", text: "New" },
+			],
+		};
+		const node: WritingNode = {
+			nodeId: "cut-off",
+			parentNodeId: "deleted",
+			patch: encodePatch(computePatch("", "Old")),
+			writing: JSON.stringify({
+				version: 1,
+				alternatives: [group],
+				ghosts: [],
+			}),
+		};
+		const state = materializeWriting("cut-off", new Map([[node.nodeId, node]]));
+		expect(state.alternatives).toMatchObject([
+			{ candidates: group.candidates, detached: true },
+		]);
+	});
+
 	it("treats a newer version as absent", () => {
 		expect(decodeWritingState('{"version":2}')).toBeNull();
 		expect(decodeWritingState("not json")).toBeNull();

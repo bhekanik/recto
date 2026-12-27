@@ -14,6 +14,10 @@ import { applyTransform, type TransformRange } from "./apply-transform";
 import { requireConvexSiteUrl } from "./convex-http";
 import { explainAiCode } from "./explain-error";
 import { AiRequestOwner, sha256Text } from "./request-owner";
+import { readSyncedSource } from "./synced-source";
+
+const SELECT_AGAIN =
+	"The document changed after you selected the text. Select it again.";
 
 export type AiTransformStatus =
 	| "idle"
@@ -518,8 +522,7 @@ export function useAiTransform(args: {
 				setState({
 					...INITIAL,
 					status: "error",
-					error:
-						"The document changed after you selected the text. Select it again.",
+					error: SELECT_AGAIN,
 				});
 				return;
 			}
@@ -538,6 +541,23 @@ export function useAiTransform(args: {
 			let retryIsKnownSafe = false;
 			let willFailAgain = false;
 			try {
+				const source = await readSyncedSource(
+					() => {
+						const controller = getController();
+						const handle = { getCanonicalMarkdown: getDocMarkdown };
+						return controller && { handle, controller };
+					},
+					ticket.controller.signal,
+					{ storesAnswer: true },
+				);
+				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
+				if ("error" in source) throw new Error(source.error);
+				if (
+					source.sourceNodeId !== sourceNodeId ||
+					source.markdown !== sourceMarkdown
+				) {
+					throw new Error(SELECT_AGAIN);
+				}
 				const sourceHash = await sha256Text(sourceMarkdown);
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
 				const token = await getToken({ template: "convex" }).catch(() => {
@@ -554,8 +574,7 @@ export function useAiTransform(args: {
 					setState({
 						...INITIAL,
 						status: "error",
-						error:
-							"The document changed after you selected the text. Select it again.",
+						error: SELECT_AGAIN,
 					});
 					return;
 				}
