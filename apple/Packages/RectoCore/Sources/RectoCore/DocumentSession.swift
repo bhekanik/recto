@@ -1390,10 +1390,12 @@ public actor DocumentSession {
   }
 
   private func reload() async throws {
-    document = try await store.document(localId: documentLocalId)
-    nodesById = indexNodes(try await store.nodes(documentLocalId: documentLocalId).map(\.docNode))
-    syncBlock = try await store.parkedReason(documentLocalId: documentLocalId)
-      .map(SyncBlock.init(parkedReason:))
+    let document = try await store.document(localId: documentLocalId)
+    let nodes = try await store.nodes(documentLocalId: documentLocalId)
+    let parkedReason = try await store.parkedReason(documentLocalId: documentLocalId)
+    self.document = document
+    nodesById = indexNodes(nodes.map(\.docNode))
+    syncBlock = parkedReason.map(SyncBlock.init(parkedReason:))
   }
 
   private func derivedTitle(for markdown: String) -> String? {
