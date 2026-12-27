@@ -1,6 +1,7 @@
 import { EditorView } from "@codemirror/view";
 import { Editor } from "@milkdown/core";
 import { TextSelection } from "@milkdown/prose/state";
+import { getCM, Vim } from "@replit/codemirror-vim";
 import { type ComponentProps, createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -23,7 +24,13 @@ import {
 	type PaneRegistration,
 } from "@/lib/workspace/document-registry";
 
-type Doc = { sync: object | null; history: object | null; saved: string };
+type Doc = {
+	sync: object | null;
+	history: object | null;
+	saved: string;
+	steps: string[];
+	receive: (handle: EditorHandle, markdown: string) => void;
+};
 type Pane = {
 	paneId: string;
 	documentId: string;
@@ -162,12 +169,26 @@ function addDocument(id: string, saved: string): Doc {
 	const texts = new Map([["root", saved]]);
 	let head = "root";
 	let generation = 0;
-	const doc: Doc = { sync: null, history: null, saved };
+	const doc: Doc = {
+		sync: null,
+		history: null,
+		saved,
+		steps: [],
+		receive: (handle, markdown) => {
+			handle.takeChanges?.(markdown);
+			texts.set("theirs", markdown);
+			head = "theirs";
+			grouping.setCurrent(head, markdown);
+			publish(markdown);
+			show(...panes);
+		},
+	};
 	const grouping = new GroupingController({
 		rootNodeId: "root",
 		rootMarkdown: saved,
 		onCommit: ({ nodeId, markdown }) => {
 			texts.set(nodeId, markdown);
+			doc.steps.push(markdown);
 			head = nodeId;
 			setTimeout(() => {
 				publish(markdown);
@@ -250,6 +271,36 @@ function type(paneId: string, after: string, text: string) {
 	}
 	const at = pmView.state.doc.textContent.indexOf(after) + after.length + 1;
 	pmView.dispatch(pmView.state.tr.insertText(text, at));
+}
+
+function positionAfter(paneId: string, words: string): number {
+	const { registration, pmView, cmView } = editorsOf(paneId);
+	if (registration.mode !== "rich")
+		return cmView.state.doc.toString().indexOf(words) + words.length;
+	let at = -1;
+	pmView.state.doc.descendants((node, pos) => {
+		const index = node.text?.indexOf(words) ?? -1;
+		if (index >= 0) at = pos + index + words.length;
+	});
+	return at;
+}
+
+function putCaret(paneId: string, after: string) {
+	const { registration, pmView, cmView } = editorsOf(paneId);
+	const at = positionAfter(paneId, after);
+	if (registration.mode !== "rich") {
+		cmView.dispatch({ selection: { anchor: at } });
+		return;
+	}
+	const { doc, tr } = pmView.state;
+	pmView.dispatch(tr.setSelection(TextSelection.create(doc, at)));
+}
+
+function typeAtCaret(paneId: string, text: string) {
+	const { registration, pmView, cmView } = editorsOf(paneId);
+	if (registration.mode === "rich")
+		pmView.dispatch(pmView.state.tr.insertText(text));
+	else cmView.dispatch(cmView.state.replaceSelection(text));
 }
 
 function click(paneId: string) {
@@ -478,6 +529,143 @@ describe("an image that finishes uploading", () => {
 		await wait(50);
 		expect(doc.saved).toContain(`![photo](${PHOTO.url})`);
 		expect(studio.activePaneId).toBe("2");
+		expect(studio.toasts).toEqual([]);
+	});
+
+	const LINES = "First line here.\n\nSecond line here.\n";
+	const IMAGE = `![photo](${PHOTO.url})`;
+	const MODES = ["rich", "raw", "vim"] as const;
+
+	async function pasteAfterSecondLine(mode: Mode) {
+		const doc = addDocument("a", LINES);
+		await open(pane("1", mode));
+		click("1");
+		const cm = getCM(editorsOf("1").cmView);
+		if (mode === "vim" && cm) Vim.handleKey(cm, "i", "user");
+		putCaret("1", "Second line");
+		pasteImage("1");
+		return doc;
+	}
+
+	it.each(
+		MODES,
+	)("stays where it was put while the writer types on in %s", async (mode) => {
+		const doc = await pasteAfterSecondLine(mode);
+		typeAtCaret("1", " and more w");
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		typeAtCaret("1", "ords");
+		await wait(700);
+		const text = `First line here.\n\nSecond line${IMAGE} and more words here.\n`;
+		expect(textIn("1")).toBe(text);
+		expect(doc.saved).toBe(text);
+	});
+
+	it.each(
+		MODES,
+	)("follows its place while the writer types above it in %s", async (mode) => {
+		await pasteAfterSecondLine(mode);
+		putCaret("1", "First line");
+		typeAtCaret("1", " and more w");
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		typeAtCaret("1", "ords");
+		expect(textIn("1")).toBe(
+			`First line and more words here.\n\nSecond line${IMAGE} here.\n`,
+		);
+	});
+
+	it.each(
+		MODES,
+	)("follows its place when another window's text arrives in %s", async (mode) => {
+		const doc = await pasteAfterSecondLine(mode);
+		const { richRef, cmRef } = editorsOf("1").registration;
+		const handle = mode === "rich" ? richRef.current : cmRef.current;
+		if (handle) doc.receive(handle, `New.\n\n${LINES}`);
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		expect(textIn("1")).toBe(
+			`New.\n\nFirst line here.\n\nSecond line${IMAGE} here.\n`,
+		);
+	});
+
+	it.each(
+		MODES,
+	)("leaves the caret after it when nothing was typed in %s", async (mode) => {
+		await pasteAfterSecondLine(mode);
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		typeAtCaret("1", " next");
+		expect(textIn("1")).toContain(`Second line${IMAGE} next here.\n`);
+	});
+
+	it.each(
+		MODES,
+	)("is not added in %s when its place was deleted, and the writer is told", async (mode) => {
+		await pasteAfterSecondLine(mode);
+		const { pmView, cmView } = editorsOf("1");
+		if (mode === "rich") {
+			const from = positionAfter("1", "Second");
+			pmView.dispatch(pmView.state.tr.delete(from, from + 10));
+		} else {
+			const from = positionAfter("1", "Second");
+			cmView.dispatch({ changes: { from, to: from + 10 } });
+		}
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		expect(textIn("1")).toBe("First line here.\n\nSecond.\n");
+		expect(studio.toasts).toHaveLength(1);
+		expect(studio.toasts[0]).toContain("Image not added");
+	});
+
+	it.each(
+		MODES,
+	)("leaves the focus in the field the writer moved to in %s", async (mode) => {
+		await pasteAfterSecondLine(mode);
+		const field = document.body.appendChild(document.createElement("input"));
+		field.focus();
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		expect(textIn("1")).toContain(IMAGE);
+		expect(document.activeElement).toBe(field);
+	});
+
+	it.each(MODES)("is a step of its own in the history in %s", async (mode) => {
+		const doc = await pasteAfterSecondLine(mode);
+		typeAtCaret("1", " and");
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		typeAtCaret("1", " more");
+		await wait(1000);
+		expect(doc.steps).toEqual([
+			"First line here.\n\nSecond line and here.\n",
+			`First line here.\n\nSecond line${IMAGE} and here.\n`,
+			`First line here.\n\nSecond line${IMAGE} and more here.\n`,
+		]);
+	});
+
+	it.each(
+		MODES,
+	)("lands on the empty line it was put on in %s", async (mode) => {
+		addDocument("a", "Hello.\n");
+		await open(pane("1", mode));
+		const { pmView, cmView } = editorsOf("1");
+		if (mode === "rich") {
+			putCaret("1", "Hello.");
+			const enter = new KeyboardEvent("keydown", { key: "Enter" });
+			pmView.someProp("handleKeyDown", (press) => press(pmView, enter));
+		} else {
+			const at = cmView.state.doc.length;
+			cmView.dispatch({
+				changes: { from: at, insert: "\n" },
+				selection: { anchor: at + 1 },
+			});
+		}
+		pasteImage("1");
+		await wait(700);
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		expect(textIn("1")).toBe(`Hello.\n\n${IMAGE}\n`);
 		expect(studio.toasts).toEqual([]);
 	});
 

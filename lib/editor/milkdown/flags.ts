@@ -9,6 +9,7 @@ import {
 	type FlagEditing,
 	updateFlagGlyph,
 } from "@/lib/editor/flags";
+import type { HeldPlaces } from "@/lib/editor/held-places";
 import {
 	FLAG_GUARD,
 	flagNoteOf,
@@ -103,6 +104,7 @@ export function flagPlugin(): Plugin {
 /** `FlagEditing` over a Milkdown view. */
 export function milkdownFlagEditing(
 	getView: () => EditorView | null,
+	places: HeldPlaces,
 ): FlagEditing {
 	const positionOf = (view: EditorView, index: number) =>
 		flagPositions(view.state.doc)[index];
@@ -139,6 +141,19 @@ export function milkdownFlagEditing(
 			view.dispatch(tr);
 			view.focus();
 			return flagPositions(view.state.doc).indexOf(after - flag.nodeSize);
+		},
+		hold(target) {
+			if ("at" in target) return places.hold(target.at);
+			const view = getView();
+			const pos = view ? positionOf(view, target.index) : undefined;
+			return pos === undefined ? null : places.hold(pos, 1);
+		},
+		take(place) {
+			const at = places.take(place);
+			const view = getView();
+			if (at === null || !view || place.side === -1) return at;
+			const index = flagPositions(view.state.doc).indexOf(at);
+			return index < 0 ? null : index;
 		},
 		setNote(index, note) {
 			const view = getView();

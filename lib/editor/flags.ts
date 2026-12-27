@@ -1,3 +1,5 @@
+import type { HeldPlace } from "./held-places";
+
 /**
  * Writing flags as an editor surface sees them (see `lib/markdown/flags.ts`
  * for the token). Every operation takes a flag's index in document order —
@@ -15,6 +17,13 @@ export type FlagEditing = {
 	 * after it. Returns its index, or null.
 	 */
 	insertAt: (at: number, note: string) => number | null;
+	/**
+	 * Keep an anchor's `at`, or a flag, while a note is written for it. `take`
+	 * gives it back once, as it is now: null when it is gone or when another
+	 * editor holds it.
+	 */
+	hold: (target: { at: number } | { index: number }) => HeldPlace | null;
+	take: (place: HeldPlace) => number | null;
 	setNote: (index: number, note: string) => void;
 	/** Resolve: remove the flag from the text. */
 	remove: (index: number) => void;

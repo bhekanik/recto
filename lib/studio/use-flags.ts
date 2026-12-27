@@ -3,17 +3,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { FLAG_CLICK_EVENT, type FlagClickDetail } from "@/lib/editor/flags";
+import type { HeldPlace } from "@/lib/editor/held-places";
 import { dispatchModeSwitch } from "@/lib/keyboard/app-shortcuts";
 import { type Flag, findFlags } from "@/lib/markdown/flags";
+import { toast } from "@/lib/ui/toast";
 
 import { type ShownMarkdownArgs, useShownMarkdown } from "./use-shown-markdown";
 
 /**
  * The note field that is open: for a new flag, where it will go (it is
- * written with its note, one edit); for an existing one, which flag.
+ * written with its note, one edit); for an existing one, which flag. Both are
+ * numbers from when the field opened: `place` follows the text from there.
  */
 export type FlagNoteDraft = {
 	target: { kind: "new"; at: number } | { kind: "existing"; index: number };
+	place: HeldPlace;
 	rect: DOMRect;
 	note: string;
 };
@@ -30,8 +34,11 @@ export type UseFlagsResult = {
 	draft: FlagNoteDraft | null;
 	/** ⌘⇧X: open a note at the caret; the flag lands when it closes. */
 	addFlag: () => void;
-	/** Save the draft's note (empty keeps a bare flag) and return to the text. */
-	saveNote: (note: string) => void;
+	/**
+	 * Save the draft's note (empty keeps a bare flag) and return to the text.
+	 * False when its place is gone: the field stays open with the words.
+	 */
+	saveNote: (note: string) => boolean;
 	/**
 	 * Escape: leave an existing note as it was, or drop a new flag bare.
 	 * Either way, back to the text after the flag.
@@ -61,8 +68,11 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 
 	const openDraft = useCallback(
 		(index: number, note: string) => {
-			const rect = getHandle()?.flags?.rect(index);
-			if (rect) setDraft({ target: { kind: "existing", index }, rect, note });
+			const flags = getHandle()?.flags;
+			const rect = flags?.rect(index);
+			const place = rect && flags?.hold({ index });
+			if (place)
+				setDraft({ target: { kind: "existing", index }, place, rect, note });
 		},
 		[getHandle],
 	);
@@ -72,10 +82,13 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 		// selectionchange, which can still be queued behind this keydown, and
 		// the flag must land where the caret is now, not a keystroke ago.
 		setTimeout(() => {
-			const anchor = getHandle()?.flags?.caretAnchor();
-			if (!anchor) return;
+			const flags = getHandle()?.flags;
+			const anchor = flags?.caretAnchor();
+			const place = anchor && flags?.hold({ at: anchor.at });
+			if (!place) return;
 			setDraft({
 				target: { kind: "new", at: anchor.at },
+				place,
 				rect: anchor.rect,
 				note: "",
 			});
@@ -85,23 +98,44 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 	const draftRef = useRef(draft);
 	draftRef.current = draft;
 
+	const takePlace = useCallback(
+		({ place, target, note }: FlagNoteDraft): number | null => {
+			const handle = getHandle();
+			const found = handle?.flags?.take(place) ?? null;
+			if (!handle || found === null || target.kind === "new") return found;
+			const flag = findFlags(handle.getCanonicalMarkdown())[found];
+			return flag?.note === note ? found : null;
+		},
+		[getHandle],
+	);
+
 	const saveNote = useCallback(
 		(note: string) => {
 			const current = draftRef.current;
+			if (!current) return true;
+			const flags = getHandle()?.flags;
+			const found = takePlace(current);
+			const isNew = current.target.kind === "new";
+			const isChanged = isNew || note.trim() !== current.note;
+			// The flag and its note are one edit, so one undo takes both.
+			const isLost =
+				found === null || (isNew && flags?.insertAt(found, note) === null);
+			if (isLost && isChanged) {
+				toast(
+					"Note not saved because the text around it changed. Copy the note, then add it again.",
+					"error",
+				);
+				return false;
+			}
 			setDraft(null);
-			const handle = getHandle();
-			if (!current || !handle) return;
-			if (current.target.kind === "new") {
-				// The flag and its note are one edit, so one undo takes both.
-				handle.flags?.insertAt(current.target.at, note);
-			} else {
-				const { index } = current.target;
-				if (note.trim() !== current.note) handle.flags?.setNote(index, note);
-				handle.flags?.goTo(index);
+			if (!isNew && found !== null) {
+				if (isChanged) flags?.setNote(found, note);
+				flags?.goTo(found);
 			}
 			refresh();
+			return true;
 		},
-		[getHandle, refresh],
+		[getHandle, refresh, takePlace],
 	);
 
 	const closeDraft = useCallback(() => {
@@ -109,13 +143,15 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 		setDraft(null);
 		if (!current) return;
 		const flags = getHandle()?.flags;
+		const found = takePlace(current);
+		if (found === null) return;
 		if (current.target.kind === "new") {
-			flags?.insertAt(current.target.at, "");
+			flags?.insertAt(found, "");
 			refresh();
 		} else {
-			flags?.goTo(current.target.index);
+			flags?.goTo(found);
 		}
-	}, [getHandle, refresh]);
+	}, [getHandle, refresh, takePlace]);
 
 	const goToFlag = useCallback(
 		(index: number) => {
