@@ -5,7 +5,7 @@ import { buttonVariants } from "@/components/ui/button";
 type RecoveryPageProps = {
 	title: string;
 	description: string;
-	documentsHref?: string;
+	documentsHref?: string | null;
 	children?: ReactNode;
 };
 
@@ -27,9 +27,11 @@ export function RecoveryPage({
 				{description}
 			</p>
 			<div className="mt-[var(--space-6)] flex flex-wrap items-center justify-center gap-[var(--space-2)]">
-				<a href={documentsHref} className={buttonVariants({ size: "lg" })}>
-					Open your documents
-				</a>
+				{documentsHref !== null && (
+					<a href={documentsHref} className={buttonVariants({ size: "lg" })}>
+						Open your documents
+					</a>
+				)}
 				{children}
 			</div>
 		</main>
