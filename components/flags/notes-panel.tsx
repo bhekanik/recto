@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Flag as FlagIcon } from "lucide-react";
+import { Check, Flag as FlagIcon, Pin, PinOff } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ACTIONS, shortcutHint } from "@/lib/keyboard/actions";
@@ -10,15 +10,31 @@ const addFlagAction = ACTIONS.find((action) => action.id === "add-flag");
 const ADD_FLAG_CHORD = addFlagAction ? shortcutHint(addFlagAction) : "";
 
 type NotesPanelProps = {
+	pinned: boolean;
+	onTogglePin: () => void;
 	flags: Flag[];
 	onGoTo: (index: number) => void;
 	onResolve: (index: number) => void;
 };
 
 /** The writer's flags in document order. */
-export function NotesPanel({ flags, onGoTo, onResolve }: NotesPanelProps) {
+export function NotesPanel({
+	pinned,
+	onTogglePin,
+	flags,
+	onGoTo,
+	onResolve,
+}: NotesPanelProps) {
 	return (
 		<div className="px-[var(--space-2)] py-[var(--space-2)]">
+			<Button
+				variant="ghost"
+				size="sm"
+				aria-pressed={pinned}
+				onClick={onTogglePin}
+			>
+				{pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}Keep notes open
+			</Button>
 			{flags.length === 0 ? (
 				<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 					Nothing flagged. Press {ADD_FLAG_CHORD} while writing to leave a note

@@ -16,6 +16,8 @@ struct CommandRegistryTests {
     /// would tie the suite to the web checkout; this is the contract instead.
     private static let expected: [(String, CommandSection, String, String)] = [
         ("new-document", .documents, "New document", "⌘N"),
+        ("rename-document", .documents, "Rename document…", ""),
+        ("delete-document", .documents, "Delete document…", ""),
         ("open-in-web", .documents, "Open in web app", ""),
         ("mode-rich", .modes, "Write in rich text", "⌃⇧R"),
         ("mode-raw", .modes, "Write in Markdown", "⌃⇧M"),
@@ -39,8 +41,12 @@ struct CommandRegistryTests {
         ("split-v", .panes, "Open side by side", "⌘\\"),
         ("split-h", .panes, "Open one above the other", "⌘⇧\\"),
         ("close-pane", .panes, "Close this side", "⌃⇧W"),
-        ("focus-next", .panes, "Go to the next side", "⌃⇧→"),
-        ("focus-prev", .panes, "Go to the previous side", "⌃⇧←"),
+        ("focus-next", .panes, "Go to the next side", ""),
+        ("focus-prev", .panes, "Go to the previous side", ""),
+        ("focus-left", .panes, "Go to the pane to the left", "⌃⇧←"),
+        ("focus-right", .panes, "Go to the pane to the right", "⌃⇧→"),
+        ("focus-up", .panes, "Go to the pane above", "⌃⇧↑"),
+        ("focus-down", .panes, "Go to the pane below", "⌃⇧↓"),
         ("go-to-heading", .navigate, "Go to heading…", "⌃⇧O"),
         ("toggle-outline", .navigate, "Outline", ""),
         ("checkpoint", .history, "Save a version…", "⌘S"),
@@ -63,6 +69,9 @@ struct CommandRegistryTests {
         ("lab-opening", .ai, "Review the opening", ""),
         ("lab-clarity", .ai, "Find confusing passages", ""),
         ("lab-voice", .ai, "Check voice and phrasing", ""),
+        ("lab-proofread", .ai, "Proofread", ""),
+        ("lab-tone", .ai, "Check the tone", ""),
+        ("lab-metaphors", .ai, "Find the metaphors", ""),
         ("lab-trim-10", .ai, "Shorten by a tenth", ""),
         ("lab-trim-20", .ai, "Shorten by a fifth", ""),
         ("lab-trim-30", .ai, "Shorten by a third", ""),
@@ -71,6 +80,7 @@ struct CommandRegistryTests {
         ("ai-critique", .ai, "Review the whole draft", "⌃⇧J"),
         ("ai-related", .ai, "Find related passages", "⌃⇧K"),
         ("ai-reindex", .ai, "Refresh related passages", ""),
+        ("toggle-assist", .ai, "Assist panel", ""),
         ("toggle-ai", .ai, "Assist", ""),
         ("toggle-transform-mode", .ai, "Ask before a rewrite is kept", ""),
         ("copy-rich", .copyExport, "Copy as rich text", "⌘⇧C"),
@@ -86,6 +96,8 @@ struct CommandRegistryTests {
         ("zoom-out", .view, "Make text smaller", ""),
         ("zoom-reset", .view, "Reset text size", ""),
         ("toggle-spellcheck", .view, "Spelling check", "⌘;"),
+        ("writing-check", .review, "Writing check", "⇧⌘;"),
+        ("next-issue", .review, "Go to the next issue", "⌥⌘;"),
         ("toggle-lint-passive", .view, "Style check: passive voice", ""),
         ("toggle-lint-readability", .view, "Style check: hard sentences", ""),
         ("toggle-lint-adverb", .view, "Style check: adverbs", ""),
@@ -97,10 +109,13 @@ struct CommandRegistryTests {
         ("toggle-focus-blur", .view, "Blur other text", "⌃⇧B"),
         ("toggle-quiet-chrome", .view, "Fade the bars while typing", ""),
         ("cycle-dim-scope", .view, "Dimming keeps the paragraph", ""),
+        ("edit-email-fields", .view, "Edit title and email fields…", ""),
         ("toggle-email-preview", .view, "Email preview", ""),
         ("set-goal", .view, "Set a word goal…", ""),
         ("toggle-goal-style", .view, "Goal as a bar", ""),
         ("toggle-goal-scope", .view, "Goal for the day", ""),
+        ("show-shortcuts", .view, "Show keyboard shortcuts", ""),
+        ("view-source", .view, "View source on GitHub", ""),
         ("appearance-system", .theme, "Match system appearance", ""),
         ("appearance-light", .theme, "Use light appearance", ""),
         ("appearance-dark", .theme, "Use dark appearance", ""),
@@ -117,6 +132,26 @@ struct CommandRegistryTests {
         for (action, expected) in zip(actual, Self.expected) {
             #expect(action == expected, "\(action.0)")
         }
+    }
+
+    @Test("the Mac palette covers all shared commands and accounts for Mac commands")
+    @MainActor
+    func sharedCommands() throws {
+        struct Inventory: Decodable {
+            let shared: [String]
+            let mac: [String]
+            let web: [String]
+            let synced: [String]
+        }
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "docs/quality/commands.json")
+        let inventory = try JSONDecoder().decode(Inventory.self, from: Data(contentsOf: url))
+        let registered = CommandRegistry.allActions.map(\.id).sorted()
+        #expect(registered == (inventory.shared + inventory.mac).sorted())
+        #expect(Set(registered).isDisjoint(with: inventory.web))
+        #expect(StudioSettings.shared.syncedValues.keys.sorted() == inventory.synced)
     }
 
     @Test("sections follow SECTION_ORDER and ids are unique")
@@ -278,6 +313,26 @@ struct CommandPaletteControllerTests {
         #expect(sections.first?.items.first?.detail == .shortcut("⌘N"))
     }
 
+    @Test("library commands ask for confirmation on the selected document")
+    func manageSelectedDocument() {
+        let selected = record("a", "Notes", words: 1)
+        var actions: [String] = []
+        let library = PaletteLibrary(isSignedIn: true, documents: [selected], selectedDocument: selected, manage: {
+            switch $0 {
+            case .rename(let document): actions.append("rename " + document.localId)
+            case .remove(let document): actions.append("delete " + document.localId)
+            case .deleteAccount: Issue.record("Unexpected account deletion")
+            }
+        })
+        let controller = CommandPaletteController(settings: settings(), editors: EditorHostRegistry())
+        let commands = CommandPaletteController.sections(settings: settings(), library: library).first
+        for id in ["rename-document", "delete-document"] {
+            #expect(commands?.items.contains { $0.id == id } == true)
+            #expect(controller.perform(id, editor: nil, library: library))
+        }
+        #expect(actions == ["rename a", "delete a"])
+    }
+
     @Test("signed in, the library's documents follow New document with their word counts")
     func signedInDocuments() {
         let library = PaletteLibrary(isSignedIn: true, documents: [
@@ -310,12 +365,13 @@ struct CommandPaletteControllerTests {
         #expect(dawn.visibleItems.map(\.id) == ["appearance-dark"])
         #expect(search("italic", nil, light).notice?.hasSuffix("No document is open.") == true)
 
+        #expect(search("export word", nil, light).notice?.hasSuffix("No document is open.") == true)
         let file = EditorHostController(settings: light)
         let shorten = search("shorten", file, light)
         #expect(shorten.notice?.hasSuffix("It needs a document from your Recto library.") == true)
         #expect(shorten.selectedItem == nil)
         file.cloud = CloudDocumentContext(api: UnusedAPI(), convexId: nil)
-        #expect(search("export word", file, light).notice?.hasSuffix("This document hasn’t synced yet.") == true)
+        #expect(search("export word", file, light).selectedItem?.id == "export-docx")
 
         let nonsense = search("zzz", file, light)
         #expect(nonsense.notice == "Nothing matches “zzz”.")
@@ -508,6 +564,13 @@ struct CommandPaletteControllerTests {
         #expect(log == [
             "undo", "redo", "mode:raw", "mode:vim", "mode:rich", "mode:preview", "mode:rich", "mode:vim",
         ], "mode switches go to this window's lens, not a global")
+        mounted.chrome.currentPresentation = { .raw }
+        controller.perform("toggle-email-preview", editor: editor, library: PaletteLibrary())
+        #expect(log.last == "mode:preview")
+        #expect(mounted.settings.previewVariant == .email)
+        controller.perform("edit-email-fields", editor: editor, library: PaletteLibrary())
+        #expect(log.last == "mode:rich")
+        #expect(mounted.chrome.documentFields.isPresented)
         controller.perform("copy-markdown", editor: editor, library: PaletteLibrary())
         #expect(pasteboard.string(forType: .string) == "# Title\n\nbody")
     }
@@ -660,8 +723,6 @@ struct CommandPaletteControllerTests {
 
     // MARK: - P3: navigate and export
 
-    /// A stand-in for the generic call surface: `export-docx`'s palette
-    /// gating only needs an `any RectoAPI` to exist; nothing on it is called.
     private actor UnusedAPI: RectoAPI {
         private func unused() -> RemoteCallError {
             RemoteCallError(code: nil, message: "the tests never call this")
@@ -699,19 +760,16 @@ struct CommandPaletteControllerTests {
         #expect(!settings.showOutline)
     }
 
-    /// The web's `export-docx` action renders the server's own markdown, so
-    /// the palette offers it only where there is a server document to export —
-    /// the same "absent rather than offered dead" posture as `open-in-web`.
-    @Test("Export as Word appears only for a synced document with a convex id")
-    func exportDocxGatedByCloudDocument() {
+    @Test("Word export works for files and library drafts before and after sync")
+    func exportDocxAvailableLocally() {
         let editor = EditorHostController(settings: settings())
         func copyExportIds() -> [String]? {
             CommandPaletteController.sections(settings: settings(), library: PaletteLibrary(), editor: editor)
                 .first { $0.title == CommandSection.copyExport.rawValue }?.items.map(\.id)
         }
-        #expect(copyExportIds()?.contains("export-docx") == false, "a file document is local")
+        #expect(copyExportIds()?.contains("export-docx") == true, "a file document is local")
         editor.cloud = CloudDocumentContext(api: UnusedAPI(), convexId: nil)
-        #expect(copyExportIds()?.contains("export-docx") == false, "no convex id until the first sync")
+        #expect(copyExportIds()?.contains("export-docx") == true, "no convex id until the first sync")
         editor.cloud = CloudDocumentContext(api: UnusedAPI(), convexId: "kd57")
         #expect(copyExportIds()?.contains("export-docx") == true)
         #expect(

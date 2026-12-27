@@ -1,6 +1,6 @@
 "use client";
 
-import { standardKeymap } from "@codemirror/commands";
+import { history, historyKeymap, standardKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import {
@@ -83,6 +83,7 @@ export type CodeMirrorEditorHandle = EditorHandle & {
 };
 
 type CodeMirrorEditorProps = {
+	localText?: string;
 	vimEnabled: boolean;
 	onChange?: (change?: EditorChange) => void;
 	onVimModeChange?: (mode: VimSubMode) => void;
@@ -482,6 +483,7 @@ export const CodeMirrorEditor = forwardRef<
 	CodeMirrorEditorProps
 >(function CodeMirrorEditor(
 	{
+		localText,
 		vimEnabled,
 		onChange,
 		onVimModeChange,
@@ -501,7 +503,8 @@ export const CodeMirrorEditor = forwardRef<
 	const containerRef = useRef<HTMLDivElement>(null);
 	const viewRef = useRef<EditorView | null>(null);
 	const placesRef = useRef(new HeldPlaces());
-	const heldTextRef = useRef<Text | undefined>(undefined);
+	const local = useRef(localText !== undefined);
+	const heldTextRef = useRef<Text | string | undefined>(localText);
 	const snapshotRef = useRef<{ doc: Text; text: TextSnapshot } | null>(null);
 	const onChangeRef = useRef(onChange);
 	const onUploadImageRef = useRef(onUploadImage);
@@ -538,7 +541,7 @@ export const CodeMirrorEditor = forwardRef<
 	useEffect(() => {
 		if (!containerRef.current || viewRef.current) return;
 
-		ensureVimHistoryRemap();
+		if (!local.current) ensureVimHistoryRemap();
 		const vimExt = vimCompartmentRef.current.of(
 			vimEnabledRef.current ? vim() : [],
 		);
@@ -657,6 +660,7 @@ export const CodeMirrorEditor = forwardRef<
 			// AFTER vimExt so vim's keymap wins in normal mode (its `/` search keeps
 			// working); the search keymap only binds panel chords (Mod-F, Enter, etc.).
 			keymap.of(searchKeymap),
+			local.current ? [history(), keymap.of(historyKeymap)] : [],
 			keymap.of(standardKeymap),
 			updateListener,
 			EditorView.lineWrapping,

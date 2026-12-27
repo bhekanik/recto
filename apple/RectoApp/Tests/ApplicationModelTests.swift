@@ -166,6 +166,66 @@ struct ApplicationModelTests {
     }
 
     @MainActor
+    @Test("offline rename queues a manual title and a stale prompt cannot change it")
+    func offlineRename() async throws {
+        let (model, components) = try await signedInModel(transport: TestTransport())
+        await waitForAuthStatus(.signedIn(userId: "user-A"), in: model)
+        await model.networkChanged(satisfied: false)
+        await model.createDocument()
+        let document = try #require(model.documents.first)
+        model.present(.rename(document))
+        let prompt = try #require(model.libraryPrompt)
+        let failure = await model.submit(prompt, text: "  Notes  ")
+        #expect(failure == nil)
+        #expect(model.documents.first?.title == "Notes")
+        #expect(model.documents.first?.titleMode == .manual)
+        #expect(try await components.store.pendingJobs().contains { $0.kind == .rename })
+        model.present(.deleteAccount)
+        let deletion = try #require(model.libraryPrompt)
+        let refused = await model.submit(deletion, text: "delete my account")
+        #expect(refused != nil)
+        await model.receiveAuthStatus(.signedOut)
+        #expect(model.libraryPrompt == nil)
+        let stale = await model.submit(prompt, text: "Lost")
+        #expect(stale != nil)
+        #expect(try await components.store.document(localId: document.localId)?.title == "Notes")
+    }
+
+    @MainActor
+    @Test("confirmed removal retires the open session and leaves other editors usable")
+    func removeOpenDocument() async throws {
+        let (model, components) = try await signedInModel(transport: TestTransport())
+        await waitForAuthStatus(.signedIn(userId: "user-A"), in: model)
+        for id in ["remove", "keep"] {
+            let document = DocumentRecord(
+                localId: id, convexId: id, title: id, markdown: "", wordCount: 0,
+                localHeadNodeId: "root", remoteHeadNodeId: "root", syncState: .synced,
+                updatedAt: 1, createdAt: 1)
+            let root = DocNodeRecord(
+                documentLocalId: id, nodeId: "root", parentNodeId: nil,
+                patch: TextPatch(from: 0, to: 0, insert: "").encoded,
+                snapshot: "", origin: "test", createdAt: 1, materialized: "")
+            try await components.store.hydrate(document: document, nodes: [root])
+        }
+        await model.refreshDocuments()
+        model.selectedDocumentId = "remove"
+        let removed = try await CloudDocumentModel.open(localId: "remove", registry: components.registry)
+        let kept = try await CloudDocumentModel.open(localId: "keep", registry: components.registry)
+        try await components.auth.delete(.document(localId: "remove", convexId: "remove"), owner: "user-A") {
+            #expect(!removed.isEditable)
+            #expect(!kept.isEditable)
+        }
+        await model.refreshDocuments()
+        #expect(model.selectedDocumentId == "keep")
+        #expect(!removed.isEditable)
+        #expect(kept.isEditable)
+        #expect(await components.registry.openDocumentIds == ["keep"])
+        await removed.close()
+        await kept.close()
+        await components.sync.stop()
+    }
+
+    @MainActor
     @Test("startup publishes auth state and signed-in library creation")
     func startupAndLibraryRouting() async throws {
         let components = try await makeComponents()
@@ -550,6 +610,52 @@ struct HandoffModelTests {
     }
 
     @MainActor
+    @Test("A shared link opens outside the local library and closes when the account changes")
+    func guestHandoff() async throws {
+        var components = try await makeComponents()
+        let api = ScriptedAPI()
+        components.api = api
+        await api.respond(ConvexFunction.reviewListSharedWithMe, json: "[]")
+        await api.respond(ConvexFunction.reviewDocumentShareState, json: #"{"role":"suggester"}"#)
+        await api.respond(ConvexFunction.reviewGetReviewerDocument, json:
+            #"{"title":"Shared","markdown":"Words","baseNodeId":"n1","suggestions":null}"#)
+        await api.respond(ConvexFunction.reviewListComments, json: "[]")
+        let model = RectoApplicationModel(components: components)
+        await model.start()
+        await waitForAuthStatus(.signedOut, in: model)
+        let reviewer = UUID().uuidString
+        defer { try? GuestReview.forgetAccount(reviewer) }
+        await model.receiveAuthStatus(.signedIn(userId: reviewer))
+        await model.createDocument()
+        let owned = try #require(model.selectedDocumentId)
+        model.webURL = URL(string: "https://recto.example")
+        let id = "k57guest00000000"
+        let web = try #require(URL(string: "https://recto.example/?doc=\(id)"))
+        #expect(await model.openDocument(from: web))
+        for _ in 0..<100 where model.guests?.selected?.storage == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let review = try #require(model.guests?.selected)
+        #expect(review.storage?.markdown == "Words")
+        await model.refreshDocuments()
+        #expect(model.librarySelection == .guest(id))
+        #expect(model.selectedDocumentId == nil)
+        #expect(model.documents.map(\.localId) == [owned])
+        #expect(try await components.store.document(convexId: id) == nil)
+        let link = try #require(URL(string: "recto://document/\(id)?at=4"))
+        #expect(await model.openDocument(from: link))
+        for _ in 0..<100 where review.caret == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(review.caret?.at == 4)
+        review.storage?.markdown = "Unsaved"
+        review.changed()
+        await model.receiveAuthStatus(.signedIn(userId: "second"))
+        #expect(review.storage == nil)
+        #expect(model.guests?.selected == nil)
+        await review.submit()
+        #expect(await api.calls(to: ConvexFunction.reviewReviewerAppend).isEmpty)
+    }
+
+    @MainActor
     @Test("an unknown document link surfaces a note instead of crashing")
     func unknownLinkReports() async throws {
         let (model, _) = try await startedModel()
@@ -900,6 +1006,31 @@ struct DocumentHistoryTests {
     }
 
     @MainActor
+    @Test("History follows the open branch through suggestions by the same reviewer")
+    func openSuggestions() async throws {
+        let (model, history) = try await openHistory(adding: [
+            added("first", "gone", from: "", to: "One", snapshot: "One", origin: "review:a"),
+            added("second", "first", from: "One", to: "Two", origin: "review:a"),
+            added("other", "second", from: "Two", to: "Three", origin: "review:b"),
+        ])
+        let api = ScriptedAPI()
+        await api.respond(ConvexFunction.versionsList, json: "[]")
+        await api.respond(ConvexFunction.reviewListOpenBranches, json: #"[{"headNodeId":"second"}]"#)
+        history.followVersions(CloudDocumentContext(api: api, convexId: "doc1"))
+        await history.navigate(to: "first")
+        for _ in 0..<200 where history.suggestionStatus == .checking { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(history.suggestionStatus == .open)
+        await api.push(ConvexFunction.reviewListOpenBranches, json: #"[{"headNodeId":"other"}]"#)
+        for _ in 0..<200 where history.suggestionStatus == .open { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(history.suggestionStatus == .settled)
+        await api.push(ConvexFunction.reviewListOpenBranches, json: "null")
+        for _ in 0..<200 where history.suggestionStatus == .settled { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(history.suggestionStatus == .unavailable)
+        history.stop()
+        await model.close()
+    }
+
+    @MainActor
     @Test("a click on a suggestion shows its text and leaves the draft where it is", arguments: ["review:user_1", "ai:review:m"])
     func clickOnSuggestion(origin: String) async throws {
         let (model, history) = try await openHistory(adding: [
@@ -1061,7 +1192,7 @@ struct AITests {
     }
 
     @MainActor
-    @Test("a transform is fenced to the synced head, claimed, then applied as an ai: node; Reject undoes it")
+    @Test("a transform is fenced to the synced head, applied as an ai: node, then acknowledged; Reject undoes it")
     func transform() async throws {
         let (model, ai, api, _) = try await setUp("Keep this. Very really wordy sentence here. And this.")
         await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Wordy sentence.","runId":"r1"}"#)
@@ -1154,6 +1285,8 @@ struct AITests {
         #expect(model.storage.markdown == source)
         #expect(model.state.markdown == source)
         #expect(await model.historyNodes().count == nodes)
+        let request = try #require(await api.calls(to: ConvexFunction.aiTransformRun).first)
+        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).map { $0.args["requestId"] } == [request.args["requestId"]])
         await model.close()
     }
 
@@ -1358,6 +1491,10 @@ struct AITests {
         #expect(ai.sheet == nil)
         #expect(ai.transformState == .picking)
 
+        if function == ConvexFunction.aiRunsAcknowledge {
+            try await waitFor { model.storage.markdown == source }
+            #expect(model.storage.markdown == source)
+        }
         await api.release(function)
         await run.value
         #expect(model.storage.markdown == source)
@@ -1380,17 +1517,14 @@ struct AITests {
         await api.hold(ConvexFunction.aiRunsAcknowledge)
         let run = Task { await ai.runTransform(instruction: "x", presetId: nil) }
         while await api.calls(to: ConvexFunction.aiRunsAcknowledge).isEmpty { await Task.yield() }
-        let nodes = await model.historyNodes().count
-        withObservationTracking { _ = model.state } onChange: {
-            MainActor.assumeIsolated {
-                #expect(ai.transformState == .running)
-                ai.sheet = nil
-            }
-        }
+        #expect(model.storage.markdown.contains("Keep. Wordy. End."))
+        #expect(ai.transformState == .running)
+        ai.sheet = nil
+        try await waitFor { model.storage.markdown == source }
+        #expect(model.storage.markdown == source)
         await api.release(ConvexFunction.aiRunsAcknowledge)
         await run.value
         #expect(ai.sheet == nil)
-        #expect(await model.historyNodes().count == nodes + 1, "the rewrite was in the history when Cancel came")
         #expect(model.storage.markdown == source)
         #expect(ai.errorMessage == nil)
         await model.close()
@@ -1460,16 +1594,66 @@ struct AITests {
     }
 
     @MainActor
-    @Test("a leftover run is claimed first; one still running blocks the new request")
+    @Test("a previous rewrite waits for dismissal and never replaces a new selection")
     func leftoverRun() async throws {
-        let (model, _, api, _) = try await setUp("Text.")
-        let client = AIClient(cloud: CloudDocumentContext(api: api, convexId: "doc1"))
-        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"old","status":"succeeded"}"#)
-        try await client.clearLeftoverRun(documentId: "doc1", kind: "transform")
-        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).first?.args["requestId"] == "old")
-        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"busy","status":"outcome_unknown"}"#)
-        await api.respond(ConvexFunction.aiRunsAcknowledge, json: #"{"acknowledged":false}"#)
-        await #expect(throws: AIClient.Failure.stillRunning) { try await client.clearLeftoverRun(documentId: "doc1", kind: "review") }
+        let (model, ai, api, _) = try await setUp("Text.")
+        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"old","kind":"transform","status":"succeeded","output":"Earlier."}"#)
+        ai.beginTransform(on: NSRange(location: 0, length: 4))
+        try await waitFor { ai.sheet == .transform }
+        await ai.runTransform(instruction: "x", presetId: nil)
+        guard case .recovery(let prior) = ai.sheet else { Issue.record("Missing rewrite"); return }
+        #expect(prior.output == "Earlier.")
+        #expect(await api.calls(to: ConvexFunction.aiTransformRun).isEmpty)
+        ai.sheet = nil
+        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).isEmpty)
+        await ai.checkRecovery(.transform)
+        await ai.finishRecovery(prior)
+        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).map { $0.args["requestId"] } == ["old"])
+        #expect(model.storage.markdown == "Text.")
+        await model.close()
+    }
+
+    @MainActor
+    @Test("an interrupted review can finish without a second review request")
+    func recoverReview() async throws {
+        let (model, ai, api, _) = try await setUp("Text.")
+        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"busy","kind":"review","status":"outcome_unknown"}"#)
+        ai.critique()
+        try await waitFor { ai.sheet != nil }
+        guard case .recovery(let busy) = ai.sheet else { Issue.record("Missing pending review"); return }
+        await ai.finishRecovery(busy)
+        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).isEmpty)
+        await api.respond(ConvexFunction.aiRunsLatestRecoverable, json: #"{"requestId":"busy","kind":"review","status":"succeeded","output":"{\"commentsPlaced\":1,\"commentsTotal\":1,\"editsPlaced\":0,\"editsTotal\":0}"}"#)
+        await ai.checkRecovery(.review)
+        guard case .recovery(let done) = ai.sheet else { Issue.record("Missing review"); return }
+        await ai.finishRecovery(done)
+        #expect(ai.message?.opensReview == true)
+        #expect(await api.calls(to: ConvexFunction.aiReviewRun).isEmpty)
+        #expect(await api.calls(to: ConvexFunction.aiRunsAcknowledge).count == 1)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("the Assist panel and saved key work independently of paid actions")
+    func manageKey() async throws {
+        let (model, ai, api, settings) = try await setUp("Text.")
+        ai.toggleAssist()
+        #expect(ai.showsAssist && !settings.aiEnabled)
+        await api.respond(ConvexFunction.aiCredentialsStatus, json: #"{"configured":true,"last4":"1234"}"#)
+        ai.manageKey()
+        await ai.loadKey()
+        #expect(ai.keyLast4 == "1234")
+        await api.respond(ConvexFunction.aiCredentialsSaveKey, json: #"{"saved":false,"superseded":true}"#)
+        await ai.saveKey("test-old")
+        #expect(ai.sheet == .key && ai.keyNotice != nil && ai.keyLast4 == nil)
+        await ai.loadKey(retry: true)
+        await api.respond(ConvexFunction.aiCredentialsSaveKey, json: #"{"saved":true,"last4":"5678"}"#)
+        await ai.saveKey("  test-5678 ")
+        #expect(await api.calls(to: ConvexFunction.aiCredentialsSaveKey).last?.args["apiKey"] == "test-5678")
+        #expect(ai.sheet == nil && ai.keyLast4 == "5678")
+        await ai.removeKey()
+        #expect(ai.keyLast4 == nil)
+        #expect(await api.calls(to: ConvexFunction.aiCredentialsRemove).count == 1)
         await model.close()
     }
 

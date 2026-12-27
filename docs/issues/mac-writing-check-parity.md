@@ -1,12 +1,9 @@
-# The Mac app does not have the web writing check
+# Mac uses the web writing checker offline
 
-Status: open.
+Status: implemented for local checks. Verify settings sync and Lab passes in the combined Mac build.
 
-The web app checks spelling, grammar, style and readability with Harper and its own rules ([ADR-22](../blueprint/14-tech-decisions.md)). The Mac app does not use them. It has:
+[Writing check on Mac](../how-to/check-spelling-grammar-and-style.md) uses the same Harper binary, rules, readability scores and Markdown corrections as the web. The app runs the bundled JavaScript and WebAssembly in a nonpersistent WebKit view. The checker receives text as data and can only fetch data URLs.
 
-- the macOS spelling and grammar check, from the `spellcheck` setting
-- four style categories from `lib/lint/analyze.ts`, without corrections
+Run `apple/scripts/copy-js-bundles.sh` before building the app. Run `swift test --package-path apple/Packages/RectoCoreJS --filter offlineProofing` to check the packaged engine. The app tests in `ProseLintingTests` cover editor marks, navigation, corrections and undo.
 
-The Mac app also ignores four synced settings: `englishVariety`, `readingAudience`, `dictionary` and `checksOff`. A word added on the web is still marked on the Mac. The Lab passes `proofread`, `tone` and `metaphors` are on the web only.
-
-Next step: decide if the Mac app links the Harper Rust library, or keeps the macOS check and reads the dictionary setting. `lib/proofing/readability.ts`, `style.ts` and `simpler-wording.ts` have no browser dependency, so `packages/recto-core-js` can export them.
+The settings sync work owns persistence for `englishVariety`, `readingAudience`, `dictionary` and `checksOff`. The Lab work owns the editorial passes. The local checker does not request a rewrite or send text to Assist.

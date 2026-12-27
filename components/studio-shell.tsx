@@ -33,7 +33,7 @@ import { SyncStatusBar } from "@/components/sync/sync-status-bar";
 import { Toaster } from "@/components/toaster";
 import { TopFormatToolbar } from "@/components/top-format-toolbar";
 import { Button } from "@/components/ui/button";
-import { ViewMenu } from "@/components/view-menu";
+import { StatusDisplay, ViewMenu } from "@/components/view-menu";
 import { EditorLoading } from "@/components/workspace/editor-loading";
 import { OpeningDocument } from "@/components/workspace/opening-document";
 import { RenderPaneNode } from "@/components/workspace/render-pane-node";
@@ -144,6 +144,7 @@ const DOCUMENT_ACTIONS: ReadonlySet<ActionId> = new Set([
 	"redo",
 	"add-flag",
 	"toggle-notes",
+	"toggle-notes-pin",
 	"writing-check",
 	"next-issue",
 	"copy-rich",
@@ -464,8 +465,10 @@ function StudioWorkspace() {
 	const sideTool =
 		activeDocId && settings.sideTool && tools.includes(settings.sideTool)
 			? settings.sideTool
-			: null;
-	const { setSideTool } = settings;
+			: activeDocId && settings.notesPinned && !zen && !isMobile
+				? "notes"
+				: null;
+	const { setSideTool, toggleNotesPinned } = settings;
 	const lastToolRef = useRef<SideTool>("outline");
 	useEffect(() => {
 		if (sideTool) lastToolRef.current = sideTool;
@@ -761,6 +764,7 @@ function StudioWorkspace() {
 	]);
 	const closeSidePanel = useCallback(() => {
 		if (sideTool === "assist") leaveAssist();
+		if (sideTool === "notes" && settings.notesPinned) toggleNotesPinned();
 		setSideTool(null);
 		setCommentDraft(null);
 		setFocusedCommentId(null);
@@ -768,6 +772,8 @@ function StudioWorkspace() {
 		dispatchFocusEditor();
 	}, [
 		sideTool,
+		settings.notesPinned,
+		toggleNotesPinned,
 		leaveAssist,
 		setSideTool,
 		setCommentDraft,
@@ -1055,6 +1061,9 @@ function StudioWorkspace() {
 			"toggle-comments": sideTool === "comments",
 			"toggle-assist": sideTool === "assist",
 			"toggle-ai": settings.aiEnabled && hasCurrentAiConsent,
+			"toggle-sheet": settings.showsSheet,
+			"toggle-compact-status": settings.compactStatusBar,
+			"toggle-notes-pin": settings.notesPinned,
 			"toggle-status": statusVisible,
 			"toggle-focus": zen,
 			"toggle-font": settings.readingFont === "serif",
@@ -1304,6 +1313,14 @@ function StudioWorkspace() {
 		alternatives.close();
 		dispatchFocusEditor();
 	};
+	const viewMenu = {
+		settings,
+		darkPalettes,
+		statusVisible,
+		zen,
+		canSplit: !isMobile,
+		onRun: runAction,
+	};
 	const chromeHidden = zen && !chromeRevealed;
 	const hasSaveFailed = Boolean(activeSync?.blockedWrite);
 	// Quiet chrome fades slowly out and quickly back, like the Mac app. The status
@@ -1411,14 +1428,7 @@ function StudioWorkspace() {
 							{activeDocId && (
 								<>
 									<ShareMenu canShare={activeDocIsOwned} onRun={runAction} />
-									<ViewMenu
-										settings={settings}
-										darkPalettes={darkPalettes}
-										statusVisible={statusVisible}
-										zen={zen}
-										canSplit={!isMobile}
-										onRun={runAction}
-									/>
+									<ViewMenu {...viewMenu} />
 								</>
 							)}
 							<AccountMenu
@@ -1464,6 +1474,7 @@ function StudioWorkspace() {
 
 				<div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
 					<main
+						data-sheet={settings.showsSheet || undefined}
 						inert={isMobile && sideTool !== null && !wordingsOpen}
 						className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--color-bg-app)]"
 					>
@@ -1537,6 +1548,8 @@ function StudioWorkspace() {
 								),
 								notes: (
 									<panels.NotesPanel
+										pinned={settings.notesPinned}
+										onTogglePin={toggleNotesPinned}
 										flags={flagState.flags}
 										onGoTo={(index) =>
 											goFromPanel(() => flagState.goToFlag(index))
@@ -1624,6 +1637,7 @@ function StudioWorkspace() {
 				{!showEmpty && (statusVisible || hasSaveFailed) && activeSync && (
 					<div className={bottomChromeClass} {...chromeHoverProps}>
 						<SyncStatusBar
+							display={<StatusDisplay {...viewMenu} />}
 							sync={activeSync}
 							mode={activeMode}
 							onModeChange={dispatchModeSwitch}

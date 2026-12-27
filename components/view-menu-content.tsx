@@ -229,6 +229,16 @@ export function ViewMenuContent({
 
 			<Group title="Window">
 				<Row
+					label="Compact status bar"
+					checked={settings.compactStatusBar}
+					onChange={settings.toggleCompactStatusBar}
+				/>
+				<Row
+					label="Page sheet"
+					checked={settings.showsSheet}
+					onChange={settings.toggleSheet}
+				/>
+				<Row
 					label="Formatting toolbar"
 					checked={settings.formattingToolbar}
 					onChange={settings.toggleFormattingToolbar}

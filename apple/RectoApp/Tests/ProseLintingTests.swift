@@ -26,11 +26,14 @@ struct ProseLintingTests {
     @Test("findings reach the decorations and the count after the pause; off clears them")
     func lintsAfterPause() async throws {
         _ = NSApplication.shared
-        let calls = Mutex<[[LintCategory]]>([])
+        let calls = Mutex<[[String: Bool]]>([])
         let linter: LintTracker.Linter = { markdown, categories in
-            calls.withLock { $0.append(categories) }
+            calls.withLock { $0.append(categories.lintCategories) }
             let word = (markdown as NSString).range(of: "very")
-            return [LintIssue(from: word.location, to: NSMaxRange(word), category: "weasel", message: "weasel word", text: "very")]
+            let issue = WritingIssue(from: word.location, to: NSMaxRange(word), id: "1", key: "a", category: "weasel",
+                                     label: "Style", rule: "Weasel", ruleLabel: "Weasel", text: "very",
+                                     message: "weasel word", fixes: [], example: nil)
+            return WritingReport(issues: [issue], stats: nil, summary: nil, engine: "ready")
         }
         let settings = StudioSettings(defaults: scratchDefaults(), systemAppearance: { .dark })
         settings.toggleLint()
@@ -48,7 +51,7 @@ struct ProseLintingTests {
         await drainMainQueue()
         #expect(decorations.lintMarks == [.init(range: NSRange(location: 6, length: 4), category: "weasel", message: "weasel word")])
         #expect(result.count == 1)
-        #expect(calls.withLock { $0.last } == [.readability, .adverb, .weasel], "only the enabled categories")
+        #expect(calls.withLock { $0.last } == ["passive": false, "readability": true, "adverb": true, "weasel": true], "only the enabled categories")
 
         settings.toggleLint()
         host.layoutSubtreeIfNeeded()
@@ -56,6 +59,83 @@ struct ProseLintingTests {
         await drainMainQueue()
         #expect(decorations.lintMarks.isEmpty)
         #expect(result.count == 0)
+    }
+
+    @Test("the real checker navigates and corrects a file with one undo step")
+    func fileCorrection() async throws {
+        _ = NSApplication.shared
+        let defaults = scratchDefaults()
+        let settings = StudioSettings(defaults: defaults, systemAppearance: { .dark })
+        settings.spellcheck = true
+        settings.englishVariety = .american
+        let text = "The colour of the sky.\r\n\r\nThe colour of the sea."
+        let storage = RectoTextStorage(documentId: UUID().uuidString, markdown: text)
+        var document = RectoDocument(markdown: text)
+        let host = NSHostingView(rootView: EditorHostView(
+            document: Binding(get: { document }, set: { document = $0 }),
+            storage: storage, settings: settings).defaultAppStorage(defaults))
+        let window = NSWindow(contentViewController: NSViewController())
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        await drainMainQueue()
+        let editor = try #require(EditorHostRegistry.shared.controller(in: window))
+        let check = try #require(editor.checker)
+        for _ in 0..<200 where check.report == nil && !check.failed {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(check.report?.engine == "ready")
+        #expect(check.issues.map(\.text) == ["colour", "colour"])
+        let first = try #require(check.issues.first)
+        check.reveal(first)
+        #expect(editor.seam?.selectedRange == first.range)
+        check.step(1)
+        #expect(editor.seam?.selectedRange == check.issues.last?.range)
+        check.hide([first])
+        #expect(check.count == 1)
+        check.undoAction?()
+        #expect(check.count == 2)
+        check.apply(check.issues.compactMap { $0.fixes.first })
+        await drainMainQueue()
+        #expect(document.markdown == "The color of the sky.\r\n\r\nThe color of the sea.")
+        editor.undo()
+        #expect(document.markdown == text)
+        #expect(storage.markdown == text)
+    }
+
+    @Test("Undo restores the last disabled rule without losing later changes")
+    func undoDisabledRule() {
+        let settings = StudioSettings(defaults: scratchDefaults(), systemAppearance: { .dark })
+        let check = ProseLint()
+        let previous = (0..<200).map { String($0) }
+        settings.checksOff = previous
+        check.disableRule("AnA", in: settings)
+        #expect(settings.checksOff.last == "AnA")
+        check.undoAction?()
+        #expect(settings.checksOff == previous)
+        settings.checksOff = []
+        check.disableRule("AnA", in: settings)
+        settings.checksOff.append("Other")
+        check.undoAction?()
+        #expect(settings.checksOff == ["Other"])
+    }
+
+    @Test("dictionary limits and disabled checks match the web")
+    func preferences() throws {
+        let settings = StudioSettings(defaults: scratchDefaults(), systemAppearance: { .dark })
+        settings.englishVariety = .indian
+        settings.readingAudience = .expert
+        settings.checksOff = WritingPreferences.clean(["AnA", "AnA", " "], dictionary: false)
+        settings.dictionary = WritingPreferences.clean([" Recto ", "Recto", String(repeating: "a", count: 65)], dictionary: true)
+        let json = try WritingPreferences(settings).options()
+        let options = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        #expect(options["checksOff"] as? [String] == ["AnA"])
+        #expect(options["dictionary"] as? [String] == ["Recto"])
+        #expect(options["variety"] as? String == "indian")
+        #expect(options["audience"] as? String == "expert")
+        let words = (0..<1501).map { "word\($0)" }
+        #expect(WritingPreferences.clean(words, dictionary: true) == Array(words.dropFirst()))
     }
 
     private func scratchDefaults() -> UserDefaults {

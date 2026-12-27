@@ -28,6 +28,60 @@ final class DocumentHistoryModel {
     private(set) var previewError: String?
     private(set) var suggestionId: String?
     private(set) var suggestionText: String?
+    enum SuggestionStatus { case checking, open, settled, unavailable }
+
+    private struct Branch: Decodable, Sendable { let headNodeId: String }
+    @ObservationIgnored private var branchesTask: Task<Void, Never>?
+    private var openBranches: [Branch]?
+    private var branchCheckFailed = false
+
+    var suggestionStatus: SuggestionStatus {
+        guard !branchCheckFailed else { return .unavailable }
+        guard let suggestionId, let openBranches else { return .checking }
+        if openBranches.isEmpty { return .settled }
+        let nodes = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.node) })
+        var missingHead = false
+        for branch in openBranches {
+            guard var node = nodes[branch.headNodeId] else {
+                missingHead = true
+                continue
+            }
+            let origin = node.origin
+            guard isSuggestionOrigin(origin) else { continue }
+            while node.origin == origin {
+                if node.nodeId == suggestionId { return .open }
+                guard let parent = node.parentNodeId.flatMap({ nodes[$0] }) else { break }
+                node = parent
+            }
+        }
+        return missingHead ? .unavailable : .settled
+    }
+
+    func checkBranches() {
+        branchesTask?.cancel()
+        openBranches = nil
+        branchCheckFailed = false
+        guard let cloud, let id = cloud.convexId else {
+            branchCheckFailed = true
+            return
+        }
+        branchesTask = Task { [weak self] in
+            let stream: AsyncThrowingStream<[Branch], any Error> =
+                await cloud.api.subscribe(ConvexFunction.reviewListOpenBranches, args: ["documentId": .string(id)])
+            do {
+                for try await branches in stream {
+                    guard !Task.isCancelled else { return }
+                    await self?.reloadNodes()
+                    guard !Task.isCancelled else { return }
+                    self?.openBranches = branches
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.branchCheckFailed = true
+            }
+        }
+    }
+
     /// Up to two nodes picked for compare; two make a diff.
     private(set) var compareSelection: [String] = []
     private(set) var compareTexts: (a: String, b: String)?
@@ -55,6 +109,7 @@ final class DocumentHistoryModel {
     /// server id first.
     func followVersions(_ cloud: CloudDocumentContext?) {
         self.cloud = cloud
+        if suggestionId != nil { checkBranches() }
         versionsTask?.cancel()
         guard let cloud, let convexId = cloud.convexId else {
             versions = []
@@ -73,6 +128,7 @@ final class DocumentHistoryModel {
     }
 
     func stop() {
+        branchesTask?.cancel()
         versionsTask?.cancel()
         versionsTask = nil
     }
@@ -108,12 +164,15 @@ final class DocumentHistoryModel {
     }
 
     private func hideSuggestion() {
+        branchesTask?.cancel()
+        branchesTask = nil
         suggestionId = nil
         suggestionText = nil
     }
 
     private func showSuggestion(_ nodeId: String) async {
         suggestionId = nodeId
+        checkBranches()
         do {
             let text = try await document.markdown(at: nodeId)
             if suggestionId == nodeId { suggestionText = text }

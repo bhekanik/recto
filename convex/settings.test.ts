@@ -30,6 +30,30 @@ function savedStamp(result: { saved: boolean; updatedAt: number | null }) {
 }
 
 describe("settings.get / settings.save", () => {
+	it("rejects reads and queued writes after an account switch", async () => {
+		const other = convexTest(schema, modules).withIdentity(OTHER);
+		const args = { expectedUserId: OWNER.subject };
+		await expect(other.query(api.settings.get, args)).rejects.toThrow(
+			"Account changed",
+		);
+		await expect(
+			other.mutation(api.settings.save, { ...args, json: "{}" }),
+		).rejects.toThrow("Account changed");
+		expect(await other.query(api.settings.get, {})).toBeNull();
+	});
+
+	it("resolves concurrent first saves without losing the first row", async () => {
+		const owner = convexTest(schema, modules).withIdentity(OWNER);
+		const args = { expectedUserId: OWNER.subject, expectedUpdatedAt: null };
+		const json = '{"future":true}';
+		expect(
+			(await owner.mutation(api.settings.save, { ...args, json })).saved,
+		).toBe(true);
+		expect(
+			await owner.mutation(api.settings.save, { ...args, json: "{}" }),
+		).toMatchObject({ saved: false, json });
+	});
+
 	it("requires authentication", async () => {
 		const t = convexTest(schema, modules);
 		await expect(t.query(api.settings.get, {})).rejects.toThrow(

@@ -1,27 +1,27 @@
 import Foundation
+import RectoEditor
 
-/// The library window's panes: `lib/workspace`'s pane tree, without the
-/// persistence. A split clones the active pane's document (the web's
-/// `clonePaneForSplit`); a split in the parent's own direction joins that
-/// group rather than nesting; closing collapses single-child groups and never
-/// leaves the window without a pane.
-struct PaneLayout: Equatable {
+struct PaneLayout: Equatable, Codable {
     /// The web's `MAX_OPEN_PANES`.
     static let maxPanes = 6
 
-    enum Axis: Equatable {
+    enum Axis: Equatable, Codable {
         /// `split-v`: side by side, the new pane to the right.
         case columns
         /// `split-h`: stacked, the new pane below.
         case rows
     }
 
-    struct Pane: Equatable, Identifiable {
+    struct Pane: Equatable, Codable, Identifiable {
         let id: UUID
         var documentId: String?
+        var mode: Presentation?
+        var selection: NSRange?
+        var scrollTop: CGFloat = 0
+        var serverId: String?
     }
 
-    indirect enum Node: Equatable {
+    indirect enum Node: Equatable, Codable {
         case pane(Pane)
         case split(id: UUID, axis: Axis, children: [Node])
 
@@ -49,7 +49,8 @@ struct PaneLayout: Equatable {
     /// active pane, as the web's switcher does.
     mutating func setActiveDocument(_ documentId: String?) {
         root = Self.map(root) { pane in
-            pane.id == activePaneId ? Pane(id: pane.id, documentId: documentId) : pane
+            guard pane.id == activePaneId, pane.documentId != documentId else { return pane }
+            return Pane(id: pane.id, documentId: documentId, mode: pane.mode)
         }
     }
 
@@ -61,7 +62,8 @@ struct PaneLayout: Equatable {
     @discardableResult
     mutating func split(_ axis: Axis) -> Bool {
         guard panes.count < Self.maxPanes, let active = activePane else { return false }
-        let inserted = Pane(id: UUID(), documentId: active.documentId)
+        let inserted = Pane(id: UUID(), documentId: active.documentId, mode: active.mode,
+                            selection: active.selection, scrollTop: active.scrollTop, serverId: active.serverId)
         root = Self.insert(inserted, after: active.id, axis: axis, in: root)
         activePaneId = inserted.id
         return true
@@ -87,6 +89,84 @@ struct PaneLayout: Equatable {
         guard !leaves.isEmpty else { return }
         let index = leaves.firstIndex { $0.id == activePaneId } ?? 0
         activePaneId = leaves[((index + step) % leaves.count + leaves.count) % leaves.count].id
+    }
+
+    enum Direction: String, CaseIterable {
+        case left, right, up, down
+    }
+
+    mutating func focus(_ direction: Direction, frames: [UUID: CGRect]) {
+        var best: (id: UUID, distance: CGFloat)?
+        if let origin = frames[activePaneId] {
+            for pane in panes where pane.id != activePaneId {
+                guard let frame = frames[pane.id] else { continue }
+                let dx = frame.midX - origin.midX
+                let dy = frame.midY - origin.midY
+                let along = switch direction {
+                case .left: -dx
+                case .right: dx
+                case .up: -dy
+                case .down: dy
+                }
+                let across = direction == .left || direction == .right ? dy : dx
+                let distance = dx * dx + dy * dy
+                if along > 1, along >= abs(across), distance < (best?.distance ?? .infinity) {
+                    best = (pane.id, distance)
+                }
+            }
+        }
+        if let best { activate(best.id) }
+        else { focus(by: direction == .right || direction == .down ? 1 : -1) }
+    }
+
+    @discardableResult
+    mutating func openBeside(_ documentId: String) -> Bool {
+        guard split(.columns) else { return false }
+        setActiveDocument(documentId)
+        return true
+    }
+
+    mutating func update(_ id: UUID, documentId: String, change: (inout Pane) -> Void) {
+        root = Self.map(root) { pane in
+            var updated = pane
+            if pane.id == id, pane.documentId == documentId { change(&updated) }
+            return updated
+        }
+    }
+
+    mutating func reconcile(_ documents: [String: String?]) {
+        root = Self.map(root) { pane in
+            var resolved = pane
+            if let local = pane.documentId, let server = documents[local] {
+                resolved.serverId = server ?? pane.serverId
+            } else if let server = pane.serverId {
+                resolved.documentId = documents.first { $0.value == server }?.key
+            } else if pane.documentId != nil {
+                resolved = Pane(id: pane.id, documentId: nil, mode: pane.mode)
+            }
+            return resolved
+        }
+    }
+
+    func save(owner: String, defaults: UserDefaults = .standard) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        defaults.set(data, forKey: "workspace.v1.\(owner)")
+    }
+
+    static func restore(owner: String, defaults: UserDefaults = .standard) -> Self? {
+        guard let data = defaults.data(forKey: "workspace.v1.\(owner)"),
+              let layout = try? JSONDecoder().decode(Self.self, from: data),
+              layout.panes.count <= maxPanes, layout.activePane != nil else { return nil }
+        var ids = Set<UUID>()
+        func valid(_ node: Node) -> Bool {
+            switch node {
+            case .pane(let pane):
+                return ids.insert(pane.id).inserted && pane.scrollTop.isFinite
+            case .split(let id, _, let children):
+                return ids.insert(id).inserted && children.count > 1 && children.allSatisfy(valid)
+            }
+        }
+        return valid(layout.root) ? layout : nil
     }
 
     // MARK: - Tree edits

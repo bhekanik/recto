@@ -1,4 +1,5 @@
 import AppKit
+import RectoAuth
 import RectoCore
 import RectoEditor
 import RectoHistory
@@ -8,6 +9,7 @@ import SwiftUI
 
 struct CloudDocumentView: View {
     let localId: String
+    let imageAuth: RectoAuth?
     let registry: DocumentSessionRegistry
     let api: (any RectoAPI)?
     /// The window's shared documents and pane commands; `nil` outside panes.
@@ -46,17 +48,20 @@ struct CloudDocumentView: View {
     @State private var chosenPresentation: Presentation?
     /// The text view is attached and in a window, so it can take the keyboard.
     @State private var editorOnScreen = false
+    @State private var viewport = PaneViewport()
 
     init(
         localId: String,
         registry: DocumentSessionRegistry,
         api: (any RectoAPI)? = nil,
+        imageAuth: RectoAuth? = nil,
         panes: PaneContext? = nil,
         settings: StudioSettings = .shared
     ) {
         self.localId = localId
         self.registry = registry
         self.api = api
+        self.imageAuth = imageAuth
         self.panes = panes
         self.settings = settings
         _chrome = State(initialValue: EditorHostController(settings: settings))
@@ -78,7 +83,8 @@ struct CloudDocumentView: View {
         }
         .onAppear {
             if chosenPresentation == nil {
-                chosenPresentation = PresentationPreference.choice(from: storedPresentation)
+                chosenPresentation = panes?.state?.mode ?? PresentationPreference.choice(from: storedPresentation)
+                if panes?.state?.mode == nil { panes?.update { $0.mode = chosenPresentation } }
             }
         }
         .task(id: localId) {
@@ -93,7 +99,7 @@ struct CloudDocumentView: View {
             let closingStorage = storage
             model = nil
             storage = nil
-            if let documents = panes?.documents {
+            if let documents = panes?.documents, closingStorage != nil {
                 Task { await documents.release(localId, storage: closingStorage) }
             } else {
                 Task { await closing?.close() }
@@ -115,6 +121,7 @@ struct CloudDocumentView: View {
 
     private func choose(_ presentation: Presentation) {
         chosenPresentation = presentation
+        panes?.update { $0.mode = presentation }
         if PresentationPreference.isStorable(presentation) {
             storedPresentation = presentation.rawValue
         }
@@ -133,7 +140,7 @@ struct CloudDocumentView: View {
                     frontmatter: paneStorage(model).frontmatter, fallbackTitle: model.state.title, theme: styler.theme)
             }
             page(model, styler)
-            if let ai, ai.lab != nil || ai.labState != .idle {
+            if let ai, ai.lab != nil || ai.labState != .idle || ai.labReview?.pass == .metaphors {
                 LabBar(ai: ai, theme: styler.theme)
             }
             if settings.showStatusBar, !zen.hidesChrome {
@@ -154,10 +161,12 @@ struct CloudDocumentView: View {
         .background {
             LintTracker(
                 storage: paneStorage(model), settings: settings, decorations: chrome.decorations,
-                result: lint, isLintable: styler.presentation != .preview)
+                result: lint, isLintable: styler.presentation != .preview && ai?.lab == nil && ai?.labReview == nil,
+                chrome: chrome)
         }
         .onDisappear { WritingStatsModel.shared.flush() }
         .preference(key: ZenPreferenceKey.self, value: zen.isOn)
+        .modifier(DocumentFieldsPresenter(editor: chrome))
         .onAppear { wire(model) }
         .background {
             CommentHighlightTracker(storage: paneStorage(model), comments: comments, decorations: chrome.decorations)
@@ -194,7 +203,6 @@ struct CloudDocumentView: View {
         .modifier(DocumentChanges(model: model, react: { react($0, model) }, panesActive: panes?.isActive, historyView: historyView))
         // The linked document was already open here: no open event comes.
         .onChange(of: panes?.pendingCaret) { placeHandedOverCaret(model) }
-        .onChange(of: settings.spellcheck) { chrome.applySettings() }
         .onChange(of: settings.focusDim) { chrome.applySettings() }
         .onChange(of: settings.focusDimScope) { chrome.applySettings() }
         .onChange(of: settings.theme) { chrome.applySettings() }
@@ -225,7 +233,7 @@ struct CloudDocumentView: View {
     /// take it again.
     private func takeKeyboardIfWanted() {
         guard let panes, panes.wantsKeyboard, editorOnScreen else { return }
-        chrome.focusTextWhenOnScreen(then: panes.tookKeyboard)
+        chrome.focusTextWhenOnScreen(while: panes.stillWantsKeyboard, then: panes.tookKeyboard)
     }
 
     /// Hook the window's chrome up to this document.
@@ -236,12 +244,7 @@ struct CloudDocumentView: View {
                   let range = chrome.seam?.selectedRange else { return }
             Task { await model.toggleGhost(range) }
         }
-        chrome.readerText = { [model] in
-            let writing = model.writing
-            let source = model.storage.markdown
-            let omission = writing.ghosts.isEmpty ? nil : ReaderOmission(markdown: source, ranges: writing.ghosts.map(\.range))
-            return (writing.readerMarkdown(source), omission)
-        }
+        chrome.readerText = { [model] in model.readerMarkdown }
         chrome.suggestAlternatives = { [chrome, model] in
             guard settings.aiEnabled, chrome.currentPresentation().isEditable, model.isEditable,
                   let textView = chrome.seam?.nsTextView,
@@ -303,7 +306,8 @@ struct CloudDocumentView: View {
         let controller = AIController(settings: settings, chrome: chrome, model: model, storage: { paneStorage(model) })
         ai = controller
         chrome.ai = AIHooks(
-            toggle: controller.toggle, transform: controller.beginTransform,
+            toggle: controller.toggle, toggleAssist: controller.toggleAssist, showsAssist: { controller.showsAssist },
+            transform: controller.beginTransform,
             critique: controller.critique, related: controller.findRelated, reindex: controller.reindex,
             trim: controller.trim(target:), review: controller.review)
         controller.openAlternatives = { [chrome, model] range, scope in
@@ -472,13 +476,15 @@ struct CloudDocumentView: View {
                 styler: styler,
                 placeholder: "Start writing…   ⌘K for commands",
                 onAttach: { seam in
+                    viewport.attach(seam?.nsTextView, context: panes, reader: previewsReader(model, styler))
                     chrome.attach(seam)
                     vim.sync(seam: seam, presentation: styler.presentation)
-                    editorOnScreen = seam != nil
+                    DispatchQueue.main.async { editorOnScreen = chrome.seam != nil }
                 },
                 onEdit: { [storage = paneStorage(model)] edit in model.accept(edit, from: storage) },
                 writingController: chrome.writingController
             )
+            .modifier(DocumentImages(editor: chrome, auth: imageAuth, editable: styler.presentation.isEditable && model.isEditable))
             // Panes share the window, so each may be narrower than a window's page.
             .frame(minWidth: panes == nil ? 620 : 280, minHeight: panes == nil ? 500 : 200)
             .background(WritingControlsHost(controller: chrome.writingController))
@@ -492,16 +498,30 @@ struct CloudDocumentView: View {
             .onChange(of: ai?.lab?.cutRanges ?? [], initial: true) { _, ranges in
                 chrome.decorations.proposedCuts = ranges
             }
-            .onChange(of: ai?.labReview?.findings.map(\.range) ?? [], initial: true) { _, ranges in
-                chrome.decorations.findingRanges = ranges
+            .onChange(of: styler.presentation == .preview ? nil : ai?.labReview, initial: true) { _, review in
+                let marks = review?.summary?.marks
+                chrome.decorations.findingRanges = marks == nil ? review?.findings.map(\.range) ?? [] : []
+                chrome.decorations.metaphors = marks.map { marks in
+                    RectoDecorationController.Metaphors(
+                        passage: marks.first { $0.kind == "lab-passage" }?.range,
+                        current: marks.filter { $0.kind == "lab-metaphor-current" }.map(\.range),
+                        quiet: marks.filter { $0.kind == "lab-metaphor-quiet" }.map(\.range),
+                        remaining: marks.filter { $0.kind == "lab-metaphor" }.map(\.range))
+                }
             }
             .onChange(of: model.storage.markdown) { _, text in ai?.followText(text) }
+            if lint.isOpen, styler.presentation != .preview, !zen.hidesChrome {
+                WritingCheckPanel(check: lint, settings: settings)
+            }
             if let ai, ai.showsRelated, !zen.hidesChrome {
                 RelatedPanel(ai: ai, theme: styler.theme) { passage in
                     panes?.openDocument(passage.documentId, Int(passage.charStart))
                 }
             }
-            if let ai, let review = ai.labReview, !zen.hidesChrome {
+            if let ai, ai.showsAssist, !zen.hidesChrome {
+                AssistPanel(ai: ai, settings: settings, suggest: { chrome.suggestAlternatives?() })
+            }
+            if let ai, let review = ai.labReview, review.pass != .metaphors, !zen.hidesChrome {
                 FindingsPanel(ai: ai, review: review, theme: styler.theme)
             }
             if showsOverflow, let overflow, !zen.hidesChrome {

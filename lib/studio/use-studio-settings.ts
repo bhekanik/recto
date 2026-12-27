@@ -106,6 +106,9 @@ export type StudioSettingsApi = StudioSettings & {
 	toggleTypewriter: () => void;
 	toggleFocusDim: () => void;
 	toggleFocusBlur: () => void;
+	toggleSheet: () => void;
+	toggleCompactStatusBar: () => void;
+	toggleNotesPinned: () => void;
 	toggleQuietChrome: () => void;
 	setFocusDimScope: (scope: FocusScope) => void;
 	cycleFocusDimScope: () => void;
@@ -303,6 +306,19 @@ export function useStudioSettings(): StudioSettingsApi {
 		setSettings((s) => ({ ...s, focusBlur: !s.focusBlur }));
 	}, []);
 
+	const toggleSheet = useCallback(() => {
+		setSettings((s) => ({ ...s, showsSheet: !s.showsSheet }));
+	}, []);
+	const toggleCompactStatusBar = useCallback(() => {
+		setSettings((s) => ({ ...s, compactStatusBar: !s.compactStatusBar }));
+	}, []);
+	const toggleNotesPinned = useCallback(() => {
+		setSettings((s) => ({
+			...s,
+			sideTool: s.notesPinned ? s.sideTool : "notes",
+			notesPinned: !s.notesPinned,
+		}));
+	}, []);
 	const toggleQuietChrome = useCallback(() => {
 		setSettings((s) => ({ ...s, quietChrome: !s.quietChrome }));
 	}, []);
@@ -399,6 +415,9 @@ export function useStudioSettings(): StudioSettingsApi {
 		toggleTypewriter,
 		toggleFocusDim,
 		toggleFocusBlur,
+		toggleSheet,
+		toggleCompactStatusBar,
+		toggleNotesPinned,
 		toggleQuietChrome,
 		setFocusDimScope,
 		cycleFocusDimScope,

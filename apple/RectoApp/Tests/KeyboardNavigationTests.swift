@@ -14,7 +14,7 @@ import Testing
 @Suite("Keyboard navigation", .serialized)
 @MainActor
 struct KeyboardNavigationTests {
-    private func signedInLibrary(documents: Int, key: Bool = true) async throws -> (RectoApplicationModel, NSWindow) {
+    private func signedInLibrary(documents: Int, key: Bool = true, mode: Presentation = .rich) async throws -> (RectoApplicationModel, NSWindow) {
         _ = NSApplication.shared
         let store = try RectoStore.inMemory()
         let origin = try await SyncEngine.resolveOrigin(store: store)
@@ -29,9 +29,14 @@ struct KeyboardNavigationTests {
         await model.start()
         auth.convexAuthProvider.activeSessionID = { "session-keyboard" }
         auth.convexAuthProvider.cachedLogin = { true }
-        await auth.restoreSessionForTesting(userId: "keyboard")
+        let owner = "keyboard-\(mode.rawValue)"
+        await auth.restoreSessionForTesting(userId: owner)
         await sync.stop()
         for _ in 0..<documents { await model.createDocument() }
+        let document = try #require(model.selectedDocumentId)
+        var layout = PaneLayout(documentId: document)
+        layout.update(layout.activePaneId, documentId: document) { $0.mode = mode }
+        layout.save(owner: owner)
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
@@ -136,16 +141,18 @@ struct KeyboardNavigationTests {
         _ = try #require(await editor(in: window))
         model.request(.focusSearch)
         // A search field edits through the window's field editor.
-        #expect(await until {
+        func searchHasFocus() -> Bool {
             ((window.firstResponder as? NSTextView)?.delegate as? NSSearchField) != nil
-        }, "\(String(describing: window.firstResponder))")
+        }
+        #expect(await until { searchHasFocus() }, "\(String(describing: window.firstResponder))")
+        await settle()
+        #expect(searchHasFocus(), "The editor must not take focus back after search opens")
     }
 
     @Test("opening a document and taking the keyboard never edits it", arguments: ["rich", "vim", "raw"])
     func openingWritesNothing(_ mode: String) async throws {
-        UserDefaults.standard.set(mode, forKey: PresentationPreference.key)
-        defer { UserDefaults.standard.removeObject(forKey: PresentationPreference.key) }
-        let (model, window) = try await signedInLibrary(documents: 1)
+        let presentation = try #require(Presentation(rawValue: mode))
+        let (model, window) = try await signedInLibrary(documents: 1, mode: presentation)
         defer { window.orderOut(nil) }
         let text = try #require(await editor(in: window))
         let markdown = "---\ntitle: The Ordinary Work of Love\n---\n\nBut even that knowing cannot stay still.\n"
@@ -168,15 +175,16 @@ struct KeyboardNavigationTests {
 
     @Test("typing into a new document is styled and wraps at the column", arguments: ["rich", "vim", "raw"])
     func newDocumentTyping(_ mode: String) async throws {
-        UserDefaults.standard.set(mode, forKey: PresentationPreference.key)
-        defer { UserDefaults.standard.removeObject(forKey: PresentationPreference.key) }
-        let (model, window) = try await signedInLibrary(documents: 1)
+        let presentation = try #require(Presentation(rawValue: mode))
+        let (model, window) = try await signedInLibrary(documents: 1, mode: presentation)
         window.setContentSize(NSSize(width: 1500, height: 1000))
         defer { window.orderOut(nil) }
         let first = try #require(await editor(in: window))
         await model.createDocument()
         let text = try #require(await editor(in: window, notSameAs: first))
         #expect(await until { window.firstResponder === text })
+        let editorHost = try #require(EditorHostRegistry.shared.controller(in: window))
+        try #require(editorHost.currentPresentation() == presentation)
         func key(_ characters: String, code: UInt16 = 0) {
             window.sendEvent(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
@@ -217,6 +225,7 @@ struct KeyboardNavigationTests {
                         replacementRange: NSRange(location: 0, length: 0))
         try await Task.sleep(for: .milliseconds(300))
         let chrome = try #require(EditorHostRegistry.shared.controller(in: window))
+        try #require(chrome.currentPresentation() == .rich)
         chrome.settings.focusBlur = true
         chrome.applySettings()
         defer { chrome.settings.focusBlur = false; chrome.applySettings() }
@@ -407,6 +416,8 @@ struct ShortcutHintTests {
                 let key: String = switch item.keyEquivalent {
                 case String(UnicodeScalar(NSRightArrowFunctionKey)!): "→"
                 case String(UnicodeScalar(NSLeftArrowFunctionKey)!): "←"
+                case String(UnicodeScalar(NSUpArrowFunctionKey)!): "↑"
+                case String(UnicodeScalar(NSDownArrowFunctionKey)!): "↓"
                 default: item.keyEquivalent
                 }
                 chords[normalized(glyphs + key)] = item.title
@@ -443,8 +454,7 @@ struct ShortcutHintTests {
             sections: CommandPaletteController.sections(settings: settings, library: PaletteLibrary(), editor: editor),
             run: { _ in }, close: {})
         model.query = "Export"
-        #expect(model.visibleItems.map(\.id).filter { $0.hasPrefix("export") } == ["export-md", "export-html"],
-                "Word export needs a synced document, so this editor has two")
+        #expect(model.visibleItems.map(\.id).filter { $0.hasPrefix("export") } == ["export-md", "export-html", "export-docx"])
         #expect(model.selectedItem?.id == "export-md")
     }
 

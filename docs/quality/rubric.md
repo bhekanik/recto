@@ -1,5 +1,7 @@
 # Recto quality rubric
 
+See [Mac and web feature coverage](parity.md) for the cross-platform release checks.
+
 Ten dimensions, ten points each. The overall score is their mean, capped at 9 while any dimension is below 8.
 `e2e/quality/measure.mjs` computes every number from the running app. Nobody awards points by hand.
 

@@ -146,7 +146,7 @@ struct CommentsPanel: View {
                     Text("Resolved").font(.system(size: 10)).foregroundStyle(Color(nsColor: theme.ink3))
                 }
                 Spacer()
-                if isRoot {
+                if isRoot, comments.canManage(comment) {
                     Button { Task { await comments.setResolved(comment, !comment.resolved) } } label: {
                         Image(systemName: comment.resolved ? "arrow.uturn.backward" : "checkmark")
                     }
@@ -154,10 +154,12 @@ struct CommentsPanel: View {
                     .help(comment.resolved ? "Unresolve" : "Resolve")
                     .accessibilityLabel(comment.resolved ? "Unresolve" : "Resolve")
                 }
-                Button { deletion = comment } label: { Image(systemName: "trash") }
-                    .buttonStyle(.plain)
-                    .help("Delete")
-                    .accessibilityLabel("Delete comment")
+                if comments.canManage(comment) {
+                    Button { deletion = comment } label: { Image(systemName: "trash") }
+                        .buttonStyle(.plain)
+                        .help("Delete")
+                        .accessibilityLabel("Delete comment")
+                }
             }
             .foregroundStyle(Color(nsColor: theme.ink3))
             Text(comment.body).font(.system(size: 12)).foregroundStyle(Color(nsColor: theme.ink)).textSelection(.enabled)

@@ -29,6 +29,7 @@ const MODE_ICON: Record<Mode, typeof Type> = {
 };
 
 export type StatusBarProps = {
+	display?: React.ReactNode;
 	/** False until the text is here, so the bar makes no claim about it. */
 	isOpened: boolean;
 	mode: Mode;
@@ -215,6 +216,7 @@ function GoalIndicator({
 const NOT_LOADED = "Not loaded";
 
 export function StatusBar({
+	display,
 	isOpened,
 	mode,
 	onModeChange,
@@ -245,6 +247,7 @@ export function StatusBar({
 		<footer className="flex h-8 shrink-0 items-center justify-between gap-[var(--space-3)] border-t border-[var(--color-line)] bg-[var(--color-bg-raised)] px-[var(--space-3)] text-[length:var(--text-ui-sm)] leading-[var(--leading-ui-sm)] text-[var(--color-ink-tertiary)]">
 			<ModeSwitcher mode={mode} onModeChange={onModeChange} />
 			<div className="flex items-center gap-[var(--space-3)]">
+				{display}
 				{isOpened && suggestions && (
 					<button
 						type="button"

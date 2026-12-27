@@ -14,6 +14,10 @@ import {
 	textEdits,
 } from "../lib/review/merge";
 import {
+	documentMatcher,
+	SEARCH_BATCH_SIZE,
+} from "../lib/studio/document-search";
+import {
 	decodeWritingState,
 	mapWritingState,
 	materializeWriting,
@@ -283,6 +287,38 @@ const granteeRoleValidator = v.union(
 	v.literal("commenter"),
 	v.literal("suggester"),
 );
+
+export const searchDocuments = query({
+	args: { documentIds: v.array(v.id("documents")), text: v.string() },
+	handler: async (ctx, { documentIds, text }) => {
+		await requireUserId(ctx);
+		if (
+			documentIds.length > SEARCH_BATCH_SIZE ||
+			!text.trim() ||
+			text.length > 512
+		)
+			throw new Error("Invalid document search");
+		const matches = documentMatcher(text);
+		const ids: Id<"documents">[] = [];
+		let checked = 0;
+		for (const id of documentIds) {
+			if (checked && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) break;
+			const access = await findDocumentAccess(ctx, id, "commenter");
+			if (access) {
+				const { doc } = access;
+				let markdown = doc.markdown;
+				if (doc.markdownHeadNodeId !== doc.currentNodeId) {
+					if (checked) break;
+					const path = await HistoryPath.open(ctx, id);
+					markdown = (await path.text(doc.currentNodeId)) ?? doc.markdown;
+				}
+				if (matches(doc.title, markdown)) ids.push(id);
+			}
+			checked++;
+		}
+		return { ids, checked };
+	},
+});
 
 /**
  * Owner shares one document with an invited email at a given role. Owner-only.

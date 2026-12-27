@@ -41,6 +41,7 @@ final class AIController {
     enum Sheet: Equatable {
         case consent
         case key
+        case recovery(AIClient.Recovery)
         case transform
     }
 
@@ -93,34 +94,65 @@ final class AIController {
         case reviewing(ReviewPass)
     }
 
-    enum ReviewPass: String, CaseIterable, Equatable {
-        case opening, clarity, voice
+    enum ReviewPass: String, CaseIterable, Codable {
+        case opening, clarity, voice, proofread, tone, metaphors
         var label: String {
             switch self {
             case .opening: "Review the opening"
             case .clarity: "Find confusing passages"
             case .voice: "Check voice and phrasing"
+            case .proofread: "Proofread"
+            case .tone: "Check the tone"
+            case .metaphors: "Find the metaphors"
             }
         }
     }
 
     /// One editorial pass's result, its ranges kept in step with the text.
-    struct LabReview: Equatable {
-        struct Finding: Equatable {
-            var range: NSRange
-            let reason: String
-            let suggestion: String?
+    struct LabReview: Codable, Equatable {
+        typealias Finding = AIClient.LabFinding
+
+        struct Walk: Codable, Equatable {
+            let at: Int?
+            let decided: [Int: String]
+            let flags: [Int: AIClient.LabSpan]?
         }
+
+        struct Summary: Codable, Equatable {
+            struct Mark: Codable, Equatable {
+                let kind: String
+                let from: Int
+                let to: Int
+                var range: NSRange { NSRange(location: from, length: to - from) }
+            }
+
+            let count, worn, kept, flagged, index: Int
+            let phrases: [String]
+            let marks: [Mark]
+            var left: Int { count - kept - flagged }
+        }
+
+        enum Action: String { case follow, start, back, keep, rework }
+
         let pass: ReviewPass
         let assessment: String
         var findings: [Finding]
-        var opening: NSRange?
+        let opening: AIClient.LabSpan?
         let openings: [String]
         let dropped: Int
-        /// The text the ranges are offsets into.
-        var text: String
+        let text: String
+        var walk: Walk?
+        var summary: Summary?
+
+        func updating(_ action: Action, on markdown: String) async throws -> Self {
+            let json = String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
+            let result = try await SharedRectoCore.core().labReview(json, markdown: markdown, action: action.rawValue)
+            return try JSONDecoder().decode(Self.self, from: Data(result.utf8))
+        }
     }
 
+    @ObservationIgnored private var following: Task<Void, Never>?
+    private(set) var deciding = false
     private(set) var labReview: LabReview?
 
     /// The passage AI wordings are being fetched for.
@@ -199,26 +231,118 @@ final class AIController {
         sheet = nil
     }
 
-    func saveKey(_ key: String) async {
-        guard let client else { return }
+    var showsAssist = false
+    private(set) var keyLast4: String?
+    private(set) var keyBusy = false
+    private(set) var keyLoaded = false
+    private(set) var checkingRecovery = false
+    private(set) var recoveryNotice: String?
+
+    func toggleAssist() { showsAssist.toggle() }
+
+    func manageKey(notice: String? = nil) {
+        guard client != nil else {
+            errorMessage = "Sign in to manage your OpenRouter key."
+            return
+        }
+        keyLoaded = false
+        keyNotice = notice
+        keyLast4 = nil
+        sheet = .key
+    }
+
+    func loadKey(retry: Bool = false) async {
+        guard let client, !keyBusy, !keyLoaded else { return }
+        keyBusy = true
+        if retry { keyNotice = nil }
+        defer { keyBusy = false }
         do {
-            try await client.saveKey(key.trimmingCharacters(in: .whitespacesAndNewlines))
+            keyLast4 = try await client.keyLast4()
+            keyLoaded = true
+        } catch {
+            keyNotice = "Recto couldn’t check your saved key. Check your connection and try again."
+        }
+    }
+
+    func saveKey(_ key: String) async {
+        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !keyBusy, keyLoaded, !value.isEmpty else { return }
+        keyBusy = true
+        defer { keyBusy = false }
+        do {
+            keyLast4 = try await client.saveKey(value)
             sheet = nil
+        } catch AIClient.Failure.keyRefused(let reason) {
+            keyLoaded = false
+            keyLast4 = nil
+            keyNotice = reason
         } catch {
             keyNotice = AIClient.explainKey(error)
         }
     }
 
+    func removeKey() async {
+        guard let client, !keyBusy, keyLast4 != nil else { return }
+        keyBusy = true
+        defer { keyBusy = false }
+        do {
+            try await client.removeKey()
+            keyLast4 = nil
+            sheet = nil
+        } catch {
+            keyNotice = "Recto couldn’t remove your key. Check your connection and try again."
+        }
+    }
+
+    func checkRecovery(_ kind: AIClient.RecoveryKind) async {
+        guard !checkingRecovery else { return }
+        guard let client, let id = client.cloud.convexId else {
+            errorMessage = "Assist needs a synced document."
+            return
+        }
+        checkingRecovery = true
+        defer { checkingRecovery = false }
+        recoveryNotice = nil
+        let original = sheet
+        do {
+            let prior = try await client.latest(kind, documentId: id)
+            guard sheet == original else { return }
+            if let prior {
+                sheet = .recovery(prior)
+            } else {
+                sheet = nil
+                message = ("Assist", "There is no interrupted request for this version of the draft.", false)
+            }
+        } catch {
+            if original == nil { fail(error) }
+            else { recoveryNotice = "Recto couldn’t check the request. Try again." }
+        }
+    }
+
+    func finishRecovery(_ prior: AIClient.Recovery) async {
+        guard let client, !checkingRecovery, sheet == .recovery(prior), prior.status == "succeeded" else { return }
+        checkingRecovery = true
+        defer { checkingRecovery = false }
+        do {
+            guard try await client.acknowledge(prior.requestId) else { throw AIClient.Failure.stillRunning }
+            sheet = nil
+            if let summary = prior.summary { showReview(summary) }
+        } catch {
+            recoveryNotice = "Recto couldn’t close the request. Try again."
+        }
+    }
+
     private func fail(_ error: any Error) {
         switch AIClient.explain(error) {
+        case let prior as AIClient.Recovery:
+            recoveryNotice = nil
+            sheet = .recovery(prior)
         case AIClient.Failure.consentRequired:
             sheet = .consent
         case AIClient.Failure.keyRequired:
-            keyNotice = nil
-            sheet = .key
+            manageKey()
         case AIClient.Failure.keyRefused(let reason):
-            keyNotice = reason
-            sheet = .key
+            manageKey(notice: reason)
         case let explained:
             errorMessage = writerMessage(
                 explained, otherwise: "Assist couldn’t finish. Check that you’re online, then try again.")
@@ -234,44 +358,103 @@ final class AIController {
     /// Set by the host: open the alternatives panel on a passage.
     @ObservationIgnored var openAlternatives: (NSRange, AlternativeGroup.Scope) -> Void = { _, _ in }
 
+    private func canUseLab() -> Bool {
+        guard chrome.currentPresentation().isEditable else {
+            errorMessage = "Switch to rich text, Markdown or Vim to use the Lab."
+            return false
+        }
+        return true
+    }
+
     func review(_ pass: ReviewPass) {
         withConsent { [weak self] in Task { await self?.runReview(pass) } }
     }
 
     private func runReview(_ pass: ReviewPass) async {
-        guard let client, labState == .idle else { return }
-        await model.keepAlternative()
+        guard let client, labState == .idle, !deciding else { return }
+        guard canUseLab() else { return }
         labState = .reviewing(pass)
+        await model.keepAlternative()
+        if pass == .metaphors { lab = nil }
         defer { labState = .idle }
         do {
             let source = try await source(client)
             let result = try await client.labReview(source, pass: pass.rawValue)
             let length = (source.markdown as NSString).length
-            let fits = { (range: NSRange) in range.length > 0 && NSMaxRange(range) <= length }
-            var review = LabReview(
-                pass: pass, assessment: result.assessment,
-                findings: result.findings.filter { fits($0.range) }.map {
-                    LabReview.Finding(range: $0.range, reason: $0.reason, suggestion: $0.suggestion)
-                },
-                opening: result.opening.map(\.range).flatMap { fits($0) ? $0 : nil },
-                openings: result.openings, dropped: Int(result.dropped), text: source.markdown)
-            // The draft may have moved on while the pass ran; carry the ranges over.
-            Self.follow(&review, to: storage().markdown)
-            labReview = review
+            let findings = result.findings.filter { $0.from >= 0 && $0.to > $0.from && $0.to <= length }
+            let review = LabReview(
+                pass: pass, assessment: result.assessment, findings: findings,
+                opening: result.opening.flatMap { $0.from >= 0 && $0.to > $0.from && $0.to <= length ? $0 : nil },
+                openings: result.openings, dropped: Int(result.dropped) + result.findings.count - findings.count,
+                text: source.markdown)
+            if pass == .metaphors && findings.isEmpty {
+                dismissReview()
+                message = ("Metaphors", "Assist found no metaphors.", false)
+                return
+            }
+            let next = try await review.updating(.follow, on: storage().markdown)
+            following?.cancel()
+            labReview = next
+            followText(storage().markdown)
         } catch {
             fail(error)
         }
     }
 
-    func dismissReview() { labReview = nil }
+    func dismissReview() {
+        following?.cancel()
+        labReview = nil
+        chrome.focusText()
+    }
+
+    func moveMetaphor(_ action: LabReview.Action, seen: LabReview) async {
+        guard !deciding, labState == .idle, labReview == seen, seen.pass == .metaphors else { return }
+        guard canUseLab() else { return }
+        deciding = true
+        defer { deciding = false }
+        let text = storage().markdown
+        do {
+            let next = try await seen.updating(action, on: text)
+            guard labReview == seen, Self.isSame(text, storage().markdown) else {
+                errorMessage = "The draft changed. Check the phrase and try again."
+                return
+            }
+            if !Self.isSame(text, next.text) {
+                let patch = computePatch(text, next.text)
+                let writer = chrome.writingController
+                guard let base = writer.markdown, Self.isSame(base, text), let insert = patch.insert.string,
+                      writer.replace(NSRange(location: patch.from, length: patch.to - patch.from), with: insert,
+                                     selection: NSRange(location: patch.from + patch.insert.count, length: 0),
+                                     actionName: action == .keep ? "Resolve Flag" : "Flag") else {
+                    errorMessage = "Open an editable draft to change this flag."
+                    return
+                }
+            }
+            following?.cancel()
+            labReview = next
+            revealMetaphor(next)
+        } catch {
+            errorMessage = "Recto could not update this metaphor. Check the passage and try again."
+        }
+    }
+
+    private func revealMetaphor(_ review: LabReview) {
+        if let mark = review.summary?.marks.first(where: { $0.kind == "lab-metaphor-current" }) {
+            _ = chrome.seam?.scroll(range: mark.range, position: .center)
+        } else {
+            chrome.focusText()
+        }
+    }
 
     func dismissFinding(at index: Int) {
         guard labReview?.findings.indices.contains(index) == true else { return }
         labReview?.findings.remove(at: index)
+        followText(storage().markdown)
     }
 
     func showFinding(at index: Int) {
-        guard let finding = labReview?.findings[safe: index] else { return }
+        guard let review = labReview, Self.isSame(review.text, storage().markdown),
+              let finding = review.findings[safe: index] else { return }
         chrome.jump(to: finding.range)
     }
 
@@ -280,32 +463,26 @@ final class AIController {
     func compareFinding(at index: Int) async {
         guard let review = labReview, let finding = review.findings[safe: index],
               let suggestion = finding.suggestion else { return }
+        await model.keepAlternative()
+        guard labReview == review else { return }
         let scope = Self.scope(of: (review.text as NSString).substring(with: finding.range))
         await model.addSuggestedAlternatives([suggestion], at: finding.range, scope: scope, on: review.text)
+        guard Self.isSame(review.text, storage().markdown), model.writing.group(covering: finding.range) != nil else { return }
         openAlternatives(finding.range, scope)
     }
 
     func compareOpenings() async {
-        guard let review = labReview, let opening = review.opening, !review.openings.isEmpty else { return }
+        guard let review = labReview, let opening = review.opening?.range, !review.openings.isEmpty else { return }
+        await model.keepAlternative()
+        guard labReview == review else { return }
         await model.addSuggestedAlternatives(review.openings, at: opening, scope: .paragraph, on: review.text)
+        guard Self.isSame(review.text, storage().markdown), model.writing.group(covering: opening) != nil else { return }
         openAlternatives(opening, .paragraph)
     }
 
     static func scope(of passage: String) -> AlternativeGroup.Scope {
         if passage.contains("\n") { return .paragraph }
         return passage.rangeOfCharacter(from: .whitespaces) == nil ? .word : .sentence
-    }
-
-    /// Shift the review's ranges through the edit from its text to `markdown`.
-    /// A finding the edit cut across is dropped; an edit inside it keeps it.
-    static func follow(_ review: inout LabReview, to markdown: String) {
-        guard !(review.text as NSString).isEqual(to: markdown) else { return }
-        let patch = computePatch(review.text, markdown)
-        review.findings = review.findings.compactMap { finding in
-            finding.range.shifted(through: patch).map { var moved = finding; moved.range = $0; return moved }
-        }
-        review.opening = review.opening.flatMap { $0.shifted(through: patch) }
-        review.text = markdown
     }
 
     // MARK: - Alternatives
@@ -358,10 +535,12 @@ final class AIController {
     }
 
     private func runTrim(target: Int) async {
-        guard let client, labState == .idle else { return }
+        guard let client, labState == .idle, !deciding else { return }
+        guard canUseLab() else { return }
+        labState = .reading(target: target)
         await model.keepAlternative()
         lab = nil
-        labState = .reading(target: target)
+        if labReview?.pass == .metaphors { dismissReview() }
         defer { labState = .idle }
         do {
             let source = try await source(client)
@@ -427,9 +606,20 @@ final class AIController {
     /// it. A review's findings follow the text instead.
     func followText(_ markdown: String) {
         if let lab, !(lab.base as NSString).isEqual(to: markdown) { self.lab = nil }
-        if var review = labReview {
-            Self.follow(&review, to: markdown)
-            labReview = review
+        following?.cancel()
+        guard let review = labReview, !Self.isSame(review.text, markdown) else { return }
+        following = Task {
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+                let next = try await review.updating(.follow, on: markdown)
+                guard !Task.isCancelled, Self.isSame(storage().markdown, markdown) else { return }
+                labReview = next
+                if review.walk?.at != next.walk?.at { revealMetaphor(next) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                labReview = nil
+                errorMessage = "Recto lost the review after an edit. Run it again."
+            }
         }
     }
 
@@ -470,6 +660,9 @@ final class AIController {
     }
 
     private func stopTransform() {
+        if transformState == .running, let version = rewriteVersion {
+            Task { await self.takeBack(version) }
+        }
         opening?.cancel()
         opening = nil
         selection = nil
@@ -494,23 +687,33 @@ final class AIController {
             let core = try await SharedRectoCore.core()
             let passage = try await core.passage(in: selection.markdown, range: selection.range)
             guard transformRun == run else { return }
-            let output = try await client.transform(
+            let (output, requestId) = try await client.transform(
                 source, instruction: instruction, selection: passage, isWanted: { transformRun == run })
-            guard transformRun == run else { return }
-            guard !Self.isSame(output, passage) else {
-                transformState = .unchanged
+            guard transformRun == run else {
+                _ = try? await client.acknowledge(requestId)
                 return
             }
             let next: String
-            switch try await core.applyRewrite(output, to: selection.markdown, range: selection.range) {
-            case .applied(let markdown): next = markdown
-            case .refused(let refusal): throw AIClient.Failure.message(Self.explain(refusal))
+            if Self.isSame(output, passage) {
+                next = selection.markdown
+            } else {
+                switch try await core.applyRewrite(output, to: selection.markdown, range: selection.range) {
+                case .applied(let markdown): next = markdown
+                case .refused(let refusal):
+                    _ = try? await client.acknowledge(requestId)
+                    throw AIClient.Failure.message(Self.explain(refusal))
+                }
+            }
+            guard !Self.isSame(next, selection.markdown) else {
+                _ = try await client.acknowledge(requestId)
+                guard transformRun == run else { return }
+                transformState = .unchanged
+                return
             }
             let warnings = (try? await core.transformWarnings(
                 original: passage, rewritten: output, presetId: presetId)) ?? []
-            guard transformRun == run else { return }
-            guard !Self.isSame(next, selection.markdown) else {
-                transformState = .unchanged
+            guard transformRun == run else {
+                _ = try? await client.acknowledge(requestId)
                 return
             }
             let committed: String?
@@ -522,8 +725,16 @@ final class AIController {
             guard let version = committed else {
                 throw AIClient.Failure.message("The document changed during the rewrite. Nothing was applied.")
             }
-            guard transformRun == run else { return await takeBack(version) }
+            guard transformRun == run else {
+                await takeBack(version)
+                _ = try? await client.acknowledge(requestId)
+                return
+            }
             rewriteVersion = version
+            if (try? await client.acknowledge(requestId)) != true, transformRun == run {
+                errorMessage = "The rewrite was saved, but Recto couldn’t close the request. Check recovery before rewriting again."
+            }
+            guard transformRun == run else { return }
             let pending = settings.aiTransformMode == .pending
             transformState = .done(output: output, warnings: warnings, awaitingDecision: pending)
             if !pending { sheet = nil }
@@ -579,13 +790,17 @@ final class AIController {
         defer { isBusy = false }
         do {
             let summary = try await client.review(try await source(client))
-            let comments = Int(summary.commentsTotal), edits = Int(summary.editsTotal)
-            var body = "Placed \(Int(summary.commentsPlaced)) of \(comments) comment\(comments == 1 ? "" : "s")"
-            if edits > 0 { body += " and \(Int(summary.editsPlaced)) of \(edits) edit\(edits == 1 ? "" : "s") in a review branch" }
-            message = ("Draft review", body + ".", summary.commentsPlaced > 0 || summary.editsPlaced > 0)
+            showReview(summary)
         } catch {
             fail(error)
         }
+    }
+
+    private func showReview(_ summary: AIClient.ReviewSummary) {
+        let comments = Int(summary.commentsTotal), edits = Int(summary.editsTotal)
+        var body = "Placed \(Int(summary.commentsPlaced)) of \(comments) comment\(comments == 1 ? "" : "s")"
+        if edits > 0 { body += " and \(Int(summary.editsPlaced)) of \(edits) edit\(edits == 1 ? "" : "s") in a review branch" }
+        message = ("Draft review", body + ".", summary.commentsPlaced > 0 || summary.editsPlaced > 0)
     }
 
     /// `ai-related`: passages from the writer's other drafts like the section

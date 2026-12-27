@@ -56,9 +56,12 @@ function requireJsonObject(json: string): void {
 
 /** The authenticated user's settings row, or null if they have never saved. */
 export const get = query({
-	args: {},
-	handler: async (ctx) => {
+	args: { expectedUserId: v.optional(v.string()) },
+	handler: async (ctx, args) => {
 		const userId = await requireUserId(ctx);
+		if (args.expectedUserId !== undefined && args.expectedUserId !== userId) {
+			throw new Error("Account changed");
+		}
 		const row = await ctx.db
 			.query("settings")
 			.withIndex("by_user", (q) => q.eq("userId", userId))
@@ -80,11 +83,15 @@ export const save = mutation({
 	args: {
 		json: v.string(),
 		/** The `updatedAt` the caller last read. Omit for unconditional LWW. */
-		expectedUpdatedAt: v.optional(v.number()),
+		expectedUpdatedAt: v.optional(v.union(v.number(), v.null())),
+		expectedUserId: v.optional(v.string()),
 	},
 	handler: async (ctx, args) => {
 		requireJsonObject(args.json);
 		const userId = await requireUserId(ctx);
+		if (args.expectedUserId !== undefined && args.expectedUserId !== userId) {
+			throw new Error("Account changed");
+		}
 
 		const existing = await ctx.db
 			.query("settings")

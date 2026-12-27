@@ -35,7 +35,30 @@ final class RectoApplicationModel {
     private(set) var startupState: StartupState = .idle
     private(set) var authStatus: AuthStatus = .loading
     private(set) var documents: [DocumentRecord] = []
-    var selectedDocumentId: String?
+    private(set) var loadedLibraryOwner: String?
+    private(set) var guests: GuestLibrary?
+    var selectedDocumentId: String? {
+        didSet { if selectedDocumentId != nil { guests?.deselect() } }
+    }
+
+    var librarySelection: LibrarySelection? {
+        get {
+            if let review = guests?.selected { return .guest(review.documentId) }
+            return selectedDocumentId.map(LibrarySelection.owned)
+        }
+        set {
+            switch newValue {
+            case .owned(let id): selectedDocumentId = id
+            case .guest(let id):
+                guard let guests else { return }
+                selectedDocumentId = nil
+                guests.select(id)
+            case nil:
+                guests?.deselect()
+                selectedDocumentId = nil
+            }
+        }
+    }
     var errorMessage: String?
 
     /// A keyboard move for the library window, from the palette, a menu or a
@@ -90,6 +113,20 @@ final class RectoApplicationModel {
         let caret: DocumentLink.Caret
     }
 
+    enum LibraryAction {
+        case rename(DocumentRecord), remove(DocumentRecord), deleteAccount
+    }
+
+    struct LibraryPrompt: Identifiable {
+        let id = UUID()
+        let action: LibraryAction
+        let owner: String
+    }
+
+    var libraryPrompt: LibraryPrompt?
+    private(set) var isManagingLibrary = false
+    private(set) var isOnline = false
+    private var deployment: URL?
     /// The sign-out confirmation is on screen, asked for by the library's
     /// account menu or the palette.
     var isConfirmingSignOut = false
@@ -123,6 +160,7 @@ final class RectoApplicationModel {
             if !RectoAuth.isClerkConfigured {
                 RectoAuth.configureClerk(publishableKey: configuration.clerkPublishableKey)
             }
+            deployment = URL(string: configuration.convexURL)
             let store = try RectoStore(url: RectoStore.defaultURL())
             let auth = RectoAuth(store: store)
             let transport = await ConvexTransport(
@@ -183,16 +221,20 @@ final class RectoApplicationModel {
     }
 
     func refreshDocuments() async {
-        guard case .signedIn = authStatus, let library else {
+        guard case .signedIn(let owner) = authStatus, let library else {
+            loadedLibraryOwner = nil
             documents = []
             selectedDocumentId = nil
             await applyPendingOpen()
             return
         }
         do {
-            documents = try await library.documents()
-            if selectedDocumentId == nil
-                || !documents.contains(where: { $0.localId == selectedDocumentId }) {
+            let records = try await library.documents()
+            guard authStatus == .signedIn(userId: owner) else { return }
+            documents = records
+            loadedLibraryOwner = owner
+            if guests?.selected == nil,
+               selectedDocumentId == nil || !documents.contains(where: { $0.localId == selectedDocumentId }) {
                 selectedDocumentId = documents.first?.localId
                 errorMessage = nil
             }
@@ -203,10 +245,8 @@ final class RectoApplicationModel {
         await applyPendingOpen()
     }
 
-    /// The selected document's convex id as the published library knows it.
-    /// Array-only because the menu items that read this run synchronously on
-    /// the main actor; the store stays behind `await` in `applyPendingOpen`.
     var selectedConvexId: String? {
+        if let guest = guests?.selected, guest.role != nil { return guest.documentId }
         guard let selectedDocumentId else { return nil }
         return documents.first(where: { $0.localId == selectedDocumentId })?.convexId
     }
@@ -222,17 +262,76 @@ final class RectoApplicationModel {
         _ = openURL(url)
     }
 
-    /// `recto://document/<convexId>`. Returns false for anything else, without throwing.
     @discardableResult
     func openDocument(from url: URL) async -> Bool {
-        guard let target = DocumentLink.target(url) else { return false }
+        guard let target = DocumentLink.target(url) ?? sharedWebTarget(url) else { return false }
+        pendingOpenDeadline?.cancel()
+        pendingOpenDeadline = nil
+        guestLookup?.cancel()
+        guestLookup = nil
         pendingOpen = (target, Date())
         await applyPendingOpen()
         return true
     }
 
+    func present(_ action: LibraryAction) {
+        guard case .signedIn(let owner) = authStatus, !isManagingLibrary else { return }
+        libraryPrompt = LibraryPrompt(action: action, owner: owner)
+    }
+
+    func submit(_ prompt: LibraryPrompt, text: String) async -> String? {
+        guard libraryPrompt?.id == prompt.id, !isManagingLibrary,
+              let auth, auth.status == .signedIn(userId: prompt.owner), !auth.isTransitioning,
+              let library else { return "Check your account and try again." }
+        isManagingLibrary = true
+        defer { isManagingLibrary = false }
+        do {
+            switch prompt.action {
+            case .rename(let document):
+                try await library.renameDocument(localId: document.localId, title: text, owner: prompt.owner)
+            case .remove, .deleteAccount:
+                guard isOnline, let deployment else { return "Connect to the internet to delete." }
+                let target: RectoAuth.Deletion
+                if case .remove(let document) = prompt.action {
+                    guard let id = document.convexId else { return "Wait for this document to sync." }
+                    target = .document(localId: document.localId, convexId: id)
+                } else {
+                    target = .account(confirmation: text)
+                }
+                try await auth.delete(target, owner: prompt.owner, deployment: deployment)
+                if case .deleteAccount = prompt.action {
+                    StudioSettings.shared.forgetAccount(prompt.owner)
+                    do { try GuestReview.forgetAccount(prompt.owner) }
+                    catch { errorMessage = "Your account was deleted, but Recto couldn’t remove unsent suggestions from this Mac." }
+                }
+            }
+            if libraryPrompt?.id == prompt.id { libraryPrompt = nil }
+            await refreshDocuments()
+            return nil
+        } catch RectoAuth.DeletionError.pendingChanges {
+            return "Wait for your changes to sync and resolve any conflicts before deleting."
+        } catch RectoAuth.DeletionError.unavailable {
+            return "Check your account and try again."
+        } catch {
+            switch prompt.action {
+            case .rename: return "Recto could not rename this document. Try again."
+            case .remove: return "Recto could not confirm deletion. Check your library before trying again."
+            case .deleteAccount:
+                return "Recto could not confirm deletion. If it started, it cannot stop and will continue in the background. Try again to finish."
+            }
+        }
+    }
+
+    private func sharedWebTarget(_ url: URL) -> DocumentLink.Target? {
+        guard let webURL, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              items.count == 1, items[0].name == DocumentLink.queryParameter,
+              let id = items[0].value, id.wholeMatch(of: /[A-Za-z0-9_-]{16,128}/) != nil,
+              DocumentLink.webURL(origin: webURL, convexId: id) == url else { return nil }
+        return .init(convexId: id, caret: nil)
+    }
+
     func createDocument() async {
-        guard let library else { return }
+        guard !isManagingLibrary, let library else { return }
         do {
             let document = try await library.createDocument(title: "Untitled")
             await refreshDocuments()
@@ -247,7 +346,7 @@ final class RectoApplicationModel {
     }
 
     func signOut() async {
-        guard let auth else { return }
+        guard !isManagingLibrary, let auth else { return }
         do {
             try await auth.signOut()
             emailChallenge = nil
@@ -304,7 +403,8 @@ final class RectoApplicationModel {
     }
 
     func networkChanged(satisfied: Bool) async {
-        guard networkReturn.update(satisfied: satisfied), let auth else { return }
+        isOnline = satisfied
+        guard networkReturn.update(satisfied: satisfied), let auth, !auth.isTransitioning else { return }
         switch auth.status {
         case .signedIn, .convexLoginRequired:
             _ = await auth.recoverConvexLoginIfNeeded()
@@ -372,7 +472,30 @@ final class RectoApplicationModel {
     }
 
     func receiveAuthStatus(_ status: AuthStatus) async {
+        if status.userId != authStatus.userId {
+            loadedLibraryOwner = nil
+            documents = []
+            selectedDocumentId = nil
+            keyboardRequest = nil
+            pendingCaret = nil
+        }
+        if status != authStatus { libraryPrompt = nil }
+        if case .signedIn(let userId) = status, let api {
+            if guests?.userId != userId {
+                endGuestSession()
+                guests = GuestLibrary(userId: userId, api: api)
+            }
+        } else {
+            endGuestSession()
+        }
         authStatus = status
+        if let api {
+            if case .signedIn(let userId) = status {
+                StudioSettings.shared.follow(owner: userId, api: api)
+            } else {
+                StudioSettings.shared.stopFollowing()
+            }
+        }
         followWritingStats(status)
         if case .signedOut = status { emailChallenge = nil }
         await refreshDocuments()
@@ -394,9 +517,26 @@ final class RectoApplicationModel {
         return nil
     }
 
+    @ObservationIgnored private var guestLookup: Task<Void, Never>?
+
+    private func endGuestSession() {
+        guard let guests else { return }
+        guestLookup?.cancel()
+        guestLookup = nil
+        pendingOpenDeadline?.cancel()
+        pendingOpenDeadline = nil
+        pendingOpen = nil
+        guests.stop()
+        self.guests = nil
+    }
+
     private func applyPendingOpen() async {
         guard let pending = pendingOpen else { return }
-        if let localId = await localId(forConvexId: pending.target.convexId) {
+        let localId = await localId(forConvexId: pending.target.convexId)
+        guard pendingOpen?.since == pending.since else { return }
+        if let localId {
+            guestLookup?.cancel()
+            guestLookup = nil
             selectedDocumentId = localId
             pendingCaret = pending.target.caret.map { PendingCaret(localId: localId, caret: $0) }
             pendingOpen = nil
@@ -408,6 +548,29 @@ final class RectoApplicationModel {
             return
         }
         guard store != nil, startupState == .ready else { return }
+        if let guests, let api, guestLookup == nil {
+            guestLookup = Task { [weak self, weak guests] in
+                let access: GuestAccess?
+                do {
+                    access = try await api.query(
+                        ConvexFunction.reviewDocumentShareState, args: ["documentId": .string(pending.target.convexId)])
+                } catch {
+                    guard !Task.isCancelled, let self, pendingOpen?.since == pending.since else { return }
+                    errorMessage = "Recto couldn’t check that link. Check your connection and try again."
+                    return
+                }
+                guard !Task.isCancelled, let self, let guests, self.guests === guests,
+                      pendingOpen?.since == pending.since, access?.permission != nil else { return }
+                pendingOpenDeadline?.cancel()
+                pendingOpenDeadline = nil
+                pendingOpen = nil
+                guestLookup = nil
+                selectedDocumentId = nil
+                pendingCaret = nil
+                guests.select(pending.target.convexId, caret: pending.target.caret)
+                errorMessage = nil
+            }
+        }
         let waited = Date().timeIntervalSince(pending.since)
         if waited < pendingOpenPatience {
             // Syncs that land meanwhile retry through refreshDocuments; this
@@ -415,14 +578,18 @@ final class RectoApplicationModel {
             guard pendingOpenDeadline == nil else { return }
             let remaining = pendingOpenPatience - waited
             pendingOpenDeadline = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(remaining))
+                do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
                 self?.pendingOpenDeadline = nil
                 await self?.applyPendingOpen()
             }
             return
         }
         pendingOpen = nil
-        errorMessage = "This document isn't on this Mac yet. Sign in and wait for it to sync, then open the link again."
+        guestLookup?.cancel()
+        guestLookup = nil
+        errorMessage = guests == nil
+            ? "This document isn't on this Mac yet. Sign in and wait for it to sync, then open the link again."
+            : "Recto couldn’t open that document. Check the link and the account you signed in with."
     }
 
     private func install(_ components: Components) {
@@ -433,7 +600,11 @@ final class RectoApplicationModel {
         )
         store = components.store
         auth = components.auth
-        components.auth.onAccountEnd = { VimMemory.shared.forget() }
+        components.auth.onAccountEnd = { [weak self] in
+            self?.endGuestSession()
+            StudioSettings.shared.stopFollowing()
+            VimMemory.shared.forget()
+        }
         sync = components.sync
         followNetwork()
         registry = components.registry
