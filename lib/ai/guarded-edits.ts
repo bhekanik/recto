@@ -30,13 +30,15 @@ type Change = Edit & {
 };
 
 type Header = { block: string; body: string; isOpened: boolean };
-type OpenFence = { from: number; to: number };
+type OpenFence = { from: number; to: number; container: string };
 type FootnoteDefNode = Extract<Nodes, { type: "footnoteDefinition" }>;
 type TargetOccurrence = { key: string; from: number; to: number };
 type TargetSummary = {
-	targets: Map<string, number>;
+	allTargets: Map<string, number>;
+	previewTargets: Map<string, number>;
 	addresses: Map<string, string>;
-	occurrences: TargetOccurrence[];
+	allOccurrences: TargetOccurrence[];
+	previewOccurrences: TargetOccurrence[];
 };
 
 const FENCE = /```|~~~/;
@@ -49,6 +51,23 @@ function leadingBoms(markdown: string): number {
 	let count = 0;
 	while (markdown.charCodeAt(count) === 0xfeff) count += 1;
 	return count;
+}
+
+function lineStartBefore(markdown: string, offset: number): number {
+	for (let i = offset - 1; i >= 0; i -= 1) {
+		const ch = markdown.charCodeAt(i);
+		if (ch === 10 || ch === 13) return i + 1;
+	}
+	return 0;
+}
+
+function endsWithLineBreak(markdown: string): boolean {
+	return markdown.endsWith("\n") || markdown.endsWith("\r");
+}
+
+function lastLineOf(text: string): string | null {
+	const start = lineStartBefore(text, text.length);
+	return start === 0 ? null : text.slice(start);
 }
 
 function scanTargets(markdown: string): TargetSummary {
@@ -103,53 +122,156 @@ function scanTargets(markdown: string): TargetSummary {
 		}
 	}
 
-	const targets = new Map<string, number>();
-	const occurrences: TargetOccurrence[] = [];
-	const record = (node: Nodes, ...target: (string | undefined)[]) => {
+	const allTargets = new Map<string, number>();
+	const previewTargets = new Map<string, number>();
+	const allOccurrences: TargetOccurrence[] = [];
+	const previewOccurrences: TargetOccurrence[] = [];
+	const recordInto = (
+		map: Map<string, number>,
+		list: TargetOccurrence[],
+		node: Nodes,
+		...target: (string | undefined)[]
+	) => {
 		const key = JSON.stringify(target);
-		targets.set(key, (targets.get(key) ?? 0) + 1);
-		occurrences.push({
+		map.set(key, (map.get(key) ?? 0) + 1);
+		list.push({
 			key,
 			from: (node.position?.start.offset ?? 0) + bom,
 			to: (node.position?.end.offset ?? 0) + bom,
 		});
 	};
 
-	const walk = (node: Nodes, active: boolean) => {
+	const walk = (node: Nodes, inPreview: boolean) => {
 		switch (node.type) {
 			case "definition":
-				record(node, node.type, node.identifier, node.url);
+				recordInto(
+					allTargets,
+					allOccurrences,
+					node,
+					node.type,
+					node.identifier,
+					node.url,
+				);
+				recordInto(
+					previewTargets,
+					previewOccurrences,
+					node,
+					node.type,
+					node.identifier,
+					node.url,
+				);
 				return;
 			case "footnoteDefinition": {
-				record(node, node.type, node.identifier);
-				const nextActive =
-					active &&
+				recordInto(
+					allTargets,
+					allOccurrences,
+					node,
+					node.type,
+					node.identifier,
+				);
+				recordInto(
+					previewTargets,
+					previewOccurrences,
+					node,
+					node.type,
+					node.identifier,
+				);
+				const ownPreview =
 					footnoteDefs.get(node.identifier) === node &&
 					reachedFootnotes.has(node.identifier);
-				for (const child of node.children) walk(child, nextActive);
+				for (const child of node.children) walk(child, ownPreview);
 				return;
 			}
 			case "image":
 			case "link":
-				if (active) record(node, node.type, node.url);
+				recordInto(allTargets, allOccurrences, node, node.type, node.url);
+				if (inPreview) {
+					recordInto(
+						previewTargets,
+						previewOccurrences,
+						node,
+						node.type,
+						node.url,
+					);
+				}
 				break;
 			case "imageReference":
-				if (active) record(node, "image", addresses.get(node.identifier));
+				recordInto(
+					allTargets,
+					allOccurrences,
+					node,
+					"image",
+					addresses.get(node.identifier),
+				);
+				if (inPreview) {
+					recordInto(
+						previewTargets,
+						previewOccurrences,
+						node,
+						"image",
+						addresses.get(node.identifier),
+					);
+				}
 				break;
 			case "linkReference":
-				if (active) record(node, "link", addresses.get(node.identifier));
+				recordInto(
+					allTargets,
+					allOccurrences,
+					node,
+					"link",
+					addresses.get(node.identifier),
+				);
+				if (inPreview) {
+					recordInto(
+						previewTargets,
+						previewOccurrences,
+						node,
+						"link",
+						addresses.get(node.identifier),
+					);
+				}
 				break;
 			case "html":
-				if (active) record(node, node.type, node.value);
+				recordInto(allTargets, allOccurrences, node, node.type, node.value);
+				if (inPreview) {
+					recordInto(
+						previewTargets,
+						previewOccurrences,
+						node,
+						node.type,
+						node.value,
+					);
+				}
 				return;
 		}
 		if ("children" in node) {
-			for (const child of node.children) walk(child, active);
+			for (const child of node.children) walk(child, inPreview);
 		}
 	};
 	walk(root, true);
 
-	return { targets, addresses, occurrences };
+	return {
+		allTargets,
+		previewTargets,
+		addresses,
+		allOccurrences,
+		previewOccurrences,
+	};
+}
+
+function keepsTargetMap(
+	old: ReadonlyMap<string, number>,
+	known: ReadonlyMap<string, number>,
+	now: ReadonlyMap<string, number>,
+): boolean {
+	for (const [target, count] of now) {
+		if (target.startsWith('["link"')) {
+			if (!known.has(target)) return false;
+		} else if (count > (old.get(target) ?? 0)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 function keepsTargets(
@@ -158,12 +280,17 @@ function keepsTargets(
 	changed: string,
 ): boolean {
 	const now = scanTargets(changed);
-	for (const [target, count] of now.targets) {
-		if (target.startsWith('["link"')) {
-			if (!known.targets.has(target)) return false;
-		} else if (count > (old.targets.get(target) ?? 0)) {
-			return false;
-		}
+	if (!keepsTargetMap(old.allTargets, known.allTargets, now.allTargets)) {
+		return false;
+	}
+	if (
+		!keepsTargetMap(
+			old.previewTargets,
+			known.previewTargets,
+			now.previewTargets,
+		)
+	) {
+		return false;
 	}
 	for (const [label, url] of now.addresses) {
 		if ((known.addresses.get(label) ?? url) !== url) return false;
@@ -183,21 +310,19 @@ function isFenceClosed(
 	const opener = OPENS_FENCE.exec(written)?.[0];
 	if (!opener) return true;
 	if (isTopLevel) {
-		const lastLineStart = written.lastIndexOf("\n");
-		if (lastLineStart < 0) return false;
-		const closer = CLOSES_TOP_LEVEL_FENCE.exec(
-			written.slice(lastLineStart + 1),
-		)?.[1];
+		const lastLine = lastLineOf(written);
+		if (lastLine === null) return false;
+		const closer = CLOSES_TOP_LEVEL_FENCE.exec(lastLine)?.[1];
 		return Boolean(
 			closer && closer[0] === opener[0] && closer.length >= opener.length,
 		);
 	}
-	const lineStart = markdown.lastIndexOf("\n", start - 1) + 1;
+	const lineStart = lineStartBefore(markdown, start);
 	const containerPrefix = markdown
 		.slice(lineStart, start)
 		.replace(/[^>\t ]/g, " ");
 	const slice = markdown.slice(topStart, end);
-	const probe = slice.endsWith("\n")
+	const probe = endsWithLineBreak(slice)
 		? `${slice}${containerPrefix}x`
 		: `${slice}\n${containerPrefix}x`;
 	let probedValue: string | undefined;
@@ -216,27 +341,35 @@ function openFencesIn(markdown: string): OpenFence[] {
 	const open: OpenFence[] = [];
 	for (const child of root.children) {
 		const topOffset = (child.position?.start.offset ?? 0) + bom;
-		const topStart = Math.max(
-			bom,
-			markdown.lastIndexOf("\n", topOffset - 1) + 1,
-		);
-		visit(child, "code", (node) => {
-			const start = (node.position?.start.offset ?? 0) + bom;
-			const end = (node.position?.end.offset ?? 0) + bom;
-			if (
-				!isFenceClosed(
-					markdown,
-					topStart,
-					node === child,
-					start,
-					end,
-					node.value,
-				)
-			) {
-				const lineStart = markdown.lastIndexOf("\n", start - 1) + 1;
-				open.push({ from: lineStart, to: end });
+		const topStart = Math.max(bom, lineStartBefore(markdown, topOffset));
+		const walk = (node: Nodes, container: string) => {
+			if (node.type === "code") {
+				const start = (node.position?.start.offset ?? 0) + bom;
+				const end = (node.position?.end.offset ?? 0) + bom;
+				if (
+					!isFenceClosed(
+						markdown,
+						topStart,
+						node === child,
+						start,
+						end,
+						node.value,
+					)
+				) {
+					open.push({
+						from: lineStartBefore(markdown, start),
+						to: end,
+						container,
+					});
+				}
+				return;
 			}
-		});
+			if ("children" in node) {
+				const nextContainer = `${container}/${node.type}`;
+				for (const nested of node.children) walk(nested, nextContainer);
+			}
+		};
+		walk(child, "");
 	}
 	return open;
 }
@@ -263,12 +396,20 @@ function keepsClosedFences(
 	const baseline = oldOpen ?? openFencesIn(ownerBase);
 	if (nowOpen.length > baseline.length) return false;
 	const applied = edits ?? textEdits(ownerBase, merged);
-	const allowedStarts = new Set<number>();
-	for (const fence of baseline) {
-		const mapped = mapOffset(fence.from, applied);
-		if (mapped !== null) allowedStarts.add(mapped);
-	}
-	return nowOpen.every((fence) => allowedStarts.has(fence.from));
+	const allowed = baseline.flatMap((fence) => {
+		const mappedFrom = mapOffset(fence.from, applied);
+		const mappedTo = mapOffset(fence.to, applied);
+		if (mappedFrom === null || mappedTo === null) return [];
+		return [{ from: mappedFrom, to: mappedTo, container: fence.container }];
+	});
+	return nowOpen.every((fence) =>
+		allowed.some(
+			(prev) =>
+				prev.container === fence.container &&
+				prev.from === fence.from &&
+				fence.to <= prev.to,
+		),
+	);
 }
 
 function headerEndOffset(markdown: string): number {
@@ -398,20 +539,6 @@ function badTargetCauses(
 	changes: readonly Change[],
 ): { permanent: Set<Change>; retryable: Set<Change> } {
 	const now = scanTargets(candidate);
-	const addedKeys = new Set<string>();
-	const grownKeys = new Set<string>();
-	for (const [key, count] of now.targets) {
-		const previous = known.targets.get(key) ?? 0;
-		const isBad = key.startsWith('["link"')
-			? !known.targets.has(key)
-			: count > previous;
-		if (!isBad) continue;
-		if (previous === 0) addedKeys.add(key);
-		else grownKeys.add(key);
-	}
-	if (addedKeys.size === 0 && grownKeys.size === 0) {
-		return { permanent: new Set(), retryable: new Set() };
-	}
 	const ascending = changes.toSorted((a, b) => a.from - b.from);
 	const ranges: { from: number; to: number; change: Change }[] = [];
 	let shift = 0;
@@ -423,14 +550,40 @@ function badTargetCauses(
 	}
 	const permanent = new Set<Change>();
 	const retryable = new Set<Change>();
-	for (const { key, from, to } of now.occurrences) {
-		const isAdded = addedKeys.has(key);
-		if (!isAdded && !grownKeys.has(key)) continue;
-		const hit = ranges.findLast((range) => range.from < to && from < range.to);
-		if (!hit) continue;
-		if (isAdded) permanent.add(hit.change);
-		else retryable.add(hit.change);
-	}
+	const collectCauses = (
+		knownMap: ReadonlyMap<string, number>,
+		nowMap: ReadonlyMap<string, number>,
+		occurrences: readonly TargetOccurrence[],
+	) => {
+		const addedKeys = new Set<string>();
+		const grownKeys = new Set<string>();
+		for (const [key, count] of nowMap) {
+			const previous = knownMap.get(key) ?? 0;
+			const isBad = key.startsWith('["link"')
+				? !knownMap.has(key)
+				: count > previous;
+			if (!isBad) continue;
+			if (previous === 0) addedKeys.add(key);
+			else grownKeys.add(key);
+		}
+		if (addedKeys.size === 0 && grownKeys.size === 0) return;
+		for (const { key, from, to } of occurrences) {
+			const isAdded = addedKeys.has(key);
+			if (!isAdded && !grownKeys.has(key)) continue;
+			const hit = ranges.findLast(
+				(range) => range.from < to && from < range.to,
+			);
+			if (!hit) continue;
+			if (isAdded) permanent.add(hit.change);
+			else retryable.add(hit.change);
+		}
+	};
+	collectCauses(known.allTargets, now.allTargets, now.allOccurrences);
+	collectCauses(
+		known.previewTargets,
+		now.previewTargets,
+		now.previewOccurrences,
+	);
 	return { permanent, retryable };
 }
 

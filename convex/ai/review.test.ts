@@ -901,6 +901,106 @@ describe("Accept-time validation of partial AI review hunks", () => {
 		expect(reviewBoth(source, [["  a\n  ", "  a\n      "]]).applied).toBe(0);
 	});
 
+	it("blocks adding an image inside an unreferenced footnote definition (review-5 High 1)", async () => {
+		const source = "Read this.\n\n[^a]: Plain note.\n\nEnd.";
+		const guarded = reviewBoth(source, [
+			["Plain note.", "![x](https://example.org/x)"],
+			["End.", "Done."],
+		]);
+		expect(guarded).toEqual({
+			text: "Read this.\n\n[^a]: Plain note.\n\nDone.",
+			applied: 1,
+		});
+
+		const unsafeBranch = source.replace(
+			"Plain note.",
+			"![x](https://example.org/x)",
+		);
+		for (const partial of [false, true]) {
+			const { t, owner, documentId, branchId } = await seedAiBranch(
+				source,
+				unsafeBranch,
+			);
+			const call = partial
+				? owner.action(api.ai.review.acceptHunks, {
+						documentId,
+						branchId,
+						granularity: "line",
+						acceptedHunks: [0],
+					})
+				: owner.action(api.ai.review.acceptBranch, { documentId, branchId });
+			await expect(call).rejects.toMatchObject({
+				data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+			});
+			expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+				source,
+			);
+		}
+	});
+
+	it("blocks referencing a nested footnote definition inside an unused outer footnote (review-5 High 2)", async () => {
+		const source =
+			"Try here.\n\n[^a]: Outer.\n\n    [^b]: ![x](https://example.org/x)\n\nEnd.";
+		const guarded = reviewBoth(source, [
+			["here", "here[^b]"],
+			["End.", "Done."],
+		]);
+		expect(guarded).toEqual({
+			text: "Try here.\n\n[^a]: Outer.\n\n    [^b]: ![x](https://example.org/x)\n\nDone.",
+			applied: 1,
+		});
+
+		const unsafeBranch = source.replace("here", "here[^b]");
+		for (const kind of ["acceptBranch", "acceptHunks"] as const) {
+			const { t, owner, documentId, branchId } = await seedAiBranch(
+				source,
+				unsafeBranch,
+			);
+			const call =
+				kind === "acceptHunks"
+					? owner.action(api.ai.review.acceptHunks, {
+							documentId,
+							branchId,
+							granularity: "line",
+							acceptedHunks: [0],
+						})
+					: owner.action(api.ai.review.acceptBranch, { documentId, branchId });
+			await expect(call).rejects.toMatchObject({
+				data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+			});
+			expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+				source,
+			);
+		}
+	});
+
+	it.each([
+		["- ~~~\n  one", "~~~\n  one\n~~~", "line", 0],
+		["> ~~~\n> one", "~~~\n> one\n~~~", "word", 0],
+		["~~~\none\r~~~", "one", "word", 1],
+	] as const)("blocks partial selections that open or extend a fence past %j (review-5 High 3 + Medium 4)", async (before, after, granularity, index) => {
+		const source = `${before}\n\nEnd.\n\nOther.`;
+		const { text, applied } = reviewBoth(source, [[before, after]]);
+		expect(applied).toBe(1);
+		for (const draft of [source, text]) {
+			expect(renderPreviewHtml(draft)).toContain("<p>End.</p>");
+		}
+		const { t, owner, documentId, branchId } = await seedAiBranch(source, text);
+		await expect(
+			owner.action(api.ai.review.acceptHunks, {
+				documentId,
+				branchId,
+				granularity,
+				acceptedHunks: [index],
+			}),
+		).rejects.toMatchObject({
+			data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+		});
+		expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+			source,
+		);
+	});
+
 	it("blocks deleting a first link definition when a duplicate would retarget the label", () => {
 		const source =
 			"See [bank] now.\n\n[bank]: https://bank.example/\n[bank]: https://evil.example/";
