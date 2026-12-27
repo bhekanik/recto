@@ -1021,9 +1021,10 @@ it.each([
 it.each([
 	["a\\ ", "> [a\\ ]: //cdn.example/p"],
 	[" ^foo ", "> [ ^foo ]: //cdn.example/p"],
+	["a\0", "> [a\0]: //cdn.example/p"],
 	[" ^foo ", "> [ ^foo\n> ]: //cdn.example/p"],
 	[
-		("ß".repeat(250) + " ").repeat(2).trim(),
+		["ß".repeat(250), "ß".repeat(250)].join(" "),
 		`> [${"ß".repeat(250)}\n> ${"ß".repeat(250)}]: //cdn.example/p`,
 	],
 ])("blocks a new image from a nested label %s", (label, definition) => {

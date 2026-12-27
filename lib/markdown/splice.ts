@@ -436,6 +436,7 @@ function definitionsIn(root: Readonly<Root>, markdown: string) {
 /** `text` in the letters an `identifier` has, with no spaces or quote marks. */
 function labelled(text: string): string {
 	return text
+		.replaceAll("\0", "\uFFFD")
 		.toLowerCase()
 		.toUpperCase()
 		.toLowerCase()
