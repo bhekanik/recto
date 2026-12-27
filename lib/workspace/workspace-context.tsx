@@ -65,6 +65,11 @@ export type DocumentSyncState = {
 	/** Null until the history hook has decided what this document shows. */
 	markdown: string | null;
 	/**
+	 * The text to show, read only, while `markdown` is null (ADR-44). Null when
+	 * the history could still choose another text.
+	 */
+	openingMarkdown: string | null;
+	/**
 	 * Identifies the current publication, scoped to the host instance and the
 	 * document. Panes key their mode snapshot on it.
 	 */
@@ -393,6 +398,17 @@ function OwnerSyncHost({
 		setEditorReady(false);
 	}, [document]);
 
+	const openingRef = useRef<string | null>(null);
+	if (!document) openingRef.current = null;
+	else if (
+		document.markdownHeadNodeId === document.currentNodeId &&
+		sync.recoveryReady &&
+		sync.getRecoveredDraft() === null
+	)
+		openingRef.current = document.markdown;
+	const openingMarkdown =
+		projectedMarkdown === null ? openingRef.current : null;
+
 	const isUnowned = document === null && unreadAccess !== null;
 	const failedRead =
 		document === undefined
@@ -403,7 +419,11 @@ function OwnerSyncHost({
 					? unreadAccess
 					: historyRead;
 	const openFailure = failedRead?.isStuck ? failedRead : null;
-	if (openFailure?.error && (isAlone || isRefusal(openFailure.error))) {
+	const hasNothingToShow = isAlone && openingMarkdown === null;
+	if (
+		openFailure?.error &&
+		(hasNothingToShow || isRefusal(openFailure.error))
+	) {
 		throw openFailure.error;
 	}
 	const retryOpen = openFailure?.retry ?? history.retryOpen;
@@ -417,6 +437,7 @@ function OwnerSyncHost({
 		draftConflict: sync.draftConflict,
 		dismissDraftConflict: sync.dismissDraftConflict,
 		markdown: projectedMarkdown,
+		openingMarkdown,
 		projectionGeneration,
 		hasPendingWrites: history.hasPendingWrites,
 		blockedWrite: history.blockedWrite,
@@ -452,20 +473,21 @@ function OwnerSyncHost({
 		// at the same word count — never touched the raw field, so it never
 		// reached the store and a preview pane stayed on the previous node.
 		projectedMarkdown,
+		openingMarkdown,
 		projectionGeneration,
 		onSyncUpdate,
 	]);
 
-	// Push the history controller whenever the tree shape, the pointer or the
+	// Push the history controller whenever the nodes, the pointer or the
 	// pending writes change, so the visualizer/version panel, the undo/redo chords
 	// and Assist see live state.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: pointer, node count and pending writes are the relevant triggers
+	// biome-ignore lint/correctness/useExhaustiveDependencies: pointer, nodes and pending writes are the relevant triggers
 	useEffect(() => {
 		onHistoryUpdate(documentId, historyRef.current);
 	}, [
 		documentId,
 		history.currentNodeId,
-		history.nodes.length,
+		history.nodes,
 		history.hasPendingWrites,
 		onHistoryUpdate,
 	]);
@@ -605,6 +627,7 @@ function ReviewerSyncHost({
 		draftConflict,
 		dismissDraftConflict,
 		markdown: hasFailed ? null : markdown,
+		openingMarkdown: null,
 		projectionGeneration: `${hostId}:${history.replacements}`,
 		hasPendingWrites: history.hasPendingWrites,
 		blockedWrite: history.blockedWrite,
@@ -766,6 +789,7 @@ export function WorkspaceProvider({
 				prev.syncStatus !== state.syncStatus ||
 				prev.draftConflict !== state.draftConflict ||
 				prev.markdown !== state.markdown ||
+				prev.openingMarkdown !== state.openingMarkdown ||
 				// An undo can republish identical text; without this the panes never
 				// learn that their mode snapshot has been superseded.
 				prev.projectionGeneration !== state.projectionGeneration ||
@@ -795,7 +819,7 @@ export function WorkspaceProvider({
 			if (
 				!prev ||
 				prev.currentNodeId !== controller.currentNodeId ||
-				prev.nodes.length !== controller.nodes.length ||
+				prev.nodes !== controller.nodes ||
 				prev.hasPendingWrites !== controller.hasPendingWrites
 			) {
 				setHistoryVersion((v) => v + 1);

@@ -71,6 +71,43 @@ describe("placeDraft", () => {
 		).toEqual({ kind: "resume", nodeId: "head", baseKnown: false });
 	});
 
+	it("treats a base whose text cannot be read as an unknown base", () => {
+		const cutOff = {
+			...node("cut-off", "deleted", "", ""),
+			patch: encodePatch(computePatch("", "Wrong.")),
+		};
+		const nodesById = indexNodes([
+			...TREE.values(),
+			cutOff,
+			node("on-cut-off", "cut-off", "", ""),
+		]);
+		const place = (draft: Partial<DraftRecord>, headNodeId = "head") =>
+			placeDraft({
+				draft: { markdown: "", updatedAt: 1, ...draft },
+				headNodeId,
+				nodesById,
+			});
+		const kept = (nodeId: string) => ({
+			kind: "resume",
+			nodeId,
+			baseKnown: false,
+		});
+		for (const markdown of ["", "Wrong.", "Mine."]) {
+			for (const base of ["cut-off", "on-cut-off"]) {
+				const draft = {
+					markdown,
+					baseNodeIds: [base, "root"],
+					serverHeadNodeIds: [base],
+				};
+				expect(place(draft)).toEqual(kept("head"));
+				expect(place(draft, "on-cut-off")).toEqual(kept("on-cut-off"));
+				expect(
+					place({ ...draft, projectionKind: "pointer", pointerNodeId: base }),
+				).toEqual(kept("head"));
+			}
+		}
+	});
+
 	it("does not call a formatting-only difference a conflict", () => {
 		const nodesById = indexNodes([
 			node("list", null, "", "* One\n* Two\n"),

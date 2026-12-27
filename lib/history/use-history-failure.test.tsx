@@ -20,7 +20,7 @@ let nodes: ReturnType<typeof useHistoryNodes>;
 
 function Host({ isEnabled }: { isEnabled: boolean }) {
 	failure = useHistoryFailure(ESSAY);
-	nodes = useHistoryNodes(isEnabled ? ESSAY : null);
+	nodes = useHistoryNodes(isEnabled ? ESSAY : null, "root");
 	return null;
 }
 const show = (isEnabled: boolean) =>

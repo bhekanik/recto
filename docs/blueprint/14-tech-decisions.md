@@ -424,7 +424,7 @@ Persisting an undo tree to the cloud and keeping it correct across multiple devi
 
 The cloud-persisted undo tree is made tractable by a structural property: **`docNodes` are append-only and immutable** ([`README.md`](./README.md) §7, §9.2). Each node has a globally unique client-generated `nodeId` (ULID) and is never mutated after creation. Therefore:
 
-- **Nodes union-merge across devices with no conflict** — merging two devices' `docNodes` sets is set union keyed by `nodeId`; since nodes are immutable, two devices can never produce *different* content for the *same* node.
+- **Nodes union-merge across devices with no conflict** — merging two devices' `docNodes` sets is set union keyed by `nodeId`; since nodes are immutable, two devices can never produce *different* text for the *same* node. When retention has deleted a node's parent, the server's copy also holds the node's full text, and the merge keeps the copy that has it (`unionMerge`).
 - **The current pointer is last-write-wins** — `documents.currentNodeId` is a single small scalar, resolved by LWW (consistent with [ADR-07](#adr-07--sync-is-a-convex-debounced-last-write-wins-snapshot-of-the-canonical-markdown-string)).
 
 ### Alternatives rejected
@@ -612,6 +612,12 @@ Copy writes a **single `ClipboardItem`** to the async Clipboard API carrying **t
 - An action that runs out of memory or time cannot record that it failed, so each attempt at a document is counted before it starts. After two attempts that never finished, the document is logged and skipped, and the rest of the deployment is still indexed.
 - Every client write of a history node is refused with `invalid_argument` if its patch cannot be parsed. An empty patch is accepted by `docNodes.append` only with a snapshot. A stored node with a snapshot never needs its patch, so a bad one there does not stop the sweep.
 - A client that was offline can write a node whose parent retention has already deleted. Without its own text such a node could never be rebuilt, and every sweep would keep all files older than it. `documents.commitEdit` receives the full text, so it stores that text as the node's snapshot. `docNodes.append` does not, so it refuses the node with `unknown_node`, and the client keeps its copy.
+- The web History lists a node whose parent is gone as a root of its own, and shows the text the server stored with it. A node stored without that text, before the server did this, is listed too. Its text cannot be rebuilt, so a preview or Compare shows none, and a click or a restore shows a notice and leaves the draft alone (`readText`).
+- When the head itself has no text that can be read, the web shows `documents.markdown` as a saved draft on that head. The first edit stores that draft as a node with its full text, and then the edit. After the writer discards a refused write there, the window sends only the text on the screen, because the server's text can be what was refused. The server keeps its own text in the history (ADR-19, decision 9). It can do so only if `markdownHeadNodeId` names the head. If not, the window sends the server's text as a version first, and then the text on the screen. A window that is already open follows such a head only if `markdownHeadNodeId` names it. If not, its screen does not change. Unsent text that was written on such a node comes back on the screen or goes to History with its full text. Undo on such a head, with nothing typed, shows the notice and saves nothing.
+- A node on a parent whose text is not known always holds its own full text and an empty patch. No patch is computed against text that is not known (`GroupingController`).
+- The web opens a document only when its loaded history holds the head. Until then the pane shows its loading state, nothing is stored, and unsent text stays in the browser's storage. The document and its history usually arrive in one answer, so this adds no wait. The head can be missing when the history has just grown and a new part of it still loads. When every part has loaded to its end and the head is still missing 3 seconds later, its row is gone. It then opens as a head that cannot be read. The time starts again when the head changes or a part loads again (`useHistoryNodes`).
+- The server checks only that a node's parent is stored, not that the parent's text can be rebuilt. The full check would read the way up on every commit.
+- A node cannot be its own parent: `documents.commitEdit` and `docNodes.append` refuse it. The server does not look for longer loops, because no Recto client can write one. Code that walks up the history stops at a node it already passed (`pathUp`).
 - Retention moves on to the next draft before it reads this one. A draft whose versions or branches cannot be read is logged and skipped, and the sweep continues.
 - Retention deletes deepest-first. Each batch re-reads the head, versions and open branches, and stops at a node that has gained a child (`docNodes.by_document_parent`). A batch ends when the transaction's remaining read bytes are needed for the deletes, because a delete reads its row again.
 
@@ -895,15 +901,20 @@ commitEdit({ documentId, node, markdown, wordCount, expectedHeadNodeId, clientMu
    editor never gives up DOM focus, so a focus-gated adoption would never fire.
    Remote state is projected when the grouping controller holds no uncommitted
    draft and the editor has been quiet for 2s; a blur is an extra trigger, not
-   the condition. The caret is restored by clamped offset and the writer is told
-   ("Updated from another device") — state changing under them silently is worse
-   than the interruption.
+   the condition. A discard of a refused write counts as quiet when the screen
+   shows the head's text, so a draft ahead of the head shows before the next
+   edit can replace it. The caret is restored by clamped offset and the writer is told
+   ("Updated from another window or device") — state changing under them silently is worse
+   than the interruption. When only `updatedAt` moved and the text on screen is
+   already that text, nothing is loaded again and there is no notice.
 
-8. **A draft is only ever retired by a completed projection.** An autosave with
-   no known head does not flush at all (there is nothing to compare against),
-   and a rejected `headMoved` write leaves the draft dirty. Discarding local
-   text before something has replaced it is the one outcome worse than a stale
-   save.
+8. **A draft with words to save is only retired when something replaces it.** An
+   autosave with no known head does not flush at all (there is nothing to compare
+   against), and a rejected `headMoved` write leaves such a draft dirty.
+   Discarding local text before something has replaced it is the one outcome
+   worse than a stale save. An edit that was taken back has no words to save, so
+   both cases retire it. If they did not, the window would wait for good and
+   never show the other window's text.
 
 5. **`documents.updateMarkdown` takes an optional `expectedHeadNodeId`.** It
    stays as the sub-node draft saver (it persists text between node commits and
@@ -922,11 +933,15 @@ commitEdit({ documentId, node, markdown, wordCount, expectedHeadNodeId, clientMu
    because the server made it, and it is not a suggestion, so the owner can go
    to it from History. It never becomes the head by itself, and redo never goes
    to it (`isKeptDraft`). Its `createdAt` is the time when that text was saved.
+   A rename moves `updatedAt` but not the text, so it writes the time of the last
+   text save to `documents.lastRename`, and does not make old text look unseen.
    Retention counts its 30 days from the time when the row was stored, so an old
    draft is not deleted soon after it was kept. A client cannot store a node
    with the origin `server`: `ownerOrigin` changes it. A draft that no patch can
    hold is stored as a snapshot. A client that sends no `textSeenAt` gets the
    old behaviour, and a write that replaces nothing unseen reads no history.
+   The web sends it only with what it commits at "Discard and keep my text",
+   with the value 0, because that can replace text that the window never showed.
 
 `documents.updateCurrentNodeId` stays for pointer-only moves — undo, redo,
 branch switch — which create no node.
@@ -1025,6 +1040,15 @@ headless saves outright. That is a follow-up, deliberately not in this change.
   start or end with the same word, the text on screen stays whole, the other
   text is in History, and a notice says so. The same is true when the shared
   text is gone.
+  Any later text from another window or device can take words of this window off
+  the screen. The notice then also says that they are in History
+  (`lib/history/own-words.ts`). Words that only moved do not count, nor do list
+  markers and the line under a heading. Text that an undo, a choice in History or
+  a restore put on the screen does not count either. A missed notice is
+  acceptable, a false one is not. Two limits are known. When the
+  other window moves words of this window and later deletes them, no notice says
+  so. When one update has more than 1,000 changes, the diff gives up, and the
+  notice can be wrong.
   The join never builds text from pieces of the two additions; that broke
   tables, code and emoji. The joined text goes out as an ordinary child of the
   new head, and the draft copy in the browser holds it until the server has it.
@@ -1461,7 +1485,8 @@ Three more paths lost text. All tabs shared one draft per document, so the last 
 4. **Each tab has its own draft slot.** A tab holds a Web Lock for its lifetime. A draft whose tab holds no lock is recovered by the next tab that opens the document. A live tab's draft is never read or moved. Before a client reads a draft, it takes a Web Lock on that draft. It can take the lock only while the draft's own tab holds no lock. It keeps the lock until the draft is gone from storage or the page closes, so two tabs never use the same stored copy. It still takes the draft only if its value is the one it read under the lock, because the draft's own tab may have reloaded and written it since. A tab whose own key another tab uses writes to a new key. A closed tab's draft that storage has no room to move is edited where it is. The old copy is removed only after the new one is written. Overflow notes follow the same rules. Without Web Locks a client cannot tell which tabs are open, so it leaves other tabs' drafts alone. A tab takes a new id only when another page holds its lock for more than a second. Any other lock error leaves the id, and so the draft, in place.
 5. **Storage is best effort.** Every read and write is guarded. When a write fails, the save, the history and the close warning still run, and the writer is told once. A recovered draft that cannot move to its own key stays where it is until the server has it, and newer text does not replace it. If the writer switches documents while the newest text has no stored copy, the queued writes are still sent.
 6. **The Rich editor reports its last edit before anything reads or replaces its text.** That covers an undo, a version tag, a mode switch, a document switch, the close warning, `pagehide` and any text the app puts in the editor. Text the app puts there is not reported as typing.
-7. **A draft is retired only when a confirmed node holds its text.** `updateMarkdown` puts the text in `documents.markdown`, and the next write from any device replaces it. So that save alone does not remove the stored copy or show "Saved".
+7. **A draft is retired only when a confirmed node holds its text.** `updateMarkdown` puts the text in `documents.markdown`, and the next write from any device replaces it. So that save alone does not remove the stored copy or show "Saved". The server must also have answered each edit and each undo that waits before it.
+   An edit that was taken back at once leaves the text that a node already holds, or the text that another window saved ahead and that is on the screen. Its draft holds nothing new, so it is retired, also while another window's head waits and no head is known. If it stayed, the draft would wait for a head, and that head would wait for the draft.
 8. **Text saved on the head without a node is never covered silently.** Another device can save text there before it makes a node. If this device also holds a draft for that head, the saved text becomes a node first, the draft opens on top of it, and the writer is told. The node id comes from the document's `updatedAt`, so opening the document again does not add a second node.
 
 A write that an earlier host for this document had sent can land after the document reopens. It is the writer's own, so the client moves the head back to the text on screen and does not adopt the late one. This also holds after an undo. For a move to a node that already existed, it holds only until the head next moves. After that, the same move is another device's choice and it stands.
@@ -1531,7 +1556,18 @@ While a new range loads, the hook keeps returning the last whole history. It dro
 
 **5. `documentOwners` answers "whose document is this?".** The `documents` row changes on each save. A range that read it for the access check would run again on each save, and so would every other range. The owner row never changes. When it is missing, the query checks the `documents` row instead.
 
-**6. `documentSummaries` holds the list fields.** `documents.list` keeps its arguments and result. The row is written in the same transaction as the document. `syncBlobReferences` does this for every write of a body, including a review accept, because each of those writes already calls it. `create` and `rename` do it themselves.
+**6. The text shows before the history.** (Added 2026-12-26.) The text of a document comes in one small answer. Its history can take many answers. Until the history is whole, the pane shows the server's text in the real editor, read only. The editor takes typing when the history is whole, as before.
+
+- **Which text.** `documents.markdown` shows early only when the server marks it as the text of the current head (`markdownHeadNodeId`, [ADR-19](#adr-19--one-writer-protocol-provenance-checked-drafts)) and this device holds no draft of its own. In that case hydration shows the same text. In every other case, the empty loading screen stays. If the mark is gone for a moment while another window writes, the last text stays on screen.
+- **Nothing else sees the early text.** `DocumentSyncState.markdown` stays `null`, and the text is in `openingMarkdown`. The pane does not join the document registry. So autosave, history, undo, comments, Assist and the Lab see the same state as with the empty loading screen.
+- **The writer can see that a key does nothing yet.** The editors refuse every change that Recto did not make itself, and they show no caret. A notice says that the document is still opening. It shows after 0.4 seconds, or at once when the writer presses a key.
+- **No jump.** The same editor goes from read only to editable. If the text is still the same, Recto does not write it again, and the scroll position stays. The notice lies over the text and does not move it.
+- **Each opening starts from nothing.** What a pane remembers about the text it showed is for one opening of the document in one mounted editor. If the text goes away, or the editor does, the pane forgets it. So at the change to editable, the pane always shows the text of the history, and the first key press changes that text.
+- **The title and subtitle take what arrives.** The writer cannot reach these fields until the document takes typing, so a field can never keep an older title.
+- **Preview waits for the history.** Preview leaves out the text that the writer set aside. The list of that text comes from the history, so an early Preview could show words that the writer took out.
+- **A shared document** has no owner history to wait for, and does not change.
+
+**7. `documentSummaries` holds the list fields.** `documents.list` keeps its arguments and result. The row is written in the same transaction as the document. `syncBlobReferences` does this for every write of a body, including a review accept, because each of those writes already calls it. `create` and `rename` do it themselves.
 
 ### Rollout
 
@@ -1554,12 +1590,15 @@ If you deployed without step 1, run step 3 at once. Until it runs, the list show
 - **A sequence number per document.** Rejected: it needs a backfill of all history and a change to every path that inserts a node. `_creationTime` with subscribed ranges gives the same guarantee without either.
 - **Convex `usePaginatedQuery`.** Rejected: its last page keeps growing until it is split, and each save re-sends that page.
 - **Load only the path from the head to its snapshot.** Rejected for now: undo, branches and draft recovery would each have to handle nodes that are not loaded.
+- **Let the writer type before the whole history is there.** Rejected: a head node and its snapshot are enough to show the text, but not to save to it. Where a held draft belongs (ADR-41), whether a lost reply was in fact stored, what undo goes back to, and what a second window did are all read from the whole tree. A decision from a part of the tree can put typed text on the wrong node.
+- **Hold the keys that are pressed early and type them later.** Rejected: the text can change until the history is whole, and the caret has no certain place in it.
+- **Show the early text as plain HTML.** Rejected: the lines break in other places than in the editor, so the text jumps when the editor takes over.
 - **Move bodies out of `documents`.** Rejected: every reader of a body would change. The list needs only a copy of six small fields.
 
 ### Consequences
 
 - One save at 2,000 nodes and 100 documents sends about 65 KB back, most of it the document's own 50 KB body. The history part does not grow with the history.
-- Opening on the web still downloads the whole history: 21 MB for 5,000 nodes of a 200 KB document, in 11 steps.
+- Opening on the web still downloads the whole history: 21 MB for 5,000 nodes of a 200 KB document, in 11 steps. The writer can read the text before that, but the time until the writer can type does not change. On a slow link (9 Mbit/s, 170 ms round trip) with 10,000 edits, the text shows after 1.3 seconds instead of 17.7, and the editor takes typing after 17.6 seconds.
 - `documents.list` returns one array, so it fails past 8,192 documents. A larger library needs a paginated list in the switcher.
 - A new write path that changes a title, word count or `updatedAt` must update the summary. `convex/documentSummaries.test.ts` compares the list with the documents after each kind of write.
 - `documents.updatedAt` and the summary are equal after every write, so the Mac app still learns about remote edits from the list.
@@ -1584,7 +1623,7 @@ The pane also decided that a seed had landed by comparing text. Those texts neve
 
 1. **Rich keeps the seeded text for every top-level block the writer did not edit.** This is Milkdown's `preserveSourceCtx` (7.25). An edited block is written with `CANONICAL_STRINGIFY`. `remarkMarker` is left out of the preset, because it would write typed emphasis as `*` instead of the canonical `_`.
 2. **A document that arrives canonical stays canonical. One that does not keeps its own form.** Earlier versions saved `*` lists. Opening one of those writes nothing, and an edit changes only the block it is in. Raw mode shows the canonical form, but a view switch without an edit gives back the saved text.
-3. **`splitFrontmatter` returns the frontmatter bytes and the body bytes, and the two together are the input.** A header edit rewrites only the lines of that field. A `---` block that is not a YAML mapping is body text, so Rich shows it.
+3. **`splitFrontmatter` returns the frontmatter bytes and the body bytes, and the two together are the input.** A header edit rewrites only the lines of that field. A `---` block that is not a header is body text, so Rich shows it. [`06-markdown-dialect.md`](./06-markdown-dialect.md) §4.3 says which blocks are headers.
 4. **The editor holds a seed until it can show it. The pane seeds a document once.** After that, one pane is the document's primary pane: the active pane, or the first open pane when the active pane shows something else. While that pane is active, only `useDocumentSync` and the history hook replace its text. A second pane takes a new projection only while the primary pane shows that same text, so an older commit never lands. A projection that was skipped is tried again when the typing stops. When a pane becomes active, or becomes primary because another pane closed, opened another document or went to Preview, the last words are recorded first and that pane then shows them.
 5. **Rich reports its own edits.** A plugin reports an edit after 200 ms, or before anything reads or replaces the text. It replaces Milkdown's listener, which could deliver old text after a seed and missed text typed again after an undo. A programmatic seed carries `addToHistory: false` and is not reported. An edit in Rich also cancels a Raw update that is still on its way to Rich, at once and not when the edit is reported. An editor that a view switch hid reports nothing and is not connected to the other pane.
 6. **A paste or a drop from outside is reported at once, as its own undo step.** The typing before it is a separate step. An uploaded image goes in only when its editor still holds the live text. If the writer changed the view, the document or the pane of the same document, the image is left out and a message says so.
@@ -1604,7 +1643,8 @@ The pane also decided that a seed had landed by comparing text. Those texts neve
 - A definition that was in use goes with its last reference. A definition that was never in use stays.
 - Inside an edited block, layout becomes canonical: table padding, two-space line breaks and character references such as `&copy;`.
 - Editing one item of a `*` list rewrites that whole list with `-`, because a list is one block.
-- Preview and the exports still leave out an opening `---` block that is not a YAML mapping, although Rich shows it.
+- Preview, the exports, the word count and the title also show an opening `---` block that is not a header. The one exception is a header with a syntax error: it never gives the document its title.
+- The Mac editor still hides every opening `---` block in Rich and Preview. See [`mac-editor-hides-an-opening-passage.md`](../issues/mac-editor-hides-an-opening-passage.md).
 - With smart paste off, ProseMirror inserts a pasted block itself. A block pasted into the middle of a sentence can then leave `&#x20;` before the rest of the sentence.
 - The first read after an edit also normalises the document. A document with Windows line ends or an unused definition is written one more time on that read. The result is cached, so later reads of the same text cost nothing.
 - An uploaded image that is left out stays in storage. The writer adds it again.
@@ -2032,6 +2072,7 @@ A test on a local backend showed two more facts:
    - If the sharing state is unknown, the list of shared documents gives the role. If that list does not name the document, `documents.get` opens it, and it answers only for the owner. So a reviewer never gets the owner's way of saving.
    - If a list of documents is stuck, the stored panes open without a check. A lost document closes when the lists load.
    - If the text itself is stuck, the error page shows only if no other document was open since that document was opened. In all other cases, its pane shows the error.
+   - If the text loaded and its history is stuck, the text stays on screen, read only (ADR-44, rule 6), and a notice gives "Try again". After a refusal, the text goes.
 9. **If the stored layout is stuck, Recto opens one pane in its place, for the whole visit.** If the stored layout loads later, nothing on the screen changes. Recto saves nothing until the writer changes the panes, so the stored layout comes back at the next load. A document that Recto or a link opened, or a change of mode, is not a change of panes.
 
 ### Alternatives rejected
@@ -2078,7 +2119,7 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 - **Model thinking is off for this pass.** With it on, a 640-word note used the whole output limit and returned nothing. With it off, a reading takes seconds and the clashes are still found.
 - **Lab rewrites must not bring in a new metaphor.** The prompts for reviews and alternatives say so.
 - **The writing check is a tab of the side panel** (ADR-50). The metaphors pass closes the side panel, and closing the panel does not end the walkthrough, because the writer reads the draft itself.
-- **Every mark leads to an action.** Pointing at a mark opens a card with the reason and a fix, or `Edit it` where no safe fix exists. A click in a hard sentence only places the caret, because a card there would interrupt editing. Turning on a check opens the panel.
+- **Every mark leads to an action.** Pointing at a mark opens a card with the reason and a fix, and `Suggest a rewrite` for a style note. A click in a hard sentence only places the caret, because a card there would interrupt editing. Turning on a check opens the panel.
 - **The panel lists mistakes before style, and a repeated issue once.** Only a repeated mistake can be corrected everywhere at once. A style change depends on its sentence, so the writer goes to each place.
 - **Dismissing an issue and turning off a check can be undone** from the toast. The panel can also show dismissed issues again.
 - **A repeated correction is one step to undo.** Raw and Vim make all of the changes in one edit.
@@ -2090,7 +2131,15 @@ The writer asked for spelling and grammar checking with the features of Hemingwa
 - **"It was" and "there are" are not marked.** The rule fired on most plain sentences and had no better wording to offer.
 - **Each metaphor reading asks for permission before it is sent, and records its own cost.** If the writer withdraws consent, the readings that have not started are not sent. A reading that is already sent still records its cost. The run stays open until every sent reading has ended, and becomes `outcome_unknown` if one of them has no known result, so the same request is never paid for twice (ADR-48). Each reading counts against the request limit.
 - **The metaphors result has a size limit.** A group keeps 20 phrases, and the result is cut at 256 KB, or less beside a large draft. The run row also holds the draft, and Convex stores at most 1 MiB in a row.
-- **Adverbs that carry meaning are not marked**, such as "only" and "probably".
+- **Words that carry meaning are not marked**, such as "only", "probably" and "many". A word such as "particularly" is also not marked after "not", "without" or "no longer", because its removal would change the claim. A test makes sure that the check never offers a wording that it would mark again.
+- **A style card says why, with an example.** "Various is vague" left a writer to ask "like what?". Each group of words has its own reason and a short sentence before and after (`lib/proofing/reasons.ts`). The example is fixed text, so it needs no Assist.
+- **`Suggest a rewrite` shows whole sentences in the card.** Many style notes have no one-word answer, so a card that only named the problem left all of the work to the writer. Assist gets the draft, the sentence and the problem, and returns up to three sentences. The rewrites run without model thinking: they take about one second, and in six test sentences they were as good as with it. A rewrite that loses a link, a footnote, code or a flag, or that breaks the block, is not shown. A click on a marked word asks for them, if Assist is on. The owner chose this over a button, and accepts that each such click sends the draft. Pointing at a word, or going through the issues with the arrows, still needs the button. A request that the writer did not press for must not get in the way: it waits a quarter of a second, stops when the card closes, leaves the caret and the focus in the draft, and fails without a message. **It saves nothing**, because a click that saved the draft could move the head under another window that is still typing. It sends the draft only when the saved text and the text on screen are the same string. If they differ, the card offers the button. The button first saves what the writer typed in this window, never the words of another one, and then makes the same check. If the texts still differ, a message asks the writer to edit the draft once.
+- **A rewrite works only on the exact draft it was made for.** Any change to the draft removes the suggestions, and a rewrite that is chosen too late changes and saves nothing. An earlier version followed the sentence through edits, and could replace another copy of the same sentence.
+- **The place of a marked word is found by counting the characters that show** (`rangeIn` in `lib/editor/checks.ts`). The whole text on screen must be the same as the visible text of the Markdown, or there is no rewrite. A caret sentinel was used first. After a reference link it pointed at another paragraph. Reading the place never moves the caret or the selection.
+- **A rewrite keeps the markup of its sentence** (`lib/markdown/kept-markup.ts`). Links, images, code, notes, flags and HTML must all be there in the same form. Only the words of a link may change. Outside them, the rewrite may not have more Markdown characters than the sentence had. The check reads only the sentence, so it takes the same time in a long draft.
+- **An answer that repeats the sentence beside the passage is dropped, not cut.** A cut could stop at an abbreviation and leave half a thought. The request shows the draft with a gap where the passage was, because the model then seldom repeats what is around it. In 210 live requests for each form, the writer got no suggestion once with the gap, and 10 times when the passage was marked in the draft.
+- **`Suggest a rewrite` stays visible when Assist is off.** The card then says that Assist is off and offers to turn it on. It was hidden at first, so writers without Assist did not know that rewrites existed.
+- **"wellbeing" is accepted.** Harper asks for "well being" in every English except American.
 - **A failed check says so** in the status bar and the panel. It never shows zero suggestions.
 
 ### Two build faults it depends on

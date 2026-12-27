@@ -61,6 +61,8 @@ type DocumentHeaderProps = {
 	onChange: (meta: DocumentMeta) => void;
 	/** Enter in title/subtitle moves the writer into the body. */
 	onEnterBody?: () => void;
+	/** Out of reach, so that the fields always take the text that arrives. */
+	readOnly?: boolean;
 };
 
 /**
@@ -71,6 +73,7 @@ export function DocumentHeader({
 	meta,
 	onChange,
 	onEnterBody,
+	readOnly,
 }: DocumentHeaderProps) {
 	const rootRef = useRef<HTMLDivElement>(null);
 	const [emailAsked, setEmailAsked] = useState(false);
@@ -91,7 +94,12 @@ export function DocumentHeader({
 	}, []);
 
 	return (
-		<div ref={rootRef} className="recto-doc-header" data-doc-header>
+		<div
+			ref={rootRef}
+			className="recto-doc-header"
+			data-doc-header
+			inert={readOnly}
+		>
 			<AutoField
 				value={meta.title}
 				onChange={(title) => onChange({ ...meta, title })}

@@ -102,7 +102,6 @@ import {
 	useActiveCheck,
 } from "@/lib/proofing/active-check";
 import { writingCheckUi } from "@/lib/proofing/load";
-import type { Issue } from "@/lib/proofing/types";
 import { forgetAccount } from "@/lib/studio/account-data";
 import { createActionMap } from "@/lib/studio/action-map";
 import { latestDocumentId } from "@/lib/studio/latest-document";
@@ -724,7 +723,7 @@ function StudioWorkspace() {
 		activePaneId: workspace?.activePaneId ?? null,
 		activeMode,
 		enabled: effectiveAiEnabled && activeDocIsOwned,
-		headNodeId: activeHistory?.currentNodeId ?? null,
+		projectionGeneration: activeSync?.projectionGeneration ?? null,
 		getController: () => activeHistoryRef.current,
 		alternatives,
 	});
@@ -742,10 +741,6 @@ function StudioWorkspace() {
 				);
 		});
 	}, [canUseLab, isLabBusy]);
-	const rewriteIssue = (issue: Issue) => {
-		if (!activeCheck?.surface?.reveal(issue.id, true)) return;
-		lab.suggestAtCaret();
-	};
 	const writingActions = useWritingActions({
 		registry,
 		activeDocId,
@@ -1582,7 +1577,7 @@ function StudioWorkspace() {
 									key={activeDocId}
 									isPreview={activeMode === "preview"}
 									onGoTo={goFromPanel}
-									onRewrite={canUseLab ? rewriteIssue : undefined}
+									canRewrite={activeDocIsOwned}
 									onProofread={
 										canUseLab ? () => runAction("lab-proofread") : undefined
 									}
@@ -1663,7 +1658,14 @@ function StudioWorkspace() {
 				/>
 
 				{!showEmpty && activeDocId && checkUi && (
-					<checkUi.IssueCard onRewrite={canUseLab ? rewriteIssue : undefined} />
+					<checkUi.IssueCard
+						rewriting={{
+							availability: assistAvailability,
+							turnOn: toggleAiEnabled,
+							ask: lab.rewriteIssue,
+							apply: lab.applyRewrite,
+						}}
+					/>
 				)}
 
 				<ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />

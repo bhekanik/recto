@@ -1,7 +1,18 @@
+import { EditorView } from "@codemirror/view";
+import { Editor } from "@milkdown/core";
 import { TextSelection } from "@milkdown/prose/state";
 import { type ComponentProps, createElement } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
 import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
@@ -13,7 +24,12 @@ import {
 } from "@/lib/workspace/document-registry";
 
 type Doc = { sync: object | null; history: object | null; saved: string };
-type Pane = { paneId: string; documentId: string; mode: Mode };
+type Pane = {
+	paneId: string;
+	documentId: string;
+	mode: Mode;
+	caret?: number;
+};
 type Image = { url: string; alt: string };
 
 const studio = vi.hoisted(() => ({
@@ -114,14 +130,17 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 function show(...next: Pane[]) {
 	panes = next;
 	root.render(
-		panes.map(({ paneId, documentId, mode }) => {
+		panes.map(({ paneId, documentId, mode, caret }) => {
 			const props: ComponentProps<typeof PaneEditor> = {
 				leaf: {
 					type: "pane",
 					paneId,
 					documentId: documentId as Id<"documents">,
 					mode,
-					viewState: { selection: null, scrollTop: 0 },
+					viewState: {
+						selection: caret ? { anchor: caret, head: caret } : null,
+						scrollTop: 0,
+					},
 				},
 				isActive: paneId === studio.activePaneId,
 				onFocus: () => {
@@ -546,5 +565,523 @@ describe("the caret when the mode changes", () => {
 		await vi.waitFor(() =>
 			expect(pmView.state.selection.head).toBe(richPlaceAfter("foxtrot")),
 		);
+	});
+
+	it("stays with its document when the pane goes from Preview to another", async () => {
+		addDocument("a", TEXT);
+		addDocument("c", TEXT);
+		await open(pane("1", "raw"), pane("2", "raw", "c"));
+		editorsOf("1").cmView.dispatch({
+			selection: { anchor: TEXT.indexOf("foxtrot") },
+		});
+		switchModeTo("preview");
+		await wait(100);
+		show({ ...pane("1", "raw", "c"), caret: 40 }, pane("2", "raw", "c"));
+		await wait(100);
+		expect(editorsOf("1").cmView.state.selection.main.head).toBe(40);
+	});
+});
+
+describe("a document whose history is still loading", () => {
+	const SAVED = "---\ntitle: Essay\n---\n\nFirst.\n\nLast.\n";
+	const paneOf = (paneId: string) =>
+		document.querySelector<HTMLElement>(`[data-pane-id="${paneId}"]`);
+	const noticeIn = (paneId: string) =>
+		paneOf(paneId)?.querySelector("[data-slot=alert]")?.textContent ?? null;
+	const richIn = (paneId: string) =>
+		paneOf(paneId)?.querySelector<HTMLElement>(".ProseMirror") ?? null;
+	const codeIn = (paneId: string) =>
+		paneOf(paneId)?.querySelector<HTMLElement>(".cm-content") ?? null;
+	const headerIn = (paneId: string) =>
+		paneOf(paneId)?.querySelector<HTMLElement>("[data-doc-header]") ?? null;
+	const caretIn = (paneId: string) =>
+		editorsOf(paneId).registration.richRef.current?.exportCaret().head;
+	const surfaceIn = (paneId: string, mode: Mode) =>
+		mode === "rich" ? richIn(paneId) : codeIn(paneId);
+
+	function addOpening(id: string, text: string, retryOpen?: () => void) {
+		const doc = addDocument(id, text);
+		const ready = doc.sync;
+		const showOpening = (openingMarkdown: string) => {
+			doc.sync = {
+				...ready,
+				markdown: null,
+				openingMarkdown,
+				projectionGeneration: `${id}:0`,
+				retryOpen: retryOpen ?? null,
+			};
+		};
+		showOpening(text);
+		return {
+			doc,
+			showOpening,
+			finish: (now: Partial<typeof ready> = {}) => {
+				doc.sync = { ...ready, ...now };
+				show(...panes);
+			},
+		};
+	}
+
+	const takesTyping = (paneId: string, mode: Mode = "rich") =>
+		vi.waitFor(() => {
+			expect(surfaceIn(paneId, mode)?.isContentEditable).toBe(true);
+			expect(registrations.has(paneId)).toBe(true);
+		});
+
+	async function showOpen(...opened: Pane[]) {
+		show(...opened);
+		await vi.waitFor(() => {
+			for (const { paneId, mode } of opened)
+				expect(surfaceIn(paneId, mode)?.textContent).toContain("First.");
+		});
+		await wait(40);
+	}
+
+	function pressKeys(surface: HTMLElement | null) {
+		if (!surface) throw new Error("no editor");
+		surface.focus();
+		for (const type of ["keydown", "keypress", "keyup"])
+			surface.dispatchEvent(
+				new KeyboardEvent(type, { key: "x", bubbles: true, cancelable: true }),
+			);
+	}
+
+	it.each([
+		"rich",
+		"raw",
+		"vim",
+	] as const)("can be read in %s, and takes no change until it is there", async (mode) => {
+		const { doc, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1", mode));
+		const surface = surfaceIn("1", mode);
+		const text = surface?.textContent;
+		expect(surface?.getAttribute("contenteditable")).toBe("false");
+		expect(registrations.size).toBe(0);
+		expect(noticeIn("1")).toBeNull();
+
+		pressKeys(surface);
+		await vi.waitFor(() => expect(noticeIn("1")).toContain("type in a moment"));
+		window.dispatchEvent(
+			new CustomEvent("recto:format", { detail: { command: "heading1" } }),
+		);
+		expect(surface?.textContent).toBe(text);
+		expect(headerIn("1")?.hasAttribute("inert")).toBe(true);
+
+		finish();
+		await takesTyping("1", mode);
+		expect(surfaceIn("1", mode)).toBe(surface);
+		expect(surface?.getAttribute("contenteditable")).toBe("true");
+		expect(headerIn("1")?.hasAttribute("inert")).toBe(false);
+		expect(noticeIn("1")).toBeNull();
+		expect(textIn("1")).toBe(SAVED);
+		type("1", "First.", " More.");
+		await vi.waitFor(() =>
+			expect(doc.saved).toBe(SAVED.replace("First.", "First. More.")),
+		);
+	});
+
+	it.each([
+		"rich",
+		"raw",
+	] as const)("writes nothing again in %s when the editor takes over", async (mode) => {
+		const long = `First.\n\n${Array.from({ length: 80 }, (_, line) => `Line ${line}.`).join("\n\n")}\n`;
+		const { finish } = addOpening("a", long);
+		await showOpen(pane("1", mode));
+		const surface = surfaceIn("1", mode);
+		if (!surface) throw new Error("no editor");
+		const seeds = vi.fn();
+		const observer = new MutationObserver(seeds);
+		observer.observe(surface, { childList: true });
+		finish();
+		await takesTyping("1", mode);
+		await wait(50);
+		observer.disconnect();
+		expect(seeds).not.toHaveBeenCalled();
+	});
+
+	it("shows newer text from another window, before and after the history is there", async () => {
+		const { showOpening, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1"));
+		showOpening(SAVED.replace("First", "Second"));
+		show(...panes);
+		await vi.waitFor(() =>
+			expect(richIn("1")?.textContent).toContain("Second."),
+		);
+		finish({ markdown: SAVED.replace("First", "Third") });
+		await takesTyping("1");
+		await vi.waitFor(() =>
+			expect(textIn("1")).toBe(SAVED.replace("First", "Third")),
+		);
+	});
+
+	it("goes to another way to write, and to Preview, without a save", async () => {
+		const { doc, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1"));
+		switchModeTo("raw");
+		await vi.waitFor(() => expect(codeIn("1")?.textContent).toContain("Last."));
+		switchModeTo("preview");
+		await vi.waitFor(() =>
+			expect(paneOf("1")?.textContent).not.toContain("Last."),
+		);
+		switchModeTo("rich");
+		await vi.waitFor(() => expect(richIn("1")?.textContent).toContain("Last."));
+		finish();
+		await takesTyping("1");
+		expect(textIn("1")).toBe(SAVED);
+		expect(doc.saved).toBe(SAVED);
+	});
+
+	it("never shows one document's text in another", async () => {
+		const first = addOpening("a", SAVED);
+		const second = addOpening("b", SAVED.replace("First", "Other"));
+		await showOpen(pane("1"));
+		show(pane("1", "rich", "b"));
+		await vi.waitFor(() =>
+			expect(richIn("1")?.textContent).toContain("Other."),
+		);
+		first.finish();
+		await wait(150);
+		expect(richIn("1")?.textContent).toContain("Other.");
+		expect(richIn("1")?.getAttribute("contenteditable")).toBe("false");
+		second.finish();
+		await takesTyping("1");
+		expect(textIn("1")).toBe(SAVED.replace("First", "Other"));
+	});
+
+	it("opens in two panes that then share what is typed", async () => {
+		const { doc, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1"), pane("2", "raw"));
+		finish();
+		await takesTyping("1");
+		await takesTyping("2", "raw");
+		await wait(100);
+		type("1", "First.", " More.");
+		const typed = SAVED.replace("First.", "First. More.");
+		await vi.waitFor(
+			() =>
+				expect([textIn("1"), textIn("2"), doc.saved]).toEqual([
+					typed,
+					typed,
+					typed,
+				]),
+			{ timeout: 3_000 },
+		);
+	});
+
+	it("keeps the last words when the document has to open again", async () => {
+		const { doc, showOpening, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1"));
+		finish();
+		await takesTyping("1");
+		type("1", "First.", " More.");
+		doc.sync = { ...doc.sync, markdown: null, openingMarkdown: null };
+		show(...panes);
+		const typed = SAVED.replace("First.", "First. More.");
+		await vi.waitFor(() => expect(richIn("1")).toBeNull());
+		expect(doc.saved).toBe(typed);
+
+		showOpening(typed);
+		show(...panes);
+		await vi.waitFor(() => expect(richIn("1")?.textContent).toContain("More."));
+		expect(richIn("1")?.isContentEditable).toBe(false);
+		finish({ markdown: typed, projectionGeneration: "a:again" });
+		await takesTyping("1");
+		expect(textIn("1")).toBe(typed);
+	});
+
+	const NEWER = SAVED.replace("First.", "First, from another window.");
+
+	async function openAgain(early: string | null) {
+		const { doc, finish } = addOpening("a", SAVED);
+		finish();
+		for (const { paneId, mode } of panes)
+			if (mode !== "preview") await takesTyping(paneId, mode);
+		await wait(40);
+		doc.sync = { ...doc.sync, markdown: null, openingMarkdown: null };
+		show(...panes);
+		await vi.waitFor(() =>
+			expect(document.querySelector(".ProseMirror")).toBeNull(),
+		);
+		const next = addOpening("a", NEWER);
+		if (early === null)
+			next.doc.sync = { ...next.doc.sync, openingMarkdown: null };
+		else next.showOpening(early);
+		show(...panes);
+		await wait(120);
+		return {
+			doc: next.doc,
+			finish: () => next.finish({ projectionGeneration: "again" }),
+		};
+	}
+
+	const EARLY = [
+		["after its older text", SAVED],
+		["after the same text", NEWER],
+		["with no early text", null],
+	] as const;
+	const LENSES = ["rich", "raw", "vim"] as const;
+	const ways = LENSES.flatMap((mode) =>
+		EARLY.flatMap(([when, early]) =>
+			[1, 2].map((count) => ({ mode, when, early, count })),
+		),
+	);
+
+	it.each(
+		ways,
+	)("opens again in $mode, $when, with $count open, on the newest text", async ({
+		mode,
+		early,
+		count,
+	}) => {
+		const all = [pane("1", mode), pane("2", mode === "rich" ? "raw" : "rich")];
+		show(...all.slice(0, count));
+		const { doc, finish } = await openAgain(early);
+		finish();
+		await takesTyping("1", mode);
+		type("1", "window.", " More.");
+		const typed = NEWER.replace("window.", "window. More.");
+		await vi.waitFor(
+			() => {
+				expect(doc.saved).toBe(typed);
+				for (const { paneId } of panes) expect(textIn(paneId)).toBe(typed);
+			},
+			{ timeout: 3_000 },
+		);
+	});
+
+	it("opens again in Preview on the newest text", async () => {
+		show(pane("1", "preview"));
+		const { doc, finish } = await openAgain(SAVED);
+		finish();
+		await vi.waitFor(() =>
+			expect(paneOf("1")?.textContent).toContain("from another window"),
+		);
+		switchModeTo("rich");
+		await takesTyping("1");
+		await vi.waitFor(() => expect(textIn("1")).toBe(NEWER));
+		type("1", "window.", " More.");
+		await vi.waitFor(() =>
+			expect(doc.saved).toBe(NEWER.replace("window.", "window. More.")),
+		);
+	});
+
+	it.each([
+		["Preview", "preview"],
+		["Raw", "raw"],
+	] as const)("restores the saved caret once after a look at %s", async (_, mode) => {
+		const { finish } = addOpening("a", SAVED);
+		await showOpen({ ...pane("1"), caret: 4 });
+		switchModeTo(mode);
+		await wait(120);
+		switchModeTo("rich");
+		await vi.waitFor(() => expect(richIn("1")?.textContent).toContain("Last."));
+		await wait(60);
+		finish();
+		await takesTyping("1");
+		await wait(100);
+		expect(caretIn("1")).toBe(4);
+	});
+
+	const codeViewIn = (paneId: string) => {
+		const code = codeIn(paneId);
+		const view = code && EditorView.findFromDOM(code);
+		if (!view) throw new Error("no code editor");
+		return view;
+	};
+
+	it.each([
+		["raw", "vim"],
+		["vim", "raw"],
+	] as const)("keeps the reader's caret from %s to %s", async (from, to) => {
+		const { finish } = addOpening("a", SAVED);
+		await showOpen({ ...pane("1", from), caret: 4 });
+		const view = codeViewIn("1");
+		expect(view.state.selection.main.head).toBe(4);
+		view.dispatch({ selection: { anchor: 30 } });
+		switchModeTo(to);
+		await vi.waitFor(() => expect(panes[0]?.mode).toBe(to));
+		await wait(60);
+		expect(view.state.selection.main.head).toBe(30);
+		finish();
+		await takesTyping("1", to);
+		await wait(60);
+		expect(view.state.selection.main.head).toBe(30);
+	});
+
+	it("restores the saved caret when Preview goes to Rich for the first time", async () => {
+		addDocument("a", SAVED);
+		show({ ...pane("1", "preview"), caret: 4 });
+		await vi.waitFor(() => expect(paneOf("1")?.textContent).toContain("Last."));
+		await wait(80);
+		switchModeTo("rich");
+		await takesTyping("1");
+		await vi.waitFor(() => expect(caretIn("1")).toBe(4));
+	});
+
+	it("restores the saved caret when Raw goes to Vim at once", async () => {
+		addOpening("a", SAVED);
+		show({ ...pane("1", "raw"), caret: 4 });
+		await vi.waitFor(
+			() => expect(codeIn("1")?.textContent).toContain("Last."),
+			{ interval: 1 },
+		);
+		flushSync(() => show({ ...pane("1", "vim"), caret: 4 }));
+		await wait(60);
+		expect(codeViewIn("1").state.selection.main.head).toBe(4);
+	});
+
+	it("keeps the held text when the focus moves while Rich is being made", async () => {
+		const held = "Beta. Held.\n";
+		const doc = addDocument("b", "Beta.\n");
+		doc.history = { ...doc.history, getHeldText: () => held };
+		addDocument("a", SAVED);
+		await open(pane("1", "raw"), pane("2", "raw", "b"));
+		const showWith = (activePaneId: string) => {
+			studio.activePaneId = activePaneId;
+			flushSync(() => show(pane("1", "rich", "b"), pane("2", "raw", "b")));
+		};
+		for (const activePaneId of ["1", "2", "1"]) showWith(activePaneId);
+		expect(
+			document.querySelector('[data-pane-id="1"] .ProseMirror'),
+		).toBeNull();
+		await takesTyping("1");
+		await wait(100);
+		expect(textIn("1")).toBe(held);
+	});
+
+	function holdRich() {
+		let letGo = () => {};
+		const held = new Promise<void>((resolve) => {
+			letGo = resolve;
+		});
+		const make = Editor.make.bind(Editor);
+		const made = vi.spyOn(Editor, "make").mockImplementation(() => {
+			const editor = make();
+			const { create } = editor;
+			return Object.assign(editor, { create: () => held.then(create) });
+		});
+		onTestFinished(() => made.mockRestore());
+		return async () => {
+			letGo();
+			await wait(100);
+		};
+	}
+
+	it.each([
+		["another document", "1"],
+		["another document", "2"],
+		["another mode", "1"],
+	] as const)("keeps the newest text when an older one arrives while Rich is made for %s, with pane %s active", async (what, active) => {
+		const newest = "Beta. Newest.\n";
+		const doc = addDocument("b", "Beta.\n");
+		doc.history = { ...doc.history, getHeldText: () => newest };
+		addDocument("a", SAVED);
+		await open(pane("1", "raw"), pane("2", "raw", "b"));
+		editorsOf("2").registration.cmRef.current?.seed(newest, {
+			programmatic: true,
+		});
+		const letRichGo = holdRich();
+		studio.activePaneId = active;
+		if (what === "another mode") {
+			show(pane("1", "raw", "b"), pane("2", "raw", "b"));
+			await wait(80);
+			switchModeTo("rich");
+		} else show(pane("1", "rich", "b"), pane("2", "raw", "b"));
+		await wait(80);
+		doc.sync = {
+			...doc.sync,
+			markdown: "Beta. Older.\n",
+			projectionGeneration: "b:older",
+		};
+		show(...panes);
+		await wait(40);
+		expect(richIn("1")).toBeNull();
+		await letRichGo();
+		expect([textIn("1"), textIn("2")]).toEqual([newest, newest]);
+	});
+
+	it.each([
+		["raw", null],
+		["vim", null],
+		["raw", 4],
+	] as const)("shows the text of the history when %s comes back before Rich is made, with the caret at %s", async (mode, caret) => {
+		addDocument("b", "Beta.\n");
+		show(pane("1", mode, "b"));
+		await takesTyping("1", mode);
+		await wait(40);
+		const letRichGo = holdRich();
+		const { doc, finish } = addOpening("a", "First.\n\nEarly.\n");
+		const showIn = (next: Mode) =>
+			show({ ...pane("1", next), caret: caret ?? undefined });
+		showIn(mode);
+		await vi.waitFor(() =>
+			expect(codeIn("1")?.textContent).toContain("Early."),
+		);
+		await wait(40);
+		showIn("rich");
+		await wait(40);
+		const history = "First.\n\nFrom the history.\n";
+		finish({ markdown: history });
+		await wait(40);
+		switchModeTo(mode);
+		await takesTyping("1", mode);
+		await wait(60);
+		const view = codeViewIn("1");
+		expect(view.state.doc.toString()).toBe(history);
+		expect(view.state.selection.main.head).toBe(caret ?? 0);
+		view.dispatch({ changes: { from: history.length - 2, insert: "!" } });
+		const typed = history.replace("history.", "history!.");
+		await vi.waitFor(() => expect(doc.saved).toBe(typed));
+		await letRichGo();
+		expect(textIn("1")).toBe(typed);
+	});
+
+	it("keeps the header out of reach, and takes the title that arrives", async () => {
+		const { showOpening, finish } = addOpening("a", SAVED);
+		await showOpen(pane("1"));
+		const title = headerIn("1")?.querySelector("textarea");
+		expect(title?.closest("[inert]")).toBeTruthy();
+		showOpening(SAVED.replace("Essay", "Second title"));
+		show(...panes);
+		await vi.waitFor(() => expect(title?.value).toBe("Second title"));
+		finish({ markdown: SAVED.replace("Essay", "Third title") });
+		await vi.waitFor(() => expect(title?.value).toBe("Third title"));
+		expect(title?.closest("[inert]")).toBeNull();
+	});
+
+	it.each([
+		["early", SAVED],
+		["late", null],
+	] as const)("takes the title that arrives %s while the writer is in the title of another pane", async (_, early) => {
+		studio.activePaneId = "2";
+		addDocument("b", "---\ntitle: Other\n---\n\nBeta.\n");
+		show(pane("2", "rich", "b"));
+		await takesTyping("2");
+		await vi.waitFor(() => expect(document.activeElement).toBe(richIn("2")));
+		headerIn("2")?.querySelector("textarea")?.focus();
+		const { doc, finish } = addOpening("a", SAVED);
+		doc.sync = { ...doc.sync, openingMarkdown: early };
+		show(pane("2", "rich", "b"), pane("1"));
+		await wait(120);
+		finish();
+		await takesTyping("1");
+		await vi.waitFor(() =>
+			expect(headerIn("1")?.querySelector("textarea")?.value).toBe("Essay"),
+		);
+		expect(document.activeElement).toBe(
+			headerIn("2")?.querySelector("textarea"),
+		);
+	});
+
+	it("keeps the text and gives another try when the history cannot load", async () => {
+		const retry = vi.fn();
+		addOpening("a", SAVED, retry);
+		await showOpen(pane("1"));
+		expect(noticeIn("1")).toContain("Your text is safe.");
+		paneOf("1")
+			?.querySelector<HTMLButtonElement>("[data-slot=alert] button")
+			?.click();
+		expect(retry).toHaveBeenCalledOnce();
+		expect(richIn("1")?.textContent).toContain("Last.");
 	});
 });
