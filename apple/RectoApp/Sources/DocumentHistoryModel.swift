@@ -25,6 +25,9 @@ final class DocumentHistoryModel {
     private(set) var versions: [RemoteVersion] = []
     /// The text of the row under the pointer.
     private(set) var preview: String?
+    private(set) var previewError: String?
+    private(set) var suggestionId: String?
+    private(set) var suggestionText: String?
     /// Up to two nodes picked for compare; two make a diff.
     private(set) var compareSelection: [String] = []
     private(set) var compareTexts: (a: String, b: String)?
@@ -77,14 +80,48 @@ final class DocumentHistoryModel {
     func showPreview(of nodeId: String?) async {
         guard let nodeId else {
             preview = nil
+            previewError = nil
             return
         }
-        preview = try? await document.markdown(at: nodeId)
+        do {
+            preview = try await document.markdown(at: nodeId)
+            previewError = nil
+        } catch {
+            preview = nil
+            previewError = Self.unreadable(error)
+        }
+    }
+
+    private static func unreadable(_ error: any Error) -> String {
+        writerMessage(error, otherwise: "Recto can’t read this version. Your current text hasn’t changed.")
     }
 
     func navigate(to nodeId: String) async {
+        let wasShown = suggestionId == nodeId
+        hideSuggestion()
+        if let row = rows.first(where: { $0.id == nodeId }), isSuggestionOrigin(row.node.origin) {
+            if !wasShown { await showSuggestion(nodeId) }
+            return
+        }
         await document.navigate(to: nodeId)
         await reloadNodes()
+    }
+
+    private func hideSuggestion() {
+        suggestionId = nil
+        suggestionText = nil
+    }
+
+    private func showSuggestion(_ nodeId: String) async {
+        suggestionId = nodeId
+        do {
+            let text = try await document.markdown(at: nodeId)
+            if suggestionId == nodeId { suggestionText = text }
+        } catch {
+            guard suggestionId == nodeId else { return }
+            hideSuggestion()
+            errorMessage = Self.unreadable(error)
+        }
     }
 
     func restore(_ nodeId: String) async {
@@ -94,19 +131,24 @@ final class DocumentHistoryModel {
 
     /// The web's `setCompareSelection`: toggle, keep the last two.
     func toggleCompare(_ nodeId: String) async {
+        hideSuggestion()
         if let index = compareSelection.firstIndex(of: nodeId) {
             compareSelection.remove(at: index)
         } else {
             compareSelection = Array((compareSelection + [nodeId]).suffix(2))
         }
-        guard compareSelection.count == 2,
-              let a = try? await document.markdown(at: compareSelection[0]),
-              let b = try? await document.markdown(at: compareSelection[1])
-        else {
+        let selection = compareSelection
+        guard selection.count == 2 else {
             compareTexts = nil
             return
         }
-        compareTexts = (a, b)
+        do {
+            compareTexts = (
+                try await document.markdown(at: selection[0]), try await document.markdown(at: selection[1]))
+        } catch {
+            compareTexts = nil
+            errorMessage = Self.unreadable(error)
+        }
     }
 
     /// Tag the current node on the server. The node must be there before a
@@ -157,21 +199,30 @@ final class DocumentHistoryModel {
     /// The web's `flattenTree`: children oldest first; the first child keeps its
     /// parent's column and later branches step right.
     static func flatten(_ nodes: [DocNode]) -> [Row] {
-        let byId = Dictionary(nodes.map { ($0.nodeId, $0) }, uniquingKeysWith: { first, _ in first })
-        var children: [String?: [String]] = [:]
+        let known = Set(nodes.map(\.nodeId))
+        var children: [String: [DocNode]] = [:]
+        var roots: [Row] = []
+        var starts = 0
         for node in nodes.sorted(by: { $0.createdAt < $1.createdAt }) {
-            children[node.parentNodeId, default: []].append(node.nodeId)
-        }
-        var rows: [Row] = []
-        func visit(_ id: String, _ depth: Int) {
-            guard let node = byId[id] else { return }
-            rows.append(Row(node: node, depth: depth))
-            for (index, child) in (children[id] ?? []).enumerated() {
-                visit(child, index == 0 ? depth : depth + 1)
+            if let parentId = node.parentNodeId {
+                if known.contains(parentId) {
+                    children[parentId, default: []].append(node)
+                } else {
+                    roots.append(Row(node: node, depth: 0))
+                }
+            } else {
+                roots.append(Row(node: node, depth: starts))
+                starts += 1
             }
         }
-        for (index, root) in (children[nil] ?? []).enumerated() {
-            visit(root, index)
+        var rows: [Row] = []
+        var waiting = Array(roots.reversed())
+        while let row = waiting.popLast() {
+            rows.append(row)
+            let next = children.removeValue(forKey: row.id) ?? []
+            for (index, child) in next.enumerated().reversed() {
+                waiting.append(Row(node: child, depth: index == 0 ? row.depth : row.depth + 1))
+            }
         }
         return rows
     }

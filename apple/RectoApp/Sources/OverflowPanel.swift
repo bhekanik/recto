@@ -36,7 +36,7 @@ struct OverflowPanel: View {
             }
             if let other = model.record.remoteMarkdown {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Overflow changed on another device. Both copies are saved on this Mac.")
+                    Text("Overflow changed in another window or device. Both copies are saved on this Mac.")
                     Button(showsOtherCopy ? "Hide other copy" : "View other copy") { showsOtherCopy.toggle() }
                     if showsOtherCopy {
                         ScrollView { Text(verbatim: other).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }

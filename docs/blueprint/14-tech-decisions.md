@@ -2048,7 +2048,7 @@ Three faults broke the promise that suggestions are saved and stay apart from th
 
 - A reviewer who loses access keeps the unsent text on the device, but Recto does not show it unless access returns.
 - Suggestions from two open tabs still replace each other: [`../issues/reviewer-suggestions-in-two-tabs.md`](../issues/reviewer-suggestions-in-two-tabs.md).
-- On the Mac, a click on a suggestion in History still sends the move that the server refuses: [`../issues/mac-history-click-on-a-suggestion.md`](../issues/mac-history-click-on-a-suggestion.md).
+- On the Mac, History does not say that a suggestion was already accepted or rejected. The review window shows only the suggestions that are still open.
 - Nodes stored before this change with an origin such as `ai:review:grammar` still read as suggestions.
 
 ## ADR-55 — A failed live query never takes the editor away

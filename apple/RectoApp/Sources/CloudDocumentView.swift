@@ -531,7 +531,9 @@ struct CloudDocumentView: View {
                 notesPanel(storage: paneStorage(model), theme: styler.theme)
             }
             if let history, historyView != nil, !zen.hidesChrome {
-                HistoryPanel(history: history, settings: settings, theme: styler.theme, view: $historyView)
+                HistoryPanel(
+                    history: history, settings: settings, theme: styler.theme, view: $historyView,
+                    openReview: { chrome.review?.openReview() })
             }
             if settings.showOutline, !zen.hidesChrome {
                 OutlinePanel(
@@ -755,7 +757,7 @@ private struct DocumentBanner: View {
     private func divergenceBanner(_ model: CloudDocumentModel) -> some View {
         HStack {
             message(
-                "This document changed on another device. Both versions are safe.", problem: model.editError)
+                "This document changed in another window or device. Both versions are safe.", problem: model.editError)
             Button("Keep this Mac’s version") {
                 Task { await model.keepLocalBranch() }
             }
@@ -803,7 +805,7 @@ extension SyncBlock {
         case .tooLarge:
             "This document is too large to sync. Make it shorter and Recto syncs it again. Your text is safe on this Mac."
         case .documentDeleted:
-            "This document was deleted on another device, so its changes can’t sync. Your version is still on this Mac."
+            "This document was deleted in another window or device, so its changes can’t sync. Your version is still on this Mac."
         case .unsendable:
             "Recto can’t sync a change in this document. Your text is safe on this Mac."
         }

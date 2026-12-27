@@ -91,7 +91,7 @@ struct SyncIndicator: View {
         return switch state {
         case .synced: "This document matches Recto on the web."
         case .pending, .syncing: "Changes are saved locally and waiting to sync."
-        case .diverged: "This document changed on another device. Choose which version to keep."
+        case .diverged: "This document changed in another window or device. Choose which version to keep."
         case .failed: "Your changes are safe on this Mac. Recto keeps trying to sync them."
         }
     }

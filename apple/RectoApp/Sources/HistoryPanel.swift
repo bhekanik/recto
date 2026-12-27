@@ -11,6 +11,7 @@ struct HistoryPanel: View {
     let settings: StudioSettings
     let theme: RectoEditorTheme
     @Binding var view: HistoryView?
+    let openReview: () -> Void
     @State private var deletion: RemoteVersion?
 
     private static let width: CGFloat = 360
@@ -82,6 +83,7 @@ struct HistoryPanel: View {
         let isCurrent = node.nodeId == history.currentNodeId
         let selected = history.compareSelection.contains(node.nodeId)
         let versions = history.versions(at: node.nodeId)
+        let isShown = history.suggestionId == node.nodeId
         return HStack(spacing: 6) {
             Button {
                 Task { await history.navigate(to: node.nodeId) }
@@ -95,6 +97,12 @@ struct HistoryPanel: View {
                         .lineLimit(1)
                         .foregroundStyle(Color(nsColor: isCurrent ? theme.ink : theme.ink2))
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if isSuggestionOrigin(node.origin) {
+                        Text("Suggestion")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color(nsColor: theme.ink3))
+                            .fixedSize()
+                    }
                     if let newest = versions.first {
                         Text(newest.label)
                             .font(.system(size: 10))
@@ -121,6 +129,7 @@ struct HistoryPanel: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(isShown ? .isSelected : [])
             .onHover { inside in Task { await history.showPreview(of: inside ? node.nodeId : nil) } }
             Button {
                 Task { await history.toggleCompare(node.nodeId) }
@@ -139,6 +148,7 @@ struct HistoryPanel: View {
         .font(.system(size: 12))
         .padding(.horizontal, 8)
         .frame(height: 26)
+        .background(isShown ? Color(nsColor: theme.accent.withAlphaComponent(0.15)) : .clear)
     }
 
     private var versionsList: some View {
@@ -203,7 +213,23 @@ struct HistoryPanel: View {
 
     @ViewBuilder
     private var footer: some View {
-        if let texts = history.compareTexts {
+        if view != .versions, let suggestion = history.suggestionText {
+            VStack(alignment: .leading, spacing: 0) {
+                Color(nsColor: theme.line).frame(height: 1)
+                HStack {
+                    Text("Suggestion").foregroundStyle(Color(nsColor: theme.ink2))
+                    Spacer()
+                    Button("Review suggestions", action: openReview)
+                }
+                .font(.system(size: 12))
+                .controlSize(.small)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                ScrollView { excerpt(suggestion.isEmpty ? "(empty)" : suggestion).textSelection(.enabled) }
+                    .frame(maxHeight: 260)
+                    .accessibilityLabel("Suggested text")
+            }
+        } else if let texts = history.compareTexts {
             VStack(alignment: .leading, spacing: 6) {
                 Color(nsColor: theme.line).frame(height: 1)
                 DiffRunsToggle(settings: settings, theme: theme).padding(.horizontal, 12)
@@ -219,15 +245,27 @@ struct HistoryPanel: View {
             VStack(alignment: .leading, spacing: 0) {
                 Color(nsColor: theme.line).frame(height: 1)
                 ScrollView {
-                    Text(preview.isEmpty ? "(empty)" : String(preview.prefix(500)) + (preview.count > 500 ? "…" : ""))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Color(nsColor: theme.ink2))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
+                    excerpt(preview.isEmpty ? "(empty)" : String(preview.prefix(500)) + (preview.count > 500 ? "…" : ""))
                 }
                 .frame(maxHeight: 180)
             }
+        } else if let problem = history.previewError {
+            VStack(alignment: .leading, spacing: 0) {
+                Color(nsColor: theme.line).frame(height: 1)
+                Text(problem)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(nsColor: theme.ink3))
+                    .padding(12)
+            }
         }
+    }
+
+    private func excerpt(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(Color(nsColor: theme.ink2))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
     }
 
     /// The web's `formatTime`: the time today, the date otherwise.

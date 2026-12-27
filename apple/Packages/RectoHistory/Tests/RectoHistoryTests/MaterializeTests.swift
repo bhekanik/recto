@@ -74,6 +74,34 @@ struct MaterializeTests {
     #expect(throws: MaterializeError.unknownNode("nope")) { try materialize("nope", index) }
   }
 
+  @Test("text whose start is missing is an error, not a shorter text")
+  func missingAncestor() throws {
+    let patch = computePatch("", "words").encoded
+    let index = indexNodes([
+      DocNode(nodeId: "orphan", parentNodeId: "gone", patch: patch),
+      DocNode(nodeId: "after", parentNodeId: "orphan", patch: patch),
+      DocNode(nodeId: "whole", parentNodeId: "gone", patch: patch, snapshot: "whole"),
+      DocNode(nodeId: "root", parentNodeId: nil, patch: patch),
+    ])
+    for id in ["orphan", "after"] {
+      #expect(throws: MaterializeError.missingAncestor("gone")) { try materialize(id, index) }
+    }
+    #expect(try materialize("whole", index) == "whole")
+    #expect(try materialize("root", index) == "")
+  }
+
+  @Test("a cycle in the parents has no text")
+  func cycleHasNoText() {
+    let index = indexNodes([
+      DocNode(nodeId: "a", parentNodeId: "b", patch: "{}"),
+      DocNode(nodeId: "b", parentNodeId: "a", patch: "{}"),
+      DocNode(nodeId: "self", parentNodeId: "self", patch: "{}"),
+    ])
+    for id in ["a", "b", "self"] {
+      #expect(throws: MaterializeError.self) { try materialize(id, index) }
+    }
+  }
+
   @Test("ancestor queries drive the fast-forward conflict rule")
   func ancestry() throws {
     let (index, fixture) = try loadIndex()
