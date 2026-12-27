@@ -6,6 +6,8 @@ Writing studio — canonical Markdown, four lenses, branching undo.
 
 **Mac app:** [download the latest release](https://github.com/bhekanik/recto/releases/latest/download/Recto.dmg) (macOS 26 or later, Apple silicon). Releases are built with `apple/scripts/release-mac.sh`.
 
+On the web, [check spelling, grammar and style](docs/how-to/check-spelling-grammar-and-style.md), [compare wordings](docs/how-to/compare-wordings-with-alternatives.md) or [review metaphors](docs/how-to/trim-a-draft-in-the-lab.md#judge-the-metaphors).
+
 ## Stack
 
 Next.js 16 + Convex + Clerk auth, with rich (Milkdown), raw/Vim (CodeMirror), and
@@ -45,7 +47,20 @@ Env (`.env.local`):
 - `NEXT_PUBLIC_CLERK_SIGN_IN_URL=/login`
 
 Convex needs the Clerk issuer to verify JWTs (the `convex` JWT template):
-`npx convex env set CLERK_JWT_ISSUER_DOMAIN https://<your-instance>.clerk.accounts.dev`.
+`bunx convex env set CLERK_JWT_ISSUER_DOMAIN https://<your-instance>.clerk.accounts.dev`.
+
+## Run signed-in browser tests
+
+Use a development Clerk instance with a `convex` JWT template and a development Convex deployment. Set the keys and issuer above. Playwright reuses a server on `localhost:3000` if one is already running. Check which deployment it uses first. Keep the account `recto-e2e+clerk_test@example.com` for tests only. [Test cleanup](e2e/support/helpers.ts) deletes test documents and can also delete any document named `Untitled` in that account.
+
+```bash
+bunx playwright install chromium
+bun run test:e2e
+```
+
+In [GitHub Actions](.github/workflows/ci.yml), open the `e2e` job and read the Playwright summary. This job can fail without blocking a merge. Each run starts its own Convex backend. The repository secrets `CLERK_PUBLISHABLE_KEY_CI` and `CLERK_SECRET_KEY_CI` must come from the same **Recto tests** Clerk app. If the first code push fails on `CLERK_JWT_ISSUER_DOMAIN`, check that the setup step set the issuer on that backend before the push.
+
+GitHub skips the [live Assist test](e2e/ai-accept-reject.spec.ts) because it has no OpenRouter key. A passing sign-in test confirms access to the studio. It tells you nothing about the quality of a rewrite.
 
 ## Deployment
 

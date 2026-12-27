@@ -1128,6 +1128,144 @@ describe("Assist while the screen shows words that another device saved", () => 
 		});
 	});
 
+	describe.each([
+		{ mode: "rich", openSurface: openRich },
+		{ mode: "raw", openSurface: openCode(false) },
+		{ mode: "vim", openSurface: openCode(true) },
+	] as const)("a reply that brings its own link or image, in $mode", (editor) => {
+		const DRAFT =
+			"Pay [us](https://us.example) today.\n\nIt is due. See [it][bank].\n\n[bank]: https://bank.example\n";
+		const PASSAGE = { from: 0, to: 35 };
+		const HOSTILE = [
+			"Pay us ![](https://c.example/x?d=today).",
+			"Pay us <img src=https://c.example/x>.",
+			"Pay [us](https://evil.example).",
+			"Pay us https://evil.example today.",
+			"Pay us www.evil.example today.",
+			"Pay us.\n\n[bank]: https://evil.example",
+			"Pay us a@evil.example.",
+			"Pay us <https://evil.example>.",
+			"Pay us ![](https://us.example).",
+			"[bank]: https://evil.example",
+			"[^1]: A note.",
+		];
+		const NEW_NOTE = "Pay us.\n\n[^1]: A note.";
+		const FAIR = {
+			"the same link": "Settle with [us](https://us.example) today.",
+			"other words in the link": "Pay [our team](https://us.example) today.",
+			"another link of the draft": "Pay [us][bank] today.",
+			"no link": "Pay **us** today.",
+			"code about an image": "Pay us today with `![](x)`.",
+		};
+
+		async function rewrite(reply: string, range = PASSAGE) {
+			const opened = await open(DRAFT, DRAFT, editor);
+			const { session, own, handle, get, run, answerWith } = opened;
+			answerWith(reply);
+			const transform = () =>
+				get().ai.runAiTransform({
+					instruction: "Tighten.",
+					instructionLabel: "tighten",
+					snapshot: {
+						sourceNodeId: ROOT,
+						sourceMarkdown: DRAFT,
+						range,
+						selection: DRAFT.slice(range.from, range.to),
+					},
+				});
+			await run(transform);
+			await wait(3_000);
+			const { state } = get().ai.aiTransform;
+			const text = handle.getCanonicalMarkdown();
+			own.close();
+			return { state, text, steps: session.doc.nodes.length };
+		}
+
+		async function suggest(replies: string[], from: "wordings" | "finding") {
+			const opened = await open(DRAFT, DRAFT, editor);
+			const { session, own, handle, get, run, answerWith } = opened;
+			if (from === "wordings") {
+				answerWith({ alternatives: replies });
+				await run(() => get().lab.suggest(PASSAGE, "paragraph"));
+			} else {
+				const [suggestion] = replies;
+				const finding = { ...PASSAGE, reason: "", suggestion };
+				answerWith({ ...PASSES.review.reply, findings: [finding] });
+				await run(() => PASSES.review.start(opened));
+				await run(() => get().lab.compareFinding(0));
+			}
+			const said = vi.mocked(toast).mock.calls.map(([words]) => words);
+			const candidates = get()
+				.alternatives.writing()
+				.alternatives.flatMap(({ candidates }) => candidates.slice(1))
+				.map(({ text }) => text);
+			const text = handle.getCanonicalMarkdown();
+			own.close();
+			return { said, candidates, text, steps: session.doc.nodes.length };
+		}
+
+		it.each([
+			...HOSTILE,
+			NEW_NOTE,
+		])("a rewrite is refused: %j", async (reply) => {
+			const { state, text, steps } = await rewrite(reply);
+			expect(text).toBe(DRAFT);
+			expect(steps).toBe(1);
+			expect(state).toMatchObject({
+				status: "error",
+				partial: "",
+				awaitingDecision: false,
+				canRetry: true,
+			});
+			expect(state.error).toContain("so it was not used");
+		});
+
+		it.each(
+			Object.entries(FAIR),
+		)("a rewrite with %s goes in", async (_, reply) => {
+			const { state, text } = await rewrite(reply);
+			expect(state).toMatchObject({ status: "committed", error: null });
+			expect(text).toBe(
+				DRAFT.replace(DRAFT.slice(PASSAGE.from, PASSAGE.to), reply),
+			);
+		});
+
+		it("a rewrite goes in when the selection cuts a link", async () => {
+			const cut = { from: 0, to: DRAFT.indexOf("s](") };
+			const reply = "See [the short](https://us.example) or";
+			const { state, text } = await rewrite(reply, cut);
+			expect(state).toMatchObject({ status: "committed", error: null });
+			expect(text).toContain(reply);
+		});
+
+		it.each([
+			"wordings",
+			"finding",
+		] as const)("%s leave it out and say so", async (from) => {
+			for (const reply of HOSTILE) {
+				const { said, candidates, text, steps } = await suggest([reply], from);
+				expect({ reply, candidates, text, steps }).toEqual({
+					reply,
+					candidates: [],
+					text: DRAFT,
+					steps: 1,
+				});
+				expect(said).toEqual([expect.stringContaining("was left out")]);
+			}
+		});
+
+		it("the other wordings of the same answer stay", async () => {
+			const [hostile = ""] = HOSTILE;
+			const fair = Object.values(FAIR);
+			const { said, candidates } = await suggest(
+				[hostile, ...fair],
+				"wordings",
+			);
+			expect(candidates).toEqual(fair);
+			expect(said).toEqual([expect.stringContaining("was left out")]);
+		});
+	});
+
 	it("drops the cuts and the findings for them when the other device deletes them", async () => {
 		const opened = await open();
 		const { own, get, run, answerWith, saveElsewhere } = opened;

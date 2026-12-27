@@ -8,6 +8,7 @@ import {
 	Compartment,
 	EditorState,
 	type Extension,
+	MapMode,
 	type Text,
 	Transaction,
 } from "@codemirror/state";
@@ -28,7 +29,9 @@ import { applyEdits, carryEdits, carryOffset } from "@/lib/editor/carry-edits";
 import { blocksInRamp, focusBlurStyle } from "@/lib/editor/focus-blur";
 import { activeFocusRange, type FocusScope } from "@/lib/editor/focus-range";
 import type { FormatCommand } from "@/lib/editor/format";
-import type { EditorHandle } from "@/lib/editor/handle";
+import type { EditorChange, EditorHandle } from "@/lib/editor/handle";
+import { HeldPlaces } from "@/lib/editor/held-places";
+import { tellImagePlaceIsGone } from "@/lib/editor/image-upload";
 import {
 	caretInCanonical,
 	caretOffsetIn,
@@ -81,7 +84,7 @@ export type CodeMirrorEditorHandle = EditorHandle & {
 
 type CodeMirrorEditorProps = {
 	vimEnabled: boolean;
-	onChange?: () => void;
+	onChange?: (change?: EditorChange) => void;
 	onVimModeChange?: (mode: VimSubMode) => void;
 	className?: string;
 	bridgeSession?: BridgeSession | null;
@@ -388,33 +391,44 @@ function applyCmFormat(
 }
 
 /**
- * Upload an image, then insert a canonical `![alt](url)` reference at `pos`. The
- * upload is async, so it reads the view back from the ref on resolve (the view
- * may have unmounted or the doc shifted). `uploadImage` already toasts + rethrows
- * on failure, so a failed upload silently leaves the doc untouched.
+ * Upload an image, then insert a canonical `![alt](url)` reference at `pos`,
+ * which moves with the text while the upload runs. The caret and the focus stay
+ * where the writer has them. `uploadImage` already toasts + rethrows on failure,
+ * so a failed upload silently leaves the doc untouched.
  */
 function insertUploadedImage(
 	viewRef: { current: EditorView | null },
+	places: HeldPlaces,
 	uploader: (file: File | Blob) => Promise<{ url: string; alt: string }>,
 	file: File | Blob,
 	pos: number,
 ): void {
+	const place = places.hold(pos);
 	void uploader(file)
 		.then(({ url, alt }) => {
+			const at = places.take(place);
 			const view = viewRef.current;
 			if (!view) return;
-			const insert = `![${alt}](${url})`;
-			const at = Math.min(pos, view.state.doc.length);
-			view.dispatch({
-				changes: { from: at, insert },
-				selection: { anchor: at + insert.length },
+			if (at === null || view.state.readOnly) {
+				tellImagePlaceIsGone();
+				return;
+			}
+			const changes = view.state.changes({
+				from: at,
+				insert: `![${alt}](${url})`,
 			});
-			view.focus();
+			view.dispatch({
+				changes,
+				selection: view.state.selection.map(changes, 1),
+				userEvent: IMAGE_PASTE,
+			});
 		})
 		.catch(() => {
 			// uploadImage already surfaced a toast; nothing to insert.
 		});
 }
+
+const IMAGE_PASTE = "input.paste.image";
 
 type VimApi = {
 	defineAction: (name: string, fn: () => void) => void;
@@ -485,6 +499,7 @@ export const CodeMirrorEditor = forwardRef<
 ) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const viewRef = useRef<EditorView | null>(null);
+	const placesRef = useRef(new HeldPlaces());
 	const heldTextRef = useRef<Text | undefined>(undefined);
 	const snapshotRef = useRef<{ doc: Text; text: TextSnapshot } | null>(null);
 	const onChangeRef = useRef(onChange);
@@ -529,6 +544,9 @@ export const CodeMirrorEditor = forwardRef<
 
 		const updateListener = EditorView.updateListener.of((update) => {
 			if (!update.docChanged) return;
+			placesRef.current.move((at, side) =>
+				update.changes.mapPos(at, side, MapMode.TrackDel),
+			);
 			const programmatic = update.transactions.some((tr) =>
 				tr.annotation(bridgeOrigin),
 			);
@@ -540,7 +558,10 @@ export const CodeMirrorEditor = forwardRef<
 					false,
 				);
 			} finally {
-				onChangeRef.current?.();
+				const structural = update.transactions.some((tr) =>
+					tr.isUserEvent(IMAGE_PASTE),
+				);
+				onChangeRef.current?.({ structural });
 			}
 		});
 
@@ -581,6 +602,7 @@ export const CodeMirrorEditor = forwardRef<
 						event.preventDefault();
 						insertUploadedImage(
 							viewRef,
+							placesRef.current,
 							uploader,
 							imageFile,
 							view.state.selection.main.head,
@@ -609,7 +631,7 @@ export const CodeMirrorEditor = forwardRef<
 					const pos =
 						view.posAtCoords({ x: event.clientX, y: event.clientY }) ??
 						view.state.selection.main.head;
-					insertUploadedImage(viewRef, uploader, file, pos);
+					insertUploadedImage(viewRef, placesRef.current, uploader, file, pos);
 					return true;
 				},
 				// Clicking a comment highlight opens that comment in the panel
@@ -738,6 +760,7 @@ export const CodeMirrorEditor = forwardRef<
 			const current = view.state.doc.toString();
 			if (current === normalized) return;
 
+			placesRef.current.move(() => null);
 			programmaticRef.current = true;
 			view.dispatch({
 				changes: {
@@ -888,7 +911,7 @@ export const CodeMirrorEditor = forwardRef<
 		getCmView() {
 			return viewRef.current;
 		},
-		flags: codeMirrorFlagEditing(() => viewRef.current),
+		flags: codeMirrorFlagEditing(() => viewRef.current, placesRef.current),
 		checks: codeMirrorChecks(() => viewRef.current),
 		metaphor: {
 			reveal() {

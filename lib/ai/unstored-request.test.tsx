@@ -10,11 +10,22 @@ import type { HistoryController } from "@/lib/history/use-document-history";
 const DOC_ID = "draft" as Id<"documents">;
 const DRAFT = "A draft.\n";
 const HALF_AN_HOUR = 30 * 60_000;
-const server = vi.hoisted(() => {
+type Server = {
+	review: () => Promise<void>;
+	run: {
+		status: string;
+		errorCode?: string;
+		output?: string;
+		applicable?: boolean;
+	} | null;
+	called: string[];
+};
+const server = vi.hoisted((): Server => {
 	vi.stubEnv("NEXT_PUBLIC_CONVEX_SITE_URL", "https://recto.test");
 	return {
-		review: async (): Promise<void> => {},
-		run: null as { status: string; errorCode?: string } | null,
+		review: async () => {},
+		run: null,
+		called: [],
 	};
 });
 
@@ -28,6 +39,7 @@ vi.mock("convex/react", () => {
 			getFunctionName(query) === "ai/runs:get" ? server.run : null,
 	};
 	const mutate = async (name: string) => {
+		server.called.push(name);
 		if (name === "ai/runs:cancel") {
 			return { cancelled: false, reason: "not_found" };
 		}
@@ -55,8 +67,9 @@ const controller = {
 	getRecordedText: () => DRAFT,
 	hasPendingWrites: false,
 	hasQueuedWrites: () => false,
-	commitProgrammatic: () => "rewrite",
 } as Partial<HistoryController> as HistoryController;
+const commitProgrammatic = vi.fn(() => "rewritten");
+Object.assign(controller, { commitProgrammatic });
 
 type Request = {
 	status: string;
@@ -185,6 +198,7 @@ describe("a rewrite that cannot go into the draft", () => {
 	beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
 	afterEach(() => {
 		server.run = null;
+		commitProgrammatic.mockClear();
 		vi.unstubAllGlobals();
 	});
 
@@ -221,9 +235,12 @@ describe("a rewrite that cannot go into the draft", () => {
 		await request.close();
 	});
 
+	const WITH_IMAGE = "A ![](https://c.example/x) draft";
+
 	it.each([
 		["that would hide the rest of the draft", "<script>"],
 		["with no words", " \n"],
+		["that adds an image", WITH_IMAGE],
 	])("leaves the way free for the next one after a reply %s", async (_, reply) => {
 		const replies = [reply, "A better draft"];
 		vi.stubGlobal("fetch", async () => {
@@ -250,6 +267,38 @@ describe("a rewrite that cannot go into the draft", () => {
 		const request = await open(() => useTransformRequest());
 		await request.send();
 		expect(request.status()).toBe("outcome-unknown");
+		await request.close();
+	});
+
+	it("is settled on the server when it adds an image, so that it can be sent again", async () => {
+		server.run = { status: "succeeded" };
+		vi.stubGlobal("fetch", async () => new Response(WITH_IMAGE));
+		const request = await open(() => useTransformRequest());
+		server.called.length = 0;
+		await request.send();
+		expect(request.status()).toBe("error");
+		expect(request.error()).toContain("added or changed a link, an image");
+		expect(server.called).toEqual(["ai/runs:acknowledge"]);
+		expect(commitProgrammatic).not.toHaveBeenCalled();
+		await request.close();
+	});
+
+	it("is refused after a lost reply too when it adds an image", async () => {
+		vi.stubGlobal("fetch", async () => {
+			throw new TypeError("Connection lost");
+		});
+		const request = await open(() => useTransformRequest());
+		await request.send();
+		expect(request.status()).toBe("outcome-unknown");
+		server.run = {
+			status: "succeeded",
+			applicable: true,
+			output: WITH_IMAGE,
+		};
+		await request.checkStatus();
+		expect(request.status()).toBe("error");
+		expect(request.error()).toContain("added or changed a link, an image");
+		expect(commitProgrammatic).not.toHaveBeenCalled();
 		await request.close();
 	});
 

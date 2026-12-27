@@ -41,6 +41,7 @@ import {
 	HistoryPanel,
 	type HistoryView,
 } from "@/components/history/history-panel";
+import { OpeningPage } from "@/components/opening-page";
 import { OutlinePanel } from "@/components/outline/outline-panel";
 import { OverflowPanel } from "@/components/overflow/overflow-panel";
 import { CommentsPanel } from "@/components/review/comments-panel";
@@ -53,7 +54,6 @@ import { SyncStatusBar } from "@/components/sync/sync-status-bar";
 import { Toaster } from "@/components/toaster";
 import { TopFormatToolbar } from "@/components/top-format-toolbar";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { ViewMenu } from "@/components/view-menu";
 import { EditorLoading } from "@/components/workspace/editor-loading";
 import { RenderPaneNode } from "@/components/workspace/render-pane-node";
@@ -1242,11 +1242,7 @@ function StudioWorkspace() {
 	}, [actions, openPalette, setDocumentSwitcherOpen, workspace]);
 
 	if (loading || !workspace) {
-		return (
-			<div className="flex min-h-dvh items-center justify-center">
-				<Skeleton className="h-8 w-32 rounded-[var(--radius-md)]" />
-			</div>
-		);
+		return <OpeningPage />;
 	}
 
 	const showEmpty =
@@ -1777,11 +1773,7 @@ export function StudioShell() {
 	}, [authLoading, isAuthenticated, router]);
 
 	if (authLoading || !isAuthenticated) {
-		return (
-			<div className="flex min-h-dvh items-center justify-center">
-				<Skeleton className="h-8 w-32 rounded-[var(--radius-md)]" />
-			</div>
-		);
+		return <OpeningPage />;
 	}
 
 	return (

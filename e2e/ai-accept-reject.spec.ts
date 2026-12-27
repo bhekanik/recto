@@ -8,6 +8,7 @@ import {
 	gotoStudio,
 	runPaletteAction,
 	switchMode,
+	turnOnAssist,
 } from "./support/helpers";
 
 const TITLE = `${E2E_PREFIX}ai-transform`;
@@ -19,11 +20,11 @@ const SENTENCE = "Teh quick brown fox jump over the lazi dog.";
  * "Fix grammar" transform (real OpenRouter call through the app's own route),
  * keep the result, then a single Undo restores the original text.
  *
- * Env requirement: OPENROUTER_API_KEY must be valid in the NEXT process env
- * (.env.local locally, CI secret in CI) — `app/api/ai/transform` proxies
- * OpenRouter server-side and surfaces an error state in the popover without
- * it. When that happens this spec SKIPS rather than mocking the LLM — a smoke
- * test against a mock proves nothing.
+ * Env requirement: the Convex deployment needs a valid OPENROUTER_API_KEY and
+ * the e2e user in AI_UNMETERED_USER_IDS. Set OPENROUTER_API_KEY for this
+ * process too (.env.local) to say that it has them. Without it, or when the
+ * request fails, this spec SKIPS rather than mocking the LLM — a smoke test
+ * against a mock proves nothing.
  *
  * Harness notes (learned the hard way):
  *  - The app's CodeMirror ships no default keymap, so Home/End are native
@@ -38,6 +39,10 @@ const SENTENCE = "Teh quick brown fox jump over the lazi dog.";
 test("AI transform accept then undo restores the original", async ({
 	page,
 }) => {
+	test.skip(
+		!process.env.OPENROUTER_API_KEY,
+		"needs a Convex deployment with an OpenRouter key",
+	);
 	// Live LLM round-trip — allow well beyond the default spec timeout.
 	test.setTimeout(180_000);
 
@@ -73,9 +78,7 @@ test("AI transform accept then undo restores the original", async ({
 		}
 	}).toPass({ timeout: 30_000 });
 
-	// AI is opt-in and default-OFF; each test starts from a fresh context, so
-	// this toggle deterministically turns it ON.
-	await runPaletteAction(page, "Turn on Assist");
+	await turnOnAssist(page);
 
 	// Select exactly the sentence (caret sits at the document end), then
 	// summon the transform with its keyboard chord.
@@ -106,7 +109,7 @@ test("AI transform accept then undo restores the original", async ({
 		await deleteDocumentByTitle(page, TITLE);
 		test.skip(
 			true,
-			`AI transform errored — is OPENROUTER_API_KEY set for the app server? (${message ?? "no message"})`,
+			`AI transform errored — is OPENROUTER_API_KEY set on the Convex deployment? (${message ?? "no message"})`,
 		);
 	}
 

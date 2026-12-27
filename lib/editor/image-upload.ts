@@ -5,6 +5,13 @@ export function isImageFile(file: File | Blob): boolean {
 	return file.type.startsWith("image/");
 }
 
+export function tellImagePlaceIsGone(): void {
+	toast(
+		"Image not added because the text around it changed. Add it again.",
+		"error",
+	);
+}
+
 type UploadImageArgs = {
 	file: File | Blob;
 	/** Convex HTTP-actions origin (`NEXT_PUBLIC_CONVEX_SITE_URL`). */

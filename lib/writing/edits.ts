@@ -1,4 +1,5 @@
 import { type Edit, halfMarksFinder } from "../markdown/cut-marks";
+import { harmlessWords, targetKeeper } from "../markdown/kept-markup";
 import {
 	type Surroundings,
 	spliceBack,
@@ -167,6 +168,51 @@ export function addingAll(
 			next;
 	}
 	return next;
+}
+
+export function withoutNewTargets(
+	state: WritingState,
+	texts: readonly string[],
+	scope: AlternativeGroup["scope"],
+	range: { from: number; to: number },
+	markdown: string,
+): string[] {
+	const isHarmless = harmlessWords(markdown, range);
+	const doubtful = texts.map(onOneLine).filter((text) => !isHarmless(text));
+	if (doubtful.length === 0) return [...texts];
+	const isHere = ({ detached, location, length }: AlternativeGroup) =>
+		!detached && location === range.from && location + length === range.to;
+	const groups = state.alternatives.filter(isHere);
+	const known = groups.flatMap(({ candidates }) => candidates);
+	const { draft, shift } = surroundings(
+		markdown,
+		range,
+		[...doubtful, ...known.map(({ text }) => text)],
+		{ isLocal: true },
+	);
+	const [from, to] = [range.from - shift, range.to - shift];
+	const local = {
+		...emptyWritingState(),
+		alternatives: groups.map((group) => ({ ...group, location: from })),
+	};
+	const keeps = targetKeeper(draft, markdown);
+	const isKept = (text: string) => {
+		if (!keeps(draft.slice(0, from) + text + draft.slice(to))) return false;
+		const added = adding(local, text, "ai", scope, from, to, draft, () =>
+			crypto.randomUUID(),
+		);
+		const group = added?.alternatives[0];
+		const wording = group?.candidates.find((one) => one.text === text);
+		const chosen =
+			added && group && wording
+				? choosing(added, wording.id, group.id, draft)
+				: null;
+		return !chosen || keeps(chosen.markdown);
+	};
+	return texts.filter((typed) => {
+		const text = onOneLine(typed);
+		return isHarmless(text) || isKept(text);
+	});
 }
 
 /**

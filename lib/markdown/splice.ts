@@ -1,4 +1,4 @@
-import type { Nodes, Root } from "mdast";
+import type { Definition, Nodes, Root } from "mdast";
 
 import {
 	applied,
@@ -387,24 +387,47 @@ function spliceIn(
 	return null;
 }
 
+function standaloneDefinition(node: Definition, raw: string): string | null {
+	if (!/[\r\n]/.test(raw)) return raw;
+	const suffix = stringifyMdast({
+		type: "root",
+		children: [{ ...node, identifier: "x", label: "x" }],
+	})
+		.replace(/\r?\n$/, "")
+		.slice("[x]".length);
+	const source = `[ ${node.identifier} ]${suffix}`;
+	const { children } = parseMarkdown(source);
+	const [copy] = children;
+	return children.length === 1 &&
+		copy?.type === "definition" &&
+		copy.identifier === node.identifier &&
+		copy.url === node.url &&
+		copy.title === node.title
+		? source
+		: null;
+}
+
 function definitionsIn(root: Readonly<Root>, markdown: string) {
 	const definitions: (Range & {
 		identifier: string;
-		source: string;
+		source: string | null;
 		isNote: boolean;
 	})[] = [];
-	const walk = (node: Nodes) => {
+	const walk = (node: Nodes, nested = false) => {
 		if (node.type === "definition" || node.type === "footnoteDefinition") {
 			const { identifier } = node;
-			const source =
-				node.type === "definition"
-					? markdown.slice(rangeOf(node).from, rangeOf(node).to)
-					: `[^${identifier}]: x`;
+			const { from, to } = rangeOf(node);
+			const raw = markdown.slice(from, to);
 			const isNote = node.type === "footnoteDefinition";
-			definitions.push({ ...rangeOf(node), identifier, source, isNote });
+			const source = isNote
+				? `[^${identifier}]: x`
+				: nested
+					? standaloneDefinition(node, raw)
+					: raw;
+			definitions.push({ from, to, identifier, source, isNote });
 		}
 		if ("children" in node && !TEXT_BLOCKS.has(node.type))
-			for (const child of node.children) walk(child);
+			for (const child of node.children) walk(child, node.type !== "root");
 	};
 	walk(root);
 	return definitions;
@@ -413,6 +436,7 @@ function definitionsIn(root: Readonly<Root>, markdown: string) {
 /** `text` in the letters an `identifier` has, with no spaces or quote marks. */
 function labelled(text: string): string {
 	return text
+		.replaceAll("\0", "\uFFFD")
 		.toLowerCase()
 		.toUpperCase()
 		.toLowerCase()
@@ -452,17 +476,19 @@ function surroundingsOf(
 	definitions: ReturnType<typeof definitionsIn>,
 	range: Range,
 	texts: readonly string[],
+	isLocal = false,
 ) {
 	const first = units.findLastIndex(({ from }) => from <= range.from);
 	const last = units.findIndex(({ to }) => to >= range.to);
 	const [start, stop] = [units[first], units[last]];
-	const isWide =
+	const mayReachFar =
 		!start ||
 		!stop ||
 		[markdown.slice(range.from, range.to), ...texts].some((part) =>
 			DEFINITION.test(part),
 		) ||
 		definitions.some(({ from, to }) => from < stop.to && start.from < to);
+	const isWide = mayReachFar && !isLocal;
 
 	const [previous, next] = [units[first - 1], units[last + 1]];
 	const isLed =
@@ -471,14 +497,29 @@ function surroundingsOf(
 		(previous.isList || !isApart(markdown, previous, start));
 	const isFollowed =
 		next && stop && (next.isList || !isApart(markdown, stop, next));
-	const from = isWide ? 0 : isLed ? previous.from : start.from;
-	const to = isWide ? markdown.length : isFollowed ? next.to : stop.to;
+	const from = isWide || !start ? 0 : isLed ? previous.from : start.from;
+	const to = isWide || !stop ? markdown.length : isFollowed ? next.to : stop.to;
 	const slice = markdown.slice(from, to);
 	const known = labelled(slice + texts.join(""));
-	const sources = definitions
-		.filter(({ identifier }) => known.includes(`${labelled(identifier)}]`))
-		.map(({ source }) => source)
-		.join("\n\n");
+	const used = definitions.filter(({ identifier }) =>
+		known.includes(`${labelled(identifier)}]`),
+	);
+	if (used.some(({ source }) => source === null)) {
+		return {
+			isWide: true,
+			first,
+			last,
+			start,
+			stop,
+			from: 0,
+			to: markdown.length,
+			slice: markdown,
+			sources: markdown,
+			lead: "",
+			tail: "\n\nx",
+		};
+	}
+	const sources = used.map(({ source }) => source).join("\n\n");
 	const lead = from === 0 ? "" : "x\n\n";
 	const tail = `\n\nx${isWide ? "" : `\n\n${sources}`}`;
 	return {
@@ -504,6 +545,7 @@ export function surroundings(
 	markdown: string,
 	range: Range,
 	texts: readonly string[],
+	{ isLocal = false } = {},
 ): Surroundings {
 	const root = bodyOf(readTree(markdown), markdown);
 	const units = unitsIn(root, markdown);
@@ -513,9 +555,10 @@ export function surroundings(
 	const { from, slice, sources, lead, tail } = surroundingsOf(
 		markdown,
 		units,
-		definitions.filter((one) => !one.isNote || !isAround(one)),
+		definitions.filter((one) => !(one.isNote || isLocal) || !isAround(one)),
 		range,
 		texts,
+		isLocal,
 	);
 	return {
 		draft: lead + slice + tail,
