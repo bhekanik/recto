@@ -1,5 +1,4 @@
 import { ConvexError } from "convex/values";
-import { z } from "zod";
 
 export type AiErrorCode =
 	| "account_deletion_in_progress"
@@ -30,14 +29,26 @@ export function aiError(code: AiErrorCode, message: string): never {
 	throw new ConvexError({ code, message });
 }
 
-const errorDataSchema = z.object({
-	data: z.object({ code: z.string(), message: z.string().optional() }),
-});
+type AiErrorData = { code: string; message?: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isAiErrorData(value: unknown): value is AiErrorData {
+	return (
+		isRecord(value) &&
+		typeof value.code === "string" &&
+		(value.message === undefined || typeof value.message === "string")
+	);
+}
+
+function errorData(error: unknown): AiErrorData | null {
+	return isRecord(error) && isAiErrorData(error.data) ? error.data : null;
+}
 
 export function errorCode(error: Error): string {
-	return (
-		errorDataSchema.safeParse(error).data?.data.code ?? "ai_provider_failed"
-	);
+	return errorData(error)?.code ?? "ai_provider_failed";
 }
 
 export function isTextTooLong(error: Error): boolean {
@@ -45,7 +56,7 @@ export function isTextTooLong(error: Error): boolean {
 }
 
 export function errorMessage(error: Error): string {
-	return errorDataSchema.safeParse(error).data?.data.message ?? error.message;
+	return errorData(error)?.message ?? error.message;
 }
 
 export function httpStatusForAiError(error: Error): number {

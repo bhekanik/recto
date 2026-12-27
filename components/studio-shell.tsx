@@ -19,37 +19,15 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { AccountMenu } from "@/components/account-menu";
-import { AiConsentDialog } from "@/components/ai/ai-consent-dialog";
-import { AiReviewPanel } from "@/components/ai/ai-review-panel";
-import { AiTransformPopover } from "@/components/ai/ai-transform-popover";
-import { AssistKeyDialog } from "@/components/ai/assist-key-dialog";
-import {
-	ASSIST_FOCUS_ID,
-	AssistPanel,
-	showsInDraft,
-} from "@/components/ai/assist-panel";
-import { RelatedPassagesPanel } from "@/components/ai/related-passages-panel";
 import { AskHost } from "@/components/ask-host";
-import { CommandPalette, type Unavailable } from "@/components/command-palette";
-import { DeleteAccountDialog } from "@/components/delete-account-dialog";
-import { DocumentSwitcher } from "@/components/document-switcher";
+import type { Unavailable } from "@/components/command-palette";
 import { EmptyState } from "@/components/empty-state";
-import { FlagNoteField } from "@/components/flags/flag-note-field";
-import { NotesPanel } from "@/components/flags/notes-panel";
 import { MacAppNudge } from "@/components/handoff/mac-app-nudge";
-import {
-	HistoryPanel,
-	type HistoryView,
-} from "@/components/history/history-panel";
+import type { HistoryView } from "@/components/history/history-panel";
+import { LazyDialog } from "@/components/lazy-dialog";
 import { OpeningPage } from "@/components/opening-page";
-import { OutlinePanel } from "@/components/outline/outline-panel";
-import { OverflowPanel } from "@/components/overflow/overflow-panel";
-import { CommentsPanel } from "@/components/review/comments-panel";
-import { ReviewSurface } from "@/components/review/review-surface";
-import { ShareDialog } from "@/components/share-dialog";
 import { ShareMenu } from "@/components/share-menu";
-import { ShortcutsDialog } from "@/components/shortcuts-dialog";
-import { SidePanel } from "@/components/side-panel";
+import { SidePanelOpening } from "@/components/side-panel-opening";
 import { SyncStatusBar } from "@/components/sync/sync-status-bar";
 import { Toaster } from "@/components/toaster";
 import { TopFormatToolbar } from "@/components/top-format-toolbar";
@@ -58,14 +36,15 @@ import { ViewMenu } from "@/components/view-menu";
 import { EditorLoading } from "@/components/workspace/editor-loading";
 import { OpeningDocument } from "@/components/workspace/opening-document";
 import { RenderPaneNode } from "@/components/workspace/render-pane-node";
-import { AlternativesPanel } from "@/components/writing/alternatives-panel";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { ASSIST_FOCUS_ID, showsInDraft } from "@/lib/ai/assist";
 import {
 	ASSIST_KEY_NEEDED_EVENT,
 	explainAiError,
 } from "@/lib/ai/explain-error";
 import { dispatchOpenSearch } from "@/lib/editor/codemirror";
+import { editorForMode } from "@/lib/editor/load";
 import {
 	EMAIL_FIELDS_EVENT,
 	HISTORY_REDO_EVENT,
@@ -93,6 +72,7 @@ import {
 } from "@/lib/keyboard/app-shortcuts";
 import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import { useLazyModule } from "@/lib/loading/lazy-module";
+import { whenIdle } from "@/lib/loading/when-idle";
 import { readingTimeMinutes } from "@/lib/markdown";
 import { headingsWithFlags } from "@/lib/outline/flagged-headings";
 import { useOverflowMoves } from "@/lib/overflow/use-overflow-moves";
@@ -106,6 +86,7 @@ import { writingCheckUi } from "@/lib/proofing/load";
 import { forgetAccount } from "@/lib/studio/account-data";
 import { createActionMap } from "@/lib/studio/action-map";
 import { latestDocumentId } from "@/lib/studio/latest-document";
+import { loadStudioUi, studioDialogs, studioPanels } from "@/lib/studio/load";
 import { StudioSettingsProvider } from "@/lib/studio/settings-context";
 import { SIDE_TOOLS, type SideTool } from "@/lib/studio/settings-schema";
 import { useAiFeatures } from "@/lib/studio/use-ai-features";
@@ -274,6 +255,13 @@ function StudioWorkspace() {
 	const isMobileRef = useRef(isMobile);
 	isMobileRef.current = isMobile;
 	const activeDocId = activeLeaf?.documentId ?? null;
+	const panels = useLazyModule(studioPanels);
+	const activeEditor = useLazyModule<unknown>(editorForMode(activeMode));
+	const isOpeningEditor = loading || (activeDocId !== null && !activeEditor);
+	useEffect(() => {
+		if (isOpeningEditor) return;
+		return whenIdle(() => void loadStudioUi());
+	}, [isOpeningEditor]);
 	const isMac = isMacOSPlatform();
 	const canOpenInMacApp = isMac && activeDocId !== null;
 
@@ -1278,39 +1266,43 @@ function StudioWorkspace() {
 						: "off";
 	const retryAssist =
 		retrySharing ?? (isConsentUnknown && consentError ? retryConsent : null);
-	const assistResult =
-		lab.review && !lab.review.walk ? (
-			resultsUi ? (
-				<resultsUi.FindingsPanel
-					review={lab.review}
-					lab={{
-						...lab,
-						showFinding: (index) => goFromPanel(() => lab.showFinding(index)),
-					}}
-				/>
-			) : null
-		) : assistView === "review" && aiReview.state !== "idle" ? (
-			<AiReviewPanel
-				review={aiReview}
-				onRetry={reviewDraft}
-				onOpenReview={() => {
-					leaveAssist();
-					setSideTool("comments");
-					if (hasOpenBranches) setReviewOpen(true);
+	const assistResult = !panels ? null : lab.review && !lab.review.walk ? (
+		resultsUi ? (
+			<resultsUi.FindingsPanel
+				review={lab.review}
+				lab={{
+					...lab,
+					showFinding: (index) => goFromPanel(() => lab.showFinding(index)),
 				}}
 			/>
-		) : assistView === "related" ? (
-			<RelatedPassagesPanel
-				activeDocumentId={activeDocId}
-				getSourceMarkdown={getSavedMarkdown}
-				getQueryText={getActiveCaretSection}
-				getSourceNodeId={() => activeHistoryRef.current?.currentNodeId ?? null}
-				onOpenPassage={(documentId, charStart) =>
-					goFromPanel(() => openRelatedPassage(documentId, charStart))
-				}
-				onRefresh={handleReindex}
-			/>
-		) : null;
+		) : null
+	) : assistView === "review" && aiReview.state !== "idle" ? (
+		<panels.AiReviewPanel
+			review={aiReview}
+			onRetry={reviewDraft}
+			onOpenReview={() => {
+				leaveAssist();
+				setSideTool("comments");
+				if (hasOpenBranches) setReviewOpen(true);
+			}}
+		/>
+	) : assistView === "related" ? (
+		<panels.RelatedPassagesPanel
+			activeDocumentId={activeDocId}
+			getSourceMarkdown={getSavedMarkdown}
+			getQueryText={getActiveCaretSection}
+			getSourceNodeId={() => activeHistoryRef.current?.currentNodeId ?? null}
+			onOpenPassage={(documentId, charStart) =>
+				goFromPanel(() => openRelatedPassage(documentId, charStart))
+			}
+			onRefresh={handleReindex}
+		/>
+	) : null;
+	const closeWordings = () => {
+		alternatives.restore();
+		alternatives.close();
+		dispatchFocusEditor();
+	};
 	const chromeHidden = zen && !chromeRevealed;
 	const hasSaveFailed = Boolean(activeSync?.blockedWrite);
 	// Quiet chrome fades slowly out and quickly back, like the Mac app. The status
@@ -1507,117 +1499,123 @@ function StudioWorkspace() {
 							/>
 						)}
 					</main>
-					<SidePanel
-						tool={sideTool}
-						tools={tools}
-						task={
-							alternatives.targets && activeDocIsOwned
-								? {
-										title: "Wordings",
-										body: (
-											<AlternativesPanel
-												key={JSON.stringify(alternatives.targets)}
-												alternatives={alternatives}
-												suggest={effectiveAiEnabled ? lab.suggest : undefined}
-												suggesting={lab.busy?.kind === "suggest"}
-											/>
-										),
-										onClose: () => {
-											alternatives.restore();
-											alternatives.close();
-											dispatchFocusEditor();
-										},
-									}
-								: null
-						}
-						onToolChange={chooseTool}
-						onClose={closeSidePanel}
-						bodies={{
-							outline: (
-								<OutlinePanel
-									headings={outline}
-									flaggedHeadings={flaggedHeadings}
-									onJumpToHeading={(index) =>
-										goFromPanel(() => {
-											jumpToHeading(index);
-											dispatchFocusEditor();
-										})
-									}
-								/>
-							),
-							notes: (
-								<NotesPanel
-									flags={flagState.flags}
-									onGoTo={(index) =>
-										goFromPanel(() => flagState.goToFlag(index))
-									}
-									onResolve={flagState.resolveFlag}
-								/>
-							),
-							overflow: (
-								<OverflowPanel
-									notes={overflowNotes}
-									onMoveIntoDraft={(from, text) =>
-										void overflowMoves.moveIntoDraft(from, text)
-									}
-								/>
-							),
-							comments: activeDocId && (
-								<CommentsPanel
-									key={activeDocId}
-									documentId={activeDocId}
-									isOwner={activeDocIsOwned}
-									draft={commentDraft}
-									focusedCommentId={focusedCommentId}
-									onClearFocusedComment={() => setFocusedCommentId(null)}
-									onClearDraft={() => setCommentDraft(null)}
-									onJumpToComment={(anchor) =>
-										goFromPanel(() => jumpToComment(anchor))
-									}
-								/>
-							),
-							history: activeDocId && (
-								<HistoryPanel
-									key={`${activeDocId}:${compareNodeId ?? ""}`}
-									documentId={activeDocId}
-									compareWith={compareNodeId}
-									view={historyView}
-									onViewChange={setHistoryView}
-								/>
-							),
-							check: !activeDocId ? null : !checkUi ? (
-								<EditorLoading load={writingCheckUi.load} />
-							) : (
-								<checkUi.CheckPanel
-									key={activeDocId}
-									isPreview={activeMode === "preview"}
-									onGoTo={goFromPanel}
-									canRewrite={activeDocIsOwned}
-									onProofread={
-										canUseLab ? () => runAction("lab-proofread") : undefined
-									}
-								/>
-							),
-							assist: (
-								<AssistPanel
-									availability={assistAvailability}
-									onCheckAgain={retryAssist}
-									busy={lab.busy !== null}
-									reviewFirst={settings.aiTransformMode === "pending"}
-									result={assistResult}
-									savedKeyLast4={savedKeyLast4}
-									onBack={leaveAssist}
-									onReviewFirstChange={settings.toggleAiTransformMode}
-									onRun={(id) =>
-										showsInDraft(id)
-											? goFromPanel(() => runAction(id))
-											: runAction(id)
-									}
-									onManageKey={() => setAssistKeyOpen(true)}
-								/>
-							),
-						}}
-					/>
+					{panels ? (
+						<panels.SidePanel
+							tool={sideTool}
+							tools={tools}
+							task={
+								alternatives.targets && activeDocIsOwned
+									? {
+											title: "Wordings",
+											body: (
+												<panels.AlternativesPanel
+													key={JSON.stringify(alternatives.targets)}
+													alternatives={alternatives}
+													suggest={effectiveAiEnabled ? lab.suggest : undefined}
+													suggesting={lab.busy?.kind === "suggest"}
+												/>
+											),
+											onClose: closeWordings,
+										}
+									: null
+							}
+							onToolChange={chooseTool}
+							onClose={closeSidePanel}
+							bodies={{
+								outline: (
+									<panels.OutlinePanel
+										headings={outline}
+										flaggedHeadings={flaggedHeadings}
+										onJumpToHeading={(index) =>
+											goFromPanel(() => {
+												jumpToHeading(index);
+												dispatchFocusEditor();
+											})
+										}
+									/>
+								),
+								notes: (
+									<panels.NotesPanel
+										flags={flagState.flags}
+										onGoTo={(index) =>
+											goFromPanel(() => flagState.goToFlag(index))
+										}
+										onResolve={flagState.resolveFlag}
+									/>
+								),
+								overflow: (
+									<panels.OverflowPanel
+										notes={overflowNotes}
+										onMoveIntoDraft={(from, text) =>
+											void overflowMoves.moveIntoDraft(from, text)
+										}
+									/>
+								),
+								comments: activeDocId && (
+									<panels.CommentsPanel
+										key={activeDocId}
+										documentId={activeDocId}
+										isOwner={activeDocIsOwned}
+										draft={commentDraft}
+										focusedCommentId={focusedCommentId}
+										onClearFocusedComment={() => setFocusedCommentId(null)}
+										onClearDraft={() => setCommentDraft(null)}
+										onJumpToComment={(anchor) =>
+											goFromPanel(() => jumpToComment(anchor))
+										}
+									/>
+								),
+								history: activeDocId && (
+									<panels.HistoryPanel
+										key={`${activeDocId}:${compareNodeId ?? ""}`}
+										documentId={activeDocId}
+										compareWith={compareNodeId}
+										view={historyView}
+										onViewChange={setHistoryView}
+									/>
+								),
+								check: !activeDocId ? null : !checkUi ? (
+									<EditorLoading load={writingCheckUi.load} />
+								) : (
+									<checkUi.CheckPanel
+										key={activeDocId}
+										isPreview={activeMode === "preview"}
+										onGoTo={goFromPanel}
+										canRewrite={activeDocIsOwned}
+										onProofread={
+											canUseLab ? () => runAction("lab-proofread") : undefined
+										}
+									/>
+								),
+								assist: (
+									<panels.AssistPanel
+										availability={assistAvailability}
+										onCheckAgain={retryAssist}
+										busy={lab.busy !== null}
+										reviewFirst={settings.aiTransformMode === "pending"}
+										result={assistResult}
+										savedKeyLast4={savedKeyLast4}
+										onBack={leaveAssist}
+										onReviewFirstChange={settings.toggleAiTransformMode}
+										onRun={(id) =>
+											showsInDraft(id)
+												? goFromPanel(() => runAction(id))
+												: runAction(id)
+										}
+										onManageKey={() => setAssistKeyOpen(true)}
+									/>
+								),
+							}}
+						/>
+					) : (
+						(sideTool || wordingsOpen) && (
+							<SidePanelOpening
+								isTask={wordingsOpen}
+								takesFocus={wordingsOpen || commentDraft !== null}
+								onClose={wordingsOpen ? closeWordings : closeSidePanel}
+							/>
+						)
+					)}
 				</div>
 
 				{!showEmpty && canUseLab && resultsUi && <resultsUi.LabBar lab={lab} />}
@@ -1645,32 +1643,48 @@ function StudioWorkspace() {
 					</div>
 				)}
 
-				<CommandPalette
+				<LazyDialog
+					module={studioDialogs}
 					open={commandOpen}
-					onOpenChange={setCommandOpen}
-					scope={commandScope}
-					initialQuery={commandQuery}
-					documents={allDocuments}
-					headings={outline}
-					state={actionState}
-					whyUnavailable={whyUnavailable}
-					onRunAction={runAction}
-					onOpenDocument={(id) => {
-						actions.setPaneDocument(workspace.activePaneId, id);
-						dispatchFocusEditor();
-					}}
-					onJumpToHeading={(index) => {
-						jumpToHeading(index);
-						dispatchFocusEditor();
-					}}
-				/>
+					onClose={() => setCommandOpen(false)}
+				>
+					{({ CommandPalette }) => (
+						<CommandPalette
+							open={commandOpen}
+							onOpenChange={setCommandOpen}
+							scope={commandScope}
+							initialQuery={commandQuery}
+							documents={allDocuments}
+							headings={outline}
+							state={actionState}
+							whyUnavailable={whyUnavailable}
+							onRunAction={runAction}
+							onOpenDocument={(id) => {
+								actions.setPaneDocument(workspace.activePaneId, id);
+								dispatchFocusEditor();
+							}}
+							onJumpToHeading={(index) => {
+								jumpToHeading(index);
+								dispatchFocusEditor();
+							}}
+						/>
+					)}
+				</LazyDialog>
 
-				<DocumentSwitcher
+				<LazyDialog
+					module={studioDialogs}
 					open={documentSwitcherOpen}
-					onOpenChange={setDocumentSwitcherOpen}
-					canSplit={!isMobile}
-					documentActions={documentActions}
-				/>
+					onClose={() => setDocumentSwitcherOpen(false)}
+				>
+					{({ DocumentSwitcher }) => (
+						<DocumentSwitcher
+							open={documentSwitcherOpen}
+							onOpenChange={setDocumentSwitcherOpen}
+							canSplit={!isMobile}
+							documentActions={documentActions}
+						/>
+					)}
+				</LazyDialog>
 
 				{!showEmpty && activeDocId && checkUi && (
 					<checkUi.IssueCard
@@ -1685,96 +1699,165 @@ function StudioWorkspace() {
 					/>
 				)}
 
-				<ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+				<LazyDialog
+					module={studioDialogs}
+					open={shortcutsOpen}
+					onClose={() => setShortcutsOpen(false)}
+				>
+					{({ ShortcutsDialog }) => (
+						<ShortcutsDialog
+							open={shortcutsOpen}
+							onOpenChange={setShortcutsOpen}
+						/>
+					)}
+				</LazyDialog>
 
-				{flagState.draft && (
-					<FlagNoteField
-						key={flagState.draft.id}
-						draft={flagState.draft}
-						onWrite={flagState.writeNote}
-						onSave={flagState.saveNote}
-						onClose={flagState.closeDraft}
-					/>
-				)}
-
-				{activeDocId && activeDocIsOwned && (
-					<ShareDialog
-						documentId={activeDocId}
-						title={activeTitle}
-						open={shareDialogOpen}
-						onOpenChange={(open) => {
-							setShareDialogOpen(open);
-							if (!open) dispatchFocusEditor();
-						}}
-					/>
-				)}
-
-				<DeleteAccountDialog
-					open={deleteAccountOpen}
-					onOpenChange={(open) => {
-						setDeleteAccountOpen(open);
-						if (!open) dispatchFocusEditor();
+				<LazyDialog
+					module={studioDialogs}
+					open={flagState.draft !== null}
+					onClose={() => {
+						if (flagState.draft) flagState.closeDraft(flagState.draft.id);
 					}}
-					onDeleted={() => void handleAccountDeleted()}
-				/>
+				>
+					{({ FlagNoteField }) =>
+						flagState.draft && (
+							<FlagNoteField
+								key={flagState.draft.id}
+								draft={flagState.draft}
+								onWrite={flagState.writeNote}
+								onSave={flagState.saveNote}
+								onClose={flagState.closeDraft}
+							/>
+						)
+					}
+				</LazyDialog>
 
 				{activeDocId && activeDocIsOwned && (
-					<ReviewSurface
-						documentId={activeDocId}
+					<LazyDialog
+						module={studioDialogs}
+						open={shareDialogOpen}
+						onClose={() => setShareDialogOpen(false)}
+					>
+						{({ ShareDialog }) => (
+							<ShareDialog
+								documentId={activeDocId}
+								title={activeTitle}
+								open={shareDialogOpen}
+								onOpenChange={(open) => {
+									setShareDialogOpen(open);
+									if (!open) dispatchFocusEditor();
+								}}
+							/>
+						)}
+					</LazyDialog>
+				)}
+
+				<LazyDialog
+					module={studioDialogs}
+					open={deleteAccountOpen}
+					onClose={() => setDeleteAccountOpen(false)}
+				>
+					{({ DeleteAccountDialog }) => (
+						<DeleteAccountDialog
+							open={deleteAccountOpen}
+							onOpenChange={(open) => {
+								setDeleteAccountOpen(open);
+								if (!open) dispatchFocusEditor();
+							}}
+							onDeleted={() => void handleAccountDeleted()}
+						/>
+					)}
+				</LazyDialog>
+
+				{activeDocId && activeDocIsOwned && (
+					<LazyDialog
+						module={studioPanels}
 						open={reviewOpen}
-						onClose={() => {
-							setReviewOpen(false);
-							dispatchFocusEditor();
-						}}
-					/>
+						onClose={() => setReviewOpen(false)}
+					>
+						{({ ReviewSurface }) => (
+							<ReviewSurface
+								documentId={activeDocId}
+								open={reviewOpen}
+								onClose={() => {
+									setReviewOpen(false);
+									dispatchFocusEditor();
+								}}
+							/>
+						)}
+					</LazyDialog>
 				)}
 
 				{effectiveAiEnabled && (
-					<AiTransformPopover
+					<LazyDialog
+						module={studioDialogs}
 						open={aiPopover.open}
-						onOpenChange={(open) => {
-							setAiPopover((p) => ({ ...p, open }));
-							if (!open) {
-								aiTransform.reset();
-								dispatchFocusEditor();
-							}
-						}}
-						selection={aiPopover.selection}
-						state={aiTransform.state}
-						onRun={runAiTransform}
-						onAccept={aiTransform.accept}
-						onReject={aiTransform.reject}
-						onCancel={aiTransform.cancel}
-						onReconcile={() => void aiTransform.reconcile()}
-					/>
+						onClose={() => setAiPopover((p) => ({ ...p, open: false }))}
+					>
+						{({ AiTransformPopover }) => (
+							<AiTransformPopover
+								open={aiPopover.open}
+								onOpenChange={(open) => {
+									setAiPopover((p) => ({ ...p, open }));
+									if (!open) {
+										aiTransform.reset();
+										dispatchFocusEditor();
+									}
+								}}
+								selection={aiPopover.selection}
+								state={aiTransform.state}
+								onRun={runAiTransform}
+								onAccept={aiTransform.accept}
+								onReject={aiTransform.reject}
+								onCancel={aiTransform.cancel}
+								onReconcile={() => void aiTransform.reconcile()}
+							/>
+						)}
+					</LazyDialog>
 				)}
 
 				<AskHost />
 				<Toaster />
 				{macNudgeOpen && <MacAppNudge onClose={closeMacNudge} />}
-				<AiConsentDialog
+				<LazyDialog
+					module={studioDialogs}
 					open={aiConsentOpen}
-					busy={aiConsentBusy}
-					error={aiConsentError}
-					onOpenChange={(open) => {
-						setAiConsentOpen(open);
-						if (!open) setAiConsentError(null);
-					}}
-					onAccept={() => void handleAcceptAiConsent()}
-				/>
-				<AssistKeyDialog
+					onClose={() => setAiConsentOpen(false)}
+				>
+					{({ AiConsentDialog }) => (
+						<AiConsentDialog
+							open={aiConsentOpen}
+							busy={aiConsentBusy}
+							error={aiConsentError}
+							onOpenChange={(open) => {
+								setAiConsentOpen(open);
+								if (!open) setAiConsentError(null);
+							}}
+							onAccept={() => void handleAcceptAiConsent()}
+						/>
+					)}
+				</LazyDialog>
+				<LazyDialog
+					module={studioDialogs}
 					open={assistKeyOpen}
-					savedLast4={savedKeyLast4 ?? null}
-					returnFocus={() =>
-						aiPopover.open ? null : document.getElementById(ASSIST_FOCUS_ID)
-					}
-					onOpenChange={(open) => {
-						setAssistKeyOpen(open);
-						if (!open && !aiPopover.open && sideTool !== "assist") {
-							dispatchFocusEditor();
-						}
-					}}
-				/>
+					onClose={() => setAssistKeyOpen(false)}
+				>
+					{({ AssistKeyDialog }) => (
+						<AssistKeyDialog
+							open={assistKeyOpen}
+							savedLast4={savedKeyLast4 ?? null}
+							returnFocus={() =>
+								aiPopover.open ? null : document.getElementById(ASSIST_FOCUS_ID)
+							}
+							onOpenChange={(open) => {
+								setAssistKeyOpen(open);
+								if (!open && !aiPopover.open && sideTool !== "assist") {
+									dispatchFocusEditor();
+								}
+							}}
+						/>
+					)}
+				</LazyDialog>
 			</div>
 		</StudioSettingsProvider>
 	);

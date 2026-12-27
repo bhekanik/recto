@@ -1787,7 +1787,7 @@ The studio page loaded both editors, the preview, the HTML export and the prose 
 
 ### Consequences
 
-- The first load of the studio is 447 KB of compressed JavaScript. The editor follows.
+- The editor follows the first load of the studio. ADR-57 gives the current size.
 - The preview renders when the writer opens it, not while they type.
 
 ### References
@@ -2194,3 +2194,34 @@ The `errorPage` group in `next.config.ts` puts every first-party module of `app/
 
 - If a Next upgrade changes the chunk name `app/error`, the copies come back. The pages still work. Only the download gets larger.
 - To check, build with source maps and look for `lib/sync/tab-identity.ts` in more than one chunk of `/`.
+
+## ADR-57 — Closed panels, dialogs and menus load after the editor
+
+**Status:** Accepted (2026-12-27). Extends **ADR-47**.
+
+### Context
+
+The first load of `/` was 549 KB of compressed JavaScript. The target is 450 KB. Every side panel, dialog and menu was in it, although all of them are closed when the page opens. One small schema in `convex/ai/errors.ts` also brought the full `zod` library into the browser.
+
+### Decision
+
+1. **`lib/studio/load.ts` holds three modules:** `studioPanels`, `studioDialogs` and `studioMenus`. Each one is a `lazyModule`. The studio loads all three when the active editor is ready and the browser is idle. A writer who opens one sooner starts the load.
+2. **A static import of a panel, dialog or menu puts it back into the first load.** Use `import type` for its types. Add a new one to the `components/studio-*.ts` file it belongs to.
+3. **Keys wait for a dialog that is not there yet.** `LazyDialog` keeps typed keys out of the draft until the dialog can take them. Escape cancels. After 400 ms it says "Opening…". If the load fails, it says so, closes, and the next try loads again.
+4. **The buttons of the menus are in the first load.** `LazyPopover` shows the real button and adds the popover when the writer opens it.
+5. **A side panel that was open at the last visit keeps its place** while its code loads, so the text does not move.
+6. **Code in `convex/` that the browser imports does not use `zod`.** `convex/ai/errors.ts` checks the error data with a type guard.
+
+### Alternatives rejected
+
+- **`next/dynamic`.** It is `React.lazy`, which remembers a failed import. The dialog could not open again until the writer reloads the page, and the failure would replace the studio with the error page. ADR-47 forbids both.
+- **Load the whole studio behind the sign-in check.** It makes the first number much smaller, but a signed-in writer needs the same code and would wait for one more request.
+
+### Consequences
+
+- The first load of `/` is 432 KB of compressed JavaScript. About 247 KB of that is shared with `/login`: Next.js, React, Clerk and Convex.
+- The Markdown and YAML libraries stay in the first load, because the studio must read a document before it can show it (ADR-47).
+
+### References
+
+- [`02-architecture.md`](./02-architecture.md) §6.3
