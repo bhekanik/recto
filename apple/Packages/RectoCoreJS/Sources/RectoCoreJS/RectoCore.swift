@@ -199,6 +199,10 @@ public final class RectoCore: @unchecked Sendable {
         }
     }
 
+    public func labReview(_ json: String, markdown: String, action: String) async throws -> String {
+        try await string("labReview", [.string(json), .string(markdown), .string(action)])
+    }
+
     /// Writing flags in document order. The authority for `Flags`' offsets.
     public func findFlags(_ markdown: String) async throws -> [WritingFlag] {
         try await array("findFlags", [.string(markdown)]) { dictionary in

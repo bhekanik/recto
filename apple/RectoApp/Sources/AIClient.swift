@@ -36,18 +36,23 @@ struct AIClient {
         var range: NSRange { NSRange(location: Int(from), length: Int(to - from)) }
     }
 
-    struct LabFinding: Decodable, Sendable, Equatable {
-        let from: Double
-        let to: Double
+    struct LabFinding: Codable, Sendable, Equatable {
+        let from: Int
+        let to: Int
         let reason: String
         let suggestion: String?
-        var range: NSRange { NSRange(location: Int(from), length: Int(to - from)) }
+        var group: Int?
+        var worn: Bool?
+        var feeling: String?
+        var real: String?
+        var doubt: String?
+        var range: NSRange { NSRange(location: from, length: to - from) }
     }
 
-    struct LabSpan: Decodable, Sendable, Equatable {
-        let from: Double
-        let to: Double
-        var range: NSRange { NSRange(location: Int(from), length: Int(to - from)) }
+    struct LabSpan: Codable, Sendable, Equatable {
+        let from: Int
+        let to: Int
+        var range: NSRange { NSRange(location: from, length: to - from) }
     }
 
     struct ReviewResult: Decodable, Sendable, Equatable {

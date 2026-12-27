@@ -133,7 +133,7 @@ struct CloudDocumentView: View {
                     frontmatter: paneStorage(model).frontmatter, fallbackTitle: model.state.title, theme: styler.theme)
             }
             page(model, styler)
-            if let ai, ai.lab != nil || ai.labState != .idle {
+            if let ai, ai.lab != nil || ai.labState != .idle || ai.labReview?.pass == .metaphors {
                 LabBar(ai: ai, theme: styler.theme)
             }
             if settings.showStatusBar, !zen.hidesChrome {
@@ -493,8 +493,16 @@ struct CloudDocumentView: View {
             .onChange(of: ai?.lab?.cutRanges ?? [], initial: true) { _, ranges in
                 chrome.decorations.proposedCuts = ranges
             }
-            .onChange(of: ai?.labReview?.findings.map(\.range) ?? [], initial: true) { _, ranges in
-                chrome.decorations.findingRanges = ranges
+            .onChange(of: styler.presentation == .preview ? nil : ai?.labReview, initial: true) { _, review in
+                let marks = review?.summary?.marks
+                chrome.decorations.findingRanges = marks == nil ? review?.findings.map(\.range) ?? [] : []
+                chrome.decorations.metaphors = marks.map { marks in
+                    RectoDecorationController.Metaphors(
+                        passage: marks.first { $0.kind == "lab-passage" }?.range,
+                        current: marks.filter { $0.kind == "lab-metaphor-current" }.map(\.range),
+                        quiet: marks.filter { $0.kind == "lab-metaphor-quiet" }.map(\.range),
+                        remaining: marks.filter { $0.kind == "lab-metaphor" }.map(\.range))
+                }
             }
             .onChange(of: model.storage.markdown) { _, text in ai?.followText(text) }
             if let ai, ai.showsRelated, !zen.hidesChrome {
@@ -502,7 +510,7 @@ struct CloudDocumentView: View {
                     panes?.openDocument(passage.documentId, Int(passage.charStart))
                 }
             }
-            if let ai, let review = ai.labReview, !zen.hidesChrome {
+            if let ai, let review = ai.labReview, review.pass != .metaphors, !zen.hidesChrome {
                 FindingsPanel(ai: ai, review: review, theme: styler.theme)
             }
             if showsOverflow, let overflow, !zen.hidesChrome {

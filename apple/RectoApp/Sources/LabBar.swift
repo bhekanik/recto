@@ -24,8 +24,11 @@ struct LabBar: View {
                 } else {
                     summary(lab)
                 }
-            default:
-                EmptyView()
+            case (.idle, nil):
+                if let review = ai.labReview, let summary = review.summary {
+                    MetaphorWalk(ai: ai, review: review, summary: summary)
+                        .id(review.walk?.at)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -69,5 +72,76 @@ struct LabBar: View {
             Button("Cut them") { ai.decideWalkingCut(keep: false) }
             Button("Done", action: ai.dismissLab).keyboardShortcut(.cancelAction)
         }
+    }
+}
+
+private struct MetaphorWalk: View {
+    let ai: AIController
+    let review: AIController.LabReview
+    let summary: AIController.LabReview.Summary
+    @State private var showsView = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let group = review.walk?.at, let answer = review.findings.first(where: { ($0.group ?? 0) == group }) {
+                let choice = review.walk?.decided[group]
+                let status = choice == "keep" ? " · kept" : choice == "rework" ? " · flagged" : ""
+                let words = summary.phrases.map { "“\($0)”" }.joined(separator: " ")
+                Text("\(summary.index + 1) of \(summary.count) · \(words)\(status)")
+                    .fontWeight(.medium)
+                if !answer.reason.isEmpty { Text("Taken literally: \(answer.reason)") }
+                if showsView {
+                    if let feeling = answer.feeling { Text("Feeling: \(feeling)") }
+                    if let real = answer.real { Text("Could it happen? \(real)") }
+                    Text("Assist’s view: \(viewOf(answer))")
+                }
+                Text("Does this picture do the job here?")
+                HStack {
+                    action("Keep it", .keep)
+                    action("Flag to rework", .rework)
+                    if summary.index > 0 { action("Back", .back) }
+                }
+                HStack {
+                    if !showsView { Button("Show Assist’s view") { showsView = true } }
+                    done
+                }
+            } else {
+                if summary.left > 0 {
+                    Text("Metaphors · \(summary.left) to look at")
+                } else {
+                    Text(summary.count == 0 ? "Metaphors · none to stop at" : "Metaphors · all \(summary.count) looked at")
+                }
+                if summary.kept + summary.flagged > 0 {
+                    Text("\(summary.kept) kept · \(summary.flagged) flagged")
+                    if summary.flagged > 0 { Text("Your flags are in Notes.") }
+                }
+                if summary.worn > 0 { Text("Faint marks without a stop · \(summary.worn)") }
+                if review.dropped > 0 { Text("Phrases Recto could not place · \(review.dropped)") }
+                Text("Assist can miss some metaphors.")
+                HStack {
+                    if summary.count > 0 { action(summary.left > 0 ? "Walk through" : "Walk through again", .start) }
+                    done
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .controlSize(.small)
+    }
+
+    private var done: some View {
+        Button("Done", action: ai.dismissReview).keyboardShortcut(.cancelAction)
+    }
+
+    private func action(_ title: String, _ action: AIController.LabReview.Action) -> some View {
+        Button(title) { Task { await ai.moveMetaphor(action, seen: review) } }
+            .disabled(ai.deciding)
+    }
+
+    private func viewOf(_ answer: AIClient.LabFinding) -> String {
+        if let doubt = answer.doubt { return doubt }
+        if answer.real?.range(of: #"(?i)^no\b"#, options: .regularExpression) != nil {
+            return "It found no fault, but the picture could not happen. Look closely."
+        }
+        return "It sees no problem here."
     }
 }

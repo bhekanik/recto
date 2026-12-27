@@ -117,6 +117,22 @@ public final class RectoDecorationController: NSObject {
         didSet { if findingRanges != oldValue { apply() } }
     }
 
+    public struct Metaphors: Equatable {
+        var passage: NSRange?
+        var current, quiet, remaining: [NSRange]
+
+        public init(passage: NSRange?, current: [NSRange], quiet: [NSRange], remaining: [NSRange]) {
+            self.passage = passage
+            self.current = current
+            self.quiet = quiet
+            self.remaining = remaining
+        }
+    }
+
+    public var metaphors: Metaphors? {
+        didSet { if metaphors != oldValue { apply() } }
+    }
+
     /// Cuts a Lab pass proposes, faded so the draft reads as if they were gone.
     public var proposedCuts: [NSRange] = [] {
         didSet { if proposedCuts != oldValue { apply() } }
@@ -248,6 +264,10 @@ public final class RectoDecorationController: NSObject {
         ghostRanges = ghostRanges.compactMap(shift)
         proposedCuts = proposedCuts.compactMap(shift)
         findingRanges = findingRanges.compactMap(shift)
+        if let marks = metaphors {
+            metaphors = Metaphors(passage: marks.passage.flatMap(shift), current: marks.current.compactMap(shift),
+                                  quiet: marks.quiet.compactMap(shift), remaining: marks.remaining.compactMap(shift))
+        }
         // Rendering attributes are laid down against TextKit's own locations;
         // lay them again once this edit has been processed.
         DispatchQueue.main.async { [weak self] in self?.apply() }
@@ -260,11 +280,14 @@ public final class RectoDecorationController: NSObject {
         let text = textView.string as NSString
         clear()
 
-        if let scope = focusDim,
-           let lit = FocusRange.active(in: text, caret: textView.selectedRange().location, scope: scope) {
+        let passage = metaphors?.passage
+        let active = passage ?? focusDim.flatMap {
+            FocusRange.active(in: text, caret: textView.selectedRange().location, scope: $0)
+        }
+        if let lit = active, NSMaxRange(lit) <= text.length {
             litRange = lit
             seam.focusLitRange = lit
-            if scope == .sentence {
+            if passage != nil || focusDim == .sentence {
                 // Only inside the lit lines: the fragments beyond them already
                 // draw dimmed, and a second dim there would all but hide them.
                 let lines = text.lineRange(for: lit)
@@ -299,10 +322,24 @@ public final class RectoDecorationController: NSObject {
                 appliedFlags.append(match.range)
             }
         }
-        seam.underlines = lintMarks
-            .filter { NSMaxRange($0.range) <= text.length && $0.range.length > 0 }
-            .map { MarkdownUnderline(range: $0.range, color: Self.lintColor($0.category, dark: dark)) }
-            + alternativeMarks
+        var underlines: [MarkdownUnderline] = []
+        if let marks = metaphors {
+            for range in marks.current where NSMaxRange(range) <= text.length {
+                setRendering([.backgroundColor: theme.accent.withAlphaComponent(0.24)], for: range)
+                appliedComments.append(range)
+            }
+            for range in marks.remaining + marks.current where NSMaxRange(range) <= text.length {
+                underlines.append(MarkdownUnderline(range: range, color: theme.accent2))
+            }
+            for range in marks.quiet where NSMaxRange(range) <= text.length {
+                underlines.append(MarkdownUnderline(range: range, color: theme.ink3.withAlphaComponent(0.5)))
+            }
+        } else {
+            underlines = lintMarks
+                .filter { NSMaxRange($0.range) <= text.length && $0.range.length > 0 }
+                .map { MarkdownUnderline(range: $0.range, color: Self.lintColor($0.category, dark: dark)) }
+        }
+        seam.underlines = underlines + alternativeMarks
             .filter { NSMaxRange($0.range) <= text.length && $0.range.length > 0 }
             .map { MarkdownUnderline(range: $0.range, color: $0.isOnOriginal ? theme.ink3 : theme.accent) }
             + findingRanges
@@ -372,7 +409,7 @@ public final class RectoDecorationController: NSObject {
 
     /// The message of the lint mark under `point`, if any.
     public func lintMessage(at point: NSPoint) -> String? {
-        guard let textView, !lintMarks.isEmpty || !alternativeMarks.isEmpty else { return nil }
+        guard let textView, metaphors == nil, !lintMarks.isEmpty || !alternativeMarks.isEmpty else { return nil }
         let index = textView.characterIndexForInsertion(at: point)
         guard index != NSNotFound else { return nil }
         let messages = lintMarks

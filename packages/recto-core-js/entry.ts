@@ -25,6 +25,8 @@ import { extractOutline, type OutlineHeading } from "@/lib/outline/extract";
 import { renderPreviewHtml } from "@/lib/preview/render";
 import { currentStreak, type DailyStat } from "@/lib/stats/streak";
 
+import { labReview } from "./lab";
+
 /**
  * Replaced at build time with the package version + git sha. Declared (not
  * imported) so the bundle carries no build-tool code.
@@ -94,6 +96,7 @@ function toLintOptions(
 
 const RectoCore = {
 	version: __RECTO_CORE_VERSION__,
+	labReview,
 
 	documentFields(markdown: string): string {
 		const { meta, frontmatter } = splitFrontmatter(markdown);
