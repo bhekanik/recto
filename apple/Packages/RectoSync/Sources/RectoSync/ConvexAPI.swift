@@ -123,10 +123,6 @@ extension ConvexTransport: RectoAPI {
     async throws -> T
   {
     do {
-      if T.self == ConvexVoid.self {
-        try await client.mutation(name, with: Self.encode(args))
-        return ConvexVoid() as! T
-      }
       return try await client.mutation(name, with: Self.encode(args))
     } catch {
       throw Self.remote(error)
@@ -137,10 +133,6 @@ extension ConvexTransport: RectoAPI {
     async throws -> T
   {
     do {
-      if T.self == ConvexVoid.self {
-        try await client.action(name, with: Self.encode(args))
-        return ConvexVoid() as! T
-      }
       return try await client.action(name, with: Self.encode(args))
     } catch {
       throw Self.remote(error)

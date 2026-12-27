@@ -135,11 +135,15 @@ struct LiveConvexTests {
       config, directory: directory)
 
     let title = "native-spike-\(UUID().uuidString.prefix(8))"
+    let documentUuid = UUID().uuidString
     let created = try await transport.createDocument(
-      title: title, documentUuid: UUID().uuidString)
+      title: title, documentUuid: documentUuid)
     defer {
       Task { try? await transport.remove(documentId: created.documentId) }
     }
+
+    let _: ConvexVoid = try await transport.mutation(
+      ConvexFunction.documentsCreate, args: ["documentUuid": .string(documentUuid)])
 
     // Mirror it, then edit through the real session/outbox path.
     try await sync.mirrorLibrary([
@@ -173,7 +177,8 @@ struct LiveConvexTests {
     let nodes = try await transport.history(documentId: created.documentId).nodes
     #expect(nodes.count == 3)
 
-    try await transport.remove(documentId: created.documentId)
+    let _: ConvexVoid = try await transport.mutation(
+      ConvexFunction.documentsRemove, args: ["documentId": .string(created.documentId)])
     #expect(try await transport.getDocument(documentId: created.documentId) == nil)
   }
 
