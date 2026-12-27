@@ -28,17 +28,17 @@ export type UseFlagsResult = {
 	draft: FlagNoteDraft | null;
 	/** ⌘⇧X: open a note at the caret; the flag lands when it closes. */
 	addFlag: () => void;
-	writeNote: (note: string) => void;
+	writeNote: (id: number, note: string) => void;
 	/**
 	 * Save the draft's note (empty keeps a bare flag) and return to the text.
 	 * False when the text did not take it: the field stays open with the words.
 	 */
-	saveNote: (note: string) => boolean;
+	saveNote: (id: number, note: string) => boolean;
 	/**
 	 * Escape: leave an existing note as it was, or drop a new flag bare.
 	 * Either way, back to the text after the flag.
 	 */
-	closeDraft: () => void;
+	closeDraft: (id: number) => void;
 	goToFlag: (index: number) => void;
 	resolveFlag: (index: number) => void;
 };
@@ -57,6 +57,7 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 	const draftRef = useRef<FlagNoteDraft | null>(null);
 	const noteRef = useRef("");
 	const lastIdRef = useRef(0);
+	const addTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
 	const showDraft = useCallback((next: Omit<FlagNoteDraft, "id"> | null) => {
 		draftRef.current?.place.release();
@@ -67,7 +68,13 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 	}, []);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the document changes
-	useEffect(() => () => showDraft(null), [activeDocId]);
+	useEffect(
+		() => () => {
+			clearTimeout(addTimerRef.current);
+			showDraft(null);
+		},
+		[activeDocId],
+	);
 
 	const flags = useMemo(() => findFlags(markdown), [markdown]);
 
@@ -120,12 +127,13 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 	);
 
 	const saveNote = useCallback(
-		(note: string) => saveDraft(note, true),
+		(id: number, note: string) =>
+			draftRef.current?.id !== id || saveDraft(note, true),
 		[saveDraft],
 	);
 
-	const writeNote = useCallback((note: string) => {
-		noteRef.current = note;
+	const writeNote = useCallback((id: number, note: string) => {
+		if (draftRef.current?.id === id) noteRef.current = note;
 	}, []);
 
 	const openFlag = useCallback(
@@ -148,7 +156,8 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 		// One task later: the editors adopt a caret move from the DOM's
 		// selectionchange, which can still be queued behind this keydown, and
 		// the flag must land where the caret is now, not a keystroke ago.
-		setTimeout(() => {
+		clearTimeout(addTimerRef.current);
+		addTimerRef.current = setTimeout(() => {
 			const flags = getHandle()?.flags;
 			const anchor = flags?.caretAnchor();
 			if (!flags || !anchor) return;
@@ -161,20 +170,23 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 		}, 0);
 	}, [getHandle, saveDraft, showDraft]);
 
-	const closeDraft = useCallback(() => {
-		const current = draftRef.current;
-		if (!current) return;
-		const flags = getHandle()?.flags;
-		const found = findDraft(current);
-		showDraft(null);
-		if (found === null) return;
-		if (current.kind === "new") {
-			flags?.insertAt(found, "");
-			refresh();
-		} else {
-			flags?.goTo(found);
-		}
-	}, [findDraft, getHandle, refresh, showDraft]);
+	const closeDraft = useCallback(
+		(id: number) => {
+			const current = draftRef.current;
+			if (current?.id !== id) return;
+			const flags = getHandle()?.flags;
+			const found = findDraft(current);
+			showDraft(null);
+			if (found === null) return;
+			if (current.kind === "new") {
+				flags?.insertAt(found, "");
+				refresh();
+			} else {
+				flags?.goTo(found);
+			}
+		},
+		[findDraft, getHandle, refresh, showDraft],
+	);
 
 	const goToFlag = useCallback(
 		(index: number) => {

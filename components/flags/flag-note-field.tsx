@@ -7,9 +7,9 @@ import type { FlagNoteDraft } from "@/lib/studio/use-flags";
 
 type FlagNoteFieldProps = {
 	draft: FlagNoteDraft;
-	onWrite: (note: string) => void;
-	onSave: (note: string) => boolean;
-	onClose: () => void;
+	onWrite: (id: number, note: string) => void;
+	onSave: (id: number, note: string) => boolean;
+	onClose: (id: number) => void;
 };
 
 const WIDTH = 288;
@@ -43,8 +43,8 @@ export function FlagNoteField({
 	const finish = (save: boolean) => {
 		if (doneRef.current) return;
 		doneRef.current = true;
-		if (save) doneRef.current = onSave(note);
-		else onClose();
+		if (save) doneRef.current = onSave(draft.id, note);
+		else onClose(draft.id);
 	};
 
 	return (
@@ -59,7 +59,7 @@ export function FlagNoteField({
 				placeholder="What's missing here?"
 				onChange={(event) => {
 					setNote(event.target.value);
-					onWrite(event.target.value);
+					onWrite(draft.id, event.target.value);
 				}}
 				onKeyDown={(event) => {
 					if (event.key === "Enter") {

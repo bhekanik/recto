@@ -959,32 +959,28 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			}
 		};
 
-		const holdDocument = (markdown: string) => {
-			// Peel off frontmatter: ProseMirror only renders the body; the header
-			// inputs reflect title/subtitle via onMeta.
-			const { meta, frontmatter, body } = splitFrontmatter(markdown);
-			metaRef.current = meta;
-			seededRef.current = {
-				frontmatter,
-				body,
-				canonical: normalizeMarkdown(markdown) === markdown,
-			};
-			lastReadRef.current = {
-				seeded: seededRef.current,
-				meta,
-				body,
-				markdown,
-			};
-			bridgeSessionRef.current?.setMarkdown(markdown);
-			onMetaRef.current?.(meta);
-		};
-
 		useImperativeHandle(ref, () => ({
 			reportLastEdit,
 			hasUnreportedEdit: () => unreportedEditRef.current !== null,
 			seed(markdown: string, opts?: { programmatic?: boolean }) {
 				reportLastEdit();
-				holdDocument(markdown);
+				// Peel off frontmatter: ProseMirror only renders the body; the header
+				// inputs reflect title/subtitle via onMeta.
+				const { meta, frontmatter, body } = splitFrontmatter(markdown);
+				metaRef.current = meta;
+				seededRef.current = {
+					frontmatter,
+					body,
+					canonical: normalizeMarkdown(markdown) === markdown,
+				};
+				lastReadRef.current = {
+					seeded: seededRef.current,
+					meta,
+					body,
+					markdown,
+				};
+				bridgeSessionRef.current?.setMarkdown(markdown);
+				onMetaRef.current?.(meta);
 				showSeedRef.current(opts?.programmatic ?? false);
 			},
 			takeChanges(this: EditorHandle, markdown: string) {
@@ -992,12 +988,9 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				const before = readDocumentRef.current();
 				const [sentinel] = sentinelsFor(before + markdown) ?? [];
 				const marked = sentinel ? markCaretRef.current(sentinel) : null;
-				const isEmpty = !splitFrontmatter(before).body.trim();
-				if (!sentinel || marked === null || isEmpty) {
-					this.seed(markdown, { programmatic: true });
-					return;
-				}
-				holdDocument(markdown);
+				this.seed(markdown, { programmatic: true });
+				if (!sentinel || marked === null) return;
+				if (!splitFrontmatter(before).body.trim()) return;
 
 				const edits = carryEdits(marked, before, markdown);
 				const { body } = splitFrontmatter(applyEdits(marked, edits));

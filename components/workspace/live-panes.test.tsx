@@ -672,7 +672,31 @@ describe("an image that finishes uploading", () => {
 		expect(studio.toasts).toEqual([]);
 	});
 
-	it("lands on the empty last line in Rich when another window edits above", async () => {
+	it.each([
+		["rich", "", `${IMAGE}Alpha beta gamma.`],
+		...MODES.flatMap((mode) => [
+			[mode, "Alpha beta", `Alpha beta${IMAGE} gamma.`] as const,
+			[mode, "Alpha beta gamma.", `Alpha beta gamma.${IMAGE}`] as const,
+		]),
+	] as const)("stays in its paragraph in %s after %j when another window adds one above", async (mode, before, expected) => {
+		const doc = addDocument("a", "Alpha beta gamma.\n");
+		await open(pane("1", mode));
+		click("1");
+		const { registration, cmView } = editorsOf("1");
+		const cm = getCM(cmView);
+		if (mode === "vim" && cm) Vim.handleKey(cm, "i", "user");
+		putCaret("1", before);
+		pasteImage("1");
+		const { richRef, cmRef } = registration;
+		const handle = mode === "rich" ? richRef.current : cmRef.current;
+		if (handle) doc.receive(handle, "Top.\n\nAlpha beta gamma.\n");
+		studio.finishUpload(PHOTO);
+		await wait(20);
+		expect(textIn("1")).toBe(`Top.\n\n${expected}\n`);
+		expect(studio.toasts).toEqual([]);
+	});
+
+	it("is refused with a message on Rich's empty last line when another window edits above", async () => {
 		const doc = addDocument("a", "Hello.\n");
 		await open(pane("1"));
 		const { pmView, registration } = editorsOf("1");
@@ -684,8 +708,8 @@ describe("an image that finishes uploading", () => {
 		if (handle) doc.receive(handle, "Hello from another window.\n");
 		studio.finishUpload(PHOTO);
 		await wait(20);
-		expect(textIn("1")).toBe(`Hello from another window.\n\n${IMAGE}\n`);
-		expect(studio.toasts).toEqual([]);
+		expect(textIn("1")).toBe("Hello from another window.\n");
+		expect(studio.toasts).toHaveLength(1);
 	});
 
 	it.each([

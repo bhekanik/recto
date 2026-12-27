@@ -17,6 +17,7 @@ import {
 	MilkdownEditor,
 	type MilkdownEditorHandle,
 } from "@/lib/editor/milkdown";
+import { FLAG_GUARD } from "@/lib/markdown/flags";
 import { DocumentModelRegistry } from "@/lib/workspace/document-registry";
 import type { WorkspaceState } from "@/lib/workspace/types";
 
@@ -31,6 +32,7 @@ const documentId = "doc" as Id<"documents">;
 const workspace = { activePaneId: "pane" } as WorkspaceState;
 const MODES = ["rich", "raw", "vim"] as const;
 type Mode = (typeof MODES)[number];
+type LateEvent = "blur" | "Enter" | "Escape";
 
 const BOX = { left: 0, right: 0, top: 0, bottom: 0 };
 let root: Root;
@@ -61,9 +63,9 @@ async function open(mode: Mode, markdown: string) {
 	vi.spyOn(registry, "getPrimaryHandle").mockImplementation(handleNow);
 	let flags: UseFlagsResult | undefined;
 
-	function Studio() {
+	function Studio({ activeDocId }: { activeDocId: typeof documentId }) {
 		flags = useFlags({
-			activeDocId: documentId,
+			activeDocId,
 			workspace,
 			registry,
 			syncedMarkdown: "",
@@ -82,7 +84,7 @@ async function open(mode: Mode, markdown: string) {
 		);
 	}
 
-	const show = (readOnly: boolean) =>
+	const show = (readOnly: boolean, activeDocId: typeof documentId | null) =>
 		act(async () =>
 			root.render([
 				mode === "rich"
@@ -102,10 +104,10 @@ async function open(mode: Mode, markdown: string) {
 					ref: otherRef,
 					vimEnabled: false,
 				}),
-				createElement(Studio, { key: "studio" }),
+				activeDocId && createElement(Studio, { key: "studio", activeDocId }),
 			]),
 		);
-	await show(false);
+	await show(false, documentId);
 	if (mode === "rich")
 		await vi.waitFor(() => expect(richRef.current?.getPmView()).toBeTruthy());
 	const handle = handleNow();
@@ -118,29 +120,53 @@ async function open(mode: Mode, markdown: string) {
 
 	const field = () =>
 		document.querySelector<HTMLInputElement>('[aria-label="Flag note"]');
+	const putCaretAfter = (words: string) => {
+		const view = codeRef.current?.getCmView();
+		if (pmView) {
+			let at = 0;
+			pmView.state.doc.descendants((node, pos) => {
+				const index = node.text?.indexOf(words) ?? -1;
+				if (index >= 0) at = pos + index + words.length;
+			});
+			const { doc, tr } = pmView.state;
+			pmView.dispatch(tr.setSelection(TextSelection.create(doc, at)));
+		} else if (view) {
+			const at = view.state.doc.toString().indexOf(words) + words.length;
+			view.dispatch({ selection: { anchor: at } });
+		}
+	};
 	return {
 		field,
-		setReadOnly: show,
+		setReadOnly: (readOnly: boolean) => show(readOnly, documentId),
+		addFlagThenLeave: async (nextDocId: typeof documentId | null) => {
+			act(() => flags?.addFlag());
+			await show(false, nextDocId);
+			await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+		},
+		replaceField: (replace: "flag" | "new flag", late: LateEvent) =>
+			act(async () => {
+				const old = field();
+				if (replace === "flag")
+					window.dispatchEvent(
+						new CustomEvent(FLAG_CLICK_EVENT, { detail: { index: 1 } }),
+					);
+				else flags?.addFlag();
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				old?.dispatchEvent(
+					late === "blur"
+						? new FocusEvent("focusout", { bubbles: true })
+						: new KeyboardEvent("keydown", { key: late, bubbles: true }),
+				);
+			}),
 		read: () => handle?.getCanonicalMarkdown(),
 		readOther: () => otherRef.current?.getCanonicalMarkdown(),
 		switchEditor: () => {
 			isOtherShown = true;
 		},
 		receive: (text: string) => act(() => handle?.takeChanges?.(text)),
+		putCaretAfter,
 		addFlagAfter: async (words: string) => {
-			const view = codeRef.current?.getCmView();
-			if (pmView) {
-				let at = 0;
-				pmView.state.doc.descendants((node, pos) => {
-					const index = node.text?.indexOf(words) ?? -1;
-					if (index >= 0) at = pos + index + words.length;
-				});
-				const { doc, tr } = pmView.state;
-				pmView.dispatch(tr.setSelection(TextSelection.create(doc, at)));
-			} else if (view) {
-				const at = view.state.doc.toString().indexOf(words) + words.length;
-				view.dispatch({ selection: { anchor: at } });
-			}
+			putCaretAfter(words);
 			await act(async () => {
 				flags?.addFlag();
 				await new Promise((resolve) => setTimeout(resolve, 0));
@@ -372,6 +398,49 @@ describe.each(MODES)("a flag note that is open in %s", (mode) => {
 		expect(toasts).toEqual([]);
 	});
 
+	it.each([
+		["flag", "blur"],
+		["flag", "Enter"],
+		["flag", "Escape"],
+		["new flag", "blur"],
+		["new flag", "Enter"],
+		["new flag", "Escape"],
+	] as const)("leaves the %s that replaced it alone on a late %s", async (replace, late) => {
+		const text = "One<!--flag: a--> two<!--flag: b--> three.\n";
+		const studio = await open(mode, text);
+		studio.putCaretAfter("three");
+		studio.openFlag(0);
+		studio.write("my note");
+		await studio.replaceField(replace, late);
+		expect(studio.read()).toBe(text.replace("flag: a", "flag: my note"));
+		expect(studio.field()?.value).toBe(replace === "flag" ? "b" : "");
+		expect(toasts).toEqual([]);
+	});
+
+	it.each([
+		["another document opens", "other" as typeof documentId],
+		["the studio closes", null],
+	])("does not open when %s first", async (_, nextDocId) => {
+		const hold = vi.spyOn(HeldPlaces.prototype, "hold");
+		const studio = await open(mode, "Alpha beta gamma.\n");
+		await studio.addFlagThenLeave(nextDocId);
+		expect(studio.field()).toBeNull();
+		expect(hold).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["in the middle", "Alpha beta", "Alpha beta<!--flag: my note--> gamma."],
+		["at the end", "gamma.", "Alpha beta gamma.<!--flag: my note-->"],
+	])("stays in its paragraph %s when another window adds one above", async (_, before, expected) => {
+		const studio = await open(mode, "Alpha beta gamma.\n");
+		await studio.addFlagAfter(before);
+		studio.write("my note");
+		studio.receive("Top.\n\nAlpha beta gamma.\n");
+		studio.press("Enter");
+		expect(studio.read()).toBe(`Top.\n\n${expected}\n`);
+		expect(toasts).toEqual([]);
+	});
+
 	it("holds no place after it was replaced or closed", async () => {
 		const hold = vi.spyOn(HeldPlaces.prototype, "hold");
 		const studio = await open(
@@ -391,13 +460,24 @@ describe.each(MODES)("a flag note that is open in %s", (mode) => {
 	});
 });
 
-it("lands on the empty last line in Rich when another window edits above", async () => {
+it("stays at the start of its paragraph in Rich when another window adds one above", async () => {
+	const studio = await open("rich", "Alpha beta gamma.\n");
+	await studio.addFlagAfter("");
+	studio.write("my note");
+	studio.receive("Top.\n\nAlpha beta gamma.\n");
+	studio.press("Enter");
+	expect(studio.read()).toBe(
+		`Top.\n\n${FLAG_GUARD}<!--flag: my note-->Alpha beta gamma.\n`,
+	);
+});
+
+it("keeps the words in the field on Rich's empty last line when another window edits above", async () => {
 	const studio = await open("rich", "Hello.\n");
 	await studio.addFlagOnNewLine();
 	studio.write("my note");
 	studio.receive("Hello from another window.\n");
 	studio.press("Enter");
-	expect(studio.read()).toContain("Hello from another window.\n\n");
-	expect(studio.read()).toContain("<!--flag: my note-->");
-	expect(toasts).toEqual([]);
+	expect(studio.read()).toBe("Hello from another window.\n");
+	expect(studio.field()?.value).toBe("my note");
+	expect(toasts).toHaveLength(1);
 });
