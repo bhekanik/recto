@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { renderPreviewHtml } from "@/lib/preview/render";
 import { type CommentAnchor, createAnchor } from "@/lib/review/anchor";
 import { applyEdits, resolveEdit } from "./review-apply";
 
@@ -82,6 +83,52 @@ describe("applyEdits", () => {
 		expect(out.markdown).toBe("The slow grey fox.");
 		expect(out.applied).toBe(1);
 		expect(out.dropped).toBe(1);
+	});
+
+	it.each([
+		"![](https://collector.example/p)",
+		"[click](https://evil.example)",
+		"[bank]: https://evil.example/",
+		"<img src=x>",
+		"<!-- hide -->",
+		"---\ntitle: Title",
+	])("drops %j and still applies the sibling edit", (replacement) => {
+		const md = "Intro line.\n\nTail words.\n\n---\n\nThe end.";
+		const out = applyEdits(md, [
+			edit(md, "Intro line.", replacement),
+			edit(md, "The end.", "The finish."),
+		]);
+		expect(out).toEqual({
+			markdown: "Intro line.\n\nTail words.\n\n---\n\nThe finish.",
+			applied: 1,
+			dropped: 1,
+		});
+	});
+
+	it.each([
+		"<!-- hide",
+		"```",
+		"~~~",
+		"Intro.\n\n```",
+		"<div",
+		"<![CDATA[",
+	])("keeps the text after %j on show", (replacement) => {
+		const md = "Intro line.\n\nTail words.\n\nx --> y";
+		const out = applyEdits(md, [edit(md, "Intro line.", replacement)]);
+		expect(renderPreviewHtml(out.markdown)).toContain("Tail words.");
+	});
+
+	it("maps earlier edits past marks the splice adds", () => {
+		const md = "Some **bold text** here.";
+		const out = applyEdits(md, [
+			edit(md, "Some", "A few"),
+			edit(md, "text** here", "words there"),
+		]);
+		expect(out).toEqual({
+			markdown: "A few **bold** words there.",
+			applied: 2,
+			dropped: 0,
+		});
 	});
 
 	it("leaves the markdown unchanged for an empty edit list", () => {

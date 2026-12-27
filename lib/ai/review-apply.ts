@@ -10,22 +10,22 @@
  *   - Unlocatable edits are DROPPED and COUNTED, never mis-applied.
  *   - Overlapping edits never both apply — the later (by start offset) overlapping
  *     edit is DROPPED and COUNTED.
- *   - Surviving edits are spliced RIGHT-TO-LEFT (descending start offset) so each
- *     splice never invalidates an earlier offset.
+ *   - Surviving edits go through `applyGuardedEdits`, which drops and counts any
+ *     edit that the markdown splice refuses, or that adds a target, HTML or a
+ *     header.
  * Pure + thoroughly unit-tested (lib/ai/review-apply.test.ts).
  */
 
 import { type CommentAnchor, locateAnchor } from "@/lib/review/anchor";
+import {
+	applyGuardedEdits,
+	type GuardedResult,
+	type ResolvedEdit,
+} from "./guarded-edits";
 
-/** An edit whose anchor was located in the markdown, ready to splice. */
-export type ResolvedEdit = {
-	/** Inclusive start offset of the span to replace. */
-	from: number;
-	/** Exclusive end offset of the span to replace. */
-	to: number;
-	/** The text spliced in over `[from, to)`. */
-	replacement: string;
-};
+export type { ResolvedEdit };
+
+type BatchResult = GuardedResult & { dropped: number };
 
 /**
  * Resolve one suggestion's anchor against `markdown` via plan 010's `locateAnchor`.
@@ -49,8 +49,8 @@ function overlaps(a: ResolvedEdit, b: ResolvedEdit): boolean {
 
 /**
  * Apply a batch of AI suggestions to `markdown`, resolving each anchor via
- * `resolveEdit` (→ `locateAnchor`). Drops + counts unlocatable AND overlapping
- * edits; applies the survivors right-to-left so earlier offsets stay valid.
+ * `resolveEdit` (→ `locateAnchor`). Drops + counts unlocatable, overlapping AND
+ * refused edits.
  *
  * @returns the new markdown + how many edits were `applied` and `dropped`.
  * Pure — no I/O, no Convex, no clock.
@@ -58,41 +58,19 @@ function overlaps(a: ResolvedEdit, b: ResolvedEdit): boolean {
 export function applyEdits(
 	markdown: string,
 	edits: { anchor: CommentAnchor; replacement: string }[],
-): { markdown: string; applied: number; dropped: number } {
-	let dropped = 0;
-
-	// 1. Resolve each edit; an unlocatable anchor is dropped (and counted).
+): BatchResult {
 	const resolved: ResolvedEdit[] = [];
 	for (const edit of edits) {
 		const r = resolveEdit(markdown, edit.anchor, edit.replacement);
-		if (!r) {
-			dropped++;
-			continue;
-		}
-		resolved.push(r);
+		if (r) resolved.push(r);
 	}
 
-	// 2. Walk by start offset; drop any edit overlapping an already-kept edit so
-	//    ambiguous/overlapping edits are never both applied.
 	resolved.sort((a, b) => a.from - b.from || a.to - b.to);
 	const kept: ResolvedEdit[] = [];
 	for (const edit of resolved) {
-		if (kept.some((k) => overlaps(k, edit))) {
-			dropped++;
-			continue;
-		}
-		kept.push(edit);
+		if (!kept.some((k) => overlaps(k, edit))) kept.push(edit);
 	}
 
-	// 3. Splice right-to-left (descending start) so each splice leaves the offsets
-	//    of the not-yet-applied (earlier) edits untouched.
-	let result = markdown;
-	for (let i = kept.length - 1; i >= 0; i--) {
-		const edit = kept[i];
-		if (!edit) continue;
-		result =
-			result.slice(0, edit.from) + edit.replacement + result.slice(edit.to);
-	}
-
-	return { markdown: result, applied: kept.length, dropped };
+	const result = applyGuardedEdits(markdown, kept);
+	return { ...result, dropped: edits.length - result.applied };
 }

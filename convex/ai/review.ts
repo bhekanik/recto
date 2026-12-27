@@ -1,6 +1,9 @@
+"use node";
+
 import { ConvexError, v } from "convex/values";
 import type OpenAI from "openai";
 import { z } from "zod";
+import { applyGuardedEdits } from "../../lib/ai/guarded-edits";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { action } from "../_generated/server";
@@ -336,20 +339,9 @@ export function applySuggestions(
 						replacement: suggestion.replacement,
 					};
 		})
-		.filter((edit) => edit !== null)
-		.sort((a, b) => b.from - a.from);
-	let result = text;
-	let previousFrom = text.length;
-	let applied = 0;
-	for (const edit of edits) {
-		if (edit.to > previousFrom) continue;
-		if (result.slice(edit.from, edit.to) === edit.replacement) continue;
-		result =
-			result.slice(0, edit.from) + edit.replacement + result.slice(edit.to);
-		previousFrom = edit.from;
-		applied += 1;
-	}
-	return { text: result, applied };
+		.filter((edit) => edit !== null);
+	const { markdown, applied } = applyGuardedEdits(text, edits);
+	return { text: markdown, applied };
 }
 
 export const run = action({

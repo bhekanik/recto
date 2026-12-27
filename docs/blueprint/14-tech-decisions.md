@@ -2194,3 +2194,19 @@ The `errorPage` group in `next.config.ts` puts every first-party module of `app/
 
 - If a Next upgrade changes the chunk name `app/error`, the copies come back. The pages still work. Only the download gets larger.
 - To check, build with source maps and look for `lib/sync/tab-identity.ts` in more than one chunk of `/`.
+
+## ADR-57 — A model's review edits go through the splice and one check of the result
+
+`applyGuardedEdits` (`lib/ai/guarded-edits.ts`) is the only way review suggestions reach a draft. The server action and `applyEdits` both use it.
+
+- Each edit goes through `spliceMarkdown` against the original draft. So every offset is in the original, and one edit cannot move another. Two edits whose changes touch the same span do not both apply.
+- The combined result must add no image, link target, definition or raw HTML, and must not start or change a header. A header field can change when the body stays the same.
+- The check reads the result as written and in its normalized form. A deletion can leave a block that becomes a header only after normalizing.
+- If the check fails, the edits are tried again in halves until the unsafe ones are alone. Those are dropped and counted.
+
+- The review action runs in the Node runtime. The check parses the whole draft. With 100 edits, a 100 KB draft fits a 64 MB heap, a 250 KB draft does not, and a 940 KB draft needs more than 256 MB. The Convex runtime has 64 MiB and the Node runtime has 512 MiB.
+
+### Alternatives rejected
+
+- **Splice one edit after another.** Each splice then reads a new draft. On a 940 KB draft, 20 edits took 34 s instead of 7 s.
+- **Check each edit on its own.** Each check reads the whole draft twice.
