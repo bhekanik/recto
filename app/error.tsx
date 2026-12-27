@@ -5,7 +5,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { RecoveryPage } from "@/components/recovery-page";
 import { Button } from "@/components/ui/button";
 import { DOCUMENT_LIST_PATH } from "@/lib/handoff/document-link";
-import { hasDraftInThisTab } from "@/lib/sync/draft-buffer";
+import { hasDraftInThisTab } from "@/lib/sync/stored-draft";
 
 type ErrorPageProps = {
 	error: Error & { digest?: string };

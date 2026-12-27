@@ -1,9 +1,9 @@
 import { normalizeMarkdown } from "@/lib/markdown";
 
+import { DRAFT_PREFIX, readDraft } from "./stored-draft";
 import {
 	claimItems,
 	dropItem,
-	getTabId,
 	holdsItem,
 	KEPT_SLOT_PREFIX,
 	ownSlot,
@@ -14,7 +14,6 @@ import {
 	writeItem,
 } from "./tab-identity";
 
-const DRAFT_PREFIX = "recto:draft:";
 const LEGACY_HANDLED_PREFIX = "recto:legacy-draft:";
 const LEGACY_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 
@@ -116,17 +115,6 @@ function isLegacyHandled(documentId: string, projectionId: string): boolean {
 	return readItem(LEGACY_HANDLED_PREFIX + documentId) === projectionId;
 }
 
-function readDraft(key: string): DraftRecord | null {
-	const raw = readItem(key);
-	if (!raw) return null;
-	try {
-		const parsed = JSON.parse(raw) as DraftRecord | null;
-		return typeof parsed?.markdown === "string" ? parsed : null;
-	} catch {
-		return null;
-	}
-}
-
 /** Persist a local draft copy for crash/offline recovery. */
 export function saveDraft(
 	documentId: string,
@@ -177,17 +165,6 @@ export function loadDraft(documentId: string): DraftRecord | null {
 	if (strandedInOwnSlot.has(own)) return null;
 	const draft = readDraft(adoptedInPlace.get(own)?.key ?? own);
 	return draft && { ...draft, projectionId: projectionIdOf(draft) };
-}
-
-/** Whether this tab holds text that the server has not confirmed. */
-export function hasDraftInThisTab(): boolean {
-	const ownSuffix = `:${getTabId()}`;
-	return storageKeys().some(
-		(key) =>
-			key.startsWith(DRAFT_PREFIX) &&
-			key.endsWith(ownSuffix) &&
-			readDraft(key) !== null,
-	);
 }
 
 /** Clear this tab's draft after successful sync. */
