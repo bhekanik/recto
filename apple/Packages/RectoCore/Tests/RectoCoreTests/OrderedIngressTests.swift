@@ -125,4 +125,31 @@ struct OrderedIngressTests {
     #expect(try await session.redo())
     #expect(await session.currentState?.markdown == "")
   }
+
+  @Test("a pause commit keeps the typed words when a newer text replaces them first", arguments: ["Base", ""], [true, false])
+  func pauseCommitBeforeReplacement(replacement: String, structural: Bool) async throws {
+    let store = try RectoStore.inMemory()
+    let library = DocumentLibrary(store: store, sync: nil, origin: "test")
+    let document = try await library.createDocument(title: "Pause")
+    let session = DocumentSession(documentLocalId: document.localId, store: store, sync: nil, origin: "test", schedulesTimers: false)
+    try await session.open()
+    func save(_ markdown: String) throws -> Int {
+      try store.saveEditorIngressSynchronously(documentLocalId: document.localId, markdown: markdown, selection: nil, wordCount: 1, clientMutationId: ulid(), draftPayload: "{}")
+    }
+    try await session.applyPersistedLocalChange(markdown: "Base", selection: nil, structural: true, generation: save("Base"), preserveAcceptedOrder: true)
+    let typed = try save("Base word")
+    try await session.applyPersistedLocalChange(markdown: "Base word", selection: nil, generation: typed, preserveAcceptedOrder: true)
+
+    let replaced = try save(replacement)
+    try await session.tickIdle(expectedDraftRevision: typed)
+    #expect(try await store.document(localId: document.localId)?.displayMarkdown == replacement)
+    try await session.applyPersistedLocalChange(markdown: replacement, selection: nil, structural: structural, generation: replaced, preserveAcceptedOrder: true)
+    try await session.flush()
+
+    #expect(await session.currentState?.markdown == replacement)
+    #expect(try await session.undo())
+    #expect(await session.currentState?.markdown == "Base word")
+    #expect(try await session.undo())
+    #expect(await session.currentState?.markdown == "Base")
+  }
 }
