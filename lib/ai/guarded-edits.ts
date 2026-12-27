@@ -32,7 +32,12 @@ const OPENS_FENCE = /^(?:`{3,}|~{3,})/;
 const CLOSES_TOP_LEVEL_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/;
 const MAY_OPEN_A_HEADER = /^\uFEFF?\s*([-*_])[ \t]*(?:\1[ \t]*){2,}/;
 
-function targetsOf(markdown: string): Map<string, number> {
+type TargetSummary = {
+	targets: Map<string, number>;
+	addresses: Map<string, string>;
+};
+
+function targetsOf(markdown: string): TargetSummary {
 	const root = bodyOf(readTree(markdown), markdown);
 	const addresses = new Map<string, string>();
 	visit(root, "definition", ({ identifier, url }) => {
@@ -66,20 +71,24 @@ function targetsOf(markdown: string): Map<string, number> {
 				break;
 		}
 	});
-	return targets;
+	return { targets, addresses };
 }
 
 function keepsTargets(
-	old: ReadonlyMap<string, number>,
-	known: ReadonlyMap<string, number>,
+	old: TargetSummary,
+	known: TargetSummary,
 	changed: string,
 ): boolean {
-	for (const [target, count] of targetsOf(changed)) {
+	const now = targetsOf(changed);
+	for (const [target, count] of now.targets) {
 		if (target.startsWith('["link"')) {
-			if (!known.has(target)) return false;
-		} else if (count > (old.get(target) ?? 0)) {
+			if (!known.targets.has(target)) return false;
+		} else if (count > (old.targets.get(target) ?? 0)) {
 			return false;
 		}
+	}
+	for (const [label, url] of now.addresses) {
+		if ((known.addresses.get(label) ?? url) !== url) return false;
 	}
 	return true;
 }
@@ -282,7 +291,7 @@ function firstMoved(
 }
 
 function badTargetCauses(
-	known: ReadonlyMap<string, number>,
+	known: TargetSummary,
 	candidate: string,
 	changes: readonly Change[],
 ): Set<Change> {
@@ -338,8 +347,8 @@ function badTargetCauses(
 	const badKeys = new Set<string>();
 	for (const [key, count] of counts) {
 		const isBad = key.startsWith('["link"')
-			? !known.has(key)
-			: count > (known.get(key) ?? 0);
+			? !known.targets.has(key)
+			: count > (known.targets.get(key) ?? 0);
 		if (isBad) badKeys.add(key);
 	}
 	if (badKeys.size === 0) return new Set();

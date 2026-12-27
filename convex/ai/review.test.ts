@@ -634,6 +634,21 @@ describe("Accept-time validation of partial AI review hunks", () => {
 		expect(splitMs).toBeLessThan(5_000);
 	});
 
+	it("blocks deleting a first link definition when a duplicate would retarget the label", () => {
+		const source =
+			"See [bank] now.\n\n[bank]: https://bank.example/\n[bank]: https://evil.example/";
+		const result = reviewBoth(source, [
+			["[bank]: https://bank.example/\n", ""],
+		]);
+		expect(result).toEqual({ text: source, applied: 0 });
+		expect(
+			isSafeReviewAccept(
+				source,
+				"See [bank] now.\n\n[bank]: https://evil.example/",
+			),
+		).toBe(false);
+	});
+
 	it.each([
 		["4-space indented fence", "`\n    ``"],
 		["tab-indented fence", "`\n\t``"],
