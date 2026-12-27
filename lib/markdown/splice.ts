@@ -1,4 +1,4 @@
-import type { Nodes, Root } from "mdast";
+import type { Definition, Nodes, Root } from "mdast";
 
 import {
 	applied,
@@ -387,6 +387,16 @@ function spliceIn(
 	return null;
 }
 
+function standaloneDefinition(node: Definition): string {
+	const suffix = stringifyMdast({
+		type: "root",
+		children: [{ ...node, identifier: "x", label: "x" }],
+	})
+		.trimEnd()
+		.slice("[x]".length);
+	return `[${node.identifier}]${suffix}`;
+}
+
 function definitionsIn(root: Readonly<Root>, markdown: string) {
 	const definitions: (Range & {
 		identifier: string;
@@ -399,7 +409,7 @@ function definitionsIn(root: Readonly<Root>, markdown: string) {
 			const source =
 				node.type === "definition"
 					? nested
-						? stringifyMdast({ type: "root", children: [node] }).trimEnd()
+						? standaloneDefinition(node)
 						: markdown.slice(rangeOf(node).from, rangeOf(node).to)
 					: `[^${identifier}]: x`;
 			const isNote = node.type === "footnoteDefinition";

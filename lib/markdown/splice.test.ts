@@ -478,7 +478,10 @@ it.each([
 	["bank", '[bank]: https://bank.example "Line 1\n    >\n    Line 3"'],
 	["foo > bar", "[foo\n    > bar]: https://bank.example"],
 	["bank", "> [bank]:\n> https://bank.example"],
-])("keeps both halves of a link with definition %s across lines", (label, definition) => {
+	["a\\+b", "> [a\\+b]: https://bank.example"],
+	["&copy;", "- [&copy;]: https://bank.example"],
+	["foo _bar", "> [foo\n> _bar]: https://bank.example"],
+])("keeps both halves of a link with definition %s", (label, definition) => {
 	const rest = ` today.\n\nMiddle paragraph.\n\n${definition}\n`;
 	const markdown = `Pay [the very long bank][${label}]${rest}`;
 	const range = { from: 0, to: "Pay [the very".length };

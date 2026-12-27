@@ -998,3 +998,22 @@ it.each([
 		),
 	).toEqual([]);
 });
+
+it.each([
+	"a\\+b",
+	"&copy;",
+	"a\\\\b",
+])("rejects an image that uses the quoted definition %s", (label) => {
+	const passage = "Intro here.";
+	const markdown = `${passage}\n\nMiddle.\n\n> [${label}]: https://cdn.example/photo\n`;
+	const texts = [`Intro ![x][${label}].`];
+	expect(
+		withoutNewTargets(
+			emptyWritingState(),
+			texts,
+			"word",
+			{ from: 0, to: passage.length },
+			markdown,
+		),
+	).toEqual([]);
+});
