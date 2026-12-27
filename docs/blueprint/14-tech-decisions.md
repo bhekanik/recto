@@ -2171,3 +2171,26 @@ Both came from dependencies, and both stopped the earlier style check in product
 
 - The Mac app does not have this check: [`../issues/mac-writing-check-parity.md`](../issues/mac-writing-check-parity.md).
 - There is no plagiarism check and no overall score.
+
+## ADR-56 — The modules of the error page have their own chunk
+
+**Status:** Accepted (2026-12-27).
+
+### Context
+
+`app/error.tsx` and `app/global-error.tsx` are in the first load of each route. Their modules were in a large chunk with the markdown libraries. The error page then stopped loading those libraries, and the modules that stayed were too small for a shared chunk. The build put a copy in the `error`, `global-error` and studio `page` chunks, so `/` downloaded the same code three times.
+
+### Decision
+
+The `errorPage` group in `next.config.ts` puts every first-party module of `app/error` in one chunk, `error-page`, if two or more chunks use it. The group applies only to the client production build. It selects modules by the chunk name `app/error`, so a new import of the error page needs no change.
+
+### Alternatives rejected
+
+- **A lower `splitChunks.minSize`.** It changes the chunks of the whole app.
+- **A list of module paths.** A new import of the error page would make copies again, and nothing would show it.
+- **A dynamic import in the error pages.** The error page would need one more request at the time when something is already broken.
+
+### Consequences
+
+- If a Next upgrade changes the chunk name `app/error`, the copies come back. The pages still work. Only the download gets larger.
+- To check, build with source maps and look for `lib/sync/tab-identity.ts` in more than one chunk of `/`.

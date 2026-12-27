@@ -13,6 +13,23 @@ const SECURITY_HEADERS = [
 
 const CHECK_WORKER = path.join(process.cwd(), "lib/proofing/worker.ts");
 
+type BuildModule = { nameForCondition(): string | null };
+type BuildChunks = {
+	chunkGraph: { getModuleChunks(module: BuildModule): { name?: string }[] };
+};
+
+const errorPageChunk = {
+	name: "error-page",
+	chunks: "all",
+	minChunks: 2,
+	enforce: true,
+	test: (module: BuildModule, { chunkGraph }: BuildChunks) =>
+		!module.nameForCondition()?.includes("node_modules") &&
+		chunkGraph
+			.getModuleChunks(module)
+			.some((chunk) => chunk.name === "app/error"),
+};
+
 const nextConfig: NextConfig = {
 	reactStrictMode: true,
 	turbopack: {
@@ -21,7 +38,7 @@ const nextConfig: NextConfig = {
 				"./node_modules/decode-named-character-reference/index.js",
 		},
 	},
-	webpack: (config) => {
+	webpack: (config, { dev, isServer }) => {
 		config.module.rules.push(
 			{ test: CHECK_WORKER, layer: "check-worker" },
 			{
@@ -29,6 +46,9 @@ const nextConfig: NextConfig = {
 				resolve: { conditionNames: ["worker", "..."] },
 			},
 		);
+		if (!dev && !isServer) {
+			config.optimization.splitChunks.cacheGroups.errorPage = errorPageChunk;
+		}
 		return config;
 	},
 	headers: async () => [{ source: "/:path*", headers: SECURITY_HEADERS }],
