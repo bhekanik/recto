@@ -71,6 +71,7 @@ function withRewrite(
 	{ sourceMarkdown, range }: AiTransformSnapshot,
 	aiText: string,
 ): string | null {
+	if (!aiText.trim()) return null;
 	try {
 		return applyTransform(sourceMarkdown, range, aiText);
 	} catch {
@@ -138,9 +139,13 @@ export async function commitTransformAfterAcknowledgement(args: {
 		TransformCommitController;
 	getMarkdown: () => string;
 	isCurrent: () => boolean;
-	nextMarkdown: string;
+	nextMarkdown: string | null;
 	origin: string;
-}): Promise<TransformCommitResult | { status: "acknowledgement-failed" }> {
+}): Promise<
+	| TransformCommitResult
+	| { status: "acknowledgement-failed" }
+	| { status: "unusable" }
+> {
 	try {
 		if (!(await args.acknowledge())) {
 			return { status: "acknowledgement-failed" };
@@ -154,6 +159,7 @@ export async function commitTransformAfterAcknowledgement(args: {
 	) {
 		return { status: "source-changed" };
 	}
+	if (args.nextMarkdown === null) return { status: "unusable" };
 	return commitTransformAtCurrentSource({
 		controller: args.controller,
 		getMarkdown: args.getMarkdown,
@@ -700,17 +706,6 @@ export function useAiTransform(args: {
 
 			if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
 			const aiText = acc;
-			if (!aiText.trim()) {
-				ownerRef.current.finish(ticket);
-				unresolvedRef.current = null;
-				setState({
-					...INITIAL,
-					status: "error",
-					error: "Assist sent no text back. Try again.",
-					canRetry: true,
-				});
-				return;
-			}
 			if (
 				controller.currentNodeId !== sourceNodeId ||
 				getDocMarkdown() !== sourceMarkdown ||
@@ -728,16 +723,6 @@ export function useAiTransform(args: {
 			}
 
 			const nextMarkdown = withRewrite(input.snapshot, aiText);
-			if (nextMarkdown === null) {
-				ownerRef.current.finish(ticket);
-				unresolvedRef.current = null;
-				setState({
-					...INITIAL,
-					status: "error",
-					error: "The selected text changed. Select it again, then try again.",
-				});
-				return;
-			}
 			if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
 			const refusals: string[] = [];
 			const commit = await commitTransformAfterAcknowledgement({
@@ -773,6 +758,20 @@ export function useAiTransform(args: {
 						? { ...INITIAL, status: "error", error: refusal }
 						: unknownOutcome(aiText),
 				);
+				return;
+			}
+			if (commit.status === "unusable") {
+				const isBlank = !aiText.trim();
+				ownerRef.current.finish(ticket);
+				unresolvedRef.current = null;
+				setState({
+					...INITIAL,
+					status: "error",
+					error: isBlank
+						? "Assist sent no text back. Try again."
+						: "The selected text changed. Select it again, then try again.",
+					canRetry: isBlank,
+				});
 				return;
 			}
 			if (commit.status === "source-changed") {
