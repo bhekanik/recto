@@ -67,6 +67,8 @@ The cause is `updateSelectionForSurrogateCharacters` upstream. It adds one code 
 - **A motion after `v` can take one character too many.** Open `🎩ab` and press `v`, `F`, `a`, `d`. The result is `b`. It must be `ab`, because `Fa` finds nothing. `v`, `w`, `d` on `🎩a b` removes the space too. `v` and then the operator is right.
 - **An operator whose motion does not move deletes the emoji.** Open `🎩c`, and press `dFb` or `d0` on 🎩. The emoji goes, but nothing should happen. Before pull request #176, the web deleted only half of it, which left a broken character. The Mac always deleted all of it.
 
+Fixed (R3-M6): `<C-v>` on such an emoji made a block two columns wide, so `d`, `c`, `r` and `U` on several rows also changed the next letter. `toggleVisualBlock` in `characters.js` now keeps the block's edge at the start of the character. The two faults above are still open.
+
 ## Vim: a selection ends in the wrong place next to a wide character
 
 Upstream moves and compares the ends of a selection in code units. The operators in `packages/recto-vim-js/src/characters.js` then take whole characters, so none is cut. The selection can still have one character too many or too few.

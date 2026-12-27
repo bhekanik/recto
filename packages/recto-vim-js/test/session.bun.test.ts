@@ -415,3 +415,19 @@ test("an insert-mode paste on an LF line of a CRLF document writes CRLF", () => 
 	expect(api.getText()).toBe("alpha\r\nbeX\r\nYta\ngamma\r\n");
 	api.setExternalInput(false);
 });
+
+test.each([
+	["<C-v>jd", "bcd\nbcd"],
+	["<C-v>jr-", "-bcd\n-bcd"],
+	["<C-v>jcZ<Esc>", "Zbcd\nZbcd"],
+	["<C-q>jd", "bcd\nbcd"],
+	["v<C-v>jd", "bcd\nbcd"],
+	["<C-v>jkjd", "bcd\nbcd"],
+	["<C-v>ljd", "cd\ncd"],
+	["<C-v>d.", "cd\n🎩bcd"],
+])("%s takes one column over an emoji, not the letter after it", (keys, text) => {
+	for (const emoji of ["🎩", "😀"]) {
+		press(keys, start(`${emoji}bcd\n${emoji}bcd`));
+		expect(api.getText()).toBe(text.replaceAll("🎩", emoji));
+	}
+});
