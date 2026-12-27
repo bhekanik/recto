@@ -758,6 +758,179 @@ struct DocumentHistoryTests {
         #expect(rows.map(\.depth) == [0, 0, 0, 0, 1])
     }
 
+    @MainActor
+    private static func recursiveFlatten(_ nodes: [DocNode]) -> [DocumentHistoryModel.Row] {
+        let byId = Dictionary(uniqueKeysWithValues: nodes.map { ($0.nodeId, $0) })
+        var children: [String?: [String]] = [:]
+        for node in nodes.sorted(by: { $0.createdAt < $1.createdAt }) {
+            children[node.parentNodeId, default: []].append(node.nodeId)
+        }
+        var rows: [DocumentHistoryModel.Row] = []
+        func visit(_ id: String, _ depth: Int) {
+            guard let node = byId[id] else { return }
+            rows.append(.init(node: node, depth: depth))
+            for (index, child) in (children[id] ?? []).enumerated() {
+                visit(child, index == 0 ? depth : depth + 1)
+            }
+        }
+        for (index, root) in (children[nil] ?? []).enumerated() { visit(root, index) }
+        return rows
+    }
+
+    @MainActor
+    @Test("whole histories keep the order and depth of the recursive walk")
+    func flattenMatchesRecursiveWalk() {
+        for seed in 1...300 {
+            var state = UInt64(seed)
+            func next(_ bound: Int) -> Int {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return Int((state >> 33) % UInt64(bound))
+            }
+            let nodes = (0..<(1 + next(60))).map { index in
+                node("n\(index)", index == 0 || next(12) == 0 ? nil : "n\(next(index))", at: Double(next(40)))
+            }.sorted { ($0.createdAt, $0.nodeId) < ($1.createdAt, $1.nodeId) }
+            #expect(DocumentHistoryModel.flatten(nodes) == Self.recursiveFlatten(nodes), "seed \(seed)")
+        }
+    }
+
+    @MainActor
+    @Test("an edit whose parent is gone starts its own line, with the edits after it")
+    func flattenMissingParent() {
+        let rows = DocumentHistoryModel.flatten([
+            node("root", nil, at: 0), node("a", "root", at: 1), node("orphan", "gone", at: 2),
+            node("b", "a", at: 3), node("after", "orphan", at: 4), node("branch", "orphan", at: 5),
+        ])
+        #expect(rows.map(\.id) == ["root", "a", "b", "orphan", "after", "branch"])
+        #expect(rows.map(\.depth) == [0, 0, 0, 0, 0, 1])
+    }
+
+    @MainActor
+    @Test("a loop in damaged data does not hang the list")
+    func flattenLoop() {
+        let rows = DocumentHistoryModel.flatten([
+            node("root", nil, at: 0), node("a", "b", at: 1), node("b", "a", at: 2), node("self", "self", at: 3),
+        ])
+        #expect(rows.map(\.id) == ["root"])
+    }
+
+    @MainActor
+    @Test("100,000 edits in one line are listed", .timeLimit(.minutes(1)))
+    func flattenLongLine() {
+        let nodes = (0..<100_000).map { node("n\($0)", $0 == 0 ? nil : "n\($0 - 1)", at: Double($0)) }
+        let rows = DocumentHistoryModel.flatten(nodes)
+        #expect(rows.map(\.id) == nodes.map(\.nodeId))
+        #expect(rows.allSatisfy { $0.depth == 0 })
+    }
+
+    @MainActor
+    private func openHistory(adding nodes: [DocNodeRecord]) async throws -> (CloudDocumentModel, DocumentHistoryModel) {
+        let components = try await makeComponents()
+        let document = try await components.library.createDocument(title: "Added")
+        try await components.store.mergeRemoteNodes(
+            documentLocalId: document.localId,
+            nodes: nodes.map {
+                var node = $0
+                node.documentLocalId = document.localId
+                return node
+            })
+        let model = try await CloudDocumentModel.open(localId: document.localId, registry: components.registry)
+        model.storage.markdown = "My draft."
+        model.accept(RectoEditorEdit(markdown: "My draft.", structural: true))
+        await model.save()
+        let history = DocumentHistoryModel(document: model)
+        await history.reloadNodes()
+        return (model, history)
+    }
+
+    private func added(
+        _ id: String, _ parent: String, from old: String, to new: String, snapshot: String? = nil, origin: String = "mac-2"
+    ) -> DocNodeRecord {
+        DocNodeRecord(
+            documentLocalId: "", nodeId: id, parentNodeId: parent, patch: computePatch(old, new).encoded,
+            snapshot: snapshot, origin: origin, createdAt: 1, synced: true)
+    }
+
+    @MainActor
+    @Test("an edit whose parent is gone is listed and restored from its full text")
+    func restoreMissingParent() async throws {
+        let (model, history) = try await openHistory(adding: [
+            added("orphan", "gone", from: "Old.", to: "Old. Offline.", snapshot: "Old. Offline."),
+            added("after", "orphan", from: "Old. Offline.", to: "Old. Offline. More."),
+        ])
+        #expect(history.rows.map(\.id).contains("orphan"))
+        await history.restore("after")
+        #expect(model.storage.markdown == "Old. Offline. More.")
+        #expect(model.editError == nil)
+        await model.close()
+    }
+
+    @MainActor
+    @Test("an edit that cannot be rebuilt never replaces the draft", arguments: ["restore", "click", "compare", "preview"])
+    func unreadableEdit(action: String) async throws {
+        let (model, history) = try await openHistory(adding: [
+            added("broken", "gone", from: "Lost.", to: "Lost. Words."),
+            added("after", "broken", from: "Lost. Words.", to: "Lost. Words. More."),
+        ])
+        let head = model.state.head
+        let rows = await model.historyNodes().count
+        switch action {
+        case "restore": await history.restore("after")
+        case "click": await history.navigate(to: "after")
+        case "preview":
+            await history.showPreview(of: head)
+            #expect(history.preview == "My draft.")
+            await history.showPreview(of: "after")
+            #expect(history.preview == nil)
+        default:
+            await history.toggleCompare(head)
+            await history.toggleCompare("after")
+            #expect(history.compareTexts == nil)
+        }
+        #expect(model.storage.markdown == "My draft.")
+        #expect(model.state.head == head)
+        #expect(await model.historyNodes().count == rows)
+        let unreadable = "Recto can’t read this version. Your current text hasn’t changed."
+        switch action {
+        case "compare": #expect(history.errorMessage == unreadable)
+        case "preview": #expect(history.previewError == unreadable)
+        case "restore": #expect(model.editError == unreadable)
+        default: #expect(model.editError == "Recto can’t find this version on this Mac.")
+        }
+        await model.close()
+    }
+
+    @MainActor
+    @Test("a click on a suggestion shows its text and leaves the draft where it is", arguments: ["review:user_1", "ai:review:m"])
+    func clickOnSuggestion(origin: String) async throws {
+        let (model, history) = try await openHistory(adding: [
+            added("suggestion", "gone", from: "", to: "Their text.", snapshot: "Their text.", origin: origin),
+            added("broken", "gone", from: "Lost.", to: "Lost. Words.", origin: origin),
+        ])
+        let head = model.state.head
+        await history.navigate(to: "suggestion")
+        #expect(history.suggestionId == "suggestion")
+        #expect(history.suggestionText == "Their text.")
+        await history.navigate(to: "suggestion")
+        #expect(history.suggestionId == nil && history.suggestionText == nil, "a second click hides it")
+
+        await history.navigate(to: "suggestion")
+        await history.toggleCompare(head)
+        #expect(history.suggestionText == nil, "a compare takes its place")
+
+        await history.navigate(to: "broken")
+        #expect(history.suggestionId == nil && history.suggestionText == nil)
+        #expect(history.errorMessage == "Recto can’t read this version. Your current text hasn’t changed.")
+        #expect(model.state.head == head)
+        #expect(model.storage.markdown == "My draft.")
+
+        await history.navigate(to: "suggestion")
+        let created = try #require(history.rows.first { $0.node.parentNodeId == nil }).id
+        await history.navigate(to: created)
+        #expect(history.suggestionText == nil)
+        #expect(model.state.head == created, "a click on the writer's own edit still moves")
+        await model.close()
+    }
+
     /// The node whose text is `text`.
     @MainActor
     private func node(with text: String, in history: DocumentHistoryModel, of model: CloudDocumentModel) async throws -> String {

@@ -531,7 +531,9 @@ struct CloudDocumentView: View {
                 notesPanel(storage: paneStorage(model), theme: styler.theme)
             }
             if let history, historyView != nil, !zen.hidesChrome {
-                HistoryPanel(history: history, settings: settings, theme: styler.theme, view: $historyView)
+                HistoryPanel(
+                    history: history, settings: settings, theme: styler.theme, view: $historyView,
+                    openReview: { chrome.review?.openReview() })
             }
             if settings.showOutline, !zen.hidesChrome {
                 OutlinePanel(

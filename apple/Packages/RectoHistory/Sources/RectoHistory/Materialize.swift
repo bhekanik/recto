@@ -45,21 +45,23 @@ public struct DocNode: Equatable, Sendable {
 
 public enum MaterializeError: LocalizedError, Equatable, Sendable {
   case unknownNode(String)
+  case missingAncestor(String)
   case emptyChain
 
   public var errorDescription: String? { "Recto can’t read this version. Your current text hasn’t changed." }
 }
 
 /// Reconstruct the canonical Markdown at a node: walk up to the nearest ancestor
-/// carrying a `snapshot` (the root always has one, so this terminates), then
-/// replay each patch forward down to the target (blueprint 03 §4.3, 07 §5.1).
+/// carrying a `snapshot`, then replay each patch forward down to the target
+/// (blueprint 03 §4.3, 07 §5.1). Throws when an ancestor is missing: text rebuilt
+/// without it would be wrong.
 public func materialize(_ targetNodeId: String, _ nodesById: [String: DocNode]) throws -> String {
   guard var current = nodesById[targetNodeId] else {
     throw MaterializeError.unknownNode(targetNodeId)
   }
 
   var chain: [DocNode] = []
-  while true {
+  while chain.count < nodesById.count {
     chain.append(current)
     if current.snapshot != nil { break }
     guard let parentId = current.parentNodeId, let parent = nodesById[parentId] else { break }
@@ -68,6 +70,9 @@ public func materialize(_ targetNodeId: String, _ nodesById: [String: DocNode]) 
   chain.reverse()
 
   guard let base = chain.first else { throw MaterializeError.emptyChain }
+  if base.snapshot == nil, let parentId = base.parentNodeId {
+    throw MaterializeError.missingAncestor(parentId)
+  }
   var markdown = JSString(base.snapshot ?? "")
   for node in chain.dropFirst() {
     markdown = applyPatch(markdown, try TextPatch.decode(node.patch))

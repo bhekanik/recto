@@ -147,13 +147,14 @@ struct ProvenanceTests {
         == "what I am typing right now")
   }
 
-  @Test("a head that cannot be materialized is not hydrated from the server body")
-  func unmaterializableHeadIsNotHydrated() async throws {
+  @Test("a head that cannot be materialized is not hydrated from the server body",
+    arguments: [false, true])
+  func unmaterializableHeadIsNotHydrated(parentIsGone: Bool) async throws {
     let server = InMemoryTransport()
     let seeded = await server.seedDocument(title: "native-spike-broken-dag")
     // A node whose patch cannot be decoded: the chain to the head is unreplayable.
     _ = try await server.appendBrokenNode(
-      documentId: seeded.documentId, parentNodeId: seeded.rootNodeId,
+      documentId: seeded.documentId, parentNodeId: parentIsGone ? "gone" : seeded.rootNodeId,
       markdown: "server body nobody can verify")
 
     let directory = Harness.makeDirectory()
