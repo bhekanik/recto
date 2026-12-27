@@ -59,6 +59,19 @@ public final class RectoTextStorage {
 
     private var compositionHold: CompositionHold?
 
+    public var hasOpenComposition: Bool {
+        compositionHold != nil || controller.textView?.hasMarkedText() == true
+    }
+
+    public func applyHistory(
+        _ text: String, placingComposition place: @escaping (String, NSRange?) -> (text: String, range: NSRange, caret: Int)?,
+        onOverlap: @escaping () -> Void
+    ) {
+        let before = markdown
+        markdown = text
+        compositionHold?.record(.init(before: before, after: text, place: place, onOverlap: onOverlap))
+    }
+
     var editorText: String { compositionHold?.viewText ?? markdown }
 
     @ObservationIgnored
@@ -134,7 +147,7 @@ public final class RectoTextStorage {
         guard patch.range.location != NSNotFound, patch.range.length >= 0,
               NSMaxRange(patch.range) <= ns.length else { return false }
         let updated = ns.replacingCharacters(in: patch.range, with: patch.replacement)
-        if compositionHold != nil || controller.textView?.hasMarkedText() == true {
+        if hasOpenComposition {
             markdown = updated
             return true
         }
@@ -170,9 +183,8 @@ public final class RectoTextStorage {
     func editorDidMutate(_ mutation: MarkdownTextMutation) -> Bool {
         guard !isApplyingExternalEdit else { return false }
         if compositionHold != nil {
-            guard let accepted = releaseComposition() else { return false }
-            onEdit?(accepted)
-            return true
+            releaseComposition()
+            return false
         }
         if let awaiting = editorTextAwaitingReconcile {
             editorTextAwaitingReconcile = nil
@@ -243,7 +255,7 @@ public final class RectoTextStorage {
                 guard let self, let textView,
                       self.controller.textView === textView,
                       !textView.hasMarkedText(),
-                      !Self.hasSameUTF16(textView.string, self.markdown) else { return }
+                      self.compositionHold != nil || !Self.hasSameUTF16(textView.string, self.markdown) else { return }
                 let patch = MarkdownTextPatch.diff(from: self.markdown, to: textView.string)
                 let mutation = MarkdownTextMutation(
                     range: patch.range,
@@ -306,23 +318,19 @@ public final class RectoTextStorage {
 
     private func hold(_ viewText: String, in textView: NSTextView) {
         compositionHold = CompositionHold(viewText: viewText, textView: textView) { [weak self] in
-            guard let self, let accepted = releaseComposition() else { return }
-            onEdit?(accepted)
-            onAcceptedEdit?(markdown, currentEditIsStructural)
+            self?.releaseComposition()
         }
     }
 
-    private func releaseComposition() -> MarkdownTextMutation? {
+    private func releaseComposition() {
         guard let compositionHold, let textView = controller.textView,
-              !textView.hasMarkedText() else { return nil }
+              !textView.hasMarkedText() else { return }
         compositionHold.end()
         self.compositionHold = nil
 
-        let base = compositionHold.viewText
-        let composed = textView.string
+        let (merged, caret, overlap) = compositionHold.resolve(textView.string, onto: markdown)
         var accepted: MarkdownTextMutation?
-        let merged = Self.replaying([composed], typedOver: base, onto: markdown)[0]
-        if !Self.hasSameUTF16(composed, markdown), !Self.hasSameUTF16(merged, markdown) {
+        if !Self.hasSameUTF16(merged, markdown) {
             let patch = MarkdownTextPatch.diff(from: markdown, to: merged)
             let mutation = MarkdownTextMutation(range: patch.range, replacement: patch.replacement)
             if let normalized = lineEnding.applying(mutation, to: markdown) {
@@ -330,7 +338,17 @@ public final class RectoTextStorage {
                 accepted = normalized.mutation
             }
         }
-        if !patchEditor(), textView.isEditable { hold(textView.string, in: textView) }
-        return accepted
+        if patchEditor() {
+            if let caret, accepted != nil, textView.selectedRange().length == 0, Self.hasSameUTF16(merged, markdown) {
+                textView.setSelectedRange(NSRange(location: caret, length: 0))
+            }
+        } else if textView.isEditable {
+            hold(textView.string, in: textView)
+        }
+        if let accepted {
+            onEdit?(accepted)
+            onAcceptedEdit?(markdown, currentEditIsStructural)
+            overlap?()
+        }
     }
 }

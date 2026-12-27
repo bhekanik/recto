@@ -479,19 +479,8 @@ struct UndoTypingTests {
     func inTheEditor(presentation: Presentation, input: Input) async throws {
         let atStart = input == .composedAcrossUndoAtStart
         let model = try await open(["Alpha.", "Alpha. Undone1"]).model
-        let vim = RectoVimController()
-        vim.history = model
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let (window, view, vim) = try await mount(model, presentation)
         defer { window.close() }
-        window.contentView = NSHostingView(rootView: RectoEditorView(
-            storage: model.storage, styler: MarkdownStyler(presentation: presentation, theme: .twilight, undo: .external),
-            onAttach: { if presentation == .vim { vim.attach(to: $0) } },
-            onEdit: { model.accept($0, from: model.storage) }))
-        window.makeKeyAndOrderFront(nil)
-        await settle(window)
-        let view = try #require(model.storage.textView.nsTextView)
-        #expect(window.makeFirstResponder(view))
         view.setSelectedRange(NSRange(location: atStart ? 0 : (view.string as NSString).length, length: 0))
         if presentation == .vim {
             press(atStart ? "I" : "A", on: view)
@@ -516,13 +505,125 @@ struct UndoTypingTests {
         let expected = atStart ? "éAlpha." : input == .key ? "Alpha.q" : "Alpha.é"
         #expect(model.storage.markdown.contains(input == .key ? "q" : "é"))
         #expect(view.string == model.storage.markdown)
-        withKnownIssue("docs/issues/mac-undo-under-an-open-composition.md") {
+        #expect(model.storage.markdown == expected)
+        #expect(view.selectedRange() == NSRange(location: atStart ? 1 : (expected as NSString).length, length: 0))
+        #expect(model.state.markdown == expected)
+        #expect(model.editError == nil)
+        await model.close()
+    }
+
+    @Test("marked text follows Undo and Redo by position, or keeps the draft with a warning", arguments: [
+        (["🎩.", "🎩. New"], RectoHistoryDirection.undo, 7, "e\u{301}", "🎩.e\u{301}", 5, nil),
+        (["🎩.", "🎩. New"], .redo, 3, "日本", "🎩. New日本", 9, nil),
+        (["A.Z", "A.NewZ"], .undo, 2, "語", "A.語Z", 3, nil),
+        (["A.Z", "A.NewZ"], .undo, 2, "N", "A.NZ", 3, nil),
+        (["A.Z", "A.NewZ"], .undo, 5, "語", "A.語Z", 3, nil),
+        (["A.Z", "A.NewZ"], .undo, 3, "語", "A.N語ewZ", 4, "Undo"),
+        (["A.NewZ", "A.Z"], .redo, 3, "語", "A.N語ewZ", 4, "Redo"),
+        (["A.", "A. New"], .undo, 6, "", "A.", 2, nil),
+        (["A.", "A.é"], .redo, 2, "é", "A.éé", 4, nil),
+    ] as [([String], RectoHistoryDirection, Int, String, String, Int, String?)])
+    func markedText(
+        versions: [String], direction: RectoHistoryDirection, location: Int,
+        letter: String, expected: String, caret: Int, notice: String?
+    ) async throws {
+        let model = try await open(versions).model
+        if direction == .redo { await model.undo() }
+        let (window, view, _) = try await mount(model, .raw)
+        defer { window.close() }
+        let mirror = model.makeMirror()
+        view.setSelectedRange(NSRange(location: location, length: 0))
+        _ = model.performHistory(direction)
+        view.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+        await model.save()
+        let moved = direction == .undo ? versions[0] : versions[1]
+        #expect(model.state.markdown == moved)
+        #expect(mirror.markdown == moved)
+        try #require(view.hasMarkedText())
+        if letter.isEmpty {
+            view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        } else {
+            view.insertText(letter, replacementRange: view.markedRange())
+        }
+        await settle(window)
+        await model.save()
+        #expect(!view.hasMarkedText())
+        #expect(view.string.utf16.elementsEqual(expected.utf16))
+        #expect(view.selectedRange() == NSRange(location: caret, length: 0))
+        #expect(model.state.markdown.utf16.elementsEqual(expected.utf16))
+        #expect(mirror.markdown == expected)
+        if let notice { #expect(model.editError?.contains(notice) == true) } else { #expect(model.editError == nil) }
+        if letter.isEmpty {
+            await model.redo()
+            #expect(model.storage.markdown == versions[1])
+        } else {
+            await model.undo()
+            #expect(model.storage.markdown == moved)
+            #expect(model.editError == nil)
+            await model.redo()
             #expect(model.storage.markdown == expected)
-            #expect(view.selectedRange() == NSRange(location: atStart ? 1 : (expected as NSString).length, length: 0))
-        } when: {
-            input == .composedAcrossUndo
         }
         await model.close()
+    }
+
+    @Test("Undo then Redo under a marked letter puts the letter back only once")
+    func reversedMoveDuringComposition() async throws {
+        let model = try await open(["A.Z", "A.NewZ"]).model
+        let (window, view, _) = try await mount(model, .raw)
+        defer { window.close() }
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        _ = model.performHistory(.undo)
+        view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+        await model.save()
+        #expect(model.state.markdown == "A.Z")
+        await model.redo()
+        #expect(model.state.markdown == "A.NewZ")
+        try #require(view.hasMarkedText())
+        view.insertText("é", replacementRange: view.markedRange())
+        await model.save()
+        #expect(model.state.markdown == "A.NéewZ")
+        #expect(view.string == model.state.markdown)
+        #expect(view.selectedRange() == NSRange(location: 4, length: 0))
+        #expect(model.editError == nil)
+        await model.close()
+    }
+
+    @Test("an external change after Undo still merges by word while the letter stays open")
+    func externalChangeAfterUndo() async throws {
+        let model = try await open(["Alpha. Word", "Alpha. Word More"]).model
+        let (window, view, _) = try await mount(model, .raw)
+        defer { window.close() }
+        _ = model.performHistory(.undo)
+        view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0),
+                           replacementRange: NSRange(location: view.string.utf16.count, length: 0))
+        await model.save()
+        #expect(model.storage.markdown == "Alpha. Word")
+        model.storage.markdown = "Alpha."
+        try #require(view.hasMarkedText())
+        view.insertText("é", replacementRange: view.markedRange())
+        await model.save()
+        #expect(model.state.markdown == "Alpha. Wordé")
+        #expect(view.string == model.state.markdown)
+        #expect(model.editError == nil)
+        await model.close()
+    }
+
+    private func mount(
+        _ model: CloudDocumentModel, _ presentation: Presentation
+    ) async throws -> (NSWindow, NSTextView, RectoVimController) {
+        let vim = RectoVimController()
+        vim.history = model
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: RectoEditorView(
+            storage: model.storage, styler: MarkdownStyler(presentation: presentation, theme: .twilight, undo: .external),
+            onAttach: { if presentation == .vim { vim.attach(to: $0) } },
+            onEdit: { model.accept($0, from: model.storage) }))
+        window.makeKeyAndOrderFront(nil)
+        await settle(window)
+        let view = try #require(model.storage.textView.nsTextView)
+        #expect(window.makeFirstResponder(view))
+        return (window, view, vim)
     }
 
     private func press(_ key: String, on view: NSTextView) {

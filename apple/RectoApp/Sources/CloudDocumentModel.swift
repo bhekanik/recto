@@ -430,10 +430,24 @@ final class CloudDocumentModel {
         let updated = await session.currentState
         if let updated { await adopt(updated) }
         var moved = current
-        if didMove, !heldEdits.isEmpty, let updated, let text = try? await session.markdown(at: updated.head) { moved = text }
+        if didMove, !heldEdits.isEmpty || allStorages.contains(where: \.hasOpenComposition),
+           let updated, let text = try? await session.markdown(at: updated.head) { moved = text }
         heldSteps = Self.adding((moved, direction), to: heldSteps)
+        let typed = heldTexts(over: moved)
+        if didMove {
+            let after = typed.last ?? moved
+            for storage in allStorages where storage.hasOpenComposition {
+                let before = storage.markdown
+                guard !(before as NSString).isEqual(to: after) else { continue }
+                storage.applyHistory(after, placingComposition: {
+                    Self.placeComposition($0, replacing: $1, typedOver: before, onto: after)
+                }, onOverlap: { [weak self] in
+                    self?.actionError = Self.overlapNotice(direction)
+                })
+            }
+        }
         putBackHeldEdits(RectoTextStorage.replaying(
-            heldTexts(over: moved), typedOver: moved, onto: edits.lastAcceptedMarkdown))
+            typed, typedOver: moved, onto: edits.lastAcceptedMarkdown))
     }
 
     private static func adding(_ step: HeldStep, to steps: [HeldStep]) -> [HeldStep] {
@@ -454,14 +468,33 @@ final class CloudDocumentModel {
         }
         let ready = typed.prefix(readyEditCount)
         if texts.count < ready.count, let last = ready.last, !(last as NSString).isEqual(to: moved) {
-            let words = switch heldSteps.last?.move {
-            case .undo: "the words that Undo changes"
-            case .redo: "the words that Redo changes"
-            case nil: "words that were changing"
-            }
-            actionError = "You typed inside \(words), so Recto kept your text as it was."
+            actionError = Self.overlapNotice(heldSteps.last?.move)
         }
         return texts + typed.dropFirst(texts.count)
+    }
+
+    private static func overlapNotice(_ direction: RectoHistoryDirection?) -> String {
+        let words = switch direction {
+        case .undo: "the words that Undo changes"
+        case .redo: "the words that Redo changes"
+        case nil: "words that were changing"
+        }
+        return "You typed inside \(words), so Recto kept your text as it was."
+    }
+
+    private static func placeComposition(
+        _ composed: String, replacing range: NSRange?, typedOver shown: String, onto moved: String
+    ) -> (text: String, range: NSRange, caret: Int)? {
+        let old = JSString(shown), typed = JSString(composed)
+        var key = computePatch(old, typed)
+        if let range, range.upperBound <= old.count {
+            let end = range.upperBound + typed.count - old.count
+            let marked = TextPatch(from: range.location, to: range.upperBound, insert: typed.slice(range.location, end))
+            if applyPatch(old, marked) == typed { key = marked }
+        }
+        var change = computePatch(shown, moved)
+        guard place(&key, through: &change), let text = applyPatch(JSString(moved), key).string else { return nil }
+        return (text, NSRange(location: key.from, length: key.to - key.from), key.from + key.insert.count)
     }
 
     private static func placed(_ edits: [String], typedOver shown: String, onto moved: String) -> [String] {
@@ -470,23 +503,28 @@ final class CloudDocumentModel {
         var texts: [String] = []
         for typed in edits {
             var key = computePatch(old, JSString(typed))
-            let growth = key.insert.count - (key.to - key.from)
-            if key.from >= change.to {
-                let shift = change.insert.count - (change.to - change.from)
-                key.from += shift
-                key.to += shift
-            } else if key.to <= change.from {
-                change.from += growth
-                change.to += growth
-            } else {
-                break
-            }
+            guard place(&key, through: &change) else { break }
             new = applyPatch(new, key)
             guard let text = new.string else { break }
             texts.append(text)
             old = JSString(typed)
         }
         return texts
+    }
+
+    private static func place(_ key: inout TextPatch, through change: inout TextPatch) -> Bool {
+        if key.from >= change.to {
+            let shift = change.insert.count - (change.to - change.from)
+            key.from += shift
+            key.to += shift
+        } else if key.to <= change.from {
+            let growth = key.insert.count - (key.to - key.from)
+            change.from += growth
+            change.to += growth
+        } else {
+            return false
+        }
+        return true
     }
 
     private static func key(from old: String, to new: String) -> (removed: JSString, inserted: JSString) {
