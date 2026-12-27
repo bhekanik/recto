@@ -91,6 +91,20 @@ final class RectoApplicationModel {
         let caret: DocumentLink.Caret
     }
 
+    enum LibraryAction {
+        case rename(DocumentRecord), remove(DocumentRecord), deleteAccount
+    }
+
+    struct LibraryPrompt: Identifiable {
+        let id = UUID()
+        let action: LibraryAction
+        let owner: String
+    }
+
+    var libraryPrompt: LibraryPrompt?
+    private(set) var isManagingLibrary = false
+    private(set) var isOnline = false
+    private var deployment: URL?
     /// The sign-out confirmation is on screen, asked for by the library's
     /// account menu or the palette.
     var isConfirmingSignOut = false
@@ -124,6 +138,7 @@ final class RectoApplicationModel {
             if !RectoAuth.isClerkConfigured {
                 RectoAuth.configureClerk(publishableKey: configuration.clerkPublishableKey)
             }
+            deployment = URL(string: configuration.convexURL)
             let store = try RectoStore(url: RectoStore.defaultURL())
             let auth = RectoAuth(store: store)
             let transport = await ConvexTransport(
@@ -236,8 +251,51 @@ final class RectoApplicationModel {
         return true
     }
 
+    func present(_ action: LibraryAction) {
+        guard case .signedIn(let owner) = authStatus, !isManagingLibrary else { return }
+        libraryPrompt = LibraryPrompt(action: action, owner: owner)
+    }
+
+    func submit(_ prompt: LibraryPrompt, text: String) async -> String? {
+        guard libraryPrompt?.id == prompt.id, !isManagingLibrary,
+              let auth, auth.status == .signedIn(userId: prompt.owner), !auth.isTransitioning,
+              let library else { return "Check your account and try again." }
+        isManagingLibrary = true
+        defer { isManagingLibrary = false }
+        do {
+            switch prompt.action {
+            case .rename(let document):
+                try await library.renameDocument(localId: document.localId, title: text, owner: prompt.owner)
+            case .remove, .deleteAccount:
+                guard isOnline, let deployment else { return "Connect to the internet to delete." }
+                let target: RectoAuth.Deletion
+                if case .remove(let document) = prompt.action {
+                    guard let id = document.convexId else { return "Wait for this document to sync." }
+                    target = .document(localId: document.localId, convexId: id)
+                } else {
+                    target = .account(confirmation: text)
+                }
+                try await auth.delete(target, owner: prompt.owner, deployment: deployment)
+            }
+            if libraryPrompt?.id == prompt.id { libraryPrompt = nil }
+            await refreshDocuments()
+            return nil
+        } catch RectoAuth.DeletionError.pendingChanges {
+            return "Wait for your changes to sync and resolve any conflicts before deleting."
+        } catch RectoAuth.DeletionError.unavailable {
+            return "Check your account and try again."
+        } catch {
+            switch prompt.action {
+            case .rename: return "Recto could not rename this document. Try again."
+            case .remove: return "Recto could not confirm deletion. Check your library before trying again."
+            case .deleteAccount:
+                return "Recto could not confirm deletion. If it started, it cannot stop and will continue in the background. Try again to finish."
+            }
+        }
+    }
+
     func createDocument() async {
-        guard let library else { return }
+        guard !isManagingLibrary, let library else { return }
         do {
             let document = try await library.createDocument(title: "Untitled")
             await refreshDocuments()
@@ -252,7 +310,7 @@ final class RectoApplicationModel {
     }
 
     func signOut() async {
-        guard let auth else { return }
+        guard !isManagingLibrary, let auth else { return }
         do {
             try await auth.signOut()
             emailChallenge = nil
@@ -309,7 +367,8 @@ final class RectoApplicationModel {
     }
 
     func networkChanged(satisfied: Bool) async {
-        guard networkReturn.update(satisfied: satisfied), let auth else { return }
+        isOnline = satisfied
+        guard networkReturn.update(satisfied: satisfied), let auth, !auth.isTransitioning else { return }
         switch auth.status {
         case .signedIn, .convexLoginRequired:
             _ = await auth.recoverConvexLoginIfNeeded()
@@ -384,6 +443,7 @@ final class RectoApplicationModel {
             keyboardRequest = nil
             pendingCaret = nil
         }
+        if status != authStatus { libraryPrompt = nil }
         authStatus = status
         if let api {
             if case .signedIn(let userId) = status {

@@ -44,6 +44,10 @@ enum CommandRegistry {
     static let actions: [CommandAction] = [
         CommandAction(id: "new-document", label: "New document", section: .documents,
                       aliases: ["write", "blank", "create", "add"], shortcut: "⌘N"),
+        CommandAction(id: "rename-document", label: "Rename document…", section: .documents,
+                      aliases: ["title", "name"], shortcut: ""),
+        CommandAction(id: "delete-document", label: "Delete document…", section: .documents,
+                      aliases: ["remove", "trash", "bin"], shortcut: ""),
         CommandAction(id: "open-in-web", label: "Open in web app", section: .documents,
                       aliases: ["browser", "website"], shortcut: ""),
         CommandAction(id: "mode-rich", label: "Write in rich text", section: .modes,

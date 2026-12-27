@@ -166,6 +166,66 @@ struct ApplicationModelTests {
     }
 
     @MainActor
+    @Test("offline rename queues a manual title and a stale prompt cannot change it")
+    func offlineRename() async throws {
+        let (model, components) = try await signedInModel(transport: TestTransport())
+        await waitForAuthStatus(.signedIn(userId: "user-A"), in: model)
+        await model.networkChanged(satisfied: false)
+        await model.createDocument()
+        let document = try #require(model.documents.first)
+        model.present(.rename(document))
+        let prompt = try #require(model.libraryPrompt)
+        let failure = await model.submit(prompt, text: "  Notes  ")
+        #expect(failure == nil)
+        #expect(model.documents.first?.title == "Notes")
+        #expect(model.documents.first?.titleMode == .manual)
+        #expect(try await components.store.pendingJobs().contains { $0.kind == .rename })
+        model.present(.deleteAccount)
+        let deletion = try #require(model.libraryPrompt)
+        let refused = await model.submit(deletion, text: "delete my account")
+        #expect(refused != nil)
+        await model.receiveAuthStatus(.signedOut)
+        #expect(model.libraryPrompt == nil)
+        let stale = await model.submit(prompt, text: "Lost")
+        #expect(stale != nil)
+        #expect(try await components.store.document(localId: document.localId)?.title == "Notes")
+    }
+
+    @MainActor
+    @Test("confirmed removal retires the open session and leaves other editors usable")
+    func removeOpenDocument() async throws {
+        let (model, components) = try await signedInModel(transport: TestTransport())
+        await waitForAuthStatus(.signedIn(userId: "user-A"), in: model)
+        for id in ["remove", "keep"] {
+            let document = DocumentRecord(
+                localId: id, convexId: id, title: id, markdown: "", wordCount: 0,
+                localHeadNodeId: "root", remoteHeadNodeId: "root", syncState: .synced,
+                updatedAt: 1, createdAt: 1)
+            let root = DocNodeRecord(
+                documentLocalId: id, nodeId: "root", parentNodeId: nil,
+                patch: TextPatch(from: 0, to: 0, insert: "").encoded,
+                snapshot: "", origin: "test", createdAt: 1, materialized: "")
+            try await components.store.hydrate(document: document, nodes: [root])
+        }
+        await model.refreshDocuments()
+        model.selectedDocumentId = "remove"
+        let removed = try await CloudDocumentModel.open(localId: "remove", registry: components.registry)
+        let kept = try await CloudDocumentModel.open(localId: "keep", registry: components.registry)
+        try await components.auth.delete(.document(localId: "remove", convexId: "remove"), owner: "user-A") {
+            #expect(!removed.isEditable)
+            #expect(!kept.isEditable)
+        }
+        await model.refreshDocuments()
+        #expect(model.selectedDocumentId == "keep")
+        #expect(!removed.isEditable)
+        #expect(kept.isEditable)
+        #expect(await components.registry.openDocumentIds == ["keep"])
+        await removed.close()
+        await kept.close()
+        await components.sync.stop()
+    }
+
+    @MainActor
     @Test("startup publishes auth state and signed-in library creation")
     func startupAndLibraryRouting() async throws {
         let components = try await makeComponents()

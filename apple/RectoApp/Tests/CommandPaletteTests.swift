@@ -16,6 +16,8 @@ struct CommandRegistryTests {
     /// would tie the suite to the web checkout; this is the contract instead.
     private static let expected: [(String, CommandSection, String, String)] = [
         ("new-document", .documents, "New document", "⌘N"),
+        ("rename-document", .documents, "Rename document…", ""),
+        ("delete-document", .documents, "Delete document…", ""),
         ("open-in-web", .documents, "Open in web app", ""),
         ("mode-rich", .modes, "Write in rich text", "⌃⇧R"),
         ("mode-raw", .modes, "Write in Markdown", "⌃⇧M"),
@@ -309,6 +311,26 @@ struct CommandPaletteControllerTests {
         #expect(sections.first?.title == "Documents")
         #expect(sections.first?.items.map(\.id) == ["new-document", "open-settings"])
         #expect(sections.first?.items.first?.detail == .shortcut("⌘N"))
+    }
+
+    @Test("library commands ask for confirmation on the selected document")
+    func manageSelectedDocument() {
+        let selected = record("a", "Notes", words: 1)
+        var actions: [String] = []
+        let library = PaletteLibrary(isSignedIn: true, documents: [selected], selectedDocument: selected, manage: {
+            switch $0 {
+            case .rename(let document): actions.append("rename " + document.localId)
+            case .remove(let document): actions.append("delete " + document.localId)
+            case .deleteAccount: Issue.record("Unexpected account deletion")
+            }
+        })
+        let controller = CommandPaletteController(settings: settings(), editors: EditorHostRegistry())
+        let commands = CommandPaletteController.sections(settings: settings(), library: library).first
+        for id in ["rename-document", "delete-document"] {
+            #expect(commands?.items.contains { $0.id == id } == true)
+            #expect(controller.perform(id, editor: nil, library: library))
+        }
+        #expect(actions == ["rename a", "delete a"])
     }
 
     @Test("signed in, the library's documents follow New document with their word counts")

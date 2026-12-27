@@ -1,4 +1,5 @@
 import AppKit
+import RectoAuth
 import RectoEditor
 import RectoStore
 import SwiftUI
@@ -78,6 +79,7 @@ struct CloudLibraryView: View {
                     }
                     .help(CommandRegistry.help("New document", command: "new-document"))
                     Menu("Account", systemImage: "person.crop.circle") {
+                        Button("Delete account…", role: .destructive) { model.present(.deleteAccount) }
                         Button("Sign out…") { model.isConfirmingSignOut = true }
                     }
                     .help("Account")
@@ -152,6 +154,9 @@ struct CloudLibraryView: View {
                 .padding()
             }
         }
+        .sheet(item: $model.libraryPrompt) { prompt in
+            LibraryActionSheet(model: model, prompt: prompt)
+        }
         .confirmationDialog("Sign out of Recto?", isPresented: $model.isConfirmingSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { Task { await model.signOut() } }
         } message: {
@@ -179,6 +184,10 @@ extension CloudLibraryView {
             .disabled(layout.panes.count >= PaneLayout.maxPanes)
         }
             .tag(document.localId)
+            .contextMenu {
+                Button("Rename document…") { model.present(.rename(document)) }
+                Button("Delete document…", role: .destructive) { model.present(.remove(document)) }
+            }
             .background(SystemSelectionHidden())
             // The design's accent wash instead of the system's solid
             // highlight, deeper while the list has the keyboard so the
@@ -235,7 +244,8 @@ extension CloudLibraryView {
         let isActive = pane.id == layout.activePaneId
         let multiple = layout.panes.count > 1
         Group {
-            if let localId = pane.documentId, let registry = model.registry {
+            if let localId = pane.documentId, model.documents.contains(where: { $0.localId == localId }),
+               let registry = model.registry {
                 CloudDocumentView(
                     localId: localId, registry: registry, api: model.api, imageAuth: model.auth,
                     panes: PaneContext(
@@ -351,5 +361,77 @@ private struct SystemSelectionHidden: NSViewRepresentable {
                 table.selectionHighlightStyle = .none
             }
         }
+    }
+}
+
+private struct LibraryActionSheet: View {
+    let model: RectoApplicationModel
+    let prompt: RectoApplicationModel.LibraryPrompt
+    @State private var text = ""
+    @State private var failure: String?
+    @FocusState private var focused: Bool
+
+    private var rename: Bool {
+        if case .rename = prompt.action { return true }
+        return false
+    }
+
+    private var buttonLabel: String {
+        if model.isManagingLibrary { return rename ? "Renaming…" : "Deleting…" }
+        if failure != nil { return "Try again" }
+        switch prompt.action {
+        case .rename: return "Rename"
+        case .remove: return "Delete document"
+        case .deleteAccount: return "Delete everything"
+        }
+    }
+
+    private var ready: Bool {
+        switch prompt.action {
+        case .rename: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .remove(let document): model.isOnline && document.convexId != nil
+        case .deleteAccount: model.isOnline && RectoAuth.Deletion.account(confirmation: text).confirmed
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            switch prompt.action {
+            case .rename(let document):
+                Text("Rename document").font(.headline)
+                TextField("Title", text: $text).focused($focused)
+                    .onAppear { text = document.title }
+                    .onSubmit { if ready { submit() } }
+            case .remove(let document):
+                Text("Delete “\(document.title)”?").font(.headline)
+                Text("This permanently deletes the document, its edit history and versions from your account on every device. Export a copy first if you want to keep it.")
+                if document.convexId == nil { Text("Wait for this document to sync, then reopen this dialog.") }
+            case .deleteAccount:
+                Text("Delete account").font(.headline)
+                Text("This permanently deletes all your documents, edit history, versions, comments, suggestions, uploaded images, writing stats, settings, saved layouts and sign-in. You cannot undo this. Export anything you want to keep first.")
+                Text("Type **delete my account** to confirm.")
+                TextField("Confirmation", text: $text).focused($focused)
+                    .autocorrectionDisabled()
+            }
+            if !rename && !model.isOnline { Text("Connect to the internet to delete.") }
+            if let failure { Text(failure).foregroundStyle(.red) }
+            HStack {
+                if model.isManagingLibrary { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { model.libraryPrompt = nil }.keyboardShortcut(.cancelAction)
+                Button(buttonLabel, role: rename ? nil : .destructive) { submit() }
+                    .disabled(!ready)
+            }
+        }
+        .padding(24)
+        .frame(width: 440)
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(model.isManagingLibrary)
+        .interactiveDismissDisabled(model.isManagingLibrary)
+        .onAppear { focused = true }
+    }
+
+    private func submit() {
+        Task { failure = await model.submit(prompt, text: text) }
     }
 }

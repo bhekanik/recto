@@ -397,6 +397,11 @@ private struct StudioCommands: Commands {
                 openWindow(id: "cloud-library")
                 model.request(.focusSearch)
             },
+            selectedDocument: model.documents.first { $0.localId == model.selectedDocumentId },
+            manage: { [model] action in
+                openWindow(id: "cloud-library")
+                model.present(action)
+            },
             signOut: { [model] in
                 openWindow(id: "cloud-library")
                 model.isConfirmingSignOut = true

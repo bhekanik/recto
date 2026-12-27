@@ -23,6 +23,8 @@ struct PaletteLibrary {
     var focusEditor: () -> Void = {}
     var toggleSidebar: () -> Void = {}
     var focusSearch: () -> Void = {}
+    var selectedDocument: DocumentRecord?
+    var manage: (RectoApplicationModel.LibraryAction) -> Void = { _ in }
     var signOut: () -> Void = {}
     var showSettings: (SettingsTab?) -> Void = { _ in }
     var viewSource: () -> Void = {}
@@ -230,6 +232,10 @@ final class CommandPaletteController {
                     ["go-to-documents", "search-documents", "toggle-sidebar", "sign-out"].contains($0.id)
                 }
             }
+            if section == .documents, !library.isSignedIn || library.selectedDocument == nil
+                || (editor != nil && editor?.cloud == nil) {
+                actions.removeAll { ["rename-document", "delete-document"].contains($0.id) }
+            }
             if section == .documents, editor == nil {
                 actions.removeAll { $0.id == "go-to-editor" }
             }
@@ -282,6 +288,9 @@ final class CommandPaletteController {
         editor: EditorHostController?
     ) -> (reason: String, fix: String?) {
         if action.section == .theme { return ("This colour theme is for dark mode only.", "appearance-dark") }
+        if library.isSignedIn, ["rename-document", "delete-document"].contains(action.id) {
+            return ("Select a document in your Recto library.", "go-to-documents")
+        }
         if action.section == .documents, action.id != "go-to-editor", action.id != "open-in-web" {
             return ("You are signed out.", nil)
         }
@@ -331,6 +340,10 @@ final class CommandPaletteController {
             Task { @MainActor in library.showSettings(id == "show-shortcuts" ? .shortcuts : nil) }
         case "view-source":
             library.viewSource()
+        case "rename-document", "delete-document":
+            if let document = library.selectedDocument, library.isSignedIn {
+                library.manage(id == "rename-document" ? .rename(document) : .remove(document))
+            }
         case "sign-out":
             library.signOut()
         case "writing-check":
