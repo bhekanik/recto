@@ -97,7 +97,7 @@ export function stringifyMdast(mdast: Root): string {
 			if (!place) return null;
 			lines ??= [
 				0,
-				...markdown.matchAll(LINE_END).map(({ index }) => index + 1),
+				...Array.from(markdown.matchAll(LINE_END), ({ index }) => index + 1),
 			];
 			const next = lines[place.line + place.lines];
 			let from = (lines[place.line - 1] ?? 0) + place.column - 1;

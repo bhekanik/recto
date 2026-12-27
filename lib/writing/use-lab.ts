@@ -24,6 +24,7 @@ import type { EditorHandle } from "@/lib/editor/handle";
 import { EDITOR_CHANGE_EVENT, LAB_MARKS_EVENT } from "@/lib/events";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { findFlags } from "@/lib/markdown/flags";
+import { isShownFormOf } from "@/lib/markdown/normalize";
 import type { Mode } from "@/lib/modes/types";
 import type { Issue } from "@/lib/proofing/types";
 import { toast } from "@/lib/ui/toast";
@@ -191,15 +192,15 @@ export function useLab({
 					controller.hasPendingWrites || controller.hasQueuedWrites();
 				if (!isQuiet && !isWriting()) controller.flush({ typedOnly: true });
 				const sourceNodeId = controller.getHeadNodeId();
-				const markdown = controller.getRecordedText();
+				const saved = controller.getRecordedText();
 				if (
 					sourceNodeId &&
-					markdown !== null &&
+					saved !== null &&
 					!isWriting() &&
 					!controller.hasPendingDraft()
 				)
-					return markdown === shown
-						? { sourceNodeId, markdown }
+					return isShownFormOf(shown, saved)
+						? { sourceNodeId, markdown: shown, saved }
 						: { error: NEEDS_EDIT };
 				if (Date.now() >= deadline) break;
 				await sleep(100);

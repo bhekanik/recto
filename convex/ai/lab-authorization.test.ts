@@ -356,3 +356,92 @@ it("records no cost for a run that never reached the provider", async () => {
 	});
 	expect(settled).toEqual({ recorded: false });
 });
+
+describe("a draft that is not in normal form", () => {
+	const SAVED = "A *first* line.\n\nIt has various forms.\n";
+	const SHOWN = "A _first_ line.\n\nIt has various forms.\n";
+	const PASSAGE = "It has various forms.";
+
+	async function seedUntidy(t: Harness) {
+		const documentId = await seedDocument(t);
+		await t.run(async (ctx) => {
+			await ctx.db.patch(documentId, { markdown: SAVED });
+		});
+		return documentId;
+	}
+
+	async function rewrite(
+		t: Harness,
+		text: string,
+		seeded?: Awaited<ReturnType<typeof seedUntidy>>,
+	) {
+		const documentId = seeded ?? (await seedUntidy(t));
+		return await t.withIdentity({ subject: USER }).action(api.ai.lab.rewrite, {
+			requestId: "rewrite-request",
+			documentId,
+			sourceNodeId: "source",
+			sourceHash: await sha256(SAVED),
+			...(text === SAVED ? {} : { shown: text }),
+			platform: "test",
+			traceContent: false,
+			passage: PASSAGE,
+			passageFrom: text.indexOf(PASSAGE),
+			problem: "Vague.",
+		});
+	}
+	const REPLY = JSON.stringify({ alternatives: ["It has three forms."] });
+
+	it.each([
+		["the saved text", SAVED],
+		["its normal form", SHOWN],
+	])("is read as %s when the screen shows that", async (_which, text) => {
+		const t = harness();
+		const provider = stubProvider(() => ({ content: REPLY }));
+		const { rewrites } = await rewrite(t, text);
+		expect(rewrites).toEqual(["It has three forms."]);
+		const [, init] = provider.mock.calls[0] as unknown as [string, RequestInit];
+		expect(String(init.body)).toContain(text.slice(0, 15));
+		const { run } = await stored(t);
+		expect(run).toMatchObject({ applicable: true, sourceMarkdown: SAVED });
+		const document = await t.run(
+			async (ctx) => await ctx.db.query("documents").first(),
+		);
+		expect(document?.markdown).toBe(SAVED);
+	});
+
+	it("does not mix the two texts in one request", async () => {
+		const t = harness();
+		const provider = stubProvider(() => ({ content: REPLY }));
+		const documentId = await seedUntidy(t);
+		await rewrite(t, SHOWN, documentId);
+		await expect(rewrite(t, SAVED, documentId)).rejects.toMatchObject({
+			data: { code: "request_conflict" },
+		});
+		expect(await rewrite(t, SHOWN, documentId)).toMatchObject({
+			rewrites: ["It has three forms."],
+		});
+		expect(provider).toHaveBeenCalledOnce();
+	});
+
+	it("is refused before a run starts when the text on screen is too long", async () => {
+		const t = harness();
+		const provider = stubProvider(() => ({ content: REPLY }));
+		await expect(
+			rewrite(t, `${SHOWN}${"é".repeat(475_001)}`),
+		).rejects.toMatchObject({ data: { code: "ai_text_too_long" } });
+		expect((await stored(t)).run).toBeNull();
+		expect(provider).not.toHaveBeenCalled();
+	});
+
+	it("is refused when the draft changes while Assist reads it", async () => {
+		stubProvider(() => ({ content: REPLY }));
+		const changing = harness(async (_call, ctx) => {
+			const document = await ctx.db.query("documents").first();
+			if (document)
+				await ctx.db.patch(document._id, { markdown: `${SAVED}\nMore.\n` });
+		});
+		await expect(rewrite(changing, SHOWN)).rejects.toMatchObject({
+			data: { code: "document_changed" },
+		});
+	});
+});

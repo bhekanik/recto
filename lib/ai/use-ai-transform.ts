@@ -9,6 +9,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
+import { isShownFormOf } from "@/lib/markdown/normalize";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { applyTransform, type TransformRange } from "./apply-transform";
 import { requireConvexSiteUrl } from "./convex-http";
@@ -285,10 +286,12 @@ export function canRejectAiCommit(
 			documentId === pending.documentId &&
 			controller.commitProgrammatic === pending.controller.commitProgrammatic &&
 			controller.getHeadNodeId() === pending.aiNodeId &&
-			controller.materializeAt(pending.sourceNodeId) ===
-				pending.sourceMarkdown &&
 			!controller.hasPendingDraft() &&
-			pending.aiMarkdown === currentMarkdown,
+			pending.aiMarkdown === currentMarkdown &&
+			isShownFormOf(
+				pending.sourceMarkdown,
+				controller.materializeAt(pending.sourceNodeId) ?? "",
+			),
 	);
 }
 
@@ -558,7 +561,7 @@ export function useAiTransform(args: {
 				) {
 					throw new Error(SELECT_AGAIN);
 				}
-				const sourceHash = await sha256Text(sourceMarkdown);
+				const sourceHash = await sha256Text(source.saved);
 				if (!ownerRef.current.isCurrent(ticket, documentIdRef.current)) return;
 				const token = await getToken({ template: "convex" }).catch(() => {
 					throw new Error(

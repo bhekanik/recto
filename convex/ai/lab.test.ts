@@ -536,8 +536,8 @@ describe("Lab metaphors", () => {
 				doubt: "\u0001".repeat(400),
 				holds: false,
 			}));
-		const read = (size: number, source: string) =>
-			parseMetaphors([JSON.stringify({ groups: groups(size) })], source);
+		const read = (size: number, source: string, saved = source) =>
+			parseMetaphors([JSON.stringify({ groups: groups(size) })], source, saved);
 		const bytes = (value: unknown) =>
 			new TextEncoder().encode(JSON.stringify(value)).length;
 
@@ -552,6 +552,9 @@ describe("Lab metaphors", () => {
 
 		const large = `${draft}\n\n${"é".repeat(470_000)}`;
 		expect(bytes(large) + bytes(read(15, large))).toBeLessThan(1_040_000);
+		expect(bytes(large) + bytes(read(15, draft, large))).toBeLessThan(
+			1_040_000,
+		);
 	});
 
 	it("refuses a reply without groups", () => {
