@@ -108,7 +108,7 @@ public struct ServerRefusal: LocalizedError, Equatable, Sendable {
     case .notFound: "This document is no longer in your library on the web."
     case .unknownNode: "Recto on the web doesn’t have this version yet. Try again in a moment."
     case .tooLarge: "This document is too large to sync. Make it shorter, then try again."
-    case .parentMismatch: "This document changed on another device. Try again in a moment."
+    case .parentMismatch: "This document changed in another window or device. Try again in a moment."
     }
   }
 
