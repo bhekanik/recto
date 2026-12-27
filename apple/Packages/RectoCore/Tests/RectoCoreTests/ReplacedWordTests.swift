@@ -109,6 +109,84 @@ struct ReplacedWordTests {
     }
   }
 
+  @Test("History keeps a web draft received after committing the pending word",
+    .timeLimit(.minutes(1)), arguments: [false, true])
+  func serverDraftAfterCommit(localCopy: Bool) async throws {
+    let mac = try await EditorMac(markdown: "one")
+    let store = mac.harness.store
+    let sync = mac.harness.sync
+    let target: String
+    if localCopy {
+      await mac.server.inject([.refused(ServerRefusal(code: .tooLarge, message: "too big"))])
+      target = try await mac.type("one HUGE", structural: true).head
+      await sync.drainNow()
+      try #require(try await mac.session.undo())
+      await sync.drainNow()
+      try #require(try await store.node(documentLocalId: mac.localId, nodeId: target)?.synced == false)
+    } else {
+      target = mac.rootNodeId
+    }
+
+    await mac.server.delayCalls()
+    defer { Task { await mac.server.releaseDelayedCalls() } }
+    _ = try await DocumentLibrary(store: store, sync: sync, origin: "mac")
+      .renameDocument(localId: mac.localId, title: "slow")
+    let drain = Task { await sync.drainNow() }
+    while await mac.server.delayedCallsStarted == 0 {
+      try Task.checkCancellation()
+      await Task.yield()
+    }
+    try await mac.type("one mac")
+    try #require(try await mac.document().hasLocalDraft)
+
+    let (commits, signal) = AsyncThrowingStream.makeStream(of: Void.self)
+    let resume = DispatchSemaphore(value: 0)
+    let executor = AfterCommit {
+      do {
+        guard try store.documentSynchronously(localId: mac.localId)?.markdown == "one mac",
+          case .enqueued = signal.yield(())
+        else { return }
+        signal.finish()
+        resume.wait()
+      } catch {
+        signal.finish(throwing: error)
+      }
+    }
+    let navigation = Task {
+      defer { signal.finish() }
+      return try await withTaskExecutorPreference(executor) {
+        try await mac.session.navigate(to: target)
+      }
+    }
+    do {
+      defer { resume.signal() }
+      var iterator = commits.makeAsyncIterator()
+      try #require(try await iterator.next() != nil)
+      let jobs = try await store.pendingJobs(documentLocalId: mac.localId)
+      #expect(jobs.map(\.kind) == [.rename, .commitEdit, .draftSave])
+      await mac.server.releaseDelayedCalls()
+      await drain.value
+      try #require(try await store.pendingJobs(documentLocalId: mac.localId).isEmpty)
+      let head = try #require(await mac.server.documents[mac.documentId])
+      try #require(head.markdown == "one mac")
+      let saved = try await mac.server.updateMarkdown(
+        documentId: mac.documentId, markdown: "one mac web", wordCount: 3,
+        expectedUpdatedAt: head.updatedAt, expectedHeadNodeId: head.currentNodeId, title: nil)
+      try #require(!saved.stale)
+      try await sync.mirrorLibrary(await mac.server.summaries())
+      let adopted = try await mac.document()
+      try #require(adopted.holdsServerDraft && adopted.serverBodySeenAt == saved.updatedAt)
+    }
+
+    #expect(try await navigation.value)
+    await sync.drainNow()
+    let sent = try await mac.sentTexts()
+    let expected = ["one mac", "one mac web"] + (localCopy ? ["one HUGE"] : [])
+    #expect(sent == expected)
+    #expect(try await mac.history().filter { $0.text == "one mac web" }.count == 1)
+    #expect(await mac.server.documents[mac.documentId]?.markdown == (localCopy ? "one HUGE" : ""))
+  }
+
   enum HistoryMove: CaseIterable, Sendable { case jump, localCopy, undo }
 
   @Test("a History move stops when the editor saves a key after the pending word commits",
