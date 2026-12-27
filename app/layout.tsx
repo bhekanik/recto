@@ -15,6 +15,7 @@ const sans = Figtree({
 	variable: "--font-sans-loaded",
 	display: "swap",
 	weight: ["400", "500", "600", "700", "800"],
+	style: ["normal", "italic"],
 });
 
 // Elegant editorial serif — the optional writing-body face.
@@ -32,6 +33,7 @@ const mono = JetBrains_Mono({
 	variable: "--font-mono-loaded",
 	display: "swap",
 	weight: ["400", "500", "700"],
+	style: ["normal", "italic"],
 });
 
 export const metadata: Metadata = {

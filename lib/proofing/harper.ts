@@ -17,6 +17,7 @@ import type {
 	IssueCategory,
 	IssueFix,
 } from "./types";
+import { parseDocumentLanguage } from "./variety";
 
 const DIALECTS: Record<EnglishVariety, Dialect> = {
 	american: Dialect.American,
@@ -53,11 +54,6 @@ export type Proofreader = {
 		options: CheckOptions,
 	) => Promise<CorrectnessEngine>;
 };
-
-function withoutFrontmatter(markdown: string): string {
-	const { frontmatter, body } = splitFrontmatter(markdown);
-	return frontmatter.replace(/[^\n]/g, " ") + body;
-}
 
 function linkTargets(markdown: string): [number, number][] {
 	const targets: [number, number][] = [];
@@ -147,11 +143,20 @@ export async function createProofreader(
 
 	return {
 		async proofread(markdown, options) {
-			await configure(options);
+			const { meta, frontmatter, body } = splitFrontmatter(markdown);
+			const pieceLanguage = parseDocumentLanguage(meta.lang);
+			if (pieceLanguage === "other") {
+				return { state: "not-english", issues: [] };
+			}
+			const effectiveOptions =
+				pieceLanguage && pieceLanguage !== options.variety
+					? { ...options, variety: pieceLanguage }
+					: options;
+			await configure(effectiveOptions);
 			const known = new Set(
-				options.dictionary.map((word) => word.toLowerCase()),
+				effectiveOptions.dictionary.map((word) => word.toLowerCase()),
 			);
-			const source = withoutFrontmatter(markdown);
+			const source = frontmatter.replace(/[^\n]/g, " ") + body;
 			const targets = linkTargets(markdown);
 			const groups = await linter.organizedLints(LEAD_IN + source, {
 				language: "markdown",

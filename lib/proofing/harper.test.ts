@@ -90,6 +90,24 @@ describe("spelling and grammar", () => {
 		expect(await check(text)).toEqual([]);
 	});
 
+	it("lets frontmatter lang override the default English variety", async () => {
+		const britishPiece = "---\nlang: en-GB\n---\n\nThe colour of the sky.";
+		expect(await check(britishPiece, { variety: "american" })).toEqual([]);
+		const americanPiece = "---\nlang: en-US\n---\n\nThe colour of the sky.";
+		expect(
+			(await check(americanPiece, { variety: "british" })).map(
+				(issue) => issue.text,
+			),
+		).toEqual(["colour"]);
+		const frenchPiece = "---\nlang: fr\n---\n\nBonjour le monde.";
+		expect(
+			await proofreader.proofread(frenchPiece, {
+				...OPTIONS,
+				variety: "american",
+			}),
+		).toEqual({ state: "not-english", issues: [] });
+	});
+
 	it("knows dictionary words in any case, and their possessives", async () => {
 		const text = "We met Zorbly today. That is zorbly's hat.";
 		expect((await check(text)).length).toBeGreaterThan(0);

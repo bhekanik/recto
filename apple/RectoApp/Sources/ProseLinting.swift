@@ -51,6 +51,7 @@ final class ProseLint {
     var selected: String?
     var notice: String?
     var undoAction: (() -> Void)?
+    var pieceLanguage = ""
     private(set) var issues: [WritingIssue] = []
     private(set) var dismissed: [String] = []
     @ObservationIgnored private let defaults: UserDefaults
@@ -78,6 +79,7 @@ final class ProseLint {
         }
         if let advanceFrom, !advanceFrom.utf16.elementsEqual(markdown.utf16) { self.advanceFrom = nil }
         source = markdown
+        pieceLanguage = WritingPreferences.Variety.normalizedPieceTag(Frontmatter.parse(markdown)?.lang)
         busy = active
         failed = false
         report = nil

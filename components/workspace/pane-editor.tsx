@@ -42,6 +42,7 @@ import {
 	FOCUS_EDITOR_EVENT,
 	FOCUS_PANE_EVENT,
 	LAB_MARKS_EVENT,
+	SET_DOCUMENT_LANGUAGE_EVENT,
 	SWITCH_MODE_EVENT,
 } from "@/lib/events";
 import { exportHtml } from "@/lib/export/load";
@@ -51,9 +52,11 @@ import { useLiveQuery } from "@/lib/live-query/use-live-query";
 import { useLazyModule } from "@/lib/loading/lazy-module";
 import { whenIdle } from "@/lib/loading/when-idle";
 import {
+	composeFrontmatter,
 	type DocumentMeta,
 	EMPTY_META,
 	normalizeMarkdown,
+	splitFrontmatter,
 } from "@/lib/markdown";
 import type { Mode, VimSubMode } from "@/lib/modes/types";
 import { writingChecks } from "@/lib/proofing/load";
@@ -184,6 +187,8 @@ export function PaneEditor({
 	// Title/subtitle frontmatter surfaced as the rich-mode header. Milkdown reports
 	// it via onMeta (on seed); the header writes back via richRef.setMeta.
 	const [headerMeta, setHeaderMeta] = useState<DocumentMeta>({ ...EMPTY_META });
+	const headerMetaRef = useRef(headerMeta);
+	headerMetaRef.current = headerMeta;
 
 	const handleMetaChange = useCallback((meta: DocumentMeta) => {
 		setHeaderMeta(meta);
@@ -340,9 +345,16 @@ export function PaneEditor({
 		[handleEditorChange],
 	);
 
-	const { needsBrowserSpelling } = useWritingCheck({
+	const documentLang =
+		leaf.mode === "rich"
+			? headerMeta.lang
+			: splitFrontmatter(cmRef.current?.getCanonicalMarkdown() ?? markdown).meta
+					.lang;
+
+	const { needsBrowserSpelling, langTag } = useWritingCheck({
 		userId,
 		documentId,
+		documentLang,
 		settings,
 		isActive,
 		isEditing: editorReady && !isOpening && leaf.mode !== "preview",
@@ -890,6 +902,44 @@ export function PaneEditor({
 			window.removeEventListener(FORMAT_EVENT, onFormat as EventListener);
 	}, [isActive, getEditorHandle]);
 
+	useEffect(() => {
+		if (!isActive || isOpening || leaf.mode === "preview") return;
+		const onSetLanguage = (event: CustomEvent<{ lang: string }>) => {
+			const lang = event.detail.lang;
+			if (leaf.mode === "rich") {
+				const next = { ...headerMetaRef.current, lang };
+				setHeaderMeta(next);
+				richRef.current?.setMeta(next);
+				return;
+			}
+			const view = cmRef.current?.getCmView();
+			if (!view || view.state.readOnly) return;
+			const source = view.state.doc.toString();
+			const { meta, frontmatter, body } = splitFrontmatter(source);
+			const updated = composeFrontmatter({ ...meta, lang }, body, frontmatter);
+			if (updated === source) return;
+			const nextPrefixLen = updated.length - body.length;
+			const nextPrefix = updated.slice(0, nextPrefixLen);
+			const sel = view.state.selection.main;
+			const delta = nextPrefixLen - frontmatter.length;
+			const mapPos = (pos: number) =>
+				pos >= frontmatter.length ? Math.max(0, pos + delta) : nextPrefixLen;
+			view.dispatch({
+				changes: { from: 0, to: frontmatter.length, insert: nextPrefix },
+				selection: { anchor: mapPos(sel.anchor), head: mapPos(sel.head) },
+			});
+		};
+		window.addEventListener(
+			SET_DOCUMENT_LANGUAGE_EVENT,
+			onSetLanguage as EventListener,
+		);
+		return () =>
+			window.removeEventListener(
+				SET_DOCUMENT_LANGUAGE_EVENT,
+				onSetLanguage as EventListener,
+			);
+	}, [isActive, isOpening, leaf.mode]);
+
 	const focusPreview = useCallback(() => {
 		previewRef.current?.querySelector("article")?.focus(FOCUS_WITHOUT_RING);
 	}, []);
@@ -1058,7 +1108,10 @@ export function PaneEditor({
 						inert={leaf.mode !== "rich"}
 					>
 						{MilkdownEditor ? (
-							<div className="recto-editor-body recto-rich-pane h-full min-h-0 overflow-auto bg-[var(--color-bg-surface)]">
+							<div
+								lang={langTag}
+								className="recto-editor-body recto-rich-pane h-full min-h-0 overflow-auto bg-[var(--color-bg-surface)]"
+							>
 								<DocumentHeader
 									meta={headerMeta}
 									onChange={handleMetaChange}
@@ -1101,6 +1154,7 @@ export function PaneEditor({
 								onChange={isCode ? handleCodeChange : undefined}
 								onVimModeChange={setVimSubMode}
 								spellcheck={needsBrowserSpelling}
+								lang={langTag}
 								smartPaste={smartPaste}
 								typewriter={typewriterEffective}
 								focusDim={focusDim}

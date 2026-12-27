@@ -615,4 +615,53 @@ describe("the writing check panel", () => {
 		expect(toggleSpellcheck).toHaveBeenCalledOnce();
 		expect(toggleLint).toHaveBeenCalledOnce();
 	});
+
+	it("lets the writer set both piece language and default language", async () => {
+		const setEnglishVariety = vi.fn();
+		const onPieceLanguageChange = vi.fn();
+		await act(async () =>
+			root.render(
+				<StudioSettingsProvider
+					value={
+						{
+							...DEFAULTS,
+							spellcheck: false,
+							englishVariety: "american",
+							setEnglishVariety,
+							addToDictionary,
+							setCheckOff,
+							toggleSpellcheck,
+							toggleLint,
+						} as unknown as StudioSettingsApi
+					}
+				>
+					<CheckPanel
+						canRewrite
+						isPreview={false}
+						pieceLanguage="en-GB"
+						onPieceLanguageChange={onPieceLanguageChange}
+						onGoTo={(go) => go()}
+					/>
+				</StudioSettingsProvider>,
+			),
+		);
+		const selects = [...document.querySelectorAll("select")];
+		expect(selects.length).toBeGreaterThanOrEqual(2);
+		const [pieceSelect, defaultSelect] = selects;
+		expect(pieceSelect?.value).toBe("en-GB");
+		expect(defaultSelect?.value).toBe("american");
+		const setSelect = (el: HTMLSelectElement, value: string) => {
+			Object.getOwnPropertyDescriptor(
+				HTMLSelectElement.prototype,
+				"value",
+			)?.set?.call(el, value);
+			el.dispatchEvent(new Event("change", { bubbles: true }));
+		};
+		await act(async () => {
+			if (pieceSelect) setSelect(pieceSelect, "en-US");
+			if (defaultSelect) setSelect(defaultSelect, "british");
+		});
+		expect(onPieceLanguageChange).toHaveBeenCalledWith("en-US");
+		expect(setEnglishVariety).toHaveBeenCalledWith("british");
+	});
 });

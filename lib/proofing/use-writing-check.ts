@@ -10,13 +10,14 @@ import { publishCheck } from "./active-check";
 import { holdChecker, requestCheck } from "./client";
 import { dismissalsKey, useDismissed } from "./dismissed";
 import type { CheckOptions, CheckResult } from "./types";
-import { resolveVariety } from "./variety";
+import { resolveDocumentLanguage } from "./variety";
 
 const DEBOUNCE_MS = 400;
 
 type Args = {
 	userId: string | null | undefined;
 	documentId: string | null;
+	documentLang?: string;
 	settings: Pick<
 		StudioSettings,
 		| "spellcheck"
@@ -53,6 +54,7 @@ function withoutRefusedFixes(
 export function useWritingCheck({
 	userId,
 	documentId,
+	documentLang,
 	settings,
 	isActive,
 	isEditing,
@@ -61,7 +63,7 @@ export function useWritingCheck({
 	getAllSurfaces,
 	beforeFix,
 	signal,
-}: Args): { needsBrowserSpelling: boolean } {
+}: Args): { needsBrowserSpelling: boolean; langTag: string } {
 	const {
 		spellcheck,
 		lint,
@@ -71,13 +73,17 @@ export function useWritingCheck({
 		dictionary,
 		checksOff,
 	} = settings;
+	const resolvedLanguage = useMemo(
+		() => resolveDocumentLanguage(documentLang, englishVariety),
+		[documentLang, englishVariety],
+	);
 	const on = documentId !== null && (spellcheck || lint);
 	const running = on && isEditing;
 	const options = useMemo<CheckOptions>(
 		() => ({
 			correctness: spellcheck,
 			style: lint ? lintCategories : null,
-			variety: resolveVariety(englishVariety),
+			variety: resolvedLanguage.variety,
 			audience: readingAudience,
 			dictionary,
 			checksOff,
@@ -86,7 +92,7 @@ export function useWritingCheck({
 			spellcheck,
 			lint,
 			lintCategories,
-			englishVariety,
+			resolvedLanguage.variety,
 			readingAudience,
 			dictionary,
 			checksOff,
@@ -204,6 +210,10 @@ export function useWritingCheck({
 	const engine = checked?.result.engine;
 	return {
 		needsBrowserSpelling:
-			spellcheck && (engine === "unavailable" || engine === "not-english"),
+			spellcheck &&
+			(resolvedLanguage.isOtherLanguage ||
+				engine === "unavailable" ||
+				engine === "not-english"),
+		langTag: resolvedLanguage.langTag,
 	};
 }

@@ -1,8 +1,9 @@
 import type { GenericActionCtx } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type OpenAI from "openai";
-import { proseOf } from "../../lib/markdown/frontmatter";
+import { proseOf, splitFrontmatter } from "../../lib/markdown/frontmatter";
 import { parseMarkdown } from "../../lib/markdown/parse";
+import { aiLanguageInstruction } from "../../lib/proofing/variety";
 import { internal } from "../_generated/api";
 import type { DataModel, Id } from "../_generated/dataModel";
 import { action } from "../_generated/server";
@@ -49,6 +50,11 @@ export type LabResult = {
 	/** Proposals the server could not place exactly once in the source. */
 	dropped: number;
 };
+
+function withPieceLanguage(prompt: string, source: string): string {
+	const note = aiLanguageInstruction(splitFrontmatter(source).meta.lang);
+	return note ? `${prompt}\n${note}` : prompt;
+}
 
 type ProposedCut = { text?: unknown; before?: unknown; reason?: unknown };
 
@@ -448,7 +454,7 @@ export const run = action({
 			identity: { target: String(input.target) },
 			maxTokens: MAX_LAB_TOKENS,
 			messages: (source) => [
-				{ role: "system", content: SYSTEM_PROMPT },
+				{ role: "system", content: withPieceLanguage(SYSTEM_PROMPT, source) },
 				{
 					role: "user",
 					content: `Target: about ${input.target}% shorter.\n\nDraft:\n${source}`,
@@ -559,7 +565,10 @@ export const alternatives = action({
 			messages: (source) => {
 				const end = input.passageFrom + input.passage.length;
 				return [
-					{ role: "system", content: ALTERNATIVES_PROMPT },
+					{
+						role: "system",
+						content: withPieceLanguage(ALTERNATIVES_PROMPT, source),
+					},
 					{
 						role: "user",
 						content: `Draft, with the passage between ⟦ and ⟧:\n${source.slice(0, input.passageFrom)}⟦${input.passage}⟧${source.slice(end)}\n\nScope: ${scope}\nPassage: ${input.passage}`,
@@ -706,7 +715,7 @@ export const rewrite = action({
 					aiError("document_changed", "The passage is no longer where it was.");
 			},
 			messages: (source) => [
-				{ role: "system", content: REWRITE_PROMPT },
+				{ role: "system", content: withPieceLanguage(REWRITE_PROMPT, source) },
 				{
 					role: "user",
 					content: `Passage to rewrite:\n${passage}\n\nProblem: ${problem}\n\nDraft that the rewrite goes into, with ⟦…⟧ in its place:\n${source.slice(0, passageFrom)}⟦…⟧${source.slice(passageTo)}`,
@@ -1224,7 +1233,10 @@ export const review = action({
 				? { extra: DIRECT_JSON, readings: METAPHOR_READINGS }
 				: {}),
 			messages: (source) => [
-				{ role: "system", content: REVIEW_PROMPTS[pass] },
+				{
+					role: "system",
+					content: withPieceLanguage(REVIEW_PROMPTS[pass], source),
+				},
 				{ role: "user", content: `Draft:\n${source}` },
 			],
 			parse: (replies, source, stored) =>

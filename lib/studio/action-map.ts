@@ -3,6 +3,7 @@
 import type { HistoryView } from "@/components/history/history-panel";
 import type { Id } from "@/convex/_generated/dataModel";
 import { dispatchFormat, type FormatCommand } from "@/lib/editor/format";
+import { dispatchSetDocumentLanguage } from "@/lib/events";
 import type { ExportSource } from "@/lib/export";
 import {
 	copyAsMarkdown,
@@ -21,6 +22,7 @@ import {
 } from "@/lib/keyboard/app-shortcuts";
 import type { Mode } from "@/lib/modes/types";
 import { SOURCE_REPOSITORY_URL } from "@/lib/project-links";
+import { VARIETY_TAGS } from "@/lib/proofing/variety";
 import type { SideTool } from "@/lib/studio/settings-schema";
 import type { StudioSettingsApi } from "@/lib/studio/use-studio-settings";
 import type { WorkspaceActions } from "@/lib/workspace/use-workspace-persistence";
@@ -253,6 +255,22 @@ export function createActionMap(
 		},
 		"writing-check": () => deps.toggleTool("check"),
 		"next-issue": () => deps.goToNextIssue(),
+		"piece-lang-default": () => dispatchSetDocumentLanguage(""),
+		"piece-lang-british": () =>
+			dispatchSetDocumentLanguage(VARIETY_TAGS.british),
+		"piece-lang-american": () =>
+			dispatchSetDocumentLanguage(VARIETY_TAGS.american),
+		"piece-lang-australian": () =>
+			dispatchSetDocumentLanguage(VARIETY_TAGS.australian),
+		"piece-lang-canadian": () =>
+			dispatchSetDocumentLanguage(VARIETY_TAGS.canadian),
+		"piece-lang-indian": () => dispatchSetDocumentLanguage(VARIETY_TAGS.indian),
+		"default-lang-auto": () => settings.setEnglishVariety("auto"),
+		"default-lang-british": () => settings.setEnglishVariety("british"),
+		"default-lang-american": () => settings.setEnglishVariety("american"),
+		"default-lang-australian": () => settings.setEnglishVariety("australian"),
+		"default-lang-canadian": () => settings.setEnglishVariety("canadian"),
+		"default-lang-indian": () => settings.setEnglishVariety("indian"),
 		"toggle-lint-passive": () => settings.toggleLintCategory("passive"),
 		"toggle-lint-readability": () => settings.toggleLintCategory("readability"),
 		"toggle-lint-adverb": () => settings.toggleLintCategory("adverb"),

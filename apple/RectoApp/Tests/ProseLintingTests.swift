@@ -138,6 +138,23 @@ struct ProseLintingTests {
         #expect(WritingPreferences.clean(words, dictionary: true) == Array(words.dropFirst()))
     }
 
+    @Test("piece frontmatter lang overrides the default English variety")
+    func pieceLanguageOverridesDefault() async throws {
+        let settings = StudioSettings(defaults: scratchDefaults(), systemAppearance: { .dark })
+        settings.spellcheck = true
+        settings.englishVariety = .american
+        let options = try WritingPreferences(settings).options()
+        let british = "---\nlang: en-GB\n---\n\nThe colour of the sky."
+        let json = try await WritingChecker.shared.check(british, options: options)
+        let report = try JSONDecoder().decode(WritingReport.self, from: Data(json.utf8))
+        #expect(report.engine == "ready")
+        #expect(report.issues.isEmpty)
+        #expect(WritingPreferences.Variety.normalizedPieceTag("british") == "en-GB")
+        #expect(WritingPreferences.Variety.normalizedPieceTag("en_GB") == "en-GB")
+        #expect(WritingPreferences.Variety.normalizedPieceTag("fr") == "fr")
+        #expect(WritingPreferences.Variety.normalizedPieceTag("") == "")
+    }
+
     private func scratchDefaults() -> UserDefaults {
         let name = "com.bhekani.recto.tests.prose-lint"
         let defaults = UserDefaults(suiteName: name)!

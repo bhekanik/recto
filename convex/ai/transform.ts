@@ -1,6 +1,8 @@
 import type { GenericActionCtx } from "convex/server";
 import { v } from "convex/values";
 import type OpenAI from "openai";
+import { splitFrontmatter } from "../../lib/markdown/frontmatter";
+import { aiLanguageInstruction } from "../../lib/proofing/variety";
 import { internal } from "../_generated/api";
 import type { DataModel, Id } from "../_generated/dataModel";
 import { action } from "../_generated/server";
@@ -218,6 +220,12 @@ export async function executePreparedTransform(
 	let output = "";
 	let isCutShort = false;
 	let usage: OpenAI.CompletionUsage | null | undefined;
+	const languageNote = aiLanguageInstruction(
+		splitFrontmatter(sourceMarkdown).meta.lang,
+	);
+	const systemPrompt = languageNote
+		? `You are a precise prose editor embedded in a Markdown writing app. Apply the instruction and return only the rewritten selection. Preserve the writer's voice and existing Markdown unless asked to change it.\n${languageNote}`
+		: "You are a precise prose editor embedded in a Markdown writing app. Apply the instruction and return only the rewritten selection. Preserve the writer's voice and existing Markdown unless asked to change it.";
 	try {
 		const stream = await provider.client.chat.completions.create(
 			{
@@ -228,8 +236,7 @@ export async function executePreparedTransform(
 				messages: [
 					{
 						role: "system",
-						content:
-							"You are a precise prose editor embedded in a Markdown writing app. Apply the instruction and return only the rewritten selection. Preserve the writer's voice and existing Markdown unless asked to change it.",
+						content: systemPrompt,
 					},
 					{
 						role: "user",

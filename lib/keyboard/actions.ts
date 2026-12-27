@@ -90,6 +90,18 @@ export type ActionId =
 	| "toggle-lint"
 	| "writing-check"
 	| "next-issue"
+	| "piece-lang-default"
+	| "piece-lang-british"
+	| "piece-lang-american"
+	| "piece-lang-australian"
+	| "piece-lang-canadian"
+	| "piece-lang-indian"
+	| "default-lang-auto"
+	| "default-lang-british"
+	| "default-lang-american"
+	| "default-lang-australian"
+	| "default-lang-canadian"
+	| "default-lang-indian"
 	| "toggle-lint-passive"
 	| "toggle-lint-readability"
 	| "toggle-lint-adverb"
@@ -883,6 +895,125 @@ export const ACTIONS: ActionDef[] = [
 			"correct",
 		],
 		shortcut: { mac: `${A}${M};`, other: "Ctrl+Alt+;" },
+	},
+	{
+		id: "piece-lang-default",
+		label: "Piece language: use default",
+		section: "Display",
+		aliases: ["language", "english", "spelling", "dialect", "variety", "piece"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "piece-lang-british",
+		label: "Piece language: British English",
+		section: "Display",
+		aliases: ["language", "uk", "en-gb", "spelling", "dialect", "british"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "piece-lang-american",
+		label: "Piece language: American English",
+		section: "Display",
+		aliases: ["language", "us", "en-us", "spelling", "dialect", "american"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "piece-lang-australian",
+		label: "Piece language: Australian English",
+		section: "Display",
+		aliases: ["language", "au", "en-au", "spelling", "dialect", "australian"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "piece-lang-canadian",
+		label: "Piece language: Canadian English",
+		section: "Display",
+		aliases: ["language", "ca", "en-ca", "spelling", "dialect", "canadian"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "piece-lang-indian",
+		label: "Piece language: Indian English",
+		section: "Display",
+		aliases: ["language", "in", "en-in", "spelling", "dialect", "indian"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "default-lang-auto",
+		label: "Default language: match browser",
+		section: "Display",
+		aliases: ["default language", "english", "spelling", "dialect", "auto"],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "default-lang-british",
+		label: "Default language: British English",
+		section: "Display",
+		aliases: [
+			"default language",
+			"uk",
+			"en-gb",
+			"spelling",
+			"dialect",
+			"british",
+		],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "default-lang-american",
+		label: "Default language: American English",
+		section: "Display",
+		aliases: [
+			"default language",
+			"us",
+			"en-us",
+			"spelling",
+			"dialect",
+			"american",
+		],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "default-lang-australian",
+		label: "Default language: Australian English",
+		section: "Display",
+		aliases: [
+			"default language",
+			"au",
+			"en-au",
+			"spelling",
+			"dialect",
+			"australian",
+		],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "default-lang-canadian",
+		label: "Default language: Canadian English",
+		section: "Display",
+		aliases: [
+			"default language",
+			"ca",
+			"en-ca",
+			"spelling",
+			"dialect",
+			"canadian",
+		],
+		shortcut: { mac: "", other: "" },
+	},
+	{
+		id: "default-lang-indian",
+		label: "Default language: Indian English",
+		section: "Display",
+		aliases: [
+			"default language",
+			"in",
+			"en-in",
+			"spelling",
+			"dialect",
+			"indian",
+		],
+		shortcut: { mac: "", other: "" },
 	},
 	{
 		id: "toggle-lint-passive",
