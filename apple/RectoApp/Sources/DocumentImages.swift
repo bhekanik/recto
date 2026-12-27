@@ -126,16 +126,20 @@ struct DocumentImages: ViewModifier {
         }
         var selection = view.selectedRange()
         if let point, let scroll = view.enclosingScrollView {
-            let local = view.convert(point, from: scroll.contentView)
+            let origin = scroll.contentView.bounds.origin
+            let local = view.convert(CGPoint(x: point.x + origin.x, y: point.y + origin.y), from: scroll.contentView)
             selection = NSRange(location: view.characterIndexForInsertion(at: local), length: 0)
         }
         let source = view.string
         let name = provider.suggestedName
+        let identifier = provider.registeredTypeIdentifiers.first {
+            UTType($0)?.conforms(to: .image) == true
+        } ?? UTType.image.identifier
         upload = Task { @MainActor in
             defer { upload = nil }
             do {
                 let bytes: Data = try await withCheckedThrowingContinuation { continuation in
-                    provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    provider.loadDataRepresentation(forTypeIdentifier: identifier) { data, _ in
                         if let data { continuation.resume(returning: data) }
                         else { continuation.resume(throwing: DocumentImageError.invalid) }
                     }

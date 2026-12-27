@@ -18,6 +18,7 @@
 		"cycle-dim-scope",
 		"cycle-next",
 		"cycle-prev",
+		"delete-document",
 		"edit-email-fields",
 		"export-docx",
 		"export-html",
@@ -58,6 +59,7 @@
 		"new-document",
 		"next-issue",
 		"redo",
+		"rename-document",
 		"review-surface",
 		"set-goal",
 		"show-shortcuts",
@@ -105,13 +107,7 @@
 		"zoom-out",
 		"zoom-reset"
 	],
-	"web": [
-		"delete-document",
-		"download-mac-app",
-		"open-document",
-		"open-in-mac-app",
-		"rename-document"
-	],
+	"web": ["download-mac-app", "open-document", "open-in-mac-app"],
 	"mac": [
 		"focus-down",
 		"focus-left",

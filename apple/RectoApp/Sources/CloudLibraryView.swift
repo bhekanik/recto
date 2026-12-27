@@ -144,14 +144,14 @@ struct CloudLibraryView: View {
                         saved.setActiveDocument(model.selectedDocumentId)
                     }
                     layout = saved
-                    model.selectedDocumentId = saved.activePane?.documentId
+                    if model.guests?.selected == nil { model.selectedDocumentId = saved.activePane?.documentId }
                 } else {
                     layout.setActiveDocument(model.selectedDocumentId)
                 }
             } else if owner == account {
                 let waiting = layout.activePane?.documentId == nil && layout.activePane?.serverId != nil
                 layout.reconcile(ids)
-                if waiting { model.selectedDocumentId = layout.activePane?.documentId }
+                if waiting, model.guests?.selected == nil { model.selectedDocumentId = layout.activePane?.documentId }
             }
         }
         .onChange(of: layout) { _, current in
@@ -162,11 +162,11 @@ struct CloudLibraryView: View {
         }
         .onChange(of: model.selectedDocumentId) { _, selected in
             // The sidebar and the palette open documents in the active pane.
-            guard model.selectedDocumentId == selected, model.authStatus.userId == owner else { return }
+            guard model.guests?.selected == nil, model.selectedDocumentId == selected, model.authStatus.userId == owner else { return }
             if layout.activePane?.documentId != selected { layout.setActiveDocument(selected) }
         }
         .onChange(of: layout.activePane?.documentId) { _, active in
-            if model.selectedDocumentId != active { model.selectedDocumentId = active }
+            if model.guests?.selected == nil, model.selectedDocumentId != active { model.selectedDocumentId = active }
         }
         .onChange(of: model.keyboardRequest) { _, request in
             guard let request else { return }
@@ -217,7 +217,10 @@ extension CloudLibraryView {
         return HStack {
             DocumentRow(document: document)
             Button("Open beside", systemImage: "rectangle.split.2x1") {
-                if layout.openBeside(document.localId) { editorWantsKeyboard = true }
+                if layout.openBeside(document.localId) {
+                    model.selectedDocumentId = document.localId
+                    editorWantsKeyboard = true
+                }
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
