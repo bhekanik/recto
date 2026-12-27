@@ -3,7 +3,7 @@ import type { Nodes, Paragraph, Root } from "mdast";
 import { parseMarkdown } from "./parse";
 import { stringifyMdast } from "./serialize";
 
-export type Piece = { source: string; root: Root };
+export type Piece = { source: string; root: Readonly<Root> };
 
 const RULE_FIRST = /^\uFEFF?---[ \t]*[\r\n]/;
 const HEADER =
@@ -18,11 +18,12 @@ let known: Map<string, Piece> | null = null;
 const written = new WeakMap<Piece, string>();
 
 export function sharingPieces<T>(work: () => T): T {
-	known = new Map();
+	const outer = known;
+	known ??= new Map();
 	try {
 		return work();
 	} finally {
-		known = null;
+		known = outer;
 	}
 }
 
@@ -31,7 +32,7 @@ function isOpen({ source, root }: Piece): boolean {
 	while (last && "children" in last) last = last.children.at(-1);
 	return (
 		(last?.type === "code" || last?.type === "html") &&
-		(last.position?.end.offset ?? Infinity) > source.trimEnd().length
+		(last.position?.end.offset ?? Infinity) > source.length - 2
 	);
 }
 

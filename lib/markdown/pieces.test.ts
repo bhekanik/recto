@@ -2,7 +2,7 @@ import type { Root } from "mdast";
 import { describe, expect, it } from "vitest";
 
 import { normalizeMarkdown, parseMarkdown } from "@/lib/markdown";
-import { normalizePieces, readPieces } from "./pieces";
+import { normalizePieces, readPieces, sharingPieces } from "./pieces";
 
 const withoutPositions = (children: Root["children"]) =>
 	JSON.stringify(children, (key, value) =>
@@ -75,5 +75,42 @@ describe("pieces read as the whole text does", () => {
 		const code = `\`\`\`\n${lines("code")}\n\`\`\``;
 		const text = `${lines("above")}\n\n${code}\n\n${lines("below")}\n`;
 		expect(expectSameAsWhole(text)).toBeGreaterThan(40);
+	});
+
+	it.each([
+		["a fence", "```\ncode\n```"],
+		["a comment", "<!-- a\n\nb -->"],
+		["a tag", "<div>hi</div>"],
+		["indented code", "    code"],
+		["a fence in a list", "- ```\n  code\n  ```"],
+	])("ends a piece after %s with spaces after it", (_name, block) => {
+		for (const mark of ["", "\uFEFF"])
+			for (const space of [" ", "\t", " \t "])
+				expect(
+					expectSameAsWhole(`${mark}${block}${space}\n\nOne.\n\nTwo.\n`),
+				).toBe(3);
+	});
+
+	it.each([
+		["a fence", "```\ncode"],
+		["a fence with no text", "~~~"],
+		["a comment", "<!-- a"],
+		["a script", "<script>"],
+	])("goes on after %s with no end and blank lines", (_name, block) => {
+		for (const mark of ["", "\uFEFF"])
+			for (const gap of ["\n\n", "\n\n\n\n", " \n\n", "\n \n\n", "\r\n\n\n"])
+				expect(expectSameAsWhole(`${mark}${block}${gap}One.\n\nTwo.\n`)).toBe(
+					1,
+				);
+	});
+
+	it("reads equal pieces once, also after a share inside a share", () => {
+		sharingPieces(() => {
+			const [first] = readPieces("One.\n");
+			expect(sharingPieces(() => readPieces("One.\n"))[0]).toBe(first);
+			expect(readPieces("One.\n")[0]).toBe(first);
+		});
+		const [alone] = readPieces("One.\n");
+		expect(readPieces("One.\n")[0]).not.toBe(alone);
 	});
 });
