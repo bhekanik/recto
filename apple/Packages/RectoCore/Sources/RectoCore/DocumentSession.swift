@@ -639,7 +639,8 @@ public actor DocumentSession {
         _ = try await persist(
           commit, base: document.localHeadNodeId,
           expectedDraftRevision: document.draftRevision,
-          includeDerivedTitle: !editorTitleLaneOwnsDraft, at: now())
+          includeDerivedTitle: !editorTitleLaneOwnsDraft,
+          retainNewerEditorIngress: true, at: now())
         controller = staged
       } catch {
         logger.error(
