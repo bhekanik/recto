@@ -543,6 +543,8 @@ struct UndoTypingTests {
         try #require(view.hasMarkedText())
         if letter.isEmpty {
             view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+            await nextRunLoopIdle()
+            #expect(!model.storage.hasOpenComposition)
         } else {
             view.insertText(letter, replacementRange: view.markedRange())
         }
@@ -564,6 +566,36 @@ struct UndoTypingTests {
             await model.redo()
             #expect(model.storage.markdown == expected)
         }
+        await model.close()
+    }
+
+    @Test("Typing immediately after cancellation keeps Undo and adds one step")
+    func keyAfterCancellation() async throws {
+        let model = try await open(["A.", "A. New"]).model
+        let (window, view, _) = try await mount(model, .raw)
+        defer { window.close() }
+        let mirror = model.makeMirror()
+        view.setSelectedRange(NSRange(location: 6, length: 0))
+        _ = model.performHistory(.undo)
+        view.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+        await model.save()
+        try #require(view.hasMarkedText())
+        #expect(model.state.markdown == "A.")
+
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: view.markedRange())
+        press("q", on: view)
+        #expect(!model.storage.hasOpenComposition)
+        #expect(view.string == "A.q")
+        #expect(view.selectedRange() == NSRange(location: 3, length: 0))
+        await model.save()
+        #expect(model.storage.markdown == "A.q")
+        #expect(model.state.markdown == "A.q")
+        #expect(mirror.markdown == "A.q")
+        #expect(model.editError == nil)
+        await model.undo()
+        #expect(model.storage.markdown == "A.")
+        await model.redo()
+        #expect(model.storage.markdown == "A.q")
         await model.close()
     }
 
@@ -758,6 +790,15 @@ struct UndoTypingTests {
             context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)
         else { return }
         view.keyDown(with: event)
+    }
+
+    private func nextRunLoopIdle() async {
+        await withCheckedContinuation { continuation in
+            let observer = CFRunLoopObserverCreateWithHandler(
+                kCFAllocatorDefault, CFRunLoopActivity.beforeWaiting.rawValue, false, 1
+            ) { _, _ in continuation.resume() }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        }
     }
 
     private func settle(_ window: NSWindow) async {
