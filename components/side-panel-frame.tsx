@@ -27,7 +27,8 @@ export function SidePanelFrame({
 					: "absolute inset-0 z-20",
 			)}
 			onKeyDown={(event) => {
-				if (event.key !== "Escape" || event.defaultPrevented) return;
+				if (event.nativeEvent.isComposing || event.key !== "Escape") return;
+				if (event.defaultPrevented) return;
 				event.preventDefault();
 				event.stopPropagation();
 				onClose();

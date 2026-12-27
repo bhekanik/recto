@@ -15,6 +15,7 @@ import { useAccessQuery } from "@/lib/review/use-access-query";
 import { classifyRefusal } from "@/lib/sync/refusal";
 import { askConfirm } from "@/lib/ui/ask";
 import { jumpBehavior } from "@/lib/ui/motion";
+import { takeFocusWhenFree } from "@/lib/ui/take-focus";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 
@@ -96,10 +97,16 @@ export function CommentsPanel({
 
 	// Focus the composer the moment a selection is captured for a new comment.
 	useEffect(() => {
-		if (draft) {
-			setDraftBody("");
-			requestAnimationFrame(() => draftRef.current?.focus());
-		}
+		if (!draft) return;
+		setDraftBody("");
+		let stopWaiting = () => {};
+		const frame = requestAnimationFrame(() => {
+			if (draftRef.current) stopWaiting = takeFocusWhenFree(draftRef.current);
+		});
+		return () => {
+			cancelAnimationFrame(frame);
+			stopWaiting();
+		};
 	}, [draft]);
 
 	// A highlight was clicked (editor→panel): scroll that comment's row into view and

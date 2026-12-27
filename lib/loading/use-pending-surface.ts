@@ -2,9 +2,10 @@
 
 import { type RefObject, useEffectEvent, useLayoutEffect, useRef } from "react";
 
+import { DIALOG } from "@/lib/ui/take-focus";
+
 const FIELD = "input, textarea";
 const TAKES_TEXT = `[contenteditable='true'], ${FIELD}`;
-const DIALOG = "[role='dialog'], [role='alertdialog']";
 const TEXT_EVENTS = [
 	"beforeinput",
 	"compositionstart",

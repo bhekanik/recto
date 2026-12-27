@@ -63,4 +63,40 @@ describe("CommentsPanel", () => {
 		act(() => root.unmount());
 		container.remove();
 	});
+
+	it.each([
+		[false, "takes the focus for a new comment"],
+		[true, "leaves the focus in a dialog that is open"],
+	])("with a dialog open: %s, %s", async (hasDialog) => {
+		const container = document.body.appendChild(document.createElement("div"));
+		const dialog = container.appendChild(document.createElement("div"));
+		if (hasDialog) dialog.setAttribute("role", "dialog");
+		const key = dialog.appendChild(document.createElement("input"));
+		key.focus();
+		const root = createRoot(
+			container.appendChild(document.createElement("div")),
+		);
+		await act(async () => {
+			root.render(
+				<CommentsPanel
+					documentId={"draft" as Id<"documents">}
+					isOwner={false}
+					draft={{
+						anchor: { quote: "text", prefix: "", suffix: "", offsetHint: 0 },
+					}}
+					focusedCommentId={null}
+					onClearFocusedComment={vi.fn()}
+					onClearDraft={vi.fn()}
+					onJumpToComment={vi.fn()}
+				/>,
+			);
+		});
+		await new Promise((resolve) => setTimeout(resolve, 50));
+
+		expect(document.activeElement).toBe(
+			hasDialog ? key : container.querySelector("textarea"),
+		);
+		act(() => root.unmount());
+		container.remove();
+	});
 });

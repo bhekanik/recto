@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
 
 import { FlagNoteField } from "@/components/flags/flag-note-field";
+import { SidePanelOpening } from "@/components/side-panel-opening";
 import type { Id } from "@/convex/_generated/dataModel";
 import {
 	CodeMirrorEditor,
@@ -27,6 +28,7 @@ vi.mock("@/lib/studio/load", () => ({
 	get studioDialogs() {
 		return studio.dialogs;
 	},
+	studioPanels: { load: () => new Promise(() => {}) },
 }));
 vi.mock("@/lib/ui/toast", () => ({ toast: vi.fn() }));
 
@@ -37,7 +39,7 @@ const BOX = { left: 0, right: 0, top: 0, bottom: 0 };
 const activeDocId = "doc" as Id<"documents">;
 const workspace = { activePaneId: "pane" } as WorkspaceState;
 
-async function mount(mode: "rich" | "raw") {
+async function mount(mode: "rich" | "raw", hasPendingPanel = false) {
 	const imports: PromiseWithResolvers<Dialogs>[] = [];
 	studio.dialogs = lazyModule(() => {
 		const next = Promise.withResolvers<Dialogs>();
@@ -80,6 +82,9 @@ async function mount(mode: "rich" | "raw") {
 						onChange,
 					}),
 			<Studio key="studio" />,
+			hasPendingPanel && (
+				<SidePanelOpening key="panel" isTask takesFocus onClose={() => {}} />
+			),
 		]),
 	);
 	if (mode === "rich") {
@@ -98,6 +103,17 @@ async function mount(mode: "rich" | "raw") {
 				flags?.addFlag();
 				await new Promise((resolve) => setTimeout(resolve, 5));
 			}),
+		type: (text: string) => {
+			const note = document.activeElement;
+			if (!(note instanceof HTMLInputElement)) throw new Error("no note field");
+			act(() => {
+				Object.getOwnPropertyDescriptor(
+					HTMLInputElement.prototype,
+					"value",
+				)?.set?.call(note, text);
+				note.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+		},
 		press: (key: string) =>
 			act(() => {
 				document.activeElement?.dispatchEvent(
@@ -140,4 +156,24 @@ it("adds a bare flag when the writer presses Escape before the note loads", asyn
 
 	expect(flagsIn(page.read())).toEqual(["<!--flag-->"]);
 	expect(document.querySelector("[aria-label='Flag note']")).toBeNull();
+});
+
+it.each([
+	"rich",
+	"raw",
+] as const)("keeps the focus in the note over the %s draft while a side panel loads", async (mode) => {
+	const page = await mount(mode, true);
+	await page.addFlag();
+	await act(async () => page.imports[0]?.resolve({ FlagNoteField }));
+
+	const note = document.activeElement;
+	expect(note?.getAttribute("aria-label")).toBe("Flag note");
+	expect(page.onChange).not.toHaveBeenCalled();
+	expect(page.read()).toBe(TEXT);
+
+	page.type("myNote");
+	page.press("Enter");
+
+	expect(flagsIn(page.read())).toEqual(["<!--flag: myNote-->"]);
+	expect(page.onChange).toHaveBeenCalledTimes(1);
 });
