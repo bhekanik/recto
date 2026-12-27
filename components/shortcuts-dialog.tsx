@@ -42,7 +42,9 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
 									>
 										<dt>{action.label}</dt>
 										<dd>
-											<kbd className="recto-kbd">{shortcutHint(action)}</kbd>
+											<kbd className="recto-kbd inline!">
+												{shortcutHint(action)}
+											</kbd>
 										</dd>
 									</div>
 								))}

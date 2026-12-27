@@ -7,8 +7,8 @@ import * as z from "zod/v4-mini";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { errorMessage } from "@/convex/ai/errors";
 import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
+import { explainAiError } from "./explain-error";
 import { AiRequestOwner, sha256Text } from "./request-owner";
 
 export type AiReviewState =
@@ -149,7 +149,7 @@ export async function reconcileReviewRun(args: {
 }
 
 const UNKNOWN_REVIEW =
-	"The review may have reached the provider. Check its status before starting another. If it never finishes, you can start again about half an hour after it began.";
+	"The review may still be running. Check its status before you start another. If it never finishes, you can start again about half an hour after it began.";
 
 export function canStartAiReview(
 	recoveryReady: boolean,
@@ -310,7 +310,7 @@ export function useAiReview(args: {
 		}
 		if (!documentId) {
 			setState("error");
-			setError("No active document");
+			setError("Open a document first.");
 			return;
 		}
 		const ticket = ownerRef.current.begin(documentId);
@@ -326,7 +326,7 @@ export function useAiReview(args: {
 			setState("error");
 			setError(
 				text.trim()
-					? "No active document"
+					? "Open a document first."
 					: "Nothing to review. The document is empty.",
 			);
 			return;
@@ -445,13 +445,7 @@ export function useAiReview(args: {
 				unresolvedRequestRef.current = null;
 			}
 			setState(outcomeUnknown ? "outcome-unknown" : "error");
-			setError(
-				outcomeUnknown
-					? UNKNOWN_REVIEW
-					: caught instanceof Error
-						? errorMessage(caught)
-						: "The review failed. Try again.",
-			);
+			setError(outcomeUnknown ? UNKNOWN_REVIEW : explainAiError(caught));
 		}
 	}, [
 		acknowledgeRun,
