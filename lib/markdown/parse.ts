@@ -15,7 +15,8 @@ export function parseWithoutHeader(markdown: string): Root {
 export function parseMarkdown(markdown: string): Root {
 	const root = parser.parse(markdown);
 	const isUnclosed =
-		/^\uFEFF?---/.test(markdown) && root.children[0]?.type !== "yaml";
+		/^\uFEFF?---[ \t]*(?:\r\n?|\n|$)/.test(markdown) &&
+		root.children[0]?.type !== "yaml";
 	return isUnclosed ? parseWithoutHeader(markdown) : root;
 }
 

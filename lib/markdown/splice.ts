@@ -16,7 +16,9 @@ import {
 	rangeOf,
 	withStars,
 } from "./cut-marks";
-import { bodyOf, headerLength } from "./frontmatter";
+import { bodyOf } from "./frontmatter";
+import { labelled } from "./kept-markup";
+import { startsHeader } from "./normalize";
 import { parseMarkdown, readTree } from "./parse";
 import { stringifyMdast } from "./serialize";
 import {
@@ -433,16 +435,6 @@ function definitionsIn(root: Readonly<Root>, markdown: string) {
 	return definitions;
 }
 
-/** `text` in the letters an `identifier` has, with no spaces or quote marks. */
-function labelled(text: string): string {
-	return text
-		.replaceAll("\0", "\uFFFD")
-		.toLowerCase()
-		.toUpperCase()
-		.toLowerCase()
-		.replace(/[\s>]+/g, "");
-}
-
 function isApart(markdown: string, one: Range, other: Range): boolean {
 	return (
 		BLANK_LINE_AT_END.test(markdown.slice(one.to, other.from)) &&
@@ -523,9 +515,13 @@ function surroundingsOf(
 			tail: "\n\nx",
 		};
 	}
-	const sources = used.map(({ source }) => source).join("\n\n");
-	const lead = from === 0 ? "" : "x\n\n";
-	const tail = `\n\nx${isWide ? "" : `\n\n${sources}`}`;
+	const sourcesOf = (some: typeof used) =>
+		some.map(({ source }) => `${source}\n\n`).join("");
+	const sources = sourcesOf(used);
+	const earlier = sourcesOf(used.filter((one) => one.to <= from));
+	const later = sourcesOf(used.filter((one) => one.from >= to));
+	const lead = from === 0 ? "" : `${earlier}x\n\n`;
+	const tail = `\n\nx\n\n${later}`;
 	return {
 		isWide,
 		first,
@@ -618,9 +614,10 @@ function splice(
 			);
 		}
 		const delta = now.length - slice.length;
-		for (const unit of units.slice(last + 1)) {
-			unit.from += delta;
-			unit.to += delta;
+		const later = definitions.filter((one) => one.from >= stop.to);
+		for (const place of [...units.slice(last + 1), ...later]) {
+			place.from += delta;
+			place.to += delta;
 		}
 		const joined = { from: start.from, to: stop.to + delta };
 		const isLeft = written.slice(joined.from, joined.to).trim() !== "";
@@ -638,7 +635,9 @@ function areInOrder(markdown: string, ranges: readonly Range[]): boolean {
 }
 
 function checked(markdown: string, spliced: Splice | null): Splice | null {
-	return spliced && applied(markdown, spliced.edits) === spliced.markdown
+	return spliced &&
+		applied(markdown, spliced.edits) === spliced.markdown &&
+		!startsHeader(markdown, spliced.markdown)
 		? spliced
 		: null;
 }
@@ -650,22 +649,7 @@ export function spliceMarkdown(
 	{ isVerbatim = false } = {},
 ): Splice | null {
 	if (!areInOrder(markdown, [range])) return null;
-	const spliced = checked(
-		markdown,
-		splice(markdown, [range], text, isVerbatim),
-	);
-	return spliced && !takesTextIntoHeader(markdown, range, spliced)
-		? spliced
-		: null;
-}
-
-function takesTextIntoHeader(
-	markdown: string,
-	range: Range,
-	{ markdown: written, edits }: Splice,
-): boolean {
-	const header = headerLength(written);
-	return header > follow(range, edits).to && !headerLength(markdown);
+	return checked(markdown, splice(markdown, [range], text, isVerbatim));
 }
 
 function isBlockMarked(markdown: string, { from, to }: Range): boolean {
@@ -943,13 +927,9 @@ export function fitsAsWritten(
 	if (spliceBack(around, range, text)?.markdown !== written) return false;
 	const old = read(draft);
 	const now = read(written);
-	const defined = new Set(
-		definitionsIn(now.root, written).map(({ source }) => source),
-	);
-	const keepsDefinitions = definitionsIn(old.root, draft).every(({ source }) =>
-		defined.has(source),
-	);
-	if (!keepsDefinitions) return false;
+	const definedIn = ({ root }: Reading, text: string) =>
+		JSON.stringify(definitionsIn(root, text).map(({ source }) => source));
+	if (definedIn(old, draft) !== definedIn(now, written)) return false;
 	const growth = written.length - draft.length;
 	const placeOf = ({ from, to, text, marks, kind }: Shown, shift = 0) =>
 		JSON.stringify([from + shift, to + shift, text, marks, kind]);

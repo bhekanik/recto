@@ -51,6 +51,9 @@ const META_KEYS = ["title", "subtitle", "subject", "preview"] as const;
 
 const BLOCK = /^(\uFEFF?---[^\S\r\n]*(?:\r\n?|\n))([\s\S]*[\r\n])?(---\s*)$/;
 
+const FIRST_BLOCK =
+	/^(\uFEFF?---[ \t]*(?:\r\n?|\n)((?:[\s\S]*?(?:\r\n?|\n))??)---[ \t]*)(?=[\r\n]|$)/;
+
 type YamlMap = Record<string, unknown>;
 
 function parseYaml(value: string): YamlMap | null {
@@ -114,13 +117,13 @@ export function splitFrontmatter(markdown: string): SplitDocument {
 	};
 }
 
-export function headerLength(markdown: string): number {
-	const { frontmatter } = splitFrontmatter(markdown);
-	return frontmatter.trim() ? frontmatter.length : 0;
+export function hasHeader(markdown: string): boolean {
+	const [, block, yaml] = FIRST_BLOCK.exec(markdown) ?? [];
+	return Boolean(yaml?.trim() && block && splitFrontmatter(block).frontmatter);
 }
 
 export function addsHeader(old: string, changed: string): boolean {
-	return headerLength(changed) > 0 && headerLength(old) === 0;
+	return hasHeader(changed) && !hasHeader(old);
 }
 
 const bodies = new WeakMap<Root, Root>();

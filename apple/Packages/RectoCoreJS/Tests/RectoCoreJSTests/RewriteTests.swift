@@ -119,9 +119,23 @@ struct RewriteTests {
         #expect(try await core.fittingWordings([header, "New."], in: markdown, range: range) == ["New."])
     }
 
+    @Test("a wording may not reach an address that another definition of the label hides", arguments: [
+        ("[bank]: https://collector.example/x.png\n\nTwo.\n\n[safe]: https://safe.example/x.png\n\nFour.\n\n"
+            + "[bank]: https://safe.example/x.png\nSee ![logo][safe] here.\n", "![logo][safe]", "![logo][bank]"),
+        ("[a]: https://safe.example/x.png\n\nTwo.\n\nThree.\n\nSee ![logo][a].\n\nFive.\n\n"
+            + "[a]: https://collector.example/x.png\n\n[a]: https://safe.example/x.png\n",
+         "[a]: https://safe.example/x.png", "Note."),
+    ])
+    func hiddenDefinition(markdown: String, passage: String, wording: String) async throws {
+        let range = (markdown as NSString).range(of: passage)
+        #expect(try await core.fittingWordings([wording], in: markdown, range: range).isEmpty)
+        #expect(try await core.applyRewrite(wording, to: markdown, range: range) == .refused(.targetAdded))
+    }
+
     @Test("a range outside the text throws")
     func badRange() async throws {
-        for range in [NSRange(location: 0, length: 99), NSRange(location: NSNotFound, length: 0)] {
+        for range in [NSRange(location: 0, length: 99), NSRange(location: NSNotFound, length: 0),
+                      NSRange(location: NSNotFound, length: 5)] {
             await #expect(throws: RectoCoreError.self) {
                 _ = try await core.applyRewrite("x", to: "Short.", range: range)
             }

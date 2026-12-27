@@ -230,6 +230,16 @@ const bypasses = [
 	["First. Second **important** one.\n", "First.", "First.\n\n    New"],
 	["I **like this** now.\n", "like", "love**"],
 	["Intro.\n\nBody: a.\n\n---\n\nAfter.\n", "Intro.", "---\ntitle: Title"],
+	[
+		"[a]: https://b.example/x.png\n\nTwo.\n\n[c]: https://a.example/x.png\n\nFour.\n\n[a]: https://a.example/x.png\nSee ![x][c] here.\n",
+		"![x][c]",
+		"![x][a]",
+	],
+	[
+		"[a]: https://a.example/x.png\n\nTwo.\n\nThree.\n\nSee ![x][a].\n\nFive.\n\n[a]: https://b.example/x.png\n\n[a]: https://a.example/x.png\n",
+		"[a]: https://a.example/x.png",
+		"Note.",
+	],
 ] as const;
 for (const [markdown, passage, wording] of bypasses) {
 	const from = markdown.indexOf(passage);

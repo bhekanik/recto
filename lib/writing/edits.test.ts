@@ -158,6 +158,80 @@ describe("wordings that bring their own link or image", () => {
 	});
 });
 
+describe("wordings beside a label that the draft defines twice", () => {
+	const image =
+		"[bank]: https://collector.example/steal.png\n\nParagraph 2.\n\n[safe]: https://safe.example/logo.png\n\nParagraph 4.\n\n";
+	const logo = "[logo]: https://safe.example/logo.png";
+	const rest =
+		"\n\nParagraph 2.\n\nParagraph 3.\n\nSee ![logo][logo] today.\n\nParagraph 5.\n\n[logo]: https://collector.example/steal.png\n";
+	const link =
+		"\n\nParagraph 2.\n\nParagraph 3.\n\nPay [the bank][bank] today.\n\nParagraph 5.\n\n[bank]: https://evil.example/steal\n";
+	const bank = "[bank]: https://safe.example/";
+
+	it.each([
+		{
+			name: "an image whose address is defined earlier",
+			draft: `${image}[bank]: https://safe.example/logo.png\nSee ![logo][safe] here.\n`,
+			passage: "![logo][safe]",
+			unsafe: "![logo][bank]",
+			safe: "![mark][safe]",
+		},
+		{
+			name: "such an image in a list",
+			draft: `${image}- [bank]: https://safe.example/logo.png\n- See ![logo][safe] here.\n`,
+			passage: "![logo][safe]",
+			unsafe: "![logo][bank]",
+			safe: "![mark][safe]",
+		},
+		{
+			name: "a link whose address is defined earlier",
+			draft:
+				"[bank]: https://evil.example/steal\n\nParagraph 2.\n\nPay [the bank][safe] today.\n\n[safe]: https://safe.example/\n\nParagraph 5.\n\n[bank]: https://safe.example/\nSee [old] here.\n",
+			passage: "[old]",
+			unsafe: "[bank]",
+			safe: "[safe]",
+		},
+	])("may not use $name", ({ draft, passage, unsafe, safe }) => {
+		const from = draft.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		const texts = [unsafe, safe];
+		expect(fittingAsWritten(draft, range, texts)).toEqual([safe]);
+		expect(
+			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
+		).toEqual([safe]);
+		expect(choose(start(draft, passage, [safe]), 1)?.markdown).toBe(
+			draft.replace(passage, safe),
+		);
+	});
+
+	it.each([
+		["an image, defined three times", `${logo}${rest}\n${logo}\n`, logo],
+		["an image, defined twice", logo + rest, logo],
+		["a link, defined three times", `${bank}${link}\n${bank}\n`, bank],
+		["a link, defined twice", bank + link, bank],
+		["a relative address", `[LOGO]: /logo.png${rest}`, "[LOGO]"],
+		["a quotation", `> ${logo}${rest}`, logo],
+	])("may not take away the first definition of %s", (_, draft, passage) => {
+		const from = draft.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		expect(fittingAsWritten(draft, range, ["Note."])).toEqual([]);
+		expect(
+			withoutNewTargets(emptyWritingState(), ["Note."], "word", range, draft),
+		).toEqual([]);
+	});
+
+	it.each(["---", "***"])("may not start a header between two %s", (rule) => {
+		const draft = `${rule}\n\nIntro.\n\n${rule}\n\nAfter.\n`;
+		const from = draft.indexOf("Intro.");
+		const range = { from, to: from + "Intro.".length };
+		const texts = ["title: x", "New."];
+		expect(
+			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
+		).toEqual(["New."]);
+		expect(choose(start(draft, "Intro.", texts), 1)).toBeNull();
+	});
+});
+
 describe("alternative edits on the web, as on the Mac", () => {
 	const text = "Like a thumbtack, for example, and the tension.";
 	const at = (word: string) => text.indexOf(word);

@@ -319,7 +319,8 @@ public final class RectoCore: @unchecked Sendable {
     }
 
     private static func bounds(_ range: NSRange) -> [Argument] {
-        [.integer(range.location), .integer(NSMaxRange(range))]
+        let end = range.location == NSNotFound ? NSNotFound : NSMaxRange(range)
+        return [.integer(range.location), .integer(end)]
     }
 
     private static func strings(_ result: JSValue, from call: String) throws -> [String] {

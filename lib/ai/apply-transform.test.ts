@@ -306,6 +306,45 @@ describe("applyRewrite", () => {
 		});
 	});
 
+	it.each([
+		["---\nBody: important.\n\nNote: secret.\n\nEnd.", "End.", "---"],
+		...[
+			"---",
+			"***",
+			"___",
+			"- - -",
+			"   ---",
+			"\n---",
+			"----",
+			"\uFEFF---",
+			"&#65279;---",
+		].map((rule) => [
+			"Intro.\n\nBody: important.\n\n***\n\nAfter.\n",
+			"Intro.",
+			`${rule}\ntitle: Title`,
+		]),
+		["***\n\nIntro.\n\n***\n\nAfter.\n", "Intro.", "title: x"],
+		[
+			"---\ntitle: x\n---\n\nBody: a.\n\n***\n\nAfter.\n",
+			"title: x\n---",
+			"title: y",
+		],
+	])("does not let the text of %j take %j to %j and hide it", (doc = "", passage = "", reply = "") => {
+		const from = doc.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		expect(() => applyTransform(doc, range, reply)).toThrow();
+		expect(applyRewrite(doc, range, reply)).toEqual({
+			ok: false,
+			reason: "cannot_splice",
+		});
+	});
+
+	it("rewrites the text below two rules", () => {
+		const doc = "***\n\n***\n\nBody.\n";
+		const from = doc.indexOf("Body.");
+		expect(applyRewrite(doc, { from, to: from + 5 }, "New.").ok).toBe(true);
+	});
+
 	it("keeps the lists below a rule that the reply starts with", () => {
 		const doc = "Intro.\n\n- one\n- two\n";
 		expect(applyRewrite(doc, { from: 0, to: 6 }, "---\n\nNew.")).toEqual({
