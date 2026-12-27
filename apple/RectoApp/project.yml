@@ -112,6 +112,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bhekani.recto.tests
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSPrincipalClass: HiddenTestWindows
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Recto.app/Contents/MacOS/Recto"
         BUNDLE_LOADER: "$(TEST_HOST)"
         SWIFT_TREAT_WARNINGS_AS_ERRORS: YES

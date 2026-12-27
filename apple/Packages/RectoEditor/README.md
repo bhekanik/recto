@@ -141,6 +141,13 @@ RECTO_UPDATE_SNAPSHOTS=1 swift test --filter Corpus   # re-record the snapshots
 RECTO_RUN_PERF=1 swift test --filter Perf -c release  # measure
 ```
 
+Test windows are on screen but fully transparent, so a test run does not cover
+your desktop. Make them with `WindowHarness`; `HiddenTestWindowTests` fails if a
+test in any of the packages shows a window another way. In the Mac app tests,
+`HiddenTestWindows.swift` does the same for every window. It is off when
+`RECTO_SNAPSHOT_DIR` or `RECTO_BENCH_DOC` is set, because those runs need
+visible windows.
+
 `Tests/RectoEditorTests/Corpus/` holds the 24 canonical dialect cases, written
 out from `packages/editor-fixtures/markdown-corpus.json` by
 `Tools/make-corpus.ts` (`bun apple/Packages/RectoEditor/Tools/make-corpus.ts`) —
