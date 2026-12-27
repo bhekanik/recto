@@ -10,6 +10,9 @@ fileGroups:
   - Brand
 
 packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.11.1
   RectoAuth:
     path: ../Packages/RectoAuth
   RectoCore:
@@ -43,6 +46,7 @@ targets:
       - path: Resources/Assets.xcassets
         buildPhase: resources
     dependencies:
+      - package: Sparkle
       - package: RectoAuth
       - package: RectoCore
       - package: RectoCoreJS
@@ -56,10 +60,21 @@ targets:
         com.apple.security.app-sandbox: true
         com.apple.security.files.user-selected.read-write: true
         com.apple.security.network.client: true
+        com.apple.security.temporary-exception.mach-lookup.global-name:
+          - "$(PRODUCT_BUNDLE_IDENTIFIER)-spks"
+          - "$(PRODUCT_BUNDLE_IDENTIFIER)-spki"
     info:
       path: Support/Info.plist
       properties:
         CFBundleDisplayName: Recto
+        SUFeedURL: https://github.com/bhekanik/recto/releases/latest/download/appcast.xml
+        SUPublicEDKey: "+caWzwjPTLqQSFCAEF568J1jAfrIIt0cNbQb9JlQHh0="
+        SUEnableInstallerLauncherService: true
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: false
+        SURequireSignedFeed: true
+        SURequireFeedBundleIdentifier: true
+        SUVerifyUpdateBeforeExtraction: true
         CFBundleName: Recto
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"

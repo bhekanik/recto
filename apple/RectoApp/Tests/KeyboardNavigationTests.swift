@@ -337,6 +337,13 @@ struct KeyboardNavigationTests {
         #expect(await until { storage.textView.nsTextView.map { window.firstResponder === $0 } ?? false })
     }
 
+    @Test("the app menu offers a manual update check without starting the updater in tests")
+    func updateCommand() throws {
+        let menu = try #require(NSApp.mainMenu?.items.first?.submenu)
+        let command = try #require(menu.item(withTitle: "Check for Updates…"))
+        #expect(!command.isEnabled)
+    }
+
     @Test("no two menu items share a shortcut")
     func menuShortcutsAreUnique() throws {
         let menu = try #require(NSApp.mainMenu)
