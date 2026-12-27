@@ -132,6 +132,8 @@ private struct StudioCommands: Commands {
     let model: RectoApplicationModel
     let editors: EditorHostRegistry
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openURL) private var openURL
 
     @ObservedObject private var updates = AppUpdates.shared
 
@@ -207,6 +209,8 @@ private struct StudioCommands: Commands {
             }
         }
         CommandGroup(after: .saveItem) {
+            Button(title("edit-email-fields")) { perform("edit-email-fields") }
+                .disabled(editors.controller(in: NSApp.keyWindow) == nil)
             Button(title("checkpoint")) { editors.controller(in: NSApp.keyWindow)?.checkpoint?() }
                 .keyboardShortcut("s")
         }
@@ -242,15 +246,23 @@ private struct StudioCommands: Commands {
             Button(title("close-pane")) { editors.controller(in: NSApp.keyWindow)?.panes?.close() }
                 .keyboardShortcut("w", modifiers: [.control, .shift])
             Button(title("focus-next")) { editors.controller(in: NSApp.keyWindow)?.panes?.focus(1) }
-                .keyboardShortcut(.rightArrow, modifiers: [.control, .shift])
             Button(title("focus-prev")) { editors.controller(in: NSApp.keyWindow)?.panes?.focus(-1) }
+            Button(title("focus-left")) { editors.controller(in: NSApp.keyWindow)?.panes?.directional(.left) }
                 .keyboardShortcut(.leftArrow, modifiers: [.control, .shift])
+            Button(title("focus-right")) { editors.controller(in: NSApp.keyWindow)?.panes?.directional(.right) }
+                .keyboardShortcut(.rightArrow, modifiers: [.control, .shift])
+            Button(title("focus-up")) { editors.controller(in: NSApp.keyWindow)?.panes?.directional(.up) }
+                .keyboardShortcut(.upArrow, modifiers: [.control, .shift])
+            Button(title("focus-down")) { editors.controller(in: NSApp.keyWindow)?.panes?.directional(.down) }
+                .keyboardShortcut(.downArrow, modifiers: [.control, .shift])
             Divider()
             Button(title("undo-tree")) { editors.controller(in: NSApp.keyWindow)?.openHistory?(.tree) }
                 .keyboardShortcut("u", modifiers: [.control, .shift])
             Button(title("version-history")) { editors.controller(in: NSApp.keyWindow)?.openHistory?(.versions) }
                 .keyboardShortcut("h", modifiers: [.control, .shift])
             Divider()
+            Button(title("toggle-assist")) { editors.controller(in: NSApp.keyWindow)?.ai?.toggleAssist() }
+                .disabled(editors.controller(in: NSApp.keyWindow)?.ai == nil)
             Button(title("ai-transform")) { editors.controller(in: NSApp.keyWindow)?.ai?.transform() }
                 .keyboardShortcut("i", modifiers: [.control, .shift])
                 .disabled(!settings.aiEnabled)
@@ -277,6 +289,10 @@ private struct StudioCommands: Commands {
                 .keyboardShortcut("d", modifiers: [.control, .shift])
             Button(title("toggle-focus-blur"), action: settings.toggleFocusBlur)
                 .keyboardShortcut("b", modifiers: [.control, .shift])
+            Button(title("writing-check")) { editors.controller(in: NSApp.keyWindow)?.checker?.isOpen.toggle() }
+                .keyboardShortcut(";", modifiers: [.command, .shift])
+            Button(title("next-issue")) { editors.controller(in: NSApp.keyWindow)?.checker?.step(1) }
+                .keyboardShortcut(";", modifiers: [.command, .option])
             Button(title("toggle-lint"), action: settings.toggleLint)
             Divider()
             // Writing flags: a note at the caret, and the panel that lists them.
@@ -342,6 +358,18 @@ private struct StudioCommands: Commands {
     /// creating there brings the library window forward, since ⌘K may have
     /// been pressed in a file document's window.
     private var library: PaletteLibrary {
+        var commands = documentCommands
+        commands.showSettings = { tab in
+            if let tab { UserDefaults.standard.set(tab.rawValue, forKey: "settings.tab") }
+            openSettings()
+        }
+        commands.viewSource = {
+            if let url = URL(string: "https://github.com/bhekanik/recto") { openURL(url) }
+        }
+        return commands
+    }
+
+    private var documentCommands: PaletteLibrary {
         guard case .signedIn = model.authStatus else { return PaletteLibrary() }
         return PaletteLibrary(
             isSignedIn: true,
@@ -368,6 +396,11 @@ private struct StudioCommands: Commands {
             focusSearch: { [model] in
                 openWindow(id: "cloud-library")
                 model.request(.focusSearch)
+            },
+            selectedDocument: model.documents.first { $0.localId == model.selectedDocumentId },
+            manage: { [model] action in
+                openWindow(id: "cloud-library")
+                model.present(action)
             },
             signOut: { [model] in
                 openWindow(id: "cloud-library")

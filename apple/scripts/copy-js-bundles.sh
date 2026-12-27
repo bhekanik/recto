@@ -158,6 +158,8 @@ Xcode Cloud installs a pinned bun in ci_scripts/ci_post_clone.sh before this run
 
 install_bundle recto-core-js recto-core.js core:build \
 	"$repo/apple/Packages/RectoCoreJS/Sources/RectoCoreJS/JS"
+install_bundle recto-word-js recto-word.js word:build \
+	"$repo/apple/Packages/RectoCoreJS/Sources/RectoCoreJS/JS"
 install_bundle recto-vim-js recto-vim.js vim:build \
 	"$repo/apple/Packages/RectoVim/Sources/RectoVim/JS"
 
@@ -166,3 +168,9 @@ install_bundle recto-vim-js recto-vim.js vim:build \
 # spike. Already verified and scanned above.
 stage_copy "$repo/packages/recto-core-js/dist/recto-core.js" \
 	"$repo/apple/Spikes/JSCPerf/Tests/JSCPerfTests/JS"
+
+checker="$repo/packages/recto-core-js/dist/proofing.js"
+recto_scan_file proofing.js "$checker"
+stage_copy "$checker" "$repo/apple/Packages/RectoCoreJS/Sources/RectoCoreJS/JS"
+stage_copy "$repo/packages/recto-core-js/dist/harper.wasm" "$repo/apple/Packages/RectoCoreJS/Sources/RectoCoreJS/JS"
+stage_copy "$repo/packages/recto-core-js/dist/harper.LICENSE.txt" "$repo/apple/Packages/RectoCoreJS/Sources/RectoCoreJS/JS"

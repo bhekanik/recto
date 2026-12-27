@@ -74,7 +74,11 @@ struct DisplaySettingsPanel: View {
             }
             section("Writing aids") {
                 toggle("Spelling check", isOn: $settings.spellcheck, command: "toggle-spellcheck")
-                toggle(lintLabel, isOn: $settings.lint, command: "toggle-lint")
+                toggle("Style check", isOn: $settings.lint, command: "toggle-lint")
+                if let lint {
+                    Button("Writing check") { lint.isOpen.toggle() }
+                        .help(CommandRegistry.help("Writing check", command: "writing-check"))
+                }
                 toggle("Typewriter scrolling", isOn: $settings.typewriter, command: "toggle-typewriter")
                 toggle("Blur other text", isOn: $settings.focusBlur, command: "toggle-focus-blur")
                 toggle("Dim other text", isOn: $settings.focusDim, command: "toggle-focus-dim")
@@ -96,11 +100,6 @@ struct DisplaySettingsPanel: View {
         .font(.system(size: 12))
         .padding(16)
         .frame(width: 280)
-    }
-
-    private var lintLabel: String {
-        guard settings.lint, let count = lint?.count, count > 0 else { return "Style check" }
-        return "Style check · \(count.formatted())"
     }
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {

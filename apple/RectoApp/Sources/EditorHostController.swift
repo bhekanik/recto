@@ -8,6 +8,8 @@ import SwiftUI
 /// The AI actions a synced host carries out.
 struct AIHooks {
     var toggle: () -> Void
+    var toggleAssist: () -> Void
+    var showsAssist: () -> Bool
     var transform: () -> Void
     var critique: () -> Void
     var related: () -> Void
@@ -32,8 +34,6 @@ struct ReviewHooks {
 struct CloudDocumentContext {
     let api: any RectoAPI
     let convexId: String?
-    /// Push this Mac's edits and wait for the server to hold them. `true` when
-    /// it does; anything the server renders (the `.docx`) is its own copy.
     var syncForExport: @MainActor () async -> Bool = { true }
 }
 
@@ -44,6 +44,7 @@ struct CloudDocumentContext {
 final class EditorHostController {
     let settings: StudioSettings
     let writingController = RectoWritingController()
+    weak var checker: ProseLint?
     let find = RectoFindController()
     let decorations = RectoDecorationController()
     let typewriter: RectoTypewriterController
@@ -60,9 +61,7 @@ final class EditorHostController {
     var suggestAlternatives: (() -> Void)?
     /// Set by the synced host: ghost the selection, or revive the ghost at the caret.
     var toggleGhost: (() -> Void)?
-    /// Set by the synced host: the text with ghosted passages left out, and
-    /// what to send the server so its own export can leave them out too.
-    var readerText: (() -> (markdown: String, omit: ReaderOmission?))?
+    var readerText: (() -> String)?
 
     func noteOverflowFocused() {
         registry.noteFocused(self)
@@ -99,6 +98,7 @@ final class EditorHostController {
     /// The notes (writing flags) panel's open state and the note being
     /// written; see `WritingFlags.swift`.
     let notes = NotesPanelState()
+    let documentFields = DocumentFieldsState()
     var notePopover: FlagNotePopover?
     /// The writer moved into this editor: a click or a caret move while it is
     /// first responder. Pane hosts use it to track the active pane.
@@ -148,6 +148,9 @@ final class EditorHostController {
                     self.registry.noteFocused(self)
                     self.onFocus()
                     self.openNoteIfFlagClicked(in: textView)
+                    if NSApp.currentEvent?.type == .leftMouseDown, textView.selectedRange().length == 0 {
+                        self.checker?.pick(at: textView.selectedRange().location)
+                    }
                 }
             }
         }
@@ -175,10 +178,10 @@ final class EditorHostController {
     /// ``focusText()`` once the text view is in its window. On a window's
     /// first appearance that is several turns after the editor attaches, so
     /// this waits for it, briefly (about a second), then gives up.
-    func focusTextWhenOnScreen(then done: @escaping () -> Void = {}) {
+    func focusTextWhenOnScreen(while wanted: @escaping () -> Bool = { true }, then done: @escaping () -> Void = {}) {
         Task { @MainActor [weak self] in
             for _ in 0..<60 {
-                guard let self else { return }
+                guard let self, wanted() else { return }
                 if self.focusText() {
                     done()
                     return
@@ -198,7 +201,7 @@ final class EditorHostController {
 
     /// What exports and rich copies use: the reader's text where a host
     /// provides one, otherwise the source.
-    var readerMarkdown: String? { readerText?().markdown ?? markdown }
+    var readerMarkdown: String? { readerText?() ?? markdown }
 
     /// The web's `onJumpToHeading`: place the caret at the heading's offset —
     /// UTF-16 source units, which is what the outline reports and the editor
@@ -218,7 +221,7 @@ final class EditorHostController {
     }
 
     /// Push the settings that reach into the live text view. Run on attach and
-    /// whenever spellcheck or typewriter change.
+    /// whenever typewriter settings change.
     func applySettings() {
         // Focus blur is typewriter mode with the other lines blurred: the
         // caret line has to stay put for the blur to read as focus.
@@ -230,6 +233,9 @@ final class EditorHostController {
         // Nothing to dim around in a read-only preview, as on the web.
         decorations.focusDim = settings.focusDim && currentPresentation() != .preview
             ? settings.focusDimScope : nil
+    }
+
+    func useSystemSpelling(_ enabled: Bool) {
         guard let textView = seam?.nsTextView else { return }
         // The engine reads its spellcheck policy once, when it builds the view,
         // and from then on keeps a snapshot it takes after each of NSTextView's
@@ -238,10 +244,10 @@ final class EditorHostController {
         // inside a span the engine has forced it off — so the toggles run
         // whether or not the view already agrees: twice when it does, which
         // leaves the view as it was and the snapshot equal to the setting.
-        Self.drive(textView.isContinuousSpellCheckingEnabled, to: settings.spellcheck) {
+        Self.drive(textView.isContinuousSpellCheckingEnabled, to: enabled) {
             textView.toggleContinuousSpellChecking(nil)
         }
-        Self.drive(textView.isGrammarCheckingEnabled, to: settings.spellcheck) {
+        Self.drive(textView.isGrammarCheckingEnabled, to: enabled) {
             textView.toggleGrammarChecking(nil)
         }
     }

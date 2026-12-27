@@ -30,7 +30,7 @@ struct RectoCloudRootView: View {
             case .signedOut:
                 EmailSignInView(model: model)
             case .signedIn:
-                CloudLibraryView(model: model)
+                CloudLibraryView(model: model).id(model.authStatus.userId)
             case .blocked(_, let count):
                 RetainedWorkView(model: model, count: count)
             case .convexLoginRequired:

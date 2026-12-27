@@ -8,7 +8,7 @@ Writing studio — canonical Markdown, four lenses, branching undo.
 
 To publish a Mac release, set `SPARKLE_BIN` to the absolute path of the [Sparkle 2.11.1 tools](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.1) bin directory and run `apple/scripts/release-mac.sh VERSION`. The signing Mac needs the existing `com.bhekani.recto` Sparkle key in Keychain. Keep a secure backup of that key. Publish the signed `appcast.xml` and `Recto.dmg` together on every release. The app reads the feed from GitHub’s latest release.
 
-On the web, [check spelling, grammar and style](docs/how-to/check-spelling-grammar-and-style.md), [compare wordings](docs/how-to/compare-wordings-with-alternatives.md) or [review metaphors](docs/how-to/trim-a-draft-in-the-lab.md#judge-the-metaphors).
+On the web, [edit a local Markdown file](docs/how-to/edit-a-local-markdown-file.md), [check spelling, grammar and style](docs/how-to/check-spelling-grammar-and-style.md), [compare wordings](docs/how-to/compare-wordings-with-alternatives.md) or [review metaphors](docs/how-to/trim-a-draft-in-the-lab.md#judge-the-metaphors).
 
 ## Stack
 

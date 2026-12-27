@@ -192,6 +192,9 @@ export type StudioSettings = {
 	 * more the further away it is. Brings typewriter scrolling with it while on.
 	 */
 	focusBlur: boolean;
+	showsSheet: boolean;
+	compactStatusBar: boolean;
+	notesPinned: boolean;
 	/** Fade the toolbar and status bar while typing; the pointer brings them back. */
 	quietChrome: boolean;
 	/** Style checks on/off (plan 004, ADR-22) — off by default. */
@@ -240,6 +243,9 @@ export const DEFAULTS: StudioSettings = {
 	focusDim: false,
 	focusDimScope: "sentence",
 	focusBlur: false,
+	showsSheet: false,
+	compactStatusBar: true,
+	notesPinned: false,
 	// On, as in the Mac app: while the writer is in the sentence, the chrome is not.
 	quietChrome: true,
 	// Style checks are opt-in — off by default (highlighting fights minimalism); all
@@ -280,6 +286,9 @@ export const DEFAULTS: StudioSettings = {
 export const DEVICE_LOCAL_KEYS = [
 	"appearance",
 	"readingScale",
+	"showsSheet",
+	"compactStatusBar",
+	"notesPinned",
 	"formattingToolbar",
 	"sideTool",
 ] as const satisfies readonly (keyof StudioSettings)[];
@@ -431,6 +440,18 @@ export function coerceSettings(
 					: base.focusDimScope,
 		focusBlur:
 			typeof parsed.focusBlur === "boolean" ? parsed.focusBlur : base.focusBlur,
+		showsSheet:
+			typeof parsed.showsSheet === "boolean"
+				? parsed.showsSheet
+				: base.showsSheet,
+		compactStatusBar:
+			typeof parsed.compactStatusBar === "boolean"
+				? parsed.compactStatusBar
+				: base.compactStatusBar,
+		notesPinned:
+			typeof parsed.notesPinned === "boolean"
+				? parsed.notesPinned
+				: base.notesPinned,
 		quietChrome:
 			typeof parsed.quietChrome === "boolean"
 				? parsed.quietChrome

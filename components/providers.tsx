@@ -3,6 +3,7 @@
 import { ClerkProvider, useAuth } from "@clerk/nextjs";
 import { dark } from "@clerk/themes";
 import { ConvexProviderWithClerk } from "convex/react-clerk";
+import { usePathname } from "next/navigation";
 import { type ReactNode, useMemo } from "react";
 import { useAppliedAppearance } from "@/lib/studio/use-resolved-appearance";
 import { createConvexClient } from "@/lib/sync/convex-client";
@@ -43,8 +44,10 @@ function clerkAppearance(resolved: "light" | "dark") {
 
 export function Providers({ children }: { children: ReactNode }) {
 	const resolved = useAppliedAppearance();
+	const pathname = usePathname();
 	const appearance = useMemo(() => clerkAppearance(resolved), [resolved]);
 
+	if (pathname === "/local") return children;
 	return (
 		<ClerkProvider appearance={appearance}>
 			<ConvexProviderWithClerk client={convex} useAuth={useAuth}>

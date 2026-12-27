@@ -1,6 +1,8 @@
 "use client";
 
+import { useAuth } from "@clerk/nextjs";
 import { Command } from "cmdk";
+import { useConvex } from "convex/react";
 import { Columns2, FilePlus, Pencil, Share, Trash2 } from "lucide-react";
 import {
 	type RefObject,
@@ -19,9 +21,15 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { dispatchFocusEditor } from "@/lib/keyboard/app-shortcuts";
-import { rankMatches, type Searchable } from "@/lib/keyboard/palette-search";
+import type { Searchable } from "@/lib/keyboard/palette-search";
 import { useLiveQuery } from "@/lib/live-query/use-live-query";
+import { suggestionScope } from "@/lib/review/suggestion-drafts";
+import {
+	documentMatcher,
+	SEARCH_BATCH_SIZE,
+} from "@/lib/studio/document-search";
 import type { useDocumentActions } from "@/lib/studio/use-document-actions";
+import { loadDraft } from "@/lib/sync/draft-buffer";
 import { useWorkspace } from "@/lib/workspace/workspace-context";
 
 type DocumentSwitcherProps = {
@@ -95,6 +103,96 @@ export function DocumentSwitcher({
 	);
 }
 
+function useDocumentSearch(
+	library: { owned: Row[]; shared: Row[] },
+	text: string,
+) {
+	const { workspace, registry, getDocumentSync } = useWorkspace();
+	const { userId } = useAuth();
+	const client = useConvex();
+	const [attempt, retry] = useState(0);
+	const hasQuery = text.length > 0;
+	const candidates = useMemo(() => {
+		if (!hasQuery || !userId) return [];
+		return [...library.owned, ...library.shared].map((row) => {
+			const sync = getDocumentSync(row.id);
+			const live =
+				sync?.markdown != null
+					? (registry
+							.getPrimaryHandle(row.id, workspace?.activePaneId ?? null)
+							?.getCanonicalMarkdown() ?? sync.markdown)
+					: null;
+			const scope = row.owned ? row.id : suggestionScope(userId, row.id);
+			return { row, local: live ?? loadDraft(scope)?.markdown };
+		});
+	}, [
+		library,
+		hasQuery,
+		userId,
+		registry,
+		workspace?.activePaneId,
+		getDocumentSync,
+	]);
+	const search = useMemo(() => {
+		const matches = documentMatcher(text);
+		const hits = new Set<Id<"documents">>();
+		const pending: Id<"documents">[] = [];
+		for (const { row, local } of candidates) {
+			if (matches(row.label, local)) hits.add(row.id);
+			else if (local === undefined) pending.push(row.id);
+		}
+		return { hits, pending, text, attempt };
+	}, [candidates, text, attempt]);
+	const [result, setResult] = useState<{
+		search: typeof search;
+		ids: Set<Id<"documents">>;
+		failed: boolean;
+	}>();
+	useEffect(() => {
+		if (!search.pending.length) return;
+		let cancelled = false;
+		const timer = setTimeout(async () => {
+			const ids = new Set(search.hits);
+			try {
+				for (let start = 0; start < search.pending.length; ) {
+					const batch = await client.query(api.review.searchDocuments, {
+						text: search.text,
+						documentIds: search.pending.slice(start, start + SEARCH_BATCH_SIZE),
+					});
+					if (cancelled) return;
+					for (const id of batch.ids) ids.add(id);
+					start += batch.checked;
+				}
+				setResult({ search, ids, failed: false });
+			} catch {
+				if (!cancelled) setResult({ search, ids, failed: true });
+			}
+		}, 250);
+		return () => {
+			cancelled = true;
+			clearTimeout(timer);
+		};
+	}, [client, search]);
+	const current = result?.search === search ? result : null;
+	const searching = search.pending.length > 0 && !current;
+	const ids = current?.ids ?? search.hits;
+	const rows = useMemo(() => {
+		if (!text) return library;
+		const match = (row: Row) => ids.has(row.id);
+		return {
+			owned: library.owned.filter(match),
+			shared: library.shared.filter(match),
+		};
+	}, [library, text, ids]);
+
+	return {
+		rows,
+		searching,
+		failed: current?.failed,
+		retry: () => retry((n) => n + 1),
+	};
+}
+
 function SwitcherBody({
 	inputRef,
 	canSplit,
@@ -123,7 +221,7 @@ function SwitcherBody({
 	const frameRef = useRef<HTMLDivElement>(null);
 	const [toolsTop, setToolsTop] = useState<number | null>(null);
 
-	const rows = useMemo(() => {
+	const library = useMemo(() => {
 		const owned = (documents ?? []).map(
 			(doc): Row => ({
 				id: doc._id,
@@ -142,11 +240,12 @@ function SwitcherBody({
 				detail: doc.role === "suggester" ? "Can suggest" : "Can comment",
 			}),
 		);
-		const match = (list: Row[]) =>
-			query.trim() ? rankMatches(query, list, 200) : list;
-		return { owned: match(owned), shared: match(shared) };
-	}, [documents, sharedWithMe, query]);
-
+		return { owned, shared };
+	}, [documents, sharedWithMe]);
+	const { rows, searching, failed, retry } = useDocumentSearch(
+		library,
+		query.trim(),
+	);
 	const all = [...rows.owned, ...rows.shared];
 	const row = all.find(({ id }) => id === selected) ?? null;
 	const first = all[0]?.id ?? "";
@@ -225,6 +324,7 @@ function SwitcherBody({
 					ref={inputRef}
 					value={query}
 					onValueChange={setQuery}
+					maxLength={512}
 					placeholder="Search documents…"
 					className="h-12 w-full bg-transparent text-[length:var(--text-ui)] text-[var(--color-ink-primary)] outline-none placeholder:text-[var(--color-ink-tertiary)]"
 				/>
@@ -242,16 +342,30 @@ function SwitcherBody({
 					</QueryFailed>
 				</div>
 			)}
-			{documents && unreadLists.length === 0 && all.length === 0 && (
-				<p
-					role="status"
-					className="px-[var(--space-4)] py-[var(--space-5)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
-				>
-					{query.trim()
-						? `No document matches "${query.trim()}".`
-						: "No documents yet."}
+			{failed && (
+				<QueryFailed onRetry={retry}>
+					Some documents could not be searched.
+				</QueryFailed>
+			)}
+			{searching && (
+				<p role="status" className="px-4 py-2 text-sm text-muted-foreground">
+					Searching document text…
 				</p>
 			)}
+			{documents &&
+				!searching &&
+				!failed &&
+				unreadLists.length === 0 &&
+				all.length === 0 && (
+					<p
+						role="status"
+						className="px-[var(--space-4)] py-[var(--space-5)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
+					>
+						{query.trim()
+							? `No document matches "${query.trim()}".`
+							: "No documents yet."}
+					</p>
+				)}
 			<div ref={frameRef} className="relative overflow-hidden">
 				<Command.List
 					onScroll={placeTools}

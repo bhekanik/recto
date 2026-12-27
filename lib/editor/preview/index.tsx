@@ -21,10 +21,6 @@ export function PreviewPane({
 	className,
 }: PreviewPaneProps) {
 	const { previewVariant } = useStudioSettingsContext();
-	const { meta, body } = useMemo(() => splitFrontmatter(markdown), [markdown]);
-	const html = useMemo(() => renderPreviewHtml(body), [body]);
-	const hasHeader = Boolean(meta.title.trim() || meta.subtitle.trim());
-
 	if (previewVariant === "email") {
 		return (
 			<EmailPreview
@@ -34,6 +30,14 @@ export function PreviewPane({
 			/>
 		);
 	}
+
+	return <ArticlePreview markdown={markdown} className={className} />;
+}
+
+export function ArticlePreview({ markdown, className }: PreviewPaneProps) {
+	const { meta, body } = useMemo(() => splitFrontmatter(markdown), [markdown]);
+	const html = useMemo(() => renderPreviewHtml(body), [body]);
+	const hasHeader = Boolean(meta.title.trim() || meta.subtitle.trim());
 
 	return (
 		<article

@@ -217,9 +217,20 @@ struct HistoryPanel: View {
             VStack(alignment: .leading, spacing: 0) {
                 Color(nsColor: theme.line).frame(height: 1)
                 HStack {
-                    Text("Suggestion").foregroundStyle(Color(nsColor: theme.ink2))
-                    Spacer()
-                    Button("Review suggestions", action: openReview)
+                    switch history.suggestionStatus {
+                    case .settled:
+                        Text("This suggestion was already accepted or rejected.")
+                    case .open:
+                        Text("Suggestion")
+                        Spacer()
+                        Button("Review suggestions", action: openReview)
+                    case .checking:
+                        Text("Checking suggestion…")
+                    case .unavailable:
+                        Text("Recto couldn’t check this suggestion.")
+                        Spacer()
+                        Button("Retry", action: history.checkBranches)
+                    }
                 }
                 .font(.system(size: 12))
                 .controlSize(.small)

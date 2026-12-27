@@ -92,7 +92,7 @@ public actor DocumentLibrary {
   }
 
   @discardableResult
-  public func renameDocument(localId: String, title: String) async throws -> DocumentRecord {
+  public func renameDocument(localId: String, title: String, owner: String? = nil) async throws -> DocumentRecord {
     let normalized = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? "Untitled" : title.trimmingCharacters(in: .whitespacesAndNewlines)
     let timestamp = now()
@@ -103,7 +103,7 @@ public actor DocumentLibrary {
       payload: OutboxPayload(title: normalized).encoded,
       createdAt: timestamp)
     let renamed = try await store.renameDocument(
-      documentLocalId: localId, title: normalized, job: job, now: timestamp)
+      documentLocalId: localId, title: normalized, job: job, owner: owner, now: timestamp)
     await sync?.requestDrain()
     return renamed
   }

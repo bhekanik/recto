@@ -27,6 +27,9 @@ export default function LoginPage() {
 				</div>
 
 				<div className="flex flex-col items-center gap-[var(--space-2)]">
+					<a className="text-sm underline" href="/local">
+						Open local Markdown file without signing in
+					</a>
 					<MacAppSignInNote />
 					<SourceLinkNote />
 				</div>

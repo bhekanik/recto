@@ -24,7 +24,6 @@ struct EditorStatusBar<Trailing: View>: View {
     /// lens is `.vim`; only this bar observes its status, so a mode change
     /// re-renders the footer and not the host.
     var vimController: RectoVimController? = nil
-    /// The window's lint result, for the count beside the lint toggle.
     var lint: ProseLint? = nil
     /// The window's zen state, for the zen button. `nil` hides the button.
     var zen: ZenMode? = nil
@@ -78,7 +77,22 @@ extension EditorStatusBar {
         let inline = !settings.compactStatusBar && density == .full
         HStack(spacing: 8) {
             if inline {
-                StudioControls(settings: settings, lint: lint, theme: theme)
+                StudioControls(settings: settings, theme: theme)
+            }
+            if let lint, presentation != .preview {
+                Button { lint.isOpen.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: lint.failed ? "exclamationmark.triangle" : "text.magnifyingglass")
+                        if settings.spellcheck || settings.lint {
+                            Text(lint.busy ? "…" : lint.count.formatted()).monospacedDigit()
+                        }
+                    }
+                    .foregroundStyle(Color(nsColor: lint.isOpen ? theme.accent : theme.ink3))
+                }
+                .buttonStyle(.plain)
+                .help("Writing check (⇧⌘;)")
+                .accessibilityLabel("Writing check")
+                .accessibilityValue("\(lint.count) issues")
             }
             if density == .full {
                 WritingProgress(
@@ -150,7 +164,6 @@ extension EditorStatusBar where Trailing == EmptyView {
 /// reachable from the command palette on the web, which is the contract.
 private struct StudioControls: View {
     let settings: StudioSettings
-    let lint: ProseLint?
     let theme: RectoEditorTheme
 
     var body: some View {
@@ -232,13 +245,6 @@ private struct StudioControls: View {
                 isOn: settings.lint,
                 action: settings.toggleLint
             )
-            if settings.lint, let count = lint?.count, count > 0 {
-                Text(verbatim: count.formatted())
-                    .monospacedDigit()
-                    .foregroundStyle(Color(nsColor: theme.ink3))
-                    .help("\(count.formatted()) style \(count == 1 ? "suggestion" : "suggestions")")
-            }
-
             StatusDivider(theme: theme)
 
             iconButton(

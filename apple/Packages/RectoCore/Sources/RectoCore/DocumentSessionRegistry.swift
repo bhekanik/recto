@@ -16,7 +16,7 @@ public protocol EditorIngressCoordinating: Sendable {
 ///
 /// Readers share one actor. Only one editable full-snapshot ingress may exist
 /// for a document; independent editors cannot merge stale whole-document text.
-public actor DocumentSessionRegistry: EditSessionCoordinating {
+public actor DocumentSessionRegistry: DocumentDeletionCoordinating {
   public nonisolated let store: RectoStore
   private let sync: SyncEngine?
   private let origin: String
@@ -273,6 +273,19 @@ public actor DocumentSessionRegistry: EditSessionCoordinating {
     while freezeWorkCount > 0 {
       await withCheckedContinuation { freezeWorkWaiters.append($0) }
     }
+  }
+
+  public func invalidateDocument(_ localId: String, after freeze: EditSessionFreezeToken) async {
+    guard owns(freeze) else { return }
+    let session = sessions.removeValue(forKey: localId)
+    holders[localId] = nil
+    let ids = ingressDocumentIds.filter { $0.value == localId }.keys
+    let removed = ids.compactMap { id in
+      ingressDocumentIds[id] = nil
+      return ingresses.removeValue(forKey: id)
+    }
+    for ingress in removed { await ingress.invalidate() }
+    await session?.invalidate()
   }
 
   /// Empty and drop every session, after an identity change has purged the

@@ -1846,3 +1846,114 @@ private actor Counter {
     return value
   }
 }
+
+@Suite("Library deletion", .timeLimit(.minutes(1)))
+@MainActor
+struct LibraryDeletionTests {
+  private actor Coordinator: SyncControlling, DocumentDeletionCoordinating {
+    private(set) var running = false
+    private(set) var frozen = false
+    private(set) var removed: [String] = []
+    func start() { running = true }
+    func stop() { running = false }
+    func freezeAndFlushAll() -> EditSessionFreezeToken {
+      frozen = true
+      return EditSessionFreezeToken()
+    }
+    func resumeAll(after freeze: EditSessionFreezeToken) -> Bool {
+      frozen = false
+      return true
+    }
+    func invalidateAll() { frozen = true }
+    func invalidateDocument(_ localId: String, after freeze: EditSessionFreezeToken) {
+      removed.append(localId)
+    }
+  }
+
+  private let document = RectoAuth.Deletion.document(localId: "a", convexId: "cloud-a")
+  private let account = RectoAuth.Deletion.account(confirmation: "  DELETE MY ACCOUNT\n")
+
+  private func fixture() async throws -> (RectoAuth, RectoStore, Coordinator) {
+    let store = try RectoStore.inMemory()
+    let auth = RectoAuth(store: store)
+    let coordinator = Coordinator()
+    auth.attach(sync: coordinator)
+    auth.attach(sessions: coordinator)
+    auth.convexAuthProvider.activeSessionID = { "session" }
+    auth.convexAuthProvider.cachedLogin = { true }
+    await auth.restoreSessionForTesting(userId: "owner")
+    for id in ["a", "b"] {
+      try await store.save(DocumentRecord(
+        localId: id, convexId: "cloud-\(id)", title: id, markdown: "text", wordCount: 1,
+        localHeadNodeId: "root", syncState: .synced, updatedAt: 0, createdAt: 0))
+    }
+    return (auth, store, coordinator)
+  }
+
+  @Test func documentDeletionKeepsOtherDocuments() async throws {
+    let (auth, store, coordinator) = try await fixture()
+    try await auth.delete(document, owner: "owner") { () async throws in
+      #expect(await coordinator.frozen)
+      #expect(await !coordinator.running)
+      #expect(try await store.documents().count == 2)
+    }
+    #expect(try await store.documents().map(\.localId) == ["b"])
+    #expect(await coordinator.removed == ["a"])
+    #expect(await coordinator.running)
+    #expect(await !coordinator.frozen)
+  }
+
+  @Test func refusesWrongAccountStaleDocumentAndWrongPhrase() async throws {
+    let (auth, store, _) = try await fixture()
+    for (target, owner) in [(account, "other"), (.account(confirmation: "delete"), "owner"),
+      (.document(localId: "a", convexId: "cloud-b"), "owner")] {
+      await #expect(throws: RectoAuth.DeletionError.self) {
+        try await auth.delete(target, owner: owner) { Issue.record("Sent an invalid deletion") }
+      }
+    }
+    #expect(try await store.documents().count == 2)
+  }
+
+  @Test func unsyncedTextBlocksBothDeletions() async throws {
+    let (auth, store, coordinator) = try await fixture()
+    var edited = try #require(try await store.document(localId: "a"))
+    edited.draftMarkdown = "unsent"
+    try await store.save(edited)
+    for target in [account, document] {
+      await #expect(throws: RectoAuth.DeletionError.pendingChanges) {
+        try await auth.delete(target, owner: "owner") { Issue.record("Sent with unsynced work") }
+      }
+      #expect(await coordinator.running)
+      #expect(await !coordinator.frozen)
+    }
+    #expect(try await store.document(localId: "a")?.draftMarkdown == "unsent")
+  }
+
+  @Test func lateDeletionCannotPurgeTheNextAccount() async throws {
+    let (auth, store, _) = try await fixture()
+    try await auth.delete(account, owner: "owner") { () async throws in
+      auth.convexAuthProvider.activeSessionID = { "next-session" }
+      await auth.handleSessionChangeForTesting(to: "next")
+      try await store.save(DocumentRecord(
+        localId: "next", title: "Keep", markdown: "new", wordCount: 1,
+        localHeadNodeId: "root", updatedAt: 0, createdAt: 0))
+    }
+    #expect(auth.status == .signedIn(userId: "next"))
+    #expect(try await store.documents().map(\.localId) == ["next"])
+  }
+
+  @Test func failureRetainsMirrorAndAllowsRetry() async throws {
+    let (auth, store, coordinator) = try await fixture()
+    await #expect(throws: URLError.self) {
+      try await auth.delete(account, owner: "owner") { throw URLError(.notConnectedToInternet) }
+    }
+    #expect(await coordinator.running)
+    #expect(await !coordinator.frozen)
+    #expect(try await store.documents().count == 2)
+    try await auth.delete(account, owner: "owner") {}
+    #expect(auth.status == .signedOut)
+    #expect(try await store.documents().isEmpty)
+    #expect(try await store.mirrorOwner() == nil)
+    #expect(await !coordinator.running)
+  }
+}

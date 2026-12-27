@@ -975,13 +975,9 @@ struct GhostTests {
         #expect(model.state.markdown == draft)
         #expect(model.writing.ghosts.map(\.range) == [cut])
         #expect(model.readerMarkdown == "Keep this. Keep that.")
-        let omit = ReaderOmission(markdown: draft, ranges: [cut])
-        guard case let .object(fields) = omit.convexValue, case let .string(hash) = fields["markdownSha256"] else {
-            Issue.record("omission did not encode as an object with a hash")
-            return
-        }
-        #expect(hash.count == 64)
-        #expect(fields["ranges"] == .array([.object(["from": .number(Double(cut.location)), "to": .number(Double(NSMaxRange(cut)))])]))
+        let editor = EditorHostController(settings: StudioSettings())
+        editor.readerText = { model.readerMarkdown }
+        #expect(editor.readerMarkdown == "Keep this. Keep that.")
 
         await model.toggleGhost(NSRange(location: cut.location + 4, length: 0))
         #expect(model.writing.ghosts.isEmpty)
@@ -1067,21 +1063,55 @@ struct LabReviewTests {
         AIController.LabReview(
             pass: .clarity, assessment: "",
             findings: findings.map {
-                AIController.LabReview.Finding(range: (text as NSString).range(of: $0), reason: "r", suggestion: nil)
+                let range = (text as NSString).range(of: $0)
+                return AIController.LabReview.Finding(from: range.location, to: NSMaxRange(range), reason: "r", suggestion: nil)
             },
             opening: nil, openings: [], dropped: 0, text: text)
     }
 
     @Test("findings follow edits before and inside them and go when an edit cuts across them")
-    func follow() {
+    func follow() async throws {
         let text = "One sentence here. Another sentence there. Last one."
         var moved = review(text, findings: ["Another sentence there.", "Last one."])
-        AIController.follow(&moved, to: "So one sentence here. Another sentence there. Last one.")
+        moved = try await moved.updating(.follow, on: "So one sentence here. Another sentence there. Last one.")
         #expect(moved.findings.map { (moved.text as NSString).substring(with: $0.range) } == ["Another sentence there.", "Last one."])
-        AIController.follow(&moved, to: "So one sentence here. Another long sentence there. Last one.")
+        moved = try await moved.updating(.follow, on: "So one sentence here. Another long sentence there. Last one.")
         #expect((moved.text as NSString).substring(with: moved.findings[0].range) == "Another long sentence there.")
-        AIController.follow(&moved, to: "So one sentence here. Another long sentence thLast one.")
+        moved = try await moved.updating(.follow, on: "So one sentence here. Another long sentence thLast one.")
         #expect(moved.findings.count == 1)
+    }
+
+    @Test("the palette and Lab menu offer all six review passes")
+    func passes() {
+        let passes = AIController.ReviewPass.allCases
+        #expect(passes.map(\.rawValue) == ["opening", "clarity", "voice", "proofread", "tone", "metaphors"])
+        for pass in passes {
+            #expect(CommandRegistry.actions.first { $0.id == "lab-\(pass.rawValue)" }?.label == pass.label)
+        }
+    }
+
+    @Test("the walkthrough keeps the judgment, flags once and goes back to change the decision")
+    func walk() async throws {
+        let text = "Time flies. Ice melts."
+        let raw = #"{"assessment":"","findings":[{"from":0,"to":10,"group":0,"worn":false,"reason":"Time has wings.","feeling":"Urgent","real":"No.","doubt":"Is it too familiar?"},{"from":12,"to":21,"group":1,"reason":"Ice turns to water."}],"openings":[],"dropped":0}"#
+        let result = try JSONDecoder().decode(AIClient.ReviewResult.self, from: Data(raw.utf8))
+        let review = AIController.LabReview(pass: .metaphors, assessment: "", findings: result.findings,
+                                            opening: nil, openings: [], dropped: 0, text: text)
+        let shown = try await review.updating(.follow, on: text)
+        #expect(shown.summary?.left == 2)
+        let start = try await shown.updating(.start, on: text)
+        #expect(start.summary?.phrases == ["Time flies"])
+        #expect(start.findings.first?.doubt == "Is it too familiar?")
+        #expect(start.findings.first?.feeling == "Urgent")
+        #expect(start.findings.first?.real == "No.")
+        let flagged = try await start.updating(.rework, on: text)
+        #expect(flagged.walk?.at == 1)
+        #expect(flagged.summary?.flagged == 1)
+        let back = try await flagged.updating(.back, on: flagged.text)
+        let kept = try await back.updating(.keep, on: back.text)
+        #expect(kept.text == text)
+        #expect(kept.summary?.kept == 1)
+        #expect(kept.summary?.flagged == 0)
     }
 
     @Test("a suggestion's scope follows the passage it rewrites")

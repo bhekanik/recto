@@ -67,6 +67,10 @@ public protocol EditSessionCoordinating: Sendable {
   func invalidateAll() async
 }
 
+public protocol DocumentDeletionCoordinating: EditSessionCoordinating {
+  func invalidateDocument(_ localId: String, after freeze: EditSessionFreezeToken) async
+}
+
 public enum AuthStatus: Sendable, Equatable {
   /// Clerk has not finished restoring a keychain session yet.
   case loading
@@ -656,6 +660,115 @@ public final class RectoAuth {
     _ = try await Clerk.shared.auth.signInWithPasskey()
   }
 
+  public enum Deletion: Equatable, Sendable {
+    case document(localId: String, convexId: String)
+    case account(confirmation: String)
+
+    public var confirmed: Bool {
+      switch self {
+      case .document: true
+      case .account(let phrase):
+        phrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "delete my account"
+      }
+    }
+  }
+
+  public enum DeletionError: Error {
+    case unavailable, pendingChanges, unconfirmed
+  }
+
+  public func delete(_ target: Deletion, owner: String, deployment: URL) async throws {
+    try await delete(target, owner: owner) {
+      let epoch = self.lifecycleEpoch
+      let token = try await self.convexAuthProvider.loginFromCache { _ in }
+      guard epoch == self.lifecycleEpoch, JWTClaims(token: token)?.subject == owner,
+        deployment.scheme == "https",
+        let identity = self.expectedIdentity, identity.userID == owner,
+        self.identityLease(for: identity) != nil
+      else { throw DeletionError.unavailable }
+      let endpoint: String
+      let path: String
+      let args: [String: String]
+      switch target {
+      case .document(_, let id):
+        endpoint = "mutation"
+        path = "documents:remove"
+        args = ["documentId": id]
+      case .account:
+        endpoint = "action"
+        path = "account:deleteEverything"
+        args = [:]
+      }
+      var request = URLRequest(url: deployment.appending(path: "api/\(endpoint)"))
+      request.httpMethod = "POST"
+      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.httpBody = try JSONSerialization.data(withJSONObject: [
+        "path": path, "args": [args], "format": "convex_encoded_json"
+      ])
+      let (data, response) = try await URLSession.shared.data(for: request)
+      guard (response as? HTTPURLResponse)?.statusCode == 200,
+        let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        result["status"] as? String == "success"
+      else { throw DeletionError.unconfirmed }
+      if case .account = target {
+        guard let value = result["value"] as? [String: Any],
+          value["userId"] as? String == owner, value["clerkUserDeleted"] as? Bool == true
+        else { throw DeletionError.unconfirmed }
+      }
+    }
+  }
+
+  func delete(
+    _ target: Deletion, owner: String, send: @MainActor () async throws -> Void
+  ) async throws {
+    guard target.confirmed, !isTransitioning, status == .signedIn(userId: owner),
+      let identity = expectedIdentity, identity.userID == owner,
+      identityLease(for: identity) != nil, let sessions = sessions as? any DocumentDeletionCoordinating, let sync
+    else { throw DeletionError.unavailable }
+    beginTransition()
+    defer { transitionCount -= 1 }
+    let epoch = lifecycleEpoch
+    let freeze = await sessions.freezeAndFlushAll()
+    guard isCurrent(epoch: epoch, identity: identity) else { throw DeletionError.unavailable }
+    await sync.stop()
+    do {
+      let localId: String?
+      switch target {
+      case .document(let id, let convexId):
+        guard try await store.document(localId: id)?.convexId == convexId else {
+          throw DeletionError.unavailable
+        }
+        localId = id
+      case .account:
+        localId = nil
+      }
+      guard try await store.canDeleteCloudData(localId: localId, owner: owner) else {
+        throw DeletionError.pendingChanges
+      }
+      guard isCurrent(epoch: epoch, identity: identity) else { throw DeletionError.unavailable }
+      try await send()
+      guard isCurrent(epoch: epoch, identity: identity) else { return }
+      if let localId {
+        guard try await store.deleteRemotelyRemovedDocument(localId: localId) else {
+          throw DeletionError.pendingChanges
+        }
+        await sessions.invalidateDocument(localId, after: freeze)
+      } else {
+        lifecycleEpoch += 1
+        let deletionEpoch = lifecycleEpoch
+        expectedIdentity = nil
+        status = .loading
+        await finishAccountDeletion(epoch: deletionEpoch)
+        return
+      }
+    } catch {
+      await resumeAfterRefusedSignOut(epoch: epoch, identity: identity, after: freeze)
+      throw error
+    }
+    await resumeAfterRefusedSignOut(epoch: epoch, identity: identity, after: freeze)
+  }
+
   // MARK: - Sign out
 
   /// Work that exists only on this device.
@@ -710,6 +823,7 @@ public final class RectoAuth {
       expectedIdentity = nil
     }
 
+    onAccountEnd?()
     do {
       // The Convex client first, through the SDK's own `logout()`: it is the
       // only path that drops the FFI auth callback. Ending the Clerk session
@@ -721,12 +835,12 @@ public final class RectoAuth {
       // The text still has to go: a network error must not leave a signed-out
       // user's drafts readable on a shared Mac. One transaction, so ownership
       // never moves without the rows going with it.
-      try await purgeMirror(newOwner: nil)
+      try await store.purgeAndSetMirrorOwner(nil)
       await sessions?.invalidateAll()
       status = expectedIdentity == nil ? .signedOut : .loading
       throw error
     }
-    try await purgeMirror(newOwner: nil)
+    try await store.purgeAndSetMirrorOwner(nil)
     await sessions?.invalidateAll()
     status = expectedIdentity == nil ? .signedOut : .loading
   }
@@ -919,7 +1033,12 @@ public final class RectoAuth {
     defer { transitionCount -= 1 }
     _ = await sessions?.freezeAndFlushAll()
     await sync?.stop()
+    await finishAccountDeletion(epoch: nil)
+  }
+
+  private func finishAccountDeletion(epoch: Int?) async {
     await convexAuthProvider.logoutConvexClient()
+    if let epoch, !isExpected(epoch: epoch, identity: nil) { return }
     do {
       // The account is gone; there is nowhere left to sync to, so retaining is
       // pointless and the rows must not outlive it.
@@ -928,7 +1047,9 @@ public final class RectoAuth {
       logger.error(
         "purge after account deletion failed: \(error.localizedDescription, privacy: .public)")
     }
+    if let epoch, !isExpected(epoch: epoch, identity: nil) { return }
     await sessions?.invalidateAll()
+    if let epoch, !isExpected(epoch: epoch, identity: nil) { return }
     // A later session event may already be observed but cannot run its heavy
     // transition until this ordered deletion returns. Preserve that successor.
     status = expectedIdentity == nil ? .signedOut : .loading

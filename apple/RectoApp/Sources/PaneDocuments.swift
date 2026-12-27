@@ -39,9 +39,10 @@ final class PaneDocuments {
 
     /// Give back what `acquire` handed out. The last pane on a document closes it.
     func release(_ localId: String, storage: RectoTextStorage?) async {
+        guard let opening = entries[localId]?.opening else { return }
+        let model = try? await opening.value
         guard var entry = entries[localId] else { return }
         entry.holders -= 1
-        let model = try? await entry.opening.value
         if let model, let storage {
             if storage === model.storage { primaries.remove(localId) } else { model.removeMirror(storage) }
         }

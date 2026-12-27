@@ -234,6 +234,9 @@ export function createActionMap(
 			if (source) void exportDocxFile(source);
 		},
 		"find-replace": () => openFindReplace(),
+		"toggle-sheet": () => settings.toggleSheet(),
+		"toggle-compact-status": () => settings.toggleCompactStatusBar(),
+		"toggle-notes-pin": () => settings.toggleNotesPinned(),
 		"toggle-status": () => setStatusVisible((v) => !v),
 		"toggle-focus": () => setZen((v) => !v),
 		"toggle-font": () => settings.toggleReadingFont(),

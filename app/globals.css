@@ -193,7 +193,6 @@
 		line-height: var(--leading-body);
 		color: var(--color-ink-primary);
 		font-optical-sizing: auto;
-		/* Flat, clean writing surface — no frame, no lit sheet (Bear-like). */
 		background: var(--color-bg-surface);
 	}
 
@@ -1121,4 +1120,20 @@
 :is(.ProseMirror, .cm-content):has(.recto-writing-lab-passage)
 	.recto-writing-lab-metaphor {
 	color: var(--color-ink-secondary);
+}
+
+main[data-sheet] [data-pane-id] {
+	background:
+		radial-gradient(125% 85% at 18% -8%, var(--atmos-1), transparent 55%),
+		radial-gradient(125% 85% at 92% 112%, var(--atmos-2), transparent 58%),
+		var(--color-bg-app);
+}
+
+main[data-sheet] .recto-editor-body {
+	max-inline-size: calc(
+		(var(--reading-measure) + 4em) *
+		var(--reading-scale, 1)
+	);
+	margin-inline: auto;
+	box-shadow: var(--elevation-panel);
 }

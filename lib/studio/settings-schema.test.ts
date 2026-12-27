@@ -30,6 +30,9 @@ describe("the synced / device-local split", () => {
 		expect([...DEVICE_LOCAL_KEYS]).toEqual([
 			"appearance",
 			"readingScale",
+			"showsSheet",
+			"compactStatusBar",
+			"notesPinned",
 			"formattingToolbar",
 			"sideTool",
 		]);
@@ -97,6 +100,19 @@ describe("coerceSettings", () => {
 		expect(coerced.quietChrome).toBe(true);
 	});
 
+	it("defaults to a flat page, compact status and unpinned notes, then restores each choice", () => {
+		expect(coerceSettings({})).toMatchObject({
+			showsSheet: false,
+			compactStatusBar: true,
+			notesPinned: false,
+		});
+		const choices = {
+			showsSheet: true,
+			compactStatusBar: false,
+			notesPinned: true,
+		};
+		expect(coerceSettings(choices)).toMatchObject(choices);
+	});
 	it("opens no side tool by default, and reads the old outline setting", () => {
 		expect(DEFAULTS.sideTool).toBeNull();
 		expect(coerceSettings({ sideTool: "notes" }).sideTool).toBe("notes");

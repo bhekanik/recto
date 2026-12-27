@@ -31,6 +31,22 @@ export function AccountMenuContent({
 			aria-label="Account"
 			className="w-60 gap-0.5 border border-[var(--color-line)] bg-[var(--color-bg-raised)] p-1"
 		>
+			<Button
+				variant="ghost"
+				size="sm"
+				nativeButton={false}
+				className="justify-start font-normal"
+				render={
+					<a
+						href="/local"
+						target="_blank"
+						rel="noopener noreferrer"
+						onClick={onClose}
+					>
+						Open local Markdown file
+					</a>
+				}
+			/>
 			{onOpenInMacApp && (
 				<Button
 					variant="ghost"

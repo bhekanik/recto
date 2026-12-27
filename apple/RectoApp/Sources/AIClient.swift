@@ -36,18 +36,23 @@ struct AIClient {
         var range: NSRange { NSRange(location: Int(from), length: Int(to - from)) }
     }
 
-    struct LabFinding: Decodable, Sendable, Equatable {
-        let from: Double
-        let to: Double
+    struct LabFinding: Codable, Sendable, Equatable {
+        let from: Int
+        let to: Int
         let reason: String
         let suggestion: String?
-        var range: NSRange { NSRange(location: Int(from), length: Int(to - from)) }
+        var group: Int?
+        var worn: Bool?
+        var feeling: String?
+        var real: String?
+        var doubt: String?
+        var range: NSRange { NSRange(location: from, length: to - from) }
     }
 
-    struct LabSpan: Decodable, Sendable, Equatable {
-        let from: Double
-        let to: Double
-        var range: NSRange { NSRange(location: Int(from), length: Int(to - from)) }
+    struct LabSpan: Codable, Sendable, Equatable {
+        let from: Int
+        let to: Int
+        var range: NSRange { NSRange(location: from, length: to - from) }
     }
 
     struct ReviewResult: Decodable, Sendable, Equatable {
@@ -129,8 +134,13 @@ struct AIClient {
         return status.configured ? status.last4 : nil
     }
 
-    func saveKey(_ key: String) async throws {
-        let _: ConvexVoid = try await cloud.api.action(ConvexFunction.aiCredentialsSaveKey, args: ["apiKey": .string(key)])
+    func saveKey(_ key: String) async throws -> String {
+        struct Result: Decodable { let saved: Bool; let last4: String? }
+        let result: Result = try await cloud.api.action(ConvexFunction.aiCredentialsSaveKey, args: ["apiKey": .string(key)])
+        guard result.saved, let last4 = result.last4 else {
+            throw Failure.keyRefused("Another key change took priority. Reopen the key settings to check the saved key.")
+        }
+        return last4
     }
 
     func removeKey() async throws {
@@ -146,13 +156,31 @@ struct AIClient {
         return Source(documentId: documentId, nodeId: head(), markdown: markdown())
     }
 
-    /// A run left from before (the app quit mid-request) holds the server's
-    /// one active-run slot; clear it. The server refuses while the run can still
-    /// finish.
-    func clearLeftoverRun(documentId: String, kind: String) async throws {
+    enum RecoveryKind: String, Decodable, Sendable {
+        case transform, review
+    }
+
+    struct Recovery: Decodable, Error, Equatable {
+        let requestId: String
+        let kind: RecoveryKind
+        let status: String
+        let output: String?
+
+        var summary: ReviewSummary? {
+            guard kind == .review, status == "succeeded", let output else { return nil }
+            return try? JSONDecoder().decode(ReviewSummary.self, from: Data(output.utf8))
+        }
+    }
+
+    func latest(_ kind: RecoveryKind, documentId: String) async throws -> Recovery? {
+        try await cloud.api.query(
+            ConvexFunction.aiRunsLatestRecoverable, args: ["documentId": .string(documentId), "kind": .string(kind.rawValue)])
+    }
+
+    private func clearLabRun(documentId: String) async throws {
         struct Run: Decodable { let requestId: String }
         let run: Run? = try await cloud.api.query(
-            ConvexFunction.aiRunsLatestRecoverable, args: ["documentId": .string(documentId), "kind": .string(kind)])
+            ConvexFunction.aiRunsLatestRecoverable, args: ["documentId": .string(documentId), "kind": .string("lab")])
         guard let run else { return }
         guard try await acknowledge(run.requestId) else { throw Failure.stillRunning }
     }
@@ -163,11 +191,10 @@ struct AIClient {
         return ack.acknowledged
     }
 
-    /// `ai/transform:run`, then acknowledge so the result is this Mac's to apply.
     func transform(
         _ source: Source, instruction: String, selection: String, isWanted: () -> Bool
-    ) async throws -> String {
-        try await clearLeftoverRun(documentId: source.documentId, kind: "transform")
+    ) async throws -> (output: String, requestId: String) {
+        if let prior = try await latest(.transform, documentId: source.documentId) { throw prior }
         guard isWanted() else { throw CancellationError() }
         let requestId = UUID().uuidString
         let result: TransformResult = try await cloud.api.action(ConvexFunction.aiTransformRun, args: [
@@ -176,16 +203,13 @@ struct AIClient {
             "instruction": .string(instruction), "selection": .string(selection),
             "platform": .string(Self.platform), "traceContent": true,
         ])
-        guard try await acknowledge(requestId) else {
-            throw Failure.message("The rewrite did not arrive. Try again.")
-        }
-        return result.output
+        return (result.output, requestId)
     }
 
     /// `ai/lab:run`'s trim pass: exact cuts proposed for `source`, never applied
     /// on the server. A leftover run is only a proposal, so clearing it loses nothing.
     func trim(_ source: Source, target: Int) async throws -> LabResult {
-        try await clearLeftoverRun(documentId: source.documentId, kind: "lab")
+        try await clearLabRun(documentId: source.documentId)
         let requestId = UUID().uuidString
         let result: LabResult = try await cloud.api.action(ConvexFunction.aiLabRun, args: [
             "requestId": .string(requestId), "documentId": .string(source.documentId),
@@ -202,7 +226,7 @@ struct AIClient {
     /// `from` (UTF-16) in `source`.
     func alternatives(_ source: Source, passage: String, from: Int, scope: String) async throws -> [String] {
         struct Result: Decodable { let alternatives: [String] }
-        try await clearLeftoverRun(documentId: source.documentId, kind: "lab")
+        try await clearLabRun(documentId: source.documentId)
         let requestId = UUID().uuidString
         let result: Result = try await cloud.api.action(ConvexFunction.aiLabAlternatives, args: [
             "requestId": .string(requestId), "documentId": .string(source.documentId),
@@ -218,7 +242,7 @@ struct AIClient {
 
     /// `ai/lab:review`: an assessment and exact findings for one editorial pass.
     func labReview(_ source: Source, pass: String) async throws -> ReviewResult {
-        try await clearLeftoverRun(documentId: source.documentId, kind: "lab")
+        try await clearLabRun(documentId: source.documentId)
         let requestId = UUID().uuidString
         let result: ReviewResult = try await cloud.api.action(ConvexFunction.aiLabReview, args: [
             "requestId": .string(requestId), "documentId": .string(source.documentId),
@@ -233,7 +257,7 @@ struct AIClient {
 
     /// `ai/review:run`: comments and a suggestion branch land on the server.
     func review(_ source: Source) async throws -> ReviewSummary {
-        try await clearLeftoverRun(documentId: source.documentId, kind: "review")
+        if let prior = try await latest(.review, documentId: source.documentId) { throw prior }
         let requestId = UUID().uuidString
         let summary: ReviewSummary = try await cloud.api.action(ConvexFunction.aiReviewRun, args: [
             "requestId": .string(requestId), "documentId": .string(source.documentId),

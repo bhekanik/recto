@@ -40,7 +40,14 @@ final class CommentsModel {
         return sorted.filter { $0.threadParentId == nil }.map { Thread(root: $0, replies: replies[$0.id] ?? []) }
     }
 
-    func follow(_ cloud: CloudDocumentContext?) {
+    private var guestId: String?
+
+    func canManage(_ comment: RemoteComment) -> Bool {
+        guestId == nil || guestId == comment.authorUserId
+    }
+
+    func follow(_ cloud: CloudDocumentContext?, guestId: String? = nil) {
+        self.guestId = guestId
         self.cloud = cloud
         subscription?.cancel()
         hasLoaded = false
@@ -54,10 +61,12 @@ final class CommentsModel {
                 await cloud.api.subscribe(ConvexFunction.reviewListComments, args: ["documentId": .string(convexId)])
             do {
                 for try await list in stream {
+                    guard !Task.isCancelled else { return }
                     self?.comments = list
                     self?.hasLoaded = true
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 self?.errorMessage = "Recto couldn’t load the comments. Open the document again to retry."
             }
         }
@@ -107,10 +116,12 @@ final class CommentsModel {
     }
 
     func setResolved(_ comment: RemoteComment, _ resolved: Bool) async {
+        guard canManage(comment) else { return }
         await call(ConvexFunction.reviewSetCommentResolved, ["commentId": .string(comment.id), "resolved": .bool(resolved)])
     }
 
     func remove(_ comment: RemoteComment) async {
+        guard canManage(comment) else { return }
         await call(ConvexFunction.reviewRemoveComment, ["commentId": .string(comment.id)])
     }
 

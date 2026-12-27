@@ -44,6 +44,10 @@ enum CommandRegistry {
     static let actions: [CommandAction] = [
         CommandAction(id: "new-document", label: "New document", section: .documents,
                       aliases: ["write", "blank", "create", "add"], shortcut: "⌘N"),
+        CommandAction(id: "rename-document", label: "Rename document…", section: .documents,
+                      aliases: ["title", "name"], shortcut: ""),
+        CommandAction(id: "delete-document", label: "Delete document…", section: .documents,
+                      aliases: ["remove", "trash", "bin"], shortcut: ""),
         CommandAction(id: "open-in-web", label: "Open in web app", section: .documents,
                       aliases: ["browser", "website"], shortcut: ""),
         CommandAction(id: "mode-rich", label: "Write in rich text", section: .modes,
@@ -66,9 +70,13 @@ enum CommandRegistry {
         CommandAction(id: "close-pane", label: "Close this side", section: .panes,
                       aliases: ["split", "pane", "close"], shortcut: "⌃⇧W"),
         CommandAction(id: "focus-next", label: "Go to the next side", section: .panes,
-                      aliases: ["split", "pane", "focus next pane"], shortcut: "⌃⇧→"),
+                      aliases: ["split", "pane", "focus next pane"], shortcut: ""),
         CommandAction(id: "focus-prev", label: "Go to the previous side", section: .panes,
-                      aliases: ["split", "pane", "focus previous pane"], shortcut: "⌃⇧←"),
+                      aliases: ["split", "pane", "focus previous pane"], shortcut: ""),
+        CommandAction(id: "focus-left", label: "Go to the pane to the left", section: .panes, aliases: ["focus left"], shortcut: "⌃⇧←"),
+        CommandAction(id: "focus-right", label: "Go to the pane to the right", section: .panes, aliases: ["focus right"], shortcut: "⌃⇧→"),
+        CommandAction(id: "focus-up", label: "Go to the pane above", section: .panes, aliases: ["focus up"], shortcut: "⌃⇧↑"),
+        CommandAction(id: "focus-down", label: "Go to the pane below", section: .panes, aliases: ["focus down"], shortcut: "⌃⇧↓"),
         CommandAction(id: "go-to-heading", label: "Go to heading…", section: .navigate,
                       aliases: ["outline", "jump", "heading", "section", "toc"], shortcut: "⌃⇧O"),
         CommandAction(id: "toggle-outline", label: "Outline", section: .navigate,
@@ -117,6 +125,12 @@ enum CommandRegistry {
                       aliases: ["feedback", "lab", "clarity", "confusing", "unclear", "hard to follow"], shortcut: ""),
         CommandAction(id: "lab-voice", label: "Check voice and phrasing", section: .ai,
                       aliases: ["feedback", "style", "lab", "voice", "tone", "phrasing", "register", "cliche"], shortcut: ""),
+        CommandAction(id: "lab-proofread", label: "Proofread", section: .ai,
+                      aliases: ["lab", "proofread", "grammar", "spelling", "errors", "typos"], shortcut: ""),
+        CommandAction(id: "lab-tone", label: "Check the tone", section: .ai,
+                      aliases: ["lab", "tone", "sounds like", "formal", "friendly", "mood"], shortcut: ""),
+        CommandAction(id: "lab-metaphors", label: "Find the metaphors", section: .ai,
+                      aliases: ["lab", "metaphor", "simile", "imagery", "figurative", "idiom"], shortcut: ""),
         CommandAction(id: "lab-trim-10", label: "Shorten by a tenth", section: .ai,
                       aliases: ["trim", "tighten", "shorten", "cut", "10%", "lab", "lab: slight trim"], shortcut: ""),
         CommandAction(id: "lab-trim-20", label: "Shorten by a fifth", section: .ai,
@@ -133,6 +147,9 @@ enum CommandRegistry {
                       aliases: ["rag", "search drafts", "related", "similar", "ai", "related passages from past drafts"], shortcut: "⌃⇧K"),
         CommandAction(id: "ai-reindex", label: "Refresh related passages", section: .ai,
                       aliases: ["embed", "index", "reindex", "rag", "ai", "re-index this draft for search"], shortcut: ""),
+        CommandAction(id: "toggle-assist", label: "Assist panel", section: .ai,
+                      aliases: ["ai", "suggestions", "help", "OpenRouter key", "recover"], shortcut: "",
+                      toggle: .init(whenOff: "Show Assist", whenOn: "Hide Assist")),
         CommandAction(id: "toggle-ai", label: "Assist", section: .ai,
                       aliases: ["artificial intelligence", "assistant", "enable ai", "disable ai", "ai off", "ai on", "toggle ai features"], shortcut: "",
                       toggle: .init(whenOff: "Turn on Assist", whenOn: "Turn off Assist")),
@@ -168,6 +185,11 @@ enum CommandRegistry {
         CommandAction(id: "toggle-spellcheck", label: "Spelling check", section: .view,
                       aliases: ["spellcheck", "typos", "spelling", "squiggles", "toggle spellcheck"], shortcut: "⌘;",
                       toggle: .init(whenOff: "Turn on spelling check", whenOn: "Turn off spelling check")),
+        CommandAction(id: "writing-check", label: "Writing check", section: .review,
+                      aliases: ["spelling", "grammar", "style", "readability", "grade", "dictionary", "proofread"], shortcut: "⇧⌘;",
+                      toggle: .init(whenOff: "Show writing check", whenOn: "Hide writing check")),
+        CommandAction(id: "next-issue", label: "Go to the next issue", section: .review,
+                      aliases: ["next error", "next suggestion", "fix", "spelling", "grammar", "correct"], shortcut: "⌥⌘;"),
         CommandAction(id: "toggle-lint-passive", label: "Style check: passive voice", section: .view,
                       aliases: ["passive", "lint", "prose", "lint: toggle passive voice"], shortcut: "",
                       toggle: .init(whenOff: "Mark passive voice", whenOn: "Stop marking passive voice")),
@@ -201,6 +223,8 @@ enum CommandRegistry {
         CommandAction(id: "cycle-dim-scope", label: "Dimming keeps the paragraph", section: .view,
                       aliases: ["sentence", "paragraph", "scope", "dim scope", "focus scope: sentence / paragraph"], shortcut: "",
                       toggle: .init(whenOff: "Dim all but this paragraph", whenOn: "Dim all but this sentence")),
+        CommandAction(id: "edit-email-fields", label: "Edit title and email fields…", section: .view,
+                      aliases: ["newsletter", "subject", "preheader", "subtitle", "preview text", "frontmatter"], shortcut: ""),
         CommandAction(id: "toggle-email-preview", label: "Email preview", section: .view,
                       aliases: ["mail", "email", "newsletter", "inbox", "preheader", "subject", "toggle email/inbox preview"], shortcut: "",
                       toggle: .init(whenOff: "Preview as an email", whenOn: "Preview as a document")),
@@ -210,6 +234,10 @@ enum CommandRegistry {
                       aliases: ["ring", "bar", "goal style", "progress", "toggle goal display (ring / bar)"], shortcut: ""),
         CommandAction(id: "toggle-goal-scope", label: "Goal for the day", section: .view,
                       aliases: ["daily goal", "document goal", "goal scope", "toggle goal scope (document / daily)"], shortcut: ""),
+        CommandAction(id: "show-shortcuts", label: "Show keyboard shortcuts", section: .view,
+                      aliases: ["keys", "hotkeys", "help", "commands"], shortcut: ""),
+        CommandAction(id: "view-source", label: "View source on GitHub", section: .view,
+                      aliases: ["code", "repository", "license"], shortcut: ""),
         CommandAction(id: "appearance-system", label: "Match system appearance", section: .theme,
                       aliases: ["mode", "auto", "light", "dark", "system", "os", "prefers-color-scheme"], shortcut: ""),
         CommandAction(id: "appearance-light", label: "Use light appearance", section: .theme,
@@ -284,6 +312,7 @@ enum CommandRegistry {
         case "toggle-outline": settings.showOutline
         case "toggle-notes": editor?.notes.isVisible(settings)
         case "toggle-notes-pin": settings.notesPinned
+        case "toggle-assist": editor?.ai?.showsAssist()
         case "toggle-ai": settings.aiEnabled
         case "toggle-transform-mode": settings.aiTransformMode == .pending
         case "toggle-status": settings.showStatusBar
@@ -292,6 +321,7 @@ enum CommandRegistry {
         case "toggle-sheet": settings.showsSheet
         case "toggle-focus": editor?.zen?.isOn
         case "toggle-font": settings.readingFont == .serif
+        case "writing-check": editor?.checker?.isOpen
         case "toggle-spellcheck": settings.spellcheck
         case "toggle-smart-paste": settings.smartPaste
         case "toggle-lint": settings.lint
@@ -304,7 +334,7 @@ enum CommandRegistry {
         case "toggle-focus-blur": settings.focusBlur
         case "toggle-quiet-chrome": settings.quietChrome
         case "cycle-dim-scope": settings.focusDimScope == .paragraph
-        case "toggle-email-preview": settings.previewVariant == .email
+        case "toggle-email-preview": settings.previewVariant == .email && editor?.currentPresentation() == .preview
         case "toggle-goal-style": settings.goalStyle == .bar
         case "toggle-goal-scope": settings.goalScope == .daily
         default: nil

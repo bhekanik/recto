@@ -352,11 +352,14 @@ public actor RectoStore {
   /// Persist an explicit rename and its outbox row together. The mode changes
   /// even when the visible string is unchanged.
   public func renameDocument(
-    documentLocalId: String, title: String, job: OutboxJob,
+    documentLocalId: String, title: String, job: OutboxJob, owner: String? = nil,
     now: Double = Date().timeIntervalSince1970 * 1000
   ) throws -> DocumentRecord {
     try localMutationFence.perform {
       try writer.write { db in
+        if let owner, try SettingRecord.fetchOne(db, key: Self.mirrorOwnerKey)?.json != owner {
+          throw StoreError.localMutationsFrozen
+        }
         guard var document = try DocumentRecord.fetchOne(db, key: documentLocalId) else {
           throw StoreError.documentNotFound(documentLocalId)
         }
@@ -1003,6 +1006,34 @@ public actor RectoStore {
     document.title = title
     document.draftRevision += 1
     document.updatedAt = now
+  }
+
+  public func canDeleteCloudData(localId: String?, owner: String) throws -> Bool {
+    if localId == nil, try unsyncedWorkCount() != 0 { return false }
+    return try orderedEditorReceipts.withLock { receipts in
+      try writer.read { db in
+        guard try SettingRecord.fetchOne(db, key: Self.mirrorOwnerKey)?.json == owner else {
+          return false
+        }
+        if let localId {
+          guard let document = try DocumentRecord.fetchOne(db, key: localId),
+            document.convexId != nil, document.syncState == .synced,
+            document.queueBlockedReason == nil, !document.hasLocalDraft,
+            receipts.pending[localId]?.isEmpty != false,
+            try OutboxJob.filter(Column("documentLocalId") == localId).fetchCount(db) == 0,
+            try !Self.hasUnsyncedOverflow(db, localId: localId),
+            try DocNodeRecord.filter(Column("documentLocalId") == localId && Column("synced") == false).fetchCount(db) == 0
+          else { return false }
+          return true
+        }
+        guard receipts.pending.values.allSatisfy({ $0.isEmpty }),
+          try DocumentRecord.filter(Column("syncState") != SyncState.synced.rawValue
+            || Column("queueBlockedReason") != nil || Column("convexId") == nil).fetchCount(db) == 0,
+          try DocNodeRecord.filter(Column("synced") == false).fetchCount(db) == 0
+        else { return false }
+        return true
+      }
+    }
   }
 
   /// Delete a document that vanished from the server — but only if this device

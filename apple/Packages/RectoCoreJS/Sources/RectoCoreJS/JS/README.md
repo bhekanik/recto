@@ -8,7 +8,11 @@ bun run core:build
 apple/scripts/copy-js-bundles.sh
 ```
 
-The copy script verifies the bundle's sha256 against its package's
+The same command installs `proofing.js`, `harper.wasm` and Harper’s license.
+The Mac writing check uses these files offline. The script scans both scripts
+for forbidden strings before it copies them.
+
+The copy script verifies the core bundle's sha256 against its package's
 `manifest.json` and refuses to install a stale one.
 
 This README keeps the directory in git. SwiftPM copies the whole directory, so a

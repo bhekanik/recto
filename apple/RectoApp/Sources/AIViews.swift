@@ -10,6 +10,7 @@ struct AISheetView: View {
         switch ai.sheet {
         case .consent: ConsentSheet(ai: ai)
         case .key: KeySheet(ai: ai)
+        case .recovery(let prior): RecoverySheet(ai: ai, prior: prior)
         case .transform: TransformSheet(ai: ai, settings: settings)
         case nil: EmptyView()
         }
@@ -46,13 +47,27 @@ private struct ConsentSheet: View {
 private struct KeySheet: View {
     let ai: AIController
     @State private var key = ""
+    @State private var confirmsRemoval = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Add your OpenRouter key").font(.headline)
-            Text("Assist runs on your own OpenRouter account. The key is encrypted on Recto's server and used only for your requests.")
+            Text("OpenRouter key").font(.headline)
+            if let suffix = ai.keyLast4 {
+                HStack {
+                    Text("Saved key ending in \(suffix)")
+                    Spacer()
+                    Button("Remove…", role: .destructive) { confirmsRemoval = true }
+                }
+            }
+            Text("If you save a key, Assist uses your OpenRouter account. Recto encrypts the key on its server and uses it only for your requests.")
                 .fixedSize(horizontal: false, vertical: true)
-            SecureField("sk-or-…", text: $key).textFieldStyle(.roundedBorder)
+            if ai.keyLoaded {
+                SecureField("sk-or-…", text: $key).textFieldStyle(.roundedBorder)
+            } else if ai.keyBusy {
+                ProgressView("Checking saved key…")
+            } else {
+                Button("Check saved key") { Task { await ai.loadKey(retry: true) } }
+            }
             if let notice = ai.keyNotice {
                 Text(notice).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
@@ -60,10 +75,16 @@ private struct KeySheet: View {
                 Link("Get a key", destination: URL(string: "https://openrouter.ai/keys")!)
                 Spacer()
                 Button("Cancel") { ai.sheet = nil }.keyboardShortcut(.cancelAction)
-                Button("Save") { Task { await ai.saveKey(key) } }
+                Button(ai.keyLast4 == nil ? "Save" : "Replace") { Task { await ai.saveKey(key) } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(!ai.keyLoaded || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+        }
+        .task { await ai.loadKey() }
+        .disabled(ai.keyBusy)
+        .interactiveDismissDisabled(ai.keyBusy)
+        .confirmationDialog("Remove the saved OpenRouter key?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
+            Button("Remove key", role: .destructive) { Task { await ai.removeKey() } }
         }
         .padding(20)
         .frame(width: 440)
@@ -210,5 +231,99 @@ struct RelatedPanel: View {
         .frame(width: 320)
         .background(Color(nsColor: theme.sheet))
         .overlay(alignment: .leading) { Color(nsColor: theme.line).frame(width: 1) }
+    }
+}
+
+struct AssistPanel: View {
+    let ai: AIController
+    let settings: StudioSettings
+    let suggest: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Assist").font(.headline)
+                    Spacer()
+                    Button("Close", systemImage: "xmark", action: ai.toggleAssist).labelStyle(.iconOnly)
+                }
+                if settings.aiEnabled {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(AIController.ReviewPass.allCases, id: \.self) { pass in
+                            Button(pass.label) { ai.review(pass) }
+                        }
+                        Button("Review the whole draft", action: ai.critique)
+                        Text("Shorten the draft").font(.headline)
+                        HStack {
+                            ForEach(AIController.trimPresets, id: \.target) { preset in
+                                Button("\(preset.target)%") { ai.trim(target: preset.target) }
+                                    .accessibilityLabel(preset.label)
+                            }
+                        }
+                        Divider()
+                        Button("Rewrite selection…", action: ai.beginTransform)
+                        Button("Suggest wordings", action: suggest)
+                        Button("Find related passages", action: ai.findRelated)
+                        Button("Refresh related passages", action: ai.reindex)
+                        Divider()
+                        Text("Interrupted requests").font(.headline)
+                        Button("Check for a rewrite") { Task { await ai.checkRecovery(.transform) } }
+                        Button("Check for a review") { Task { await ai.checkRecovery(.review) } }
+                    }
+                    .disabled(ai.isBusy || ai.labState != .idle || ai.checkingRecovery)
+                    Toggle("Ask before a rewrite is kept", isOn: Binding(
+                        get: { settings.aiTransformMode == .pending },
+                        set: { settings.aiTransformMode = $0 ? .pending : .replace }))
+                } else {
+                    Text("Assist can review your draft, suggest cuts and find related passages.")
+                }
+                Divider()
+                Button("Manage OpenRouter key…") { ai.manageKey() }
+                Button(settings.aiEnabled ? "Turn off Assist" : "Turn on Assist", action: ai.toggle)
+            }
+            .padding(16)
+        }
+        .frame(width: 290)
+    }
+}
+
+private struct RecoverySheet: View {
+    let ai: AIController
+    let prior: AIClient.Recovery
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(prior.kind == .transform ? "Earlier rewrite" : "Earlier draft review").font(.headline)
+            if prior.status != "succeeded" {
+                Text("The request may still finish. Check again before starting another one.")
+            } else if prior.kind == .transform, let output = prior.output {
+                Text("The original selection is unavailable. Copy any text you want to keep before you dismiss this rewrite.")
+                ScrollView { Text(verbatim: output).textSelection(.enabled) }.frame(maxHeight: 260)
+                Button("Copy rewrite") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(output, forType: .string)
+                }
+            } else if let summary = prior.summary {
+                Text("Recto placed \(Int(summary.commentsPlaced)) comments and \(Int(summary.editsPlaced)) suggested edits.")
+            } else {
+                Text("Recto couldn’t read the result.")
+            }
+            if let notice = ai.recoveryNotice { Text(notice).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Later") { ai.sheet = nil }.keyboardShortcut(.cancelAction)
+                if prior.status == "succeeded" {
+                    Button(prior.summary == nil ? "Dismiss result" : "Show review summary") {
+                        Task { await ai.finishRecovery(prior) }
+                    }
+                } else {
+                    Button("Check again") { Task { await ai.checkRecovery(prior.kind) } }
+                }
+            }
+        }
+        .disabled(ai.checkingRecovery)
+        .interactiveDismissDisabled(ai.checkingRecovery)
+        .padding(20)
+        .frame(width: 460)
     }
 }

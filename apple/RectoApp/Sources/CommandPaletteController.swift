@@ -23,7 +23,11 @@ struct PaletteLibrary {
     var focusEditor: () -> Void = {}
     var toggleSidebar: () -> Void = {}
     var focusSearch: () -> Void = {}
+    var selectedDocument: DocumentRecord?
+    var manage: (RectoApplicationModel.LibraryAction) -> Void = { _ in }
     var signOut: () -> Void = {}
+    var showSettings: (SettingsTab?) -> Void = { _ in }
+    var viewSource: () -> Void = {}
 }
 
 /// Opens the ⌘K palette over the key window and carries out what it picks.
@@ -168,9 +172,6 @@ final class CommandPaletteController {
     /// The web's palette body: `SECTION_ORDER`, Documents first with "New
     /// document" then the library, and the dark-only theme hidden while the
     /// appearance resolves to light (Paper is the one light palette).
-    /// `export-docx` needs a synced document with a convex id — the server
-    /// exports its own markdown — so it is absent without one, the way the
-    /// web hides "Open in Recto app" off macOS.
     static func sections(
         settings: StudioSettings,
         library: PaletteLibrary,
@@ -185,13 +186,11 @@ final class CommandPaletteController {
             if section == .history, editor?.openHistory == nil {
                 actions.removeAll { ["checkpoint", "undo-tree", "version-history"].contains($0.id) }
             }
-            // AI is opt-in: while it is off, or where there is no synced
-            // document, the switch is the one AI command (the web's rule).
             if section == .ai, !settings.aiEnabled || editor?.ai == nil {
-                actions = actions.filter { $0.id == "toggle-ai" }
+                actions = actions.filter { $0.id == "toggle-ai" || ($0.id == "toggle-assist" && editor?.ai != nil) }
             }
             // Writing flags and Overflow do not need the server's review hooks.
-            let localReviewIds: Set<String> = ["add-flag", "toggle-notes", "toggle-notes-pin", "toggle-overflow", "stash-in-overflow", "alternatives", "ghost"]
+            let localReviewIds: Set<String> = ["writing-check", "next-issue", "add-flag", "toggle-notes", "toggle-notes-pin", "toggle-overflow", "stash-in-overflow", "alternatives", "ghost"]
             if section == .review, editor?.review == nil {
                 actions.removeAll { !localReviewIds.contains($0.id) }
             }
@@ -212,13 +211,16 @@ final class CommandPaletteController {
             }
             // A flag is written into the text; preview can't take one.
             if section == .review, editor.map({ !$0.currentPresentation().isEditable }) ?? true {
-                actions.removeAll { $0.id == "add-flag" }
+                actions.removeAll { ["add-flag", "writing-check", "next-issue"].contains($0.id) }
             }
             // Panes live in the library window; a file document's window has none.
             if section == .panes, editor?.panes == nil {
                 actions.removeAll()
             }
-            if section == .copyExport, editor?.cloud?.convexId == nil {
+            if section == .view, editor == nil {
+                actions.removeAll { $0.id == "edit-email-fields" }
+            }
+            if section == .copyExport, editor == nil {
                 actions.removeAll { $0.id == "export-docx" }
             }
             // The sidebar and the account are the library window's.
@@ -226,6 +228,10 @@ final class CommandPaletteController {
                 actions.removeAll {
                     ["go-to-documents", "search-documents", "toggle-sidebar", "sign-out"].contains($0.id)
                 }
+            }
+            if section == .documents, !library.isSignedIn || library.selectedDocument == nil
+                || (editor != nil && editor?.cloud == nil) {
+                actions.removeAll { ["rename-document", "delete-document"].contains($0.id) }
             }
             if section == .documents, editor == nil {
                 actions.removeAll { $0.id == "go-to-editor" }
@@ -279,12 +285,15 @@ final class CommandPaletteController {
         editor: EditorHostController?
     ) -> (reason: String, fix: String?) {
         if action.section == .theme { return ("This colour theme is for dark mode only.", "appearance-dark") }
+        if library.isSignedIn, ["rename-document", "delete-document"].contains(action.id) {
+            return ("Select a document in your Recto library.", "go-to-documents")
+        }
         if action.section == .documents, action.id != "go-to-editor", action.id != "open-in-web" {
             return ("You are signed out.", nil)
         }
         guard let editor else { return ("No document is open.", nil) }
         if action.section == .ai, editor.ai != nil { return ("Assist is off.", "toggle-ai") }
-        if action.section == .format || action.id == "add-flag" {
+        if action.section == .format || ["add-flag", "writing-check", "next-issue"].contains(action.id) {
             return ("Preview shows the finished text, so it can’t be edited.", "mode-rich")
         }
         return editor.cloud == nil
@@ -324,12 +333,20 @@ final class CommandPaletteController {
             library.toggleSidebar()
         case "search-documents":
             Task { @MainActor in library.focusSearch() }
-        case "open-settings":
-            Task { @MainActor in
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        case "open-settings", "show-shortcuts":
+            Task { @MainActor in library.showSettings(id == "show-shortcuts" ? .shortcuts : nil) }
+        case "view-source":
+            library.viewSource()
+        case "rename-document", "delete-document":
+            if let document = library.selectedDocument, library.isSignedIn {
+                library.manage(id == "rename-document" ? .rename(document) : .remove(document))
             }
         case "sign-out":
             library.signOut()
+        case "writing-check":
+            editor?.checker?.isOpen.toggle()
+        case "next-issue":
+            editor?.checker?.step(1)
         case "toggle-lint":
             settings.toggleLint()
         case "toggle-quiet-chrome":
@@ -373,6 +390,10 @@ final class CommandPaletteController {
             editor?.panes?.focus(1)
         case "focus-prev":
             editor?.panes?.focus(-1)
+        case "focus-left": editor?.panes?.directional(.left)
+        case "focus-right": editor?.panes?.directional(.right)
+        case "focus-up": editor?.panes?.directional(.up)
+        case "focus-down": editor?.panes?.directional(.down)
         case "checkpoint":
             // After the palette's close, so the name prompt is not modal over it.
             Task { @MainActor in editor?.checkpoint?() }
@@ -402,18 +423,16 @@ final class CommandPaletteController {
             editor?.notes.toggle(settings)
         case "toggle-notes-pin":
             settings.toggleNotesPinned()
+        case "toggle-assist":
+            editor?.ai?.toggleAssist()
         case "toggle-ai":
             if let toggle = editor?.ai?.toggle { toggle() } else { settings.aiEnabled.toggle() }
         case "toggle-transform-mode":
             settings.toggleAITransformMode()
         case "ai-alternatives":
             editor?.suggestAlternatives?()
-        case "lab-opening":
-            editor?.ai?.review(.opening)
-        case "lab-clarity":
-            editor?.ai?.review(.clarity)
-        case "lab-voice":
-            editor?.ai?.review(.voice)
+        case "lab-opening", "lab-clarity", "lab-voice", "lab-proofread", "lab-tone", "lab-metaphors":
+            if let pass = AIController.ReviewPass(rawValue: String(id.dropFirst(4))) { editor?.ai?.review(pass) }
         case "lab-trim-10", "lab-trim-20", "lab-trim-30", "lab-trim-50":
             if let target = Int(id.dropFirst("lab-trim-".count)) { editor?.ai?.trim(target) }
         case "ai-transform":
@@ -452,16 +471,10 @@ final class CommandPaletteController {
             let window = editor.window
             Task { await ExportController.exportHtml(markdown: markdown, title: title, window: window) }
         case "export-docx":
-            guard let editor,
-                let cloud = editor.cloud,
-                let convexId = cloud.convexId
-            else { return true }
+            guard let editor, let markdown = editor.readerMarkdown else { return true }
             let title = editor.documentTitle
             let window = editor.window
-            let omit = editor.readerText?().omit
-            Task { @MainActor in
-                await ExportController.exportDocx(cloud: cloud, convexId: convexId, title: title, omit: omit, window: window)
-            }
+            Task { await ExportController.exportDocx(markdown: markdown, title: title, window: window) }
         case "find-replace":
             editor?.showFindAndReplace()
         case "go-to-heading":
@@ -495,8 +508,16 @@ final class CommandPaletteController {
             settings.cycleFocusDimScope()
         case "toggle-smart-paste":
             settings.toggleSmartPaste()
+        case "edit-email-fields":
+            editor?.choosePresentation(.rich)
+            editor?.documentFields.isPresented = true
         case "toggle-email-preview":
-            settings.togglePreviewVariant()
+            if let editor, editor.currentPresentation() != .preview {
+                settings.previewVariant = .email
+                editor.choosePresentation(.preview)
+            } else {
+                settings.togglePreviewVariant()
+            }
         case "set-goal":
             // After the palette's own close, so the goal panel is not dismissed
             // by the key-window change that close makes.

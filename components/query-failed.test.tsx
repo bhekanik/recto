@@ -14,6 +14,8 @@ import { ShareDialog } from "@/components/share-dialog";
 import type { Id } from "@/convex/_generated/dataModel";
 import { fakeServer, ROUND_TRIP_MS } from "@/lib/live-query/fake-server";
 import { useOverflowNotes } from "@/lib/overflow/use-overflow-notes";
+import { saveDraft } from "@/lib/sync/draft-buffer";
+import { createMemoryStorage } from "@/lib/sync/memory-storage";
 
 vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ userId: "writer" }) }));
 vi.mock("@/lib/studio/settings-context", () => ({
@@ -24,7 +26,11 @@ vi.mock("@/lib/studio/settings-context", () => ({
 }));
 vi.mock("@/lib/workspace/workspace-context", () => ({
 	useDocumentHistoryFor: () => ({ nodes: [], materializeAt: () => null }),
-	useWorkspace: () => ({ workspace: null, actions: {} }),
+	useWorkspace: () => ({
+		workspace: null,
+		actions: {},
+		getDocumentSync: nothing,
+	}),
 }));
 
 const DOC = "doc" as Id<"documents">;
@@ -259,6 +265,49 @@ describe.each([
 		expect(page()).not.toContain("did not load");
 		expect(saved).toEqual(["Private note and more"]);
 	});
+});
+
+it("searches unsaved text locally and only asks for the other bodies", async () => {
+	server.answers["documents:list"] = [
+		{ _id: DOC, title: "Essay", wordCount: 3 },
+		{ _id: "other", title: "Other essay", wordCount: 3 },
+	];
+	const query = vi.fn().mockResolvedValue({ ids: [], checked: 1 });
+	Object.assign(server.client, { query });
+	vi.stubGlobal("localStorage", createMemoryStorage());
+	try {
+		expect(saveDraft(DOC, "Café")).toBe(true);
+		await show(switcher);
+		const input = document.querySelector<HTMLInputElement>("[cmdk-input]");
+		if (!input) throw new Error("Missing search input");
+		const type = async (value: string) => {
+			await act(async () => {
+				Object.getOwnPropertyDescriptor(
+					HTMLInputElement.prototype,
+					"value",
+				)?.set?.call(input, value);
+				input.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(300);
+			});
+		};
+		await type("essay cafe");
+		expect(page()).toContain("Essay");
+		expect(page()).not.toContain("Other essay");
+		expect(query).toHaveBeenCalledWith(expect.anything(), {
+			text: "essay cafe",
+			documentIds: ["other"],
+		});
+		await type("old text");
+		expect(page()).not.toContain("Essay");
+		expect(query).toHaveBeenLastCalledWith(expect.anything(), {
+			text: "old text",
+			documentIds: ["other"],
+		});
+	} finally {
+		vi.unstubAllGlobals();
+	}
 });
 
 it("stops showing shared documents after a refusal, and does not ask again", async () => {
