@@ -64,6 +64,34 @@ struct RefusedTextTests {
     }
   }
 
+  @Test("a state read during a reload does not show the old block on synced text", .timeLimit(.minutes(1)))
+  func stateDuringReload() async throws {
+    let context = try await refused()
+    let store = context.mac.store
+    let session = DocumentSession(
+      documentLocalId: context.localId, store: store, sync: nil, origin: "mac",
+      schedulesTimers: false)
+    try await session.open()
+    #expect(await session.currentState?.syncBlock == .tooLarge)
+    try await context.session.applyLocalChange(markdown: "one small", selection: nil, structural: true)
+    await context.mac.sync.drainNow()
+
+    let (pauses, continuation) = AsyncStream.makeStream(of: DispatchSemaphore.self)
+    Task { await store.pauseBetweenCalls(continuation) }
+    let reload = Task {
+      defer { continuation.finish() }
+      try await session.open()
+    }
+    for await pause in pauses {
+      let state = await session.currentState
+      #expect((state?.syncBlock == .tooLarge) == (state?.syncState == .failed))
+      pause.signal()
+    }
+    try await reload.value
+    #expect(await session.currentState?.syncState == .synced)
+    #expect(await session.currentState?.syncBlock == nil)
+  }
+
   @Test("an undo the server refuses does not hold back the edit after it")
   func refusedUndo() async throws {
     let context = try await opened()
@@ -240,5 +268,14 @@ struct RefusedTextTests {
     #expect(
       try await context.mac.store.document(localId: context.localId)?.displayMarkdown
         == "one HUGE step")
+  }
+}
+
+extension RectoStore {
+  fileprivate func pauseBetweenCalls(_ pauses: AsyncStream<DispatchSemaphore>.Continuation) {
+    let pause = DispatchSemaphore(value: 0)
+    guard case .enqueued = pauses.yield(pause) else { return }
+    Task { self.pauseBetweenCalls(pauses) }
+    pause.wait()
   }
 }
