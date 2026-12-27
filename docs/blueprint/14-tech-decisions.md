@@ -50,6 +50,7 @@
 | [ADR-53](#adr-53--deletion-is-limited-by-bytes-and-ends-reviewers-access-first) | Deletion is limited by bytes and ends reviewers' access first | — |
 | [ADR-54](#adr-54--a-reviewers-unsent-text-stays-on-the-device-and-the-head-never-moves-to-a-suggestion) | A reviewer's unsent text stays on the device, and the head never moves to a suggestion | P1 |
 | [ADR-55](#adr-55--a-failed-live-query-never-takes-the-editor-away) | A failed live query never takes the editor away | — |
+| [ADR-57](#adr-57--an-edit-in-rich-reads-and-writes-only-the-blocks-it-changed) | An edit in Rich reads and writes only the blocks it changed | D1, ADR-43 |
 
 ---
 
@@ -2194,3 +2195,34 @@ The `errorPage` group in `next.config.ts` puts every first-party module of `app/
 
 - If a Next upgrade changes the chunk name `app/error`, the copies come back. The pages still work. Only the download gets larger.
 - To check, build with source maps and look for `lib/sync/tab-identity.ts` in more than one chunk of `/`.
+
+## ADR-57 — An edit in Rich reads and writes only the blocks it changed
+
+**Status:** Accepted (2026-12-27). Supports **ADR-43** (Rich mode keeps the text it was given).
+
+### Context
+
+After each typing pause, Rich wrote the whole document as Markdown and read it back to check it. Recto then read and wrote the same text again for the canonical form and the word count. One pause in a document of 500 KB blocked the page for up to 700 ms.
+
+The memory also grew with each document that the writer opened. `WorkspaceProvider` made `getDocumentSync` and `getDocumentHistory` as closures. Each one held the render that made it, and that render held the closures of the render before it. After 46 switches the chain was 761 objects deep, and each link held a list of all documents.
+
+### Decision
+
+1. **`changedPassages` in `lib/markdown/changed-passage.ts` finds the text that an edit changed.** The passage starts and ends at a block that no text above or below can join. `readTree`, `normalizeMarkdown` and the Rich serializer read only that passage. The other blocks keep the result they had.
+2. **When the passage is not safe to read alone, the whole text is read.** This applies to a passage with a link definition, a passage with `[` in a text that has definitions, a byte order mark, and an opening `---` that no second rule closes.
+3. **`createChangeSerializer` writes each Rich block once and keeps the text with the node.** A list and the block after it are written together, because the bullet of a list depends on the list before it.
+4. **`keepSourceOfEditedDocuments` replaces Milkdown's `documentSerializerCtx`.** It makes the same choices as Milkdown 7.25, and it uses Milkdown's `preserveSource`. Only the reads and the writes are shorter.
+5. **The readers of a document come from `DocumentStore`, not from a closure in the provider.** The production build moves small functions into the provider, so the chain appears only there.
+
+### Alternatives rejected
+
+- **A worker for the whole read.** The document must be copied to the worker, and a switch of mode or a save still has to wait for the result.
+- **A longer pause before the read.** The page would block as long as before, only less often.
+- **No check of the written text.** The check is what stops Rich from saving a block that reads differently.
+
+### Consequences
+
+- Random edits compare each result with a read and a write of the whole text: `lib/markdown/changed-passage.test.ts` and `lib/editor/milkdown/kept-source.test.ts`.
+- **A Milkdown upgrade needs a look at its document serializer.** If its choices change, `kept-source.test.ts` fails.
+- One list or code block that is as long as the document still costs a whole read.
+- No unit test covers the memory chain, because it needs the production build. To check it, switch documents 100 times or more and compare the heap after each 25.

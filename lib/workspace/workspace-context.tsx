@@ -43,6 +43,7 @@ import { readTextFacts } from "@/lib/sync/text-facts";
 import { type SyncStatus, useDocumentSync } from "@/lib/sync/use-document-sync";
 import { toast } from "@/lib/ui/toast";
 import { DocumentModelRegistry } from "./document-registry";
+import { DocumentStore } from "./document-store";
 import { withoutLostDocuments } from "./operations";
 import { openDocumentIdsFromTree } from "./queries";
 import type { WorkspaceState } from "./types";
@@ -696,9 +697,9 @@ export function WorkspaceProvider({
 	);
 	const registryRef = useRef(new DocumentModelRegistry());
 	const registry = registryRef.current;
-	const syncStoreRef = useRef(new Map<Id<"documents">, DocumentSyncState>());
+	const syncStoreRef = useRef(new DocumentStore<DocumentSyncState>());
 	const [syncVersion, setSyncVersion] = useState(0);
-	const historyStoreRef = useRef(new Map<Id<"documents">, HistoryController>());
+	const historyStoreRef = useRef(new DocumentStore<HistoryController>());
 	const [historyVersion, setHistoryVersion] = useState(0);
 
 	const validDocumentIds = useMemo(
@@ -806,9 +807,8 @@ export function WorkspaceProvider({
 	);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: syncVersion bumps identity when display state changes
-	const getDocumentSync = useCallback(
-		(documentId: Id<"documents">) =>
-			syncStoreRef.current.get(documentId) ?? null,
+	const getDocumentSync = useMemo(
+		() => syncStoreRef.current.reader(),
 		[syncVersion],
 	);
 
@@ -829,9 +829,8 @@ export function WorkspaceProvider({
 	);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: historyVersion bumps identity when the tree changes
-	const getDocumentHistory = useCallback(
-		(documentId: Id<"documents">) =>
-			historyStoreRef.current.get(documentId) ?? null,
+	const getDocumentHistory = useMemo(
+		() => historyStoreRef.current.reader(),
 		[historyVersion],
 	);
 
