@@ -409,6 +409,14 @@ describe("applyRewrite", () => {
 		});
 	});
 
+	it.each([
+		"\u00a0---\ntitle: Title\n\n---\n\nAfter.\n",
+		"\uFEFF\u00a0---\ntitle: Title\n\n---\n\nAfter.\n",
+	])("rewrites below a nonbreaking space before dashes in %j", (doc) => {
+		const from = doc.indexOf("After.");
+		expect(applyRewrite(doc, { from, to: from + 6 }, "Next.").ok).toBe(true);
+	});
+
 	it("throws on a range outside the draft", () => {
 		expect(() => applyRewrite("abc", { from: 0, to: 9 }, "x")).toThrow(
 			/out of bounds/,

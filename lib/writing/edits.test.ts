@@ -1338,4 +1338,11 @@ describe("wordings that go into the text as they are written", () => {
 			fitting("First here.", ["```", "<!-- hide", "Start *here*."], draft),
 		).toEqual(["Start *here*."]);
 	});
+
+	it.each([
+		"\u00a0---\ntitle: Title\n\n---\n\nAfter.\n",
+		"\uFEFF\u00a0---\ntitle: Title\n\n---\n\nAfter.\n",
+	])("allows edits below a nonbreaking space before dashes in %j", (draft) => {
+		expect(fitting("After.", ["Next."], draft)).toEqual(["Next."]);
+	});
 });

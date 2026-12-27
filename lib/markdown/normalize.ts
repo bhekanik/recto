@@ -53,7 +53,7 @@ export function startsHeader(old: string, written: string): boolean {
 		if (addsHeader(old, normalized) || addsHeader(written, normalized)) {
 			return true;
 		}
-		const stripped = normalized.replace(/^[\s\uFEFF]+/, "");
+		const stripped = normalized.replace(/^[ \t\r\n\f\uFEFF]+/, "");
 		if (addsHeader(old, stripped) || addsHeader(written, stripped)) {
 			return true;
 		}
