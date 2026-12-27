@@ -114,12 +114,25 @@ export function splitFrontmatter(markdown: string): SplitDocument {
 	};
 }
 
+function headerText(markdown: string): string {
+	const { frontmatter } = splitFrontmatter(markdown.replace(/^\uFEFF+/, ""));
+	return /[^\s-]/.test(frontmatter) ? frontmatter.trimEnd() : "";
+}
+
 export function hasHeader(markdown: string): boolean {
-	return /[^\s-]/.test(splitFrontmatter(markdown).frontmatter);
+	return headerText(markdown) !== "";
 }
 
 export function addsHeader(old: string, changed: string): boolean {
-	return hasHeader(changed) && !hasHeader(old);
+	if (changed.startsWith("\uFEFF") && !old.startsWith("\uFEFF")) return true;
+	const after = headerText(changed);
+	if (!after) return false;
+	const before = headerText(old);
+	if (!before) return true;
+	return (
+		before !== after &&
+		changed.length - after.length < old.length - before.length
+	);
 }
 
 const bodies = new WeakMap<Root, Root>();

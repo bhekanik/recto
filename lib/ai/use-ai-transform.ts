@@ -9,9 +9,8 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
-import { addsHeader } from "@/lib/markdown/frontmatter";
 import { targetKeeper } from "@/lib/markdown/kept-markup";
-import { isShownFormOf } from "@/lib/markdown/normalize";
+import { isShownFormOf, startsHeader } from "@/lib/markdown/normalize";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { applyTransform, type TransformRange } from "./apply-transform";
 import { requireConvexSiteUrl } from "./convex-http";
@@ -127,10 +126,10 @@ function commitTransformAtCurrentSource(args: {
 	if (!sourceNodeId || args.getMarkdown() !== args.sourceMarkdown) {
 		return { status: "source-changed" };
 	}
-	const aiMarkdown = normalizeMarkdown(args.nextMarkdown);
-	if (addsHeader(args.sourceMarkdown, aiMarkdown)) {
+	if (startsHeader(args.sourceMarkdown, args.nextMarkdown)) {
 		return { status: "unusable" };
 	}
+	const aiMarkdown = normalizeMarkdown(args.nextMarkdown);
 	if (!targetKeeper(args.sourceMarkdown)(aiMarkdown)) {
 		return { status: "target-added" };
 	}

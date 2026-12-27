@@ -465,6 +465,7 @@ describe("AI transform acknowledgement boundary", () => {
 	it.each([
 		"---\ntitle: Title",
 		"***\ntitle: Title",
+		"&#65279;&#65279;---&#10;title: Title",
 	])("does not commit a rewrite that starts a header with %j", async (reply) => {
 		const source = "Intro.\n\nBody: important.\n\n***\n\nAfter.\n";
 		const commits: string[] = [];

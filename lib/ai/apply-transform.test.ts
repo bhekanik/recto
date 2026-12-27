@@ -323,6 +323,23 @@ describe("applyRewrite", () => {
 			"Intro.",
 			`${rule}\ntitle: Title`,
 		]),
+		...[
+			"\uFEFF\uFEFF---\ntitle: Title",
+			"&#65279;&#65279;---\ntitle: Title",
+			"&#65279;&#65279;---&#10;title: Title",
+			"&#65279;---&#10;title: Title",
+		].map((reply) => [
+			"Intro.\n\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			reply,
+		]),
+		...["&#65279;\\---", "&#65279;&#x2D;--", "&#xFEFF;&#x2D;--"].map(
+			(reply) => [
+				"Intro.\nBody: important.\n\n---\n\nAfter.\n",
+				"Intro.",
+				reply,
+			],
+		),
 		["***\n\nIntro.\n\n***\n\nAfter.\n", "Intro.", "title: x"],
 		[
 			"---\ntitle: x\n---\n\nBody: a.\n\n***\n\nAfter.\n",

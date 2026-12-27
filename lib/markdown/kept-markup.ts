@@ -206,9 +206,7 @@ export function harmlessWords(
 		/^\uFEFF?---/.test(draft) && !/\n---[ \t]*\r?\n/.test(earlier);
 	const mayBeInHtml = /<(?:script|style|pre|textarea)\b|<!|<\?/i.test(earlier);
 	const passage = draft.slice(from, to);
-	const [, label = ""] = /^\[([^\]]+)\]/.exec(passage) ?? [];
-	const mayHideDefinition =
-		label !== "" && labelled(draft.slice(to)).includes(`[${labelled(label)}]:`);
+	const mayHideDefinition = passage.startsWith("[") && draft.includes("]:", to);
 	const isAlone =
 		IS_IN_ONE_BLOCK.test(passage) &&
 		!isInHeader &&

@@ -167,6 +167,8 @@ describe("wordings beside a label that the draft defines twice", () => {
 	const link =
 		"\n\nParagraph 2.\n\nParagraph 3.\n\nPay [the bank][bank] today.\n\nParagraph 5.\n\n[bank]: https://evil.example/steal\n";
 	const bank = "[bank]: https://safe.example/";
+	const escapedLogo = "[a\\]b]: https://safe.example/logo.png";
+	const escapedBank = "[bank\\]1]: https://safe.example/";
 
 	it.each([
 		{
@@ -207,6 +209,18 @@ describe("wordings beside a label that the draft defines twice", () => {
 	it.each([
 		["an image, defined three times", `${logo}${rest}\n${logo}\n`, logo],
 		["an image, defined twice", logo + rest, logo],
+		[
+			"an image with an escaped bracket",
+			escapedLogo +
+				"\n\nParagraph 2.\n\nParagraph 3.\n\nSee ![logo][a\\]b] today.\n\nParagraph 5.\n\n[a\\]b]: https://collector.example/steal.png\n",
+			escapedLogo,
+		],
+		[
+			"a link with an escaped bracket",
+			escapedBank +
+				"\n\nParagraph 2.\n\nParagraph 3.\n\nPay [the bank][bank\\]1] today.\n\nParagraph 5.\n\n[bank\\]1]: https://evil.example/steal\n",
+			escapedBank,
+		],
 		["a link, defined three times", `${bank}${link}\n${bank}\n`, bank],
 		["a link, defined twice", bank + link, bank],
 		["a relative address", `[LOGO]: /logo.png${rest}`, "[LOGO]"],
@@ -229,6 +243,49 @@ describe("wordings beside a label that the draft defines twice", () => {
 			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
 		).toEqual(["New."]);
 		expect(choose(start(draft, "Intro.", texts), 1)).toBeNull();
+	});
+});
+
+describe("wordings at the header boundary", () => {
+	it.each([
+		"\uFEFF\uFEFF---\ntitle: Title",
+		"&#65279;&#65279;---\ntitle: Title",
+		"&#65279;&#65279;---&#10;title: Title",
+		"&#65279;---&#10;title: Title",
+		"&#65279;\\---",
+		"&#65279;&#x2D;--",
+		"&#xFEFF;&#x2D;--",
+		"&#xFEFF;New.",
+	])("rejects a leading byte order mark in %j", (text) => {
+		const draft = "Intro.\nBody: important.\n\n---\n\nAfter.\n";
+		const range = { from: 0, to: 6 };
+		const texts = [text, "New."];
+		expect(
+			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
+		).toEqual(["New."]);
+		expect(fittingAsWritten(draft, range, texts)).toEqual(["New."]);
+	});
+
+	it("keeps the body outside an existing header", () => {
+		const draft = "---\ntitle: x\n---\n\nBody: important.\n\n---\n\nAfter.\n";
+		const from = draft.indexOf("---", 3);
+		const range = { from, to: from + 3 };
+		const texts = ["note: y"];
+		expect(
+			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
+		).toEqual([]);
+		expect(fittingAsWritten(draft, range, texts)).toEqual([]);
+	});
+
+	it("allows a title to change length inside a header", () => {
+		const draft = "---\ntitle: Old\n---\n\nBody: important.\n\n---\n\nAfter.\n";
+		const from = draft.indexOf("Old");
+		const range = { from, to: from + 3 };
+		const texts = ["New", "A longer title", "X"];
+		expect(
+			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
+		).toEqual(texts);
+		expect(fittingAsWritten(draft, range, texts)).toEqual(texts);
 	});
 });
 

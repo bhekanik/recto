@@ -5,7 +5,7 @@ import {
 	changedPassages,
 	type KnownText,
 } from "./changed-passage";
-import { hasHeader } from "./frontmatter";
+import { addsHeader, hasHeader } from "./frontmatter";
 import { readTree } from "./parse";
 import { stringifyMdast, writeBeforeNext } from "./serialize";
 
@@ -43,16 +43,16 @@ export function normalizeMarkdown(markdown: string): string {
 	return written;
 }
 
-const RULE = String.raw`(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})(?=[\r\n]|$)`;
-const RULE_AFTER_RULE = new RegExp(
-	String.raw`^(?:\s|&[^;\s]+;)*${RULE}[\s\S]*[\r\n][ \t]*${RULE}`,
-);
-
 export function startsHeader(old: string, written: string): boolean {
-	if (!RULE_AFTER_RULE.test(written)) return false;
-	return hasHeader(written)
-		? !hasHeader(old)
-		: hasHeader(normalizeMarkdown(written));
+	if (/^\p{L}/u.test(written)) return false;
+	if (addsHeader(old, written)) return true;
+	if (hasHeader(written)) return false;
+	const normalized = normalizeMarkdown(written);
+	if (addsHeader(written, normalized)) return true;
+	const stripped = normalized.replace(/^\uFEFF+/, "");
+	return (
+		stripped !== written && addsHeader(written, normalizeMarkdown(stripped))
+	);
 }
 
 let latest: { saved: string; shown: string } | null = null;

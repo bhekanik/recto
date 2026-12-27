@@ -188,10 +188,14 @@ export function withoutNewTargets(
 	markdown: string,
 ): string[] {
 	const isHarmless = harmlessWords(markdown, range);
-	const shown = texts.filter(
-		(text) =>
-			!startsHeader(markdown, replaced(markdown, range, onOneLine(text))),
-	);
+	const shown = texts.filter((text) => {
+		const stored = onOneLine(text);
+		return (
+			!startsHeader(markdown, replaced(markdown, range, stored)) &&
+			(stored === text ||
+				!startsHeader(markdown, replaced(markdown, range, text)))
+		);
+	});
 	const doubtful = shown.map(onOneLine).filter((text) => !isHarmless(text));
 	if (doubtful.length === 0) return shown;
 	const isHere = ({ detached, location, length }: AlternativeGroup) =>

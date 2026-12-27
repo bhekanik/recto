@@ -1,4 +1,3 @@
-import { addsHeader } from "@/lib/markdown/frontmatter";
 import { targetKeeper } from "@/lib/markdown/kept-markup";
 import { normalizeMarkdown } from "@/lib/markdown/normalize";
 import { spliceMarkdown } from "@/lib/markdown/splice";
@@ -60,7 +59,6 @@ export function applyRewrite(
 	const spliced = splicedInto(doc, range, aiText);
 	if (spliced === null) return { ok: false, reason: "cannot_splice" };
 	const markdown = normalizeMarkdown(spliced);
-	if (addsHeader(doc, markdown)) return { ok: false, reason: "cannot_splice" };
 	return targetKeeper(doc)(markdown)
 		? { ok: true, markdown }
 		: { ok: false, reason: "target_added" };
