@@ -1,4 +1,5 @@
 import AppKit
+import RectoAuth
 import RectoCore
 import RectoEditor
 import RectoHistory
@@ -8,6 +9,7 @@ import SwiftUI
 
 struct CloudDocumentView: View {
     let localId: String
+    let imageAuth: RectoAuth?
     let registry: DocumentSessionRegistry
     let api: (any RectoAPI)?
     /// The window's shared documents and pane commands; `nil` outside panes.
@@ -52,12 +54,14 @@ struct CloudDocumentView: View {
         localId: String,
         registry: DocumentSessionRegistry,
         api: (any RectoAPI)? = nil,
+        imageAuth: RectoAuth? = nil,
         panes: PaneContext? = nil,
         settings: StudioSettings = .shared
     ) {
         self.localId = localId
         self.registry = registry
         self.api = api
+        self.imageAuth = imageAuth
         self.panes = panes
         self.settings = settings
         _chrome = State(initialValue: EditorHostController(settings: settings))
@@ -485,6 +489,7 @@ struct CloudDocumentView: View {
                 onEdit: { [storage = paneStorage(model)] edit in model.accept(edit, from: storage) },
                 writingController: chrome.writingController
             )
+            .modifier(DocumentImages(editor: chrome, auth: imageAuth, editable: styler.presentation.isEditable && model.isEditable))
             // Panes share the window, so each may be narrower than a window's page.
             .frame(minWidth: panes == nil ? 620 : 280, minHeight: panes == nil ? 500 : 200)
             .background(WritingControlsHost(controller: chrome.writingController))

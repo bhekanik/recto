@@ -237,7 +237,7 @@ extension CloudLibraryView {
         Group {
             if let localId = pane.documentId, let registry = model.registry {
                 CloudDocumentView(
-                    localId: localId, registry: registry, api: model.api,
+                    localId: localId, registry: registry, api: model.api, imageAuth: model.auth,
                     panes: PaneContext(
                         documents: documents, paneId: pane.id, isActive: isActive,
                         activate: { layout.activate(pane.id) }, commands: commands,
