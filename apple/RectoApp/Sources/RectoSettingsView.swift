@@ -5,11 +5,12 @@ import SwiftUI
 /// panel and ⌘K stay the quick way in; this is where a writer looks around.
 struct RectoSettingsView: View {
     let settings: StudioSettings
+    var markdownWorkspace: any MarkdownHandlerWorkspace = LaunchServicesWorkspace()
     @AppStorage("settings.tab") private var tab = SettingsTab.general
 
     var body: some View {
         TabView(selection: $tab) {
-            GeneralSettingsTab(settings: settings)
+            GeneralSettingsTab(settings: settings, workspace: markdownWorkspace)
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
             AppearanceSettingsTab(settings: settings)
