@@ -21,6 +21,16 @@ const WHOLE = new Set<Nodes["type"]>([
 	"html",
 ]);
 
+/** `text` in the letters an `identifier` has, with no spaces or quote marks. */
+export function labelled(text: string): string {
+	return text
+		.replaceAll("\0", "\uFFFD")
+		.toLowerCase()
+		.toUpperCase()
+		.toLowerCase()
+		.replace(/[\s>]+/g, "");
+}
+
 type Markup = { pieces: string[]; html: string[]; marks: Map<string, number> };
 
 function labelsIn(draft: string): Set<string> {
@@ -127,7 +137,7 @@ export function markupKeeper(
 	};
 }
 
-function targetsIn(markdown: string): Map<string, number> {
+function targetsIn(markdown: string) {
 	const root = bodyOf(readTree(markdown), markdown);
 	const addresses = new Map<string, string>();
 	visit(root, "definition", ({ identifier, url }) => {
@@ -161,7 +171,7 @@ function targetsIn(markdown: string): Map<string, number> {
 				break;
 		}
 	});
-	return targets;
+	return { targets, addresses };
 }
 
 export function targetKeeper(
@@ -170,12 +180,19 @@ export function targetKeeper(
 ): (changed: string) => boolean {
 	const known = targetsIn(draft);
 	const old = targetsIn(passage);
-	return (changed) =>
-		[...targetsIn(changed)].every(([target, count]) =>
-			target.startsWith('["link"')
-				? known.has(target)
-				: count <= (old.get(target) ?? 0),
+	return (changed) => {
+		const now = targetsIn(changed);
+		return (
+			[...now.targets].every(([target, count]) =>
+				target.startsWith('["link"')
+					? known.targets.has(target)
+					: count <= (old.targets.get(target) ?? 0),
+			) &&
+			[...now.addresses].every(
+				([label, url]) => (known.addresses.get(label) ?? url) === url,
+			)
 		);
+	};
 }
 
 export function harmlessWords(
@@ -188,8 +205,13 @@ export function harmlessWords(
 	const isInHeader =
 		/^\uFEFF?---/.test(draft) && !/\n---[ \t]*\r?\n/.test(earlier);
 	const mayBeInHtml = /<(?:script|style|pre|textarea)\b|<!|<\?/i.test(earlier);
+	const passage = draft.slice(from, to);
+	const mayHideDefinition = passage.startsWith("[") && draft.includes("]:", to);
 	const isAlone =
-		IS_IN_ONE_BLOCK.test(draft.slice(from, to)) && !isInHeader && !mayBeInHtml;
+		IS_IN_ONE_BLOCK.test(passage) &&
+		!isInHeader &&
+		!mayBeInHtml &&
+		!mayHideDefinition;
 	return (text) =>
 		isAlone &&
 		STARTS_AS_WORDS.test(text) &&

@@ -1,6 +1,8 @@
 import { type Edit, halfMarksFinder } from "../markdown/cut-marks";
 import { harmlessWords, targetKeeper } from "../markdown/kept-markup";
+import { startsHeader } from "../markdown/normalize";
 import {
+	fitsAsWritten,
 	type Surroundings,
 	spliceBack,
 	spliceMarkdown,
@@ -18,6 +20,14 @@ import type {
 import { emptyWritingState, mapWritingState } from "./state";
 
 type Place = { location: number; length: number };
+function replaced(
+	markdown: string,
+	{ from, to }: { from: number; to: number },
+	text: string,
+): string {
+	return markdown.slice(0, from) + text + markdown.slice(to);
+}
+
 type Turn = { group: AlternativeGroup; around: Surroundings; edits: Edit[] };
 
 /** The ghost under `location`, edges included (`WritingState.ghost(containing:)`). */
@@ -178,8 +188,16 @@ export function withoutNewTargets(
 	markdown: string,
 ): string[] {
 	const isHarmless = harmlessWords(markdown, range);
-	const doubtful = texts.map(onOneLine).filter((text) => !isHarmless(text));
-	if (doubtful.length === 0) return [...texts];
+	const shown = texts.filter((text) => {
+		const stored = onOneLine(text);
+		return (
+			!startsHeader(markdown, replaced(markdown, range, stored)) &&
+			(stored === text ||
+				!startsHeader(markdown, replaced(markdown, range, text)))
+		);
+	});
+	const doubtful = shown.map(onOneLine).filter((text) => !isHarmless(text));
+	if (doubtful.length === 0) return shown;
 	const isHere = ({ detached, location, length }: AlternativeGroup) =>
 		!detached && location === range.from && location + length === range.to;
 	const groups = state.alternatives.filter(isHere);
@@ -197,7 +215,7 @@ export function withoutNewTargets(
 	};
 	const keeps = targetKeeper(draft, markdown);
 	const isKept = (text: string) => {
-		if (!keeps(draft.slice(0, from) + text + draft.slice(to))) return false;
+		if (!keeps(replaced(draft, { from, to }, text))) return false;
 		const added = adding(local, text, "ai", scope, from, to, draft, () =>
 			crypto.randomUUID(),
 		);
@@ -209,10 +227,28 @@ export function withoutNewTargets(
 				: null;
 		return !chosen || keeps(chosen.markdown);
 	};
-	return texts.filter((typed) => {
+	return shown.filter((typed) => {
 		const text = onOneLine(typed);
 		return isHarmless(text) || isKept(text);
 	});
+}
+
+export function fittingAsWritten(
+	markdown: string,
+	range: { from: number; to: number },
+	texts: readonly string[],
+): string[] {
+	const around = surroundings(markdown, range, texts, { isLocal: true });
+	const { draft, shift } = around;
+	const place = { from: range.from - shift, to: range.to - shift };
+	const keeps = targetKeeper(draft, markdown);
+	return texts.filter(
+		(text) =>
+			text.trim() !== "" &&
+			keeps(replaced(draft, place, text)) &&
+			fitsAsWritten(around, place, text) &&
+			!startsHeader(markdown, replaced(markdown, range, text)),
+	);
 }
 
 /**
@@ -426,6 +462,7 @@ export function choosing(
 		})),
 		groupId,
 	);
+	if (startsHeader(markdown, next.markdown)) return null;
 	const alternatives = next.state.alternatives.map((one) =>
 		one.id === groupId ? moved(shift, turn.group) : one,
 	);

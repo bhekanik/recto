@@ -42,11 +42,3 @@ For `\uFEFF# Heading`, Swift's `Outline.parse` gives the heading at offset 1. Th
 3. Remove the title again.
 
 The draft now starts with `---` and `## title: a: b`. The words stay, but the block became a heading. `setMeta` in `lib/editor/milkdown/index.tsx` writes the whole draft again after a change to the header only. The fix is to leave the body alone in that case.
-
-## A quote after an opening `---` gets a backslash
-
-Found while the reading of an edit was made faster. It was there before that change.
-
-`normalizeMarkdown` turns `---\n\nA.\n\n> a\n` into `---\n\nA.\n\n\\> a\n`. The first line is a rule, and no second rule closes it, so it is not a header. The quote below it becomes a paragraph that starts with `>`. Without the opening rule, the same quote stays a quote. The words stay.
-
-The cause is not known yet. The result comes from `parseMarkdown` with `remark-frontmatter`, so start there.

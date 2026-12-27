@@ -462,6 +462,39 @@ describe("AI transform acknowledgement boundary", () => {
 		expect(commits).toBe(0);
 	});
 
+	it.each([
+		"---\ntitle: Title",
+		"***\ntitle: Title",
+		"&#65279;&#65279;---&#10;title: Title",
+	])("does not commit a rewrite that starts a header with %j", async (reply) => {
+		const source = "Intro.\n\nBody: important.\n\n***\n\nAfter.\n";
+		const commits: string[] = [];
+		const result = await commitTransformAfterAcknowledgement({
+			acknowledge: async () => true,
+			snapshot: {
+				sourceNodeId: "node-a",
+				sourceMarkdown: source,
+				range: { from: 0, to: 6 },
+				selection: "Intro.",
+			},
+			controller: {
+				currentNodeId: "node-a",
+				flush() {},
+				getHeadNodeId: () => "node-a",
+				commitProgrammatic(markdown) {
+					commits.push(markdown);
+					return "node-b";
+				},
+			},
+			getMarkdown: () => source,
+			isCurrent: () => true,
+			nextMarkdown: source.replace("Intro.", reply),
+			origin: "ai:tighten",
+		});
+		expect(result).toEqual({ status: "unusable" });
+		expect(commits).toEqual([]);
+	});
+
 	it("canonicalizes committed AI bytes while the remount window still reads the source", async () => {
 		const source = "# Draft\n\nCafe\u0301 😀 — source\n";
 		const rawAi = "* Cafe\u0301 😀 rewritten\n* second item";

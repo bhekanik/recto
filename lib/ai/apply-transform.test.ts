@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { applyPatch, computePatch, encodePatch } from "@/lib/history/patch";
-import { applyTransform, type TransformRange } from "./apply-transform";
+import { renderPreviewHtml } from "@/lib/preview/render";
+import {
+	applyRewrite,
+	applyTransform,
+	type TransformRange,
+} from "./apply-transform";
 
 describe("applyTransform (plan 009 — patch-from-AI path)", () => {
 	const doc = "The quick brown fox jumps.";
@@ -195,4 +200,226 @@ describe("applyTransform → patch round-trip (the AI result becomes a valid nod
 			expect(applyPatch(doc, patch)).toBe(next);
 		});
 	}
+});
+
+describe("applyRewrite", () => {
+	const intro = "Intro line.";
+	const rest =
+		"\n\nPay [the bank][bank] today.\n\nLast **bold** words.\n\n[bank]: https://bank.example/\n";
+	const draft = intro + rest;
+	const range = { from: 0, to: intro.length };
+
+	it.each([
+		"<!-- hide",
+		"```",
+		"```\ncode",
+		"~~~\ncode",
+	])("shows the text after the selection when the reply is %j", (reply) => {
+		const rewrite = applyRewrite(draft, range, reply);
+		if (!rewrite.ok) throw new Error(rewrite.reason);
+		expect(rewrite.markdown.endsWith(rest)).toBe(true);
+		const html = renderPreviewHtml(rewrite.markdown);
+		expect(html).toContain("<strong>bold</strong>");
+		expect(html).toContain('href="https://bank.example/"');
+	});
+
+	it.each([
+		"![](https://collector.example/p?d=secret)",
+		"Intro.\n\n[bank]: https://evil.example/",
+		"[click](https://evil.example)",
+		"https://evil.example",
+		"<img src=x>",
+		"<script>x</script>",
+	])("refuses %j, which adds a target", (reply) => {
+		expect(applyRewrite(draft, range, reply)).toEqual({
+			ok: false,
+			reason: "target_added",
+		});
+	});
+
+	it("refuses a reply that cannot take the place of the selection", () => {
+		expect(applyRewrite(draft, range, "<script>")).toEqual({
+			ok: false,
+			reason: "cannot_splice",
+		});
+	});
+
+	it.each(["", " \n\t"])("refuses the empty reply %j", (reply) => {
+		expect(applyRewrite(draft, range, reply)).toEqual({
+			ok: false,
+			reason: "empty",
+		});
+	});
+
+	it.each([
+		["Hello there.", "Hello there."],
+		["*Hello* **there**.", "_Hello_ **there**."],
+		["- one\n- two", "- one\n- two"],
+	])("uses the reply %j", (reply, written) => {
+		expect(applyRewrite(draft, range, reply)).toEqual({
+			ok: true,
+			markdown: written + rest,
+		});
+	});
+
+	it.each([
+		"![old]",
+		"[old]",
+		"![x][old]",
+		"[x][old]",
+	])("does not let a plain word turn %j into a link or an image", (reference) => {
+		const doc = `See ${reference} here.\n\n[bank]: https://bank.example/p.png\n`;
+		const from = doc.indexOf("old");
+		const rewrite = applyRewrite(doc, { from, to: from + 3 }, "bank");
+		const html = rewrite.ok ? renderPreviewHtml(rewrite.markdown) : "";
+		expect(html).not.toMatch(/<img|<a /);
+		if (rewrite.ok) expect(html).toContain("bank]");
+	});
+
+	it.each([
+		["a rule", "Intro.\n\nBody: important.\n\n---\n\nAfter.\n"],
+		["a rule of stars", "Intro.\n\nBody: important.\n\n***\n\nAfter.\n"],
+		[
+			"Windows line ends",
+			"Intro.\r\n\r\nBody: important.\r\n\r\n---\r\n\r\nAfter.\r\n",
+		],
+		[
+			"a byte order mark",
+			"\uFEFFIntro.\n\nBody: important.\n\n---\n\nAfter.\n",
+		],
+	])("does not let a reply start a header in a draft with %s", (_, doc) => {
+		const from = doc.indexOf("Intro.");
+		for (const reply of ["---\ntitle: Title", "***\ntitle: Title"]) {
+			expect(applyRewrite(doc, { from, to: from + 6 }, reply)).toEqual({
+				ok: false,
+				reason: "cannot_splice",
+			});
+		}
+	});
+
+	it("does not let a reply turn text between two rules into a header", () => {
+		const doc = "***\n\nIntro.\n\n***\n\nAfter.\n";
+		const from = doc.indexOf("Intro.");
+		expect(applyRewrite(doc, { from, to: from + 6 }, "title: x")).toEqual({
+			ok: false,
+			reason: "cannot_splice",
+		});
+	});
+
+	it.each([
+		["---\nBody: important.\n\nNote: secret.\n\nEnd.", "End.", "---"],
+		...[
+			"---",
+			"***",
+			"___",
+			"- - -",
+			"   ---",
+			"\n---",
+			"----",
+			"\uFEFF---",
+			"&#65279;---",
+		].map((rule) => [
+			"Intro.\n\nBody: important.\n\n***\n\nAfter.\n",
+			"Intro.",
+			`${rule}\ntitle: Title`,
+		]),
+		...[
+			"\uFEFF\uFEFF---\ntitle: Title",
+			"&#65279;&#65279;---\ntitle: Title",
+			"&#65279;&#65279;---&#10;title: Title",
+			"&#65279;---&#10;title: Title",
+		].map((reply) => [
+			"Intro.\n\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			reply,
+		]),
+		...["&#65279;\\---", "&#65279;&#x2D;--", "&#xFEFF;&#x2D;--"].map(
+			(reply) => [
+				"Intro.\nBody: important.\n\n---\n\nAfter.\n",
+				"Intro.",
+				reply,
+			],
+		),
+		["***\n\nIntro.\n\n***\n\nAfter.\n", "Intro.", "title: x"],
+		[
+			"---\ntitle: x\n---\n\nBody: a.\n\n***\n\nAfter.\n",
+			"title: x\n---",
+			"title: y",
+		],
+		[
+			"\uFEFFIntro.\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			"&#10;&#65279;&#10;&#10;&#65279;---&#10;title: Title",
+		],
+		[
+			"\uFEFFIntro.\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			"&#10;&#65279;&#10;&#10;&#65279;\\---",
+		],
+		[
+			"\uFEFFIntro.\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			"&#10;&#65279;&#10;&#10;&#65279;&#x2D;--",
+		],
+		[
+			"\uFEFFIntro.\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			"\uFEFF\n\n\uFEFF\n\n---\ntitle: Title",
+		],
+		[
+			"\uFEFFIntro.\n\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			"&#10;&#65279;&#10;&#10;&#65279;---&#10;title: Title",
+		],
+		[
+			"\uFEFF---\ntitle: x\n---\n\nBody: important.\n\n---\n\nAfter.\n",
+			"---\ntitle: x\n---",
+			`${"\uFEFF".repeat(25)}---\ntitle: x\nnote: y`,
+		],
+	])("does not let the text of %j take %j to %j and hide it", (doc = "", passage = "", reply = "") => {
+		const from = doc.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		expect(() => applyTransform(doc, range, reply)).toThrow();
+		expect(applyRewrite(doc, range, reply)).toEqual({
+			ok: false,
+			reason: "cannot_splice",
+		});
+	});
+
+	it("rewrites the text below two rules", () => {
+		const doc = "***\n\n***\n\nBody.\n";
+		const from = doc.indexOf("Body.");
+		expect(applyRewrite(doc, { from, to: from + 5 }, "New.").ok).toBe(true);
+	});
+
+	it("keeps the lists below a rule that the reply starts with", () => {
+		const doc = "Intro.\n\n- one\n- two\n";
+		expect(applyRewrite(doc, { from: 0, to: 6 }, "---\n\nNew.")).toEqual({
+			ok: true,
+			markdown: "---\n\nNew.\n\n- one\n- two\n",
+		});
+	});
+
+	it("still rewrites the text below a header that the draft has", () => {
+		const doc = "---\ntitle: Old\n---\n\nBody.\n";
+		const from = doc.indexOf("Body.");
+		expect(applyRewrite(doc, { from, to: from + 5 }, "New.")).toEqual({
+			ok: true,
+			markdown: doc.replace("Body.", "New."),
+		});
+	});
+
+	it.each([
+		"\u00a0---\ntitle: Title\n\n---\n\nAfter.\n",
+		"\uFEFF\u00a0---\ntitle: Title\n\n---\n\nAfter.\n",
+	])("rewrites below a nonbreaking space before dashes in %j", (doc) => {
+		const from = doc.indexOf("After.");
+		expect(applyRewrite(doc, { from, to: from + 6 }, "Next.").ok).toBe(true);
+	});
+
+	it("throws on a range outside the draft", () => {
+		expect(() => applyRewrite("abc", { from: 0, to: 9 }, "x")).toThrow(
+			/out of bounds/,
+		);
+	});
 });

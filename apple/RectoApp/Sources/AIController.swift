@@ -491,14 +491,25 @@ final class AIController {
             guard Self.isSame(source.markdown, selection.markdown) else {
                 throw AIClient.Failure.message("The document changed after you selected the text. Select it again.")
             }
-            let output = try await client.transform(
-                source, instruction: instruction, selection: selection.text, isWanted: { transformRun == run })
-            let replaced = (selection.markdown as NSString).replacingCharacters(in: selection.range, with: output)
-            let next = (try? await SharedRectoCore.core().normalize(replaced)) ?? replaced
-            let warnings = (try? await SharedRectoCore.core().transformWarnings(
-                original: selection.text, rewritten: output, presetId: presetId)) ?? []
+            let core = try await SharedRectoCore.core()
+            let passage = try await core.passage(in: selection.markdown, range: selection.range)
             guard transformRun == run else { return }
-            guard !Self.isSame(replaced, selection.markdown), !Self.isSame(next, selection.markdown) else {
+            let output = try await client.transform(
+                source, instruction: instruction, selection: passage, isWanted: { transformRun == run })
+            guard transformRun == run else { return }
+            guard !Self.isSame(output, passage) else {
+                transformState = .unchanged
+                return
+            }
+            let next: String
+            switch try await core.applyRewrite(output, to: selection.markdown, range: selection.range) {
+            case .applied(let markdown): next = markdown
+            case .refused(let refusal): throw AIClient.Failure.message(Self.explain(refusal))
+            }
+            let warnings = (try? await core.transformWarnings(
+                original: passage, rewritten: output, presetId: presetId)) ?? []
+            guard transformRun == run else { return }
+            guard !Self.isSame(next, selection.markdown) else {
                 transformState = .unchanged
                 return
             }
@@ -521,6 +532,15 @@ final class AIController {
             stopTransform()
             sheet = nil
             fail(error)
+        }
+    }
+
+    private static func explain(_ refusal: RewriteResult.Refusal) -> String {
+        switch refusal {
+        case .empty: "Assist sent no text back. Try again."
+        case .cannotSplice: "The rewrite would break the formatting around it, so it was not used. Try again."
+        case .targetAdded:
+            "The rewrite added or changed a link, an image, a note or HTML, so it was not used. Try again."
         }
     }
 
