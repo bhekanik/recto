@@ -5,9 +5,18 @@ import { useId } from "react";
 
 import { Segmented } from "@/components/segmented";
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import {
+	NativeSelect,
+	NativeSelectOption,
+} from "@/components/ui/native-select";
 import { PopoverContent } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { ACTIONS, type ActionId, shortcutHint } from "@/lib/keyboard/actions";
+import { VARIETY_LABELS } from "@/lib/proofing/labels";
+import { ENGLISH_VARIETIES } from "@/lib/proofing/types";
+import { resolveVariety } from "@/lib/proofing/variety";
+import type { EnglishVarietySetting } from "@/lib/studio/settings-schema";
 import {
 	APPEARANCES,
 	READING_SCALE_MAX,
@@ -84,6 +93,7 @@ export function ViewMenuContent({
 	onRun,
 	onClose,
 }: ViewMenuState & { onClose: () => void }) {
+	const defaultLanguageId = useId();
 	const leave = (id: ActionId) => {
 		onClose();
 		onRun(id);
@@ -224,6 +234,33 @@ export function ViewMenuContent({
 					checked={settings.lint}
 					onChange={() => onRun("toggle-lint")}
 				/>
+				<div className="flex min-h-7 items-center gap-[var(--space-2)] pt-[var(--space-1)]">
+					<Label
+						htmlFor={defaultLanguageId}
+						className="flex-1 font-normal text-[var(--color-ink-primary)]"
+					>
+						Default language
+					</Label>
+					<NativeSelect
+						id={defaultLanguageId}
+						size="sm"
+						value={settings.englishVariety}
+						onChange={(event) =>
+							settings.setEnglishVariety(
+								event.target.value as EnglishVarietySetting,
+							)
+						}
+					>
+						<NativeSelectOption value="auto">
+							Match browser ({VARIETY_LABELS[resolveVariety("auto")]})
+						</NativeSelectOption>
+						{ENGLISH_VARIETIES.map((variety) => (
+							<NativeSelectOption key={variety} value={variety}>
+								{VARIETY_LABELS[variety]} English
+							</NativeSelectOption>
+						))}
+					</NativeSelect>
+				</div>
 				{link("writing-check", "Writing check")}
 			</Group>
 

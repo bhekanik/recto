@@ -4,6 +4,52 @@ import RectoCoreJS
 struct WritingPreferences: Equatable, Sendable {
     enum Variety: String, Codable, CaseIterable {
         case auto, american, british, australian, canadian, indian
+
+        static let explicit: [Variety] = [.american, .british, .australian, .canadian, .indian]
+
+        var langTag: String {
+            switch self {
+            case .auto: ""
+            case .american: "en-US"
+            case .british: "en-GB"
+            case .australian: "en-AU"
+            case .canadian: "en-CA"
+            case .indian: "en-IN"
+            }
+        }
+
+        var displayLabel: String {
+            switch self {
+            case .auto: "Automatic"
+            case .american: "American English"
+            case .british: "British English"
+            case .australian: "Australian English"
+            case .canadian: "Canadian English"
+            case .indian: "Indian English"
+            }
+        }
+
+        static func normalizedPieceTag(_ raw: String?) -> String {
+            let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "" }
+            let lower = trimmed.lowercased()
+            if let direct = explicit.first(where: { $0.rawValue == lower }) {
+                return direct.langTag
+            }
+            let normalized = trimmed.replacingOccurrences(of: "_", with: "-")
+            let parts = normalized.split(separator: "-").map(String.init)
+            if parts.first?.lowercased() == "en" {
+                let region = parts.dropFirst().last { $0.count == 2 && $0.allSatisfy(\.isLetter) }?.uppercased()
+                switch region {
+                case nil, "US", "PH", "LR": return Variety.american.langTag
+                case "AU": return Variety.australian.langTag
+                case "CA": return Variety.canadian.langTag
+                case "IN": return Variety.indian.langTag
+                default: return Variety.british.langTag
+                }
+            }
+            return normalized
+        }
     }
 
     enum Audience: String, Codable, CaseIterable {

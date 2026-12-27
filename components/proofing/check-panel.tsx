@@ -48,7 +48,12 @@ import {
 	type IssueCategory,
 	READING_AUDIENCES,
 } from "@/lib/proofing/types";
-import { resolveVariety } from "@/lib/proofing/variety";
+import {
+	normalizeLangTag,
+	parseDocumentLanguage,
+	resolveVariety,
+	VARIETY_TAGS,
+} from "@/lib/proofing/variety";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import type { EnglishVarietySetting } from "@/lib/studio/settings-schema";
 
@@ -391,29 +396,6 @@ function CheckSettings() {
 				hidden={!isOpen}
 				className="flex flex-col gap-[var(--space-2)] [&[hidden]]:hidden"
 			>
-				<Label htmlFor={`${id}-variety`} className={quiet}>
-					English
-				</Label>
-				<NativeSelect
-					id={`${id}-variety`}
-					size="sm"
-					value={settings.englishVariety}
-					onChange={(event) =>
-						settings.setEnglishVariety(
-							event.target.value as EnglishVarietySetting,
-						)
-					}
-				>
-					<NativeSelectOption value="auto">
-						Match browser ({VARIETY_LABELS[resolveVariety("auto")]})
-					</NativeSelectOption>
-					{ENGLISH_VARIETIES.map((variety) => (
-						<NativeSelectOption key={variety} value={variety}>
-							{VARIETY_LABELS[variety]}
-						</NativeSelectOption>
-					))}
-				</NativeSelect>
-
 				<Label htmlFor={`${id}-audience`} className={quiet}>
 					Written for
 				</Label>
@@ -499,11 +481,15 @@ function CheckSettings() {
 export function CheckPanel({
 	isPreview,
 	canRewrite,
+	pieceLanguage = "",
+	onPieceLanguageChange,
 	onProofread,
 	onGoTo,
 }: {
 	isPreview: boolean;
 	canRewrite: boolean;
+	pieceLanguage?: string;
+	onPieceLanguageChange?: (lang: string) => void;
 	onProofread?: () => void;
 	onGoTo: OnGoTo;
 }) {
@@ -511,6 +497,13 @@ export function CheckPanel({
 	const { check } = useActiveCheck();
 	const id = useId();
 	const statusRef = useRef<HTMLParagraphElement>(null);
+	const parsedPieceLang = parseDocumentLanguage(pieceLanguage);
+	const pieceSelectValue =
+		parsedPieceLang === null
+			? ""
+			: parsedPieceLang === "other"
+				? normalizeLangTag(pieceLanguage, pieceLanguage.trim())
+				: VARIETY_TAGS[parsedPieceLang];
 	const issues = check?.issues ?? [];
 	const on = settings.spellcheck || settings.lint;
 	const note = check?.stats
@@ -555,6 +548,61 @@ export function CheckPanel({
 					checked={settings.lint}
 					onCheckedChange={settings.toggleLint}
 				/>
+			</div>
+			<div className={section}>
+				{onPieceLanguageChange && (
+					<div className="flex flex-col gap-[var(--space-1)]">
+						<Label htmlFor={`${id}-piece-language`} className={quiet}>
+							This piece
+						</Label>
+						<NativeSelect
+							id={`${id}-piece-language`}
+							size="sm"
+							disabled={isPreview}
+							value={pieceSelectValue}
+							onChange={(event) => onPieceLanguageChange(event.target.value)}
+						>
+							<NativeSelectOption value="">
+								Default (
+								{VARIETY_LABELS[resolveVariety(settings.englishVariety)]})
+							</NativeSelectOption>
+							{ENGLISH_VARIETIES.map((variety) => (
+								<NativeSelectOption key={variety} value={VARIETY_TAGS[variety]}>
+									{VARIETY_LABELS[variety]} English
+								</NativeSelectOption>
+							))}
+							{parsedPieceLang === "other" && pieceSelectValue && (
+								<NativeSelectOption value={pieceSelectValue}>
+									Other ({pieceSelectValue})
+								</NativeSelectOption>
+							)}
+						</NativeSelect>
+					</div>
+				)}
+				<div className="flex flex-col gap-[var(--space-1)]">
+					<Label htmlFor={`${id}-default-language`} className={quiet}>
+						Default language
+					</Label>
+					<NativeSelect
+						id={`${id}-default-language`}
+						size="sm"
+						value={settings.englishVariety}
+						onChange={(event) =>
+							settings.setEnglishVariety(
+								event.target.value as EnglishVarietySetting,
+							)
+						}
+					>
+						<NativeSelectOption value="auto">
+							Match browser ({VARIETY_LABELS[resolveVariety("auto")]})
+						</NativeSelectOption>
+						{ENGLISH_VARIETIES.map((variety) => (
+							<NativeSelectOption key={variety} value={variety}>
+								{VARIETY_LABELS[variety]} English
+							</NativeSelectOption>
+						))}
+					</NativeSelect>
+				</div>
 			</div>
 			{note && <p className={quiet}>{note}</p>}
 			<div className={section}>

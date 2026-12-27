@@ -91,6 +91,7 @@ type CodeMirrorEditorProps = {
 	bridgeSession?: BridgeSession | null;
 	/** Native browser spellcheck. CM force-sets false, so we override explicitly. */
 	spellcheck?: boolean;
+	lang?: string;
 	/** Smart paste — convert pasted rich HTML into canonical Markdown (plan 007). */
 	smartPaste?: boolean;
 	/** Typewriter scrolling — keep the caret line vertically centered (plan 003). */
@@ -119,9 +120,10 @@ const SEARCH_PHRASES = EditorState.phrases.of({
 	close: "Close find and replace",
 });
 
-function spellcheckAttrs(enabled: boolean): Extension {
+function spellcheckAttrs(enabled: boolean, lang?: string): Extension {
 	return EditorView.contentAttributes.of({
 		spellcheck: String(enabled),
+		...(lang ? { lang } : {}),
 		"aria-label": "Document text",
 		tabindex: "0",
 	});
@@ -276,10 +278,54 @@ function mapVimMode(mode: string): VimSubMode {
 const HEADING_PREFIX = /^((?:\s|>|[-*+]\s|\d+\.\s)*)#{1,6}(?:\s+|$)/;
 const BLOCK_PREFIX = /^(\s*)(#{1,6} +|> +|[-*+] +|\d+\. +)?/;
 
-/** Wrap the selection in inline Markdown markers (bold/italic/strike/code). */
-function wrapInline(view: EditorView, marker: string): void {
+function wrapInline(
+	view: EditorView,
+	marker: string,
+	alternates: readonly string[] = [],
+): void {
 	const { from, to } = view.state.selection.main;
 	const selected = view.state.sliceDoc(from, to);
+	const markers = [marker, ...alternates];
+	for (const candidate of markers) {
+		const size = candidate.length;
+		if (
+			selected.length >= size * 2 &&
+			selected.startsWith(candidate) &&
+			selected.endsWith(candidate) &&
+			(candidate !== "*" || !selected.startsWith("**"))
+		) {
+			const inner = selected.slice(size, -size);
+			view.dispatch({
+				changes: { from, to, insert: inner },
+				selection: { anchor: from, head: from + inner.length },
+			});
+			view.focus();
+			return;
+		}
+		if (
+			from >= size &&
+			to + size <= view.state.doc.length &&
+			view.state.sliceDoc(from - size, from) === candidate &&
+			view.state.sliceDoc(to, to + size) === candidate &&
+			(candidate !== "*" ||
+				!(
+					from >= 2 &&
+					to + 2 <= view.state.doc.length &&
+					view.state.sliceDoc(from - 2, from) === "**" &&
+					view.state.sliceDoc(to, to + 2) === "**"
+				))
+		) {
+			view.dispatch({
+				changes: [
+					{ from: from - size, to: from, insert: "" },
+					{ from: to, to: to + size, insert: "" },
+				],
+				selection: { anchor: from - size, head: to - size },
+			});
+			view.focus();
+			return;
+		}
+	}
 	view.dispatch({
 		changes: { from, to, insert: `${marker}${selected}${marker}` },
 		selection: selected
@@ -328,10 +374,10 @@ function applyCmFormat(
 ): void {
 	switch (command) {
 		case "bold":
-			wrapInline(view, "**");
+			wrapInline(view, "**", ["__"]);
 			return;
 		case "italic":
-			wrapInline(view, "*");
+			wrapInline(view, "*", ["_"]);
 			return;
 		case "strike":
 			wrapInline(view, "~~");
@@ -390,6 +436,26 @@ function applyCmFormat(
 		}
 	}
 }
+
+function runFormatShortcut(view: EditorView, command: FormatCommand): boolean {
+	if (view.state.readOnly) return false;
+	applyCmFormat(view, command);
+	return true;
+}
+
+const FORMAT_KEYMAP = keymap.of([
+	{ key: "Mod-b", run: (v) => runFormatShortcut(v, "bold") },
+	{ key: "Mod-i", run: (v) => runFormatShortcut(v, "italic") },
+	{ key: "Mod-e", run: (v) => runFormatShortcut(v, "code") },
+	{ key: "Mod-Alt-x", run: (v) => runFormatShortcut(v, "strike") },
+	{ key: "Mod-Alt-0", run: (v) => runFormatShortcut(v, "paragraph") },
+	{ key: "Mod-Alt-1", run: (v) => runFormatShortcut(v, "h1") },
+	{ key: "Mod-Alt-2", run: (v) => runFormatShortcut(v, "h2") },
+	{ key: "Mod-Alt-3", run: (v) => runFormatShortcut(v, "h3") },
+	{ key: "Mod-Shift-b", run: (v) => runFormatShortcut(v, "quote") },
+	{ key: "Mod-Alt-8", run: (v) => runFormatShortcut(v, "bulletList") },
+	{ key: "Mod-Alt-7", run: (v) => runFormatShortcut(v, "orderedList") },
+]);
 
 /**
  * Upload an image, then insert a canonical `![alt](url)` reference at `pos`,
@@ -490,6 +556,7 @@ export const CodeMirrorEditor = forwardRef<
 		className,
 		bridgeSession,
 		spellcheck = true,
+		lang,
 		smartPaste = true,
 		typewriter = false,
 		focusDim = false,
@@ -523,6 +590,8 @@ export const CodeMirrorEditor = forwardRef<
 	vimEnabledRef.current = vimEnabled;
 	const spellcheckRef = useRef(spellcheck);
 	spellcheckRef.current = spellcheck;
+	const langRef = useRef(lang);
+	langRef.current = lang;
 	const smartPasteRef = useRef(smartPaste);
 	smartPasteRef.current = smartPaste;
 	const typewriterRef = useRef(typewriter);
@@ -572,7 +641,7 @@ export const CodeMirrorEditor = forwardRef<
 		const extensions: Extension[] = [
 			vimExt,
 			spellcheckCompartmentRef.current.of(
-				spellcheckAttrs(spellcheckRef.current),
+				spellcheckAttrs(spellcheckRef.current, langRef.current),
 			),
 			focusCompartmentRef.current.of(
 				buildFocusExtension(
@@ -660,6 +729,7 @@ export const CodeMirrorEditor = forwardRef<
 			// AFTER vimExt so vim's keymap wins in normal mode (its `/` search keeps
 			// working); the search keymap only binds panel chords (Mod-F, Enter, etc.).
 			keymap.of(searchKeymap),
+			FORMAT_KEYMAP,
 			local.current ? [history(), keymap.of(historyKeymap)] : [],
 			keymap.of(standardKeymap),
 			updateListener,
@@ -712,10 +782,10 @@ export const CodeMirrorEditor = forwardRef<
 		if (!view) return;
 		view.dispatch({
 			effects: spellcheckCompartmentRef.current.reconfigure(
-				spellcheckAttrs(spellcheck),
+				spellcheckAttrs(spellcheck, lang),
 			),
 		});
-	}, [spellcheck]);
+	}, [spellcheck, lang]);
 
 	useEffect(() => {
 		const view = viewRef.current;

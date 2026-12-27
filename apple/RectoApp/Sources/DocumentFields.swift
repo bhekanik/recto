@@ -34,6 +34,20 @@ private struct DocumentFieldsSheet: View {
                     TextField("Subtitle", text: fields.subtitle)
                     TextField("Email subject", text: fields.subject)
                     TextField("Preview text", text: fields.preview)
+                    Picker("Language", selection: Binding(
+                        get: { WritingPreferences.Variety.normalizedPieceTag(fields.lang.wrappedValue) },
+                        set: { fields.lang.wrappedValue = $0 }
+                    )) {
+                        Text("Default").tag("")
+                        ForEach(WritingPreferences.Variety.explicit, id: \.self) { variety in
+                            Text(variety.displayLabel).tag(variety.langTag)
+                        }
+                        let current = WritingPreferences.Variety.normalizedPieceTag(fields.lang.wrappedValue)
+                        if !current.isEmpty,
+                           !WritingPreferences.Variety.explicit.contains(where: { $0.langTag == current }) {
+                            Text("Other (\(current))").tag(current)
+                        }
+                    }
                 }
                 .disabled(saving)
             } else if error == nil {

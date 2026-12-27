@@ -37,6 +37,8 @@ export type AppShortcutAction =
 	| { type: "open-go-to-heading" }
 	| { type: "toggle-outline" }
 	| { type: "find-replace" }
+	| { type: "format-bold" }
+	| { type: "format-italic" }
 	| { type: "ai-transform" }
 	| { type: "ai-critique" }
 	| { type: "ai-related" };
@@ -228,6 +230,19 @@ function isRedoKey(event: KeyboardEvent): boolean {
 	return false;
 }
 
+function isFormatKey(
+	event: KeyboardEvent,
+	letter: "b" | "i",
+	mac = isMac,
+): boolean {
+	if (event.key.toLowerCase() !== letter || event.shiftKey || event.altKey) {
+		return false;
+	}
+	return mac
+		? event.metaKey && !event.ctrlKey
+		: event.ctrlKey && !event.metaKey;
+}
+
 /** Capture-phase handler for app-level shortcuts. */
 export function createAppShortcutHandler(
 	onAction: (action: AppShortcutAction) => void,
@@ -252,6 +267,20 @@ export function createAppShortcutHandler(
 			return;
 		}
 		if (!inOverlayOrInput()) {
+			if (getActiveMode() !== "preview") {
+				if (isFormatKey(event, "i")) {
+					event.preventDefault();
+					event.stopPropagation();
+					onAction({ type: "format-italic" });
+					return;
+				}
+				if (isFormatKey(event, "b")) {
+					event.preventDefault();
+					event.stopPropagation();
+					onAction({ type: "format-bold" });
+					return;
+				}
+			}
 			if (isRedoKey(event)) {
 				event.preventDefault();
 				event.stopPropagation();

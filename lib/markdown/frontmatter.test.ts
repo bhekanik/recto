@@ -29,6 +29,7 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 			subtitle: "",
 			subject: "",
 			preview: "",
+			lang: "",
 		});
 		expect(frontmatter).toBe("");
 		expect(body).toBe(BODY);
@@ -36,7 +37,7 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 
 	it("emits no frontmatter block when meta fields and extra are empty", () => {
 		const composed = composeFrontmatter(
-			{ title: "", subtitle: "", subject: "", preview: "" },
+			{ title: "", subtitle: "", subject: "", preview: "", lang: "" },
 			BODY,
 		);
 		expect(composed.startsWith("---")).toBe(false);
@@ -49,6 +50,7 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 			subtitle: 'He said "hello" — then left',
 			subject: "",
 			preview: "",
+			lang: "",
 		};
 		const composed = composeFrontmatter(meta, BODY);
 		const round = splitFrontmatter(composed);
@@ -64,16 +66,19 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 			subtitle: "",
 			subject: "What I learned shipping every week",
 			preview: "A short note on consistency over intensity.",
+			lang: "en-GB",
 		};
 		const composed = composeFrontmatter(meta, BODY);
 		expect(composed).toContain("subject:");
 		expect(composed).toContain("preview:");
+		expect(composed).toContain("lang:");
 
 		const round = splitFrontmatter(composed);
 		expect(typeof round.meta.subject).toBe("string");
 		expect(typeof round.meta.preview).toBe("string");
 		expect(round.meta.subject).toBe(meta.subject);
 		expect(round.meta.preview).toBe(meta.preview);
+		expect(round.meta.lang).toBe(meta.lang);
 	});
 
 	it("gives back every byte when no field changed", () => {
@@ -267,6 +272,7 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 			subtitle: "Idempotent",
 			subject: "A subject line",
 			preview: "A preview snippet",
+			lang: "en-GB",
 		};
 		const once = composeFrontmatter(meta, BODY);
 		const split = splitFrontmatter(once);
@@ -276,7 +282,13 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 
 	it("handles title-only and subtitle-only documents", () => {
 		const titleOnly = composeFrontmatter(
-			{ title: "Just a title", subtitle: "", subject: "", preview: "" },
+			{
+				title: "Just a title",
+				subtitle: "",
+				subject: "",
+				preview: "",
+				lang: "",
+			},
 			BODY,
 		);
 		expect(splitFrontmatter(titleOnly).meta).toEqual({
@@ -284,10 +296,17 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 			subtitle: "",
 			subject: "",
 			preview: "",
+			lang: "",
 		});
 
 		const subtitleOnly = composeFrontmatter(
-			{ title: "", subtitle: "Just a subtitle", subject: "", preview: "" },
+			{
+				title: "",
+				subtitle: "Just a subtitle",
+				subject: "",
+				preview: "",
+				lang: "",
+			},
 			BODY,
 		);
 		expect(splitFrontmatter(subtitleOnly).meta).toEqual({
@@ -295,6 +314,7 @@ describe("splitFrontmatter / composeFrontmatter", () => {
 			subtitle: "Just a subtitle",
 			subject: "",
 			preview: "",
+			lang: "",
 		});
 	});
 });
