@@ -85,6 +85,10 @@ export function useCommentHighlights({
 	const activeCommentsRef = useRef(activeComments);
 	activeCommentsRef.current = activeComments;
 
+	const activePaneId = workspace?.activePaneId;
+	const activePane = `${activePaneId}:${activeDocId}`;
+	const clearedPaneRef = useRef<string | null>(null);
+
 	// Locate each comment's anchor in the live canonical markdown and push the
 	// resulting highlights to the active pane's editors. Orphaned comments (anchor
 	// lost → locateAnchor returns null) carry no highlight but still render in the
@@ -92,9 +96,12 @@ export function useCommentHighlights({
 	const pushCommentHighlights = useCallback(() => {
 		const comments = activeCommentsRef.current;
 		if (!comments?.length) {
+			if (clearedPaneRef.current === activePane) return;
+			clearedPaneRef.current = activePane;
 			dispatchSetComments({ cm: [], pm: [] });
 			return;
 		}
+		clearedPaneRef.current = null;
 		const markdown = getActiveMarkdown();
 		const cm: CommentHighlight[] = [];
 		const pm: CommentMark[] = [];
@@ -117,12 +124,17 @@ export function useCommentHighlights({
 			});
 		}
 		dispatchSetComments({ cm, pm });
-	}, [getActiveMarkdown]);
+	}, [activePane, getActiveMarkdown]);
 
-	const debouncedPushComments = useDebouncedCallback(
-		pushCommentHighlights,
-		250,
-	);
+	const debouncedPushComments = useDebouncedCallback(() => {
+		const handle =
+			activeDocId && activePaneId
+				? registry.getPrimaryHandle(activeDocId, activePaneId)
+				: null;
+		if (activeCommentsRef.current?.length && handle?.hasUnreportedEdit?.())
+			debouncedPushComments();
+		else pushCommentHighlights();
+	}, 250);
 
 	// Re-derive highlights whenever the comment set changes or the doc text changes
 	// (the synced markdown is the change signal; the push re-reads the live handle).
