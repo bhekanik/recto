@@ -119,7 +119,7 @@ final class CloudDocumentModel {
                 preserveAcceptedOrder: true
             )
         }
-        edits.beforeDrain = { [weak self] in await self?.keeping?.value }
+        edits.beforeDrain = { [weak self] in while let keeping = self?.keeping { await keeping.value } }
         edits.onDrained = { [weak self] in self?.showState() }
         edits.onSaved = { [weak self] in self?.saveError = nil }
         stateTask = Task { [weak self] in
@@ -185,12 +185,19 @@ final class CloudDocumentModel {
 
     /// Move `range` of the draft to the end of Overflow as one history step.
     func stashInOverflow(_ range: NSRange) async {
-        let markdown = storage.markdown
-        guard range.length > 0, NSMaxRange(range) <= (markdown as NSString).length else {
+        let shown = storage.markdown
+        guard range.length > 0, NSMaxRange(range) <= (shown as NSString).length else {
             actionError = "Select the text to stash in Overflow."
             return
         }
-        await perform(changesText: true) {
+        let notice = await finishHeldMoves()
+        await edits.waitUntilDrained()
+        let markdown = storage.markdown
+        guard let range = range.carried(from: shown, to: markdown) else {
+            actionError = OverflowMoveFailure.draftChanged.errorDescription
+            return
+        }
+        await perform(changesText: true, keeping: notice) {
             guard try await session.moveToOverflow(expectedMarkdown: markdown, range: range) else {
                 throw OverflowMoveFailure.draftChanged
             }
@@ -199,15 +206,22 @@ final class CloudDocumentModel {
 
     /// Move the selected Overflow text into the draft in place of `range`, as one history step.
     func moveFromOverflow(_ notes: OverflowModel, notesRange: NSRange, into range: NSRange) async {
-        let markdown = storage.markdown
+        let shown = storage.markdown
         let record = notes.record
         let notesText = record.markdown as NSString
         guard notes.unsavedMarkdown == nil, notesRange.length > 0, NSMaxRange(notesRange) <= notesText.length,
-              NSMaxRange(range) <= (markdown as NSString).length else {
+              NSMaxRange(range) <= (shown as NSString).length else {
             actionError = "Select saved Overflow text to move into the draft."
             return
         }
-        await perform(changesText: true) {
+        let notice = await finishHeldMoves()
+        await edits.waitUntilDrained()
+        let markdown = storage.markdown
+        guard let range = range.carried(from: shown, to: markdown) else {
+            actionError = OverflowMoveFailure.draftChanged.errorDescription
+            return
+        }
+        await perform(changesText: true, keeping: notice) {
             guard try await session.moveFromOverflow(
                 expectedMarkdown: markdown, replacing: range,
                 notesText: notesText.substring(with: notesRange), notesLocation: notesRange.location,
@@ -272,6 +286,7 @@ final class CloudDocumentModel {
     private var keeping: Task<Void, Never>?
     private var heldOver: String?
     private var heldEdits: [(edit: RectoEditorEdit, origin: String?)] = []
+    private var heldMoves: [(direction: RectoHistoryDirection, after: Int)] = []
     private var idCounter = 0
 
     /// Alternatives for the text on screen, which can be ahead of the session
@@ -378,11 +393,81 @@ final class CloudDocumentModel {
         }
     }
 
+    private func finishHeldMoves() async -> String? {
+        guard preview != nil || keeping != nil else { return nil }
+        await keepAlternative()
+        return actionError
+    }
+
     func startKeeping() {
-        guard let preview, keeping == nil else { return }
-        guard edits.isAccepting else { return restoreAlternative() }
+        guard keeping == nil else { return }
+        guard let preview, edits.isAccepting else {
+            restoreAlternative()
+            return startMove(from: storage.markdown, typingOver: storage.markdown)
+        }
         heldOver = shownText(preview)
         keeping = Task { await keep(preview) }
+    }
+
+    private func startMove(from current: String, typingOver shown: String) {
+        guard !heldMoves.isEmpty else { return }
+        let direction = heldMoves.removeFirst().direction
+        heldOver = shown
+        keeping = Task { await move(direction, from: current) }
+    }
+
+    private func move(_ direction: RectoHistoryDirection, from current: String) async {
+        await edits.waitUntilDrained()
+        var didMove = false
+        do {
+            didMove = direction == .undo ? try await session.undo() : try await session.redo()
+            if didMove { actionError = nil }
+        } catch {
+            actionError = Self.moveFailure(error)
+        }
+        let updated = await session.currentState
+        if let updated { await adopt(updated) }
+        var moved = current
+        if didMove, !heldEdits.isEmpty, let updated, let text = try? await session.markdown(at: updated.head) { moved = text }
+        putBackHeldEdits(RectoTextStorage.replaying(
+            heldTexts(over: moved, insteadOf: heldOver ?? current, after: direction), typedOver: moved, onto: edits.lastAcceptedMarkdown))
+    }
+
+    private var readyEditCount: Int { heldMoves.first?.after ?? heldEdits.count }
+
+    private func heldTexts(over moved: String, insteadOf shown: String, after direction: RectoHistoryDirection) -> [String] {
+        var change = computePatch(shown, moved)
+        var (old, new) = (JSString(shown), JSString(moved))
+        var texts: [String] = []
+        for typed in heldEdits.map(\.edit.markdown) {
+            var key = computePatch(old, JSString(typed))
+            let growth = key.insert.count - (key.to - key.from)
+            if key.from >= change.to {
+                let shift = change.insert.count - (change.to - change.from)
+                key.from += shift
+                key.to += shift
+            } else if key.to <= change.from {
+                change.from += growth
+                change.to += growth
+            } else {
+                break
+            }
+            new = applyPatch(new, key)
+            guard let text = new.string else { break }
+            texts.append(text)
+            old = JSString(typed)
+        }
+        let ready = heldEdits.prefix(readyEditCount).map(\.edit.markdown)
+        if texts.count < ready.count, let last = ready.last, !(last as NSString).isEqual(to: moved) {
+            let name = direction == .undo ? "Undo" : "Redo"
+            actionError = "You typed inside the words that \(name) changes, so Recto kept your text as it was."
+        }
+        return texts + heldEdits.dropFirst(texts.count).map(\.edit.markdown)
+    }
+
+    private static func key(from old: String, to new: String) -> (removed: JSString, inserted: JSString) {
+        let patch = computePatch(old, new)
+        return (JSString(old).slice(patch.from, patch.to), patch.insert)
     }
 
     private func keep(_ shown: AlternativePreview) async {
@@ -425,20 +510,31 @@ final class CloudDocumentModel {
     }
 
     private func replayHeldEdits(changing known: [(range: NSRange, text: String)]) {
-        let held = heldEdits
-        let shown = heldOver
-        heldEdits = []
+        let current = edits.lastAcceptedMarkdown
+        putBackHeldEdits(RectoTextStorage.replaying(
+            heldEdits.map(\.edit.markdown), typedOver: heldOver ?? current, changing: known, onto: current))
+    }
+
+    private func putBackHeldEdits(_ texts: [String]) {
+        let typed = heldEdits.map(\.edit.markdown)
+        let held = zip(heldEdits, texts).map { (edit: RectoEditorEdit(markdown: $1, structural: $0.edit.structural), origin: $0.origin) }
+        let ready = readyEditCount
+        let keepsPlaces = ready > 0 && (ready..<typed.count).allSatisfy {
+            Self.key(from: typed[$0 - 1], to: typed[$0]) == Self.key(from: texts[$0 - 1], to: texts[$0])
+        }
+        let shown = ready == 0 ? heldOver : (keepsPlaces ? texts : typed)[ready - 1]
+        heldEdits = Array((keepsPlaces ? held : heldEdits).dropFirst(ready))
+        heldMoves = heldMoves.map { ($0.direction, $0.after - ready) }
         heldOver = nil
         keeping = nil
         preview = nil
-        let current = edits.lastAcceptedMarkdown
-        let texts = RectoTextStorage.replaying(
-            held.map(\.edit.markdown), typedOver: shown ?? current, changing: known, onto: current)
-        for ((edit, origin), text) in zip(held, texts) {
-            guard !(text as NSString).isEqual(to: edits.lastAcceptedMarkdown) else { continue }
-            edits.accept(markdown: text, structural: edit.structural, origin: origin, takenBeforeFreeze: true)
+        for (edit, origin) in held.prefix(ready) {
+            guard !(edit.markdown as NSString).isEqual(to: edits.lastAcceptedMarkdown) else { continue }
+            edits.accept(markdown: edit.markdown, structural: edit.structural, origin: origin, takenBeforeFreeze: true)
         }
-        showAcceptedText()
+        show(heldEdits.last?.edit.markdown ?? edits.lastAcceptedMarkdown)
+        let current = edits.lastAcceptedMarkdown
+        startMove(from: current, typingOver: heldEdits.isEmpty ? current : shown ?? current)
     }
 
     func applyRewrite(_ next: String, of markdown: String, origin: String) async throws -> String? {
@@ -646,7 +742,8 @@ final class CloudDocumentModel {
     }
 
     func undo() async {
-        await performNavigation { try await session.undo() }
+        _ = performHistory(.undo)
+        await keepAlternative()
     }
 
     func takeBack(_ nodeId: String) async -> Bool? {
@@ -654,7 +751,8 @@ final class CloudDocumentModel {
     }
 
     func redo() async {
-        await performNavigation { try await session.redo() }
+        _ = performHistory(.redo)
+        await keepAlternative()
     }
 
     // MARK: - History panel
@@ -694,12 +792,14 @@ final class CloudDocumentModel {
     }
 
     func keepLocalBranch() async {
-        await perform {
+        let notice = await finishHeldMoves()
+        await perform(keeping: notice) {
             try await session.resolveDivergenceKeepingLocal()
         }
     }
 
     func keepRemoteBranch() async {
+        await keepAlternative()
         await perform {
             try await session.resolveDivergenceKeepingRemote()
         }
@@ -735,18 +835,21 @@ final class CloudDocumentModel {
             actionError = moved ? nil : notMoved
             return moved
         } catch {
-            actionError = writerMessage(
-                error, otherwise: "Recto couldn’t move in the history. Your text hasn’t changed.")
+            actionError = Self.moveFailure(error)
             return nil
         }
     }
 
-    private func perform(changesText: Bool = false, _ action: () async throws -> Void) async {
+    private static func moveFailure(_ error: any Error) -> String {
+        writerMessage(error, otherwise: "Recto couldn’t move in the history. Your text hasn’t changed.")
+    }
+
+    private func perform(changesText: Bool = false, keeping notice: String? = nil, _ action: () async throws -> Void) async {
         await edits.waitUntilDrained()
         do {
             try await action()
             await edits.settle(replacingLostText: changesText)
-            actionError = nil
+            actionError = notice
         } catch {
             actionError = writerMessage(
                 error, otherwise: "That didn’t work. Your text hasn’t changed. Try again.")
@@ -768,8 +871,9 @@ final class CloudDocumentModel {
         showAcceptedText()
     }
 
-    private func showAcceptedText() {
-        let text = edits.lastAcceptedMarkdown
+    private func showAcceptedText() { show(edits.lastAcceptedMarkdown) }
+
+    private func show(_ text: String) {
         for storage in allStorages where !(storage.markdown as NSString).isEqual(to: text) {
             storage.markdown = text
         }
@@ -797,10 +901,9 @@ extension CloudDocumentModel: RectoEditorHistory {
     /// mapping produces (near the change, not vim-exact) until B4 gives the
     /// session a synchronous head/parent cache (plan 024).
     func performHistory(_ direction: RectoHistoryDirection) -> RectoHistoryOutcome? {
-        switch direction {
-        case .undo: Task { await undo() }
-        case .redo: Task { await redo() }
-        }
+        if keeping == nil { actionError = nil }
+        heldMoves.append((direction, heldEdits.count))
+        startKeeping()
         return nil
     }
 
