@@ -1,11 +1,13 @@
 import path from "node:path";
 import type { NextConfig } from "next";
 
+const CONTENT_POLICY =
+	"frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'";
+
 const SECURITY_HEADERS = [
 	{
 		key: "Content-Security-Policy",
-		value:
-			"frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'",
+		value: CONTENT_POLICY,
 	},
 	{ key: "X-Content-Type-Options", value: "nosniff" },
 	{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
@@ -51,7 +53,20 @@ const nextConfig: NextConfig = {
 		}
 		return config;
 	},
-	headers: async () => [{ source: "/:path*", headers: SECURITY_HEADERS }],
+	headers: async () => [
+		{ source: "/:path*", headers: SECURITY_HEADERS },
+		{
+			source: "/local",
+			headers: [
+				{
+					key: "Content-Security-Policy",
+					value:
+						CONTENT_POLICY +
+						"; img-src data: blob:; media-src data: blob:; frame-src 'none'",
+				},
+			],
+		},
+	],
 };
 
 export default nextConfig;
