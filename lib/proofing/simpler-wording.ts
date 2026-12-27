@@ -240,7 +240,8 @@ export function simplerWording(prose: string): FoundIssue[] {
 		if (!replacements) continue;
 		const from = match.index;
 		const to = from + text.length;
-		const article = /(?<!\p{L})(an?)\s$/iu.exec(prose.slice(0, from))?.[1];
+		const before = prose.slice(Math.max(0, from - 8), from);
+		const article = /(?<!\p{L})(an?)\s$/iu.exec(before)?.[1];
 		const fitting = article
 			? replacements.filter(
 					(word) => /^[aeiou]/i.test(word) === (article.length === 2),
