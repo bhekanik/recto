@@ -681,14 +681,19 @@ final class AIController {
             guard Self.isSame(source.markdown, selection.markdown) else {
                 throw AIClient.Failure.message("The document changed after you selected the text. Select it again.")
             }
-            let output = try await client.transform(
+            let (output, requestId) = try await client.transform(
                 source, instruction: instruction, selection: selection.text, isWanted: { transformRun == run })
             let replaced = (selection.markdown as NSString).replacingCharacters(in: selection.range, with: output)
             let next = (try? await SharedRectoCore.core().normalize(replaced)) ?? replaced
             let warnings = (try? await SharedRectoCore.core().transformWarnings(
                 original: selection.text, rewritten: output, presetId: presetId)) ?? []
-            guard transformRun == run else { return }
+            guard transformRun == run else {
+                _ = try? await client.acknowledge(requestId)
+                return
+            }
             guard !Self.isSame(replaced, selection.markdown), !Self.isSame(next, selection.markdown) else {
+                _ = try await client.acknowledge(requestId)
+                guard transformRun == run else { return }
                 transformState = .unchanged
                 return
             }
@@ -700,6 +705,9 @@ final class AIController {
             }
             guard let version = committed else {
                 throw AIClient.Failure.message("The document changed during the rewrite. Nothing was applied.")
+            }
+            if (try? await client.acknowledge(requestId)) != true, transformRun == run {
+                errorMessage = "The rewrite was saved, but Recto couldn’t close the request. Check recovery before rewriting again."
             }
             guard transformRun == run else { return await takeBack(version) }
             rewriteVersion = version

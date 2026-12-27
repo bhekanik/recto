@@ -299,6 +299,11 @@ final class RectoApplicationModel {
                     target = .account(confirmation: text)
                 }
                 try await auth.delete(target, owner: prompt.owner, deployment: deployment)
+                if case .deleteAccount = prompt.action {
+                    StudioSettings.shared.forgetAccount(prompt.owner)
+                    do { try GuestReview.forgetAccount(prompt.owner) }
+                    catch { errorMessage = "Your account was deleted, but Recto couldn’t remove unsent suggestions from this Mac." }
+                }
             }
             if libraryPrompt?.id == prompt.id { libraryPrompt = nil }
             await refreshDocuments()

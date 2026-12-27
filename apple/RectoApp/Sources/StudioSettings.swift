@@ -526,7 +526,14 @@ extension StudioSettings {
         stopFollowing()
         let session = StudioSettingsSync(settings: self, defaults: defaults, owner: owner, api: api)
         sync = session
+        applySynced(["dictionary": [String](), "checksOff": [String]()])
         session.start()
+    }
+
+    func forgetAccount(_ owner: String) {
+        if sync?.owner == owner { stopFollowing() }
+        defaults.removeObject(forKey: "studio.account.\(owner)")
+        defaults.removeObject(forKey: "workspace.v1.\(owner)")
     }
 
     func stopFollowing() {

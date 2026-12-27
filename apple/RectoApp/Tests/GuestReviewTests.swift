@@ -7,6 +7,7 @@ import Testing
 @Suite("Shared with you")
 @MainActor
 struct GuestReviewTests {
+    private let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     private let seed = #"""
     {"title":"First","markdown":"Owner text","baseNodeId":"owner","suggestions":{
         "markdown":"Merged suggestion","baseNodeId":"rebased","baseMarkdown":"New owner text"}}
@@ -28,6 +29,35 @@ struct GuestReviewTests {
         Issue.record("Timed out waiting for the review subscription")
     }
 
+    @Test("Unsent suggestions survive restart only for the same reviewer and never overwrite newer text")
+    func recovery() async throws {
+        let api = await prepare("suggester")
+        func open(_ id: String) async throws -> GuestReview {
+            let review = GuestReview(documentId: "doc", userId: id, api: api, directory: directory)
+            review.open()
+            try await waitFor { review.storage != nil }
+            return review
+        }
+        let first = try await open("one")
+        first.storage?.markdown = "Unsent"
+        first.changed()
+        first.stop()
+        let other = try await open("two")
+        #expect(other.storage?.markdown == "Merged suggestion")
+        other.stop()
+        let resumed = try await open("one")
+        #expect(resumed.storage?.markdown == "Unsent")
+        #expect(resumed.hasChanges)
+        resumed.stop()
+        await api.respond(ConvexFunction.reviewGetReviewerDocument, json: seed.replacingOccurrences(
+            of: "Merged suggestion", with: "New text"))
+        let changed = try await open("one")
+        #expect(changed.storage?.markdown == "New text")
+        #expect(changed.conflictingDraft == "Unsent")
+        changed.finishRecovery()
+        changed.stop()
+    }
+
     @Test("The sidebar filters owned documents and duplicate invitations")
     func guestList() async throws {
         let api = await prepare("commenter")
@@ -47,7 +77,7 @@ struct GuestReviewTests {
     @Test("Commenters see owner text and can post, but cannot suggest or moderate other authors")
     func commenter() async throws {
         let api = await prepare("commenter")
-        let review = GuestReview(documentId: "doc", userId: "me", api: api)
+        let review = GuestReview(documentId: "doc", userId: "me", api: api, directory: directory)
         review.open()
         try await waitFor { review.comments.hasLoaded }
         let storage = try #require(review.storage)
@@ -76,7 +106,7 @@ struct GuestReviewTests {
     func suggestions() async throws {
         let api = await prepare("suggester")
         await api.hold(ConvexFunction.reviewReviewerAppend)
-        let review = GuestReview(documentId: "doc", userId: "me", api: api)
+        let review = GuestReview(documentId: "doc", userId: "me", api: api, directory: directory)
         review.open()
         try await waitFor { review.storage != nil }
         let storage = try #require(review.storage)
@@ -104,7 +134,7 @@ struct GuestReviewTests {
     @Test("A downgrade resets suggestions. Revocation stops comments and drops the text")
     func revoke() async throws {
         let api = await prepare("suggester")
-        let review = GuestReview(documentId: "doc", userId: "me", api: api)
+        let review = GuestReview(documentId: "doc", userId: "me", api: api, directory: directory)
         review.open()
         try await waitFor { review.storage != nil }
         review.storage?.markdown = "Private"

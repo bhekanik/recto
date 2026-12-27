@@ -5,6 +5,7 @@ struct GuestReviewView: View {
     let review: GuestReview
     @State private var seam: RectoTextView?
     @State private var decorations = RectoDecorationController()
+    @State private var copyFailed = false
     @State private var showComments = false
 
     var body: some View {
@@ -39,6 +40,19 @@ struct GuestReviewView: View {
                     Button("Comments") { showComments.toggle() }
                 }
                 .padding(12)
+                if let draft = review.conflictingDraft {
+                    HStack {
+                        Text(copyFailed ? "Couldn’t copy. Try again." : "The document changed while you had unsent suggestions.")
+                        Button("Copy unsent draft and continue") {
+                            NSPasteboard.general.clearContents()
+                            copyFailed = !NSPasteboard.general.setString(draft, forType: .string)
+                            if !copyFailed { review.finishRecovery() }
+                        }
+                    }
+                }
+                if let error = review.backupError {
+                    Text(error).foregroundStyle(.red)
+                }
                 if let error = review.saveError {
                     Text(error).foregroundStyle(.red).padding(.bottom, 8)
                 }
@@ -53,6 +67,7 @@ struct GuestReviewView: View {
                         },
                         onTextChange: { _ in review.changed() }
                     )
+                    .disabled(review.conflictingDraft != nil)
                     .id(storage.documentId)
                     .onAppear {
                         decorations.onOpenComment = { id in
@@ -69,7 +84,8 @@ struct GuestReviewView: View {
                         CommentsPanel(comments: review.comments, theme: settings.theme, jump: jump, close: {
                             showComments = false
                         })
-                        .id(storage.documentId)
+                        .disabled(review.conflictingDraft != nil)
+                    .id(storage.documentId)
                     }
                 }
             }

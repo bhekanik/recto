@@ -191,10 +191,9 @@ struct AIClient {
         return ack.acknowledged
     }
 
-    /// `ai/transform:run`, then acknowledge so the result is this Mac's to apply.
     func transform(
         _ source: Source, instruction: String, selection: String, isWanted: () -> Bool
-    ) async throws -> String {
+    ) async throws -> (output: String, requestId: String) {
         if let prior = try await latest(.transform, documentId: source.documentId) { throw prior }
         guard isWanted() else { throw CancellationError() }
         let requestId = UUID().uuidString
@@ -204,10 +203,7 @@ struct AIClient {
             "instruction": .string(instruction), "selection": .string(selection),
             "platform": .string(Self.platform), "traceContent": true,
         ])
-        guard try await acknowledge(requestId) else {
-            throw Failure.message("The rewrite did not arrive. Try again.")
-        }
-        return result.output
+        return (result.output, requestId)
     }
 
     /// `ai/lab:run`'s trim pass: exact cuts proposed for `source`, never applied

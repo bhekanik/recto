@@ -295,6 +295,22 @@ extension StudioSettingsTests {
         Issue.record("Timed out waiting for settings sync")
     }
 
+    @Test("Local dictionary entries stay on the Mac and deletion clears account preferences and panes")
+    func privatePreferences() {
+        let studio = settings()
+        studio.dictionary = ["Private"]
+        studio.checksOff = ["local"]
+        studio.follow(owner: "guest", api: ScriptedAPI())
+        #expect(studio.dictionary.isEmpty)
+        #expect(studio.checksOff.isEmpty)
+        studio.dictionary = ["Account"]
+        PaneLayout().save(owner: "guest", defaults: scratch)
+        studio.forgetAccount("guest")
+        #expect(studio.dictionary == ["Private"])
+        #expect(scratch.object(forKey: "studio.account.guest") == nil)
+        #expect(scratch.object(forKey: "workspace.v1.guest") == nil)
+    }
+
     @Test("offline changes survive a restart and merge with newer fields on the server")
     func offlineMerge() async throws {
         let api = ScriptedAPI()

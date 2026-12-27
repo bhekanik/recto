@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import RectoEditor
@@ -64,10 +65,84 @@ final class GuestReview {
     var onSaved: (() -> Void)?
     private var retryNode: (text: String, id: String)?
 
-    init(documentId: String, userId: String, api: any RectoAPI) {
+    private struct Backup: Codable {
+        let original: String
+        let text: String
+    }
+
+    private let backupURL: URL
+    private(set) var conflictingDraft: String?
+    private(set) var backupError: String?
+
+    private static func digest(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func forgetAccount(_ owner: String) throws {
+        let folder = URL.applicationSupportDirectory.appending(path: "Recto/UnsentReviews").appending(path: digest(owner))
+        do {
+            try FileManager.default.removeItem(at: folder)
+        } catch CocoaError.fileNoSuchFile {}
+    }
+
+    init(documentId: String, userId: String, api: any RectoAPI,
+         directory: URL = URL.applicationSupportDirectory.appending(path: "Recto/UnsentReviews")) {
+        backupURL = directory.appending(path: Self.digest(userId)).appending(path: Self.digest(documentId))
         self.documentId = documentId
         self.userId = userId
         self.api = api
+    }
+
+    private func removeBackup() {
+        do {
+            try FileManager.default.removeItem(at: backupURL)
+            backupError = nil
+        } catch CocoaError.fileNoSuchFile {
+            backupError = nil
+        } catch {
+            backupError = "Recto couldn’t clear the local copy of your suggestions."
+        }
+    }
+
+    func finishRecovery() {
+        conflictingDraft = nil
+        removeBackup()
+    }
+
+    private func backUp() {
+        guard conflictingDraft == nil, let storage else { return }
+        let text = storage.markdown
+        guard sending || !text.utf8.elementsEqual(savedMarkdown.utf8) else {
+            removeBackup()
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: backupURL.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(Backup(original: savedMarkdown, text: text))
+            try data.write(to: backupURL, options: .atomic)
+            backupError = nil
+        } catch {
+            backupError = "Recto couldn’t save these suggestions on this Mac. Send them before closing."
+        }
+    }
+
+    private func recover() -> String {
+        do {
+            let backup = try JSONDecoder().decode(Backup.self, from: Data(contentsOf: backupURL))
+            if backup.text.utf8.elementsEqual(savedMarkdown.utf8) {
+                removeBackup()
+            } else if backup.original.utf8.elementsEqual(savedMarkdown.utf8) {
+                return backup.text
+            } else {
+                conflictingDraft = backup.text
+            }
+        } catch CocoaError.fileReadNoSuchFile {
+            return savedMarkdown
+        } catch {
+            backupError = "Recto couldn’t read your unsent suggestions."
+        }
+        return savedMarkdown
     }
 
     isolated deinit {
@@ -107,6 +182,7 @@ final class GuestReview {
     private func load(_ permission: RemoteShare.Role) {
         guard role != permission else { return }
         clearDocument()
+        if permission != .suggester { removeBackup() }
         role = permission
         documentTask = Task { [weak self, api, documentId] in
             let stream: AsyncThrowingStream<GuestSeed?, any Error> = await api.subscribe(
@@ -134,12 +210,15 @@ final class GuestReview {
         baseNodeId = suggestions?.baseNodeId ?? seed.baseNodeId
         baseMarkdown = suggestions?.baseMarkdown ?? seed.markdown
         savedMarkdown = suggestions?.markdown ?? seed.markdown
-        storage = RectoTextStorage(documentId: UUID().uuidString, markdown: savedMarkdown)
+        let text = role == .suggester ? recover() : savedMarkdown
+        storage = RectoTextStorage(documentId: UUID().uuidString, markdown: text)
         comments.follow(CloudDocumentContext(api: api, convexId: documentId), guestId: userId)
     }
 
     func changed() {
-        guard role == .suggester, !sending else { return }
+        guard role == .suggester, conflictingDraft == nil else { return }
+        backUp()
+        guard !sending else { return }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
@@ -174,7 +253,7 @@ final class GuestReview {
             baseMarkdown = text
             savedMarkdown = text
             sending = false
-            if hasChanges { changed() } else { onSaved?() }
+            if hasChanges { changed() } else { removeBackup(); onSaved?() }
         } catch {
             guard self.storage === storage else { return }
             sending = false
@@ -196,6 +275,7 @@ final class GuestReview {
         comments.follow(nil)
         comments = CommentsModel()
         role = nil
+        conflictingDraft = nil
         storage = nil
         title = ""
         baseNodeId = ""
@@ -208,6 +288,7 @@ final class GuestReview {
     }
 
     private func revoke() {
+        removeBackup()
         stop()
         unavailable = "This document is no longer shared with you."
     }

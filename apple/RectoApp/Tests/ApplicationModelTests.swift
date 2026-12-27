@@ -1190,7 +1190,7 @@ struct AITests {
     }
 
     @MainActor
-    @Test("a transform is fenced to the synced head, claimed, then applied as an ai: node; Reject undoes it")
+    @Test("a transform is fenced to the synced head, applied as an ai: node, then acknowledged; Reject undoes it")
     func transform() async throws {
         let (model, ai, api, _) = try await setUp("Keep this. Very really wordy sentence here. And this.")
         await api.respond(ConvexFunction.aiTransformRun, json: #"{"kind":"generated","output":"Wordy sentence.","runId":"r1"}"#)
@@ -1436,17 +1436,12 @@ struct AITests {
         await api.hold(ConvexFunction.aiRunsAcknowledge)
         let run = Task { await ai.runTransform(instruction: "x", presetId: nil) }
         while await api.calls(to: ConvexFunction.aiRunsAcknowledge).isEmpty { await Task.yield() }
-        let nodes = await model.historyNodes().count
-        withObservationTracking { _ = model.state } onChange: {
-            MainActor.assumeIsolated {
-                #expect(ai.transformState == .running)
-                ai.sheet = nil
-            }
-        }
+        #expect(model.storage.markdown.contains("Keep. Wordy. End."))
+        #expect(ai.transformState == .running)
+        ai.sheet = nil
         await api.release(ConvexFunction.aiRunsAcknowledge)
         await run.value
         #expect(ai.sheet == nil)
-        #expect(await model.historyNodes().count == nodes + 1, "the rewrite was in the history when Cancel came")
         #expect(model.storage.markdown == source)
         #expect(ai.errorMessage == nil)
         await model.close()
