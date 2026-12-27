@@ -41,7 +41,7 @@ describe("generateDocxBlob", () => {
 		["bullet", "-", 2],
 		["numbered", "1.", 3],
 		["task", "- [ ]", 2],
-	])("keeps every word of a %s list deeper than Word's nine levels", async (_, marker, indent) => {
+	])("keeps every word of a %s list on the levels that the Word file defines", async (_, marker, indent) => {
 		const words = Array.from({ length: 12 }, (_, at) => `level-${at + 1}`);
 		const list = words
 			.map((word, at) => `${" ".repeat(indent * at)}${marker} ${word}`)
@@ -50,8 +50,14 @@ describe("generateDocxBlob", () => {
 		const documentXml = await unzipEntry(blob, "word/document.xml");
 		const levels = [...documentXml.matchAll(/<w:ilvl w:val="(\d+)"\/>/g)];
 		expect(levels.map(([, level]) => Number(level))).toEqual([
-			0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8,
+			0, 1, 2, 3, 4, 5, 5, 5, 5, 5, 5, 5,
 		]);
+		const numberingXml = await unzipEntry(blob, "word/numbering.xml");
+		const lists = numberingXml.split("<w:abstractNum ").slice(1);
+		expect(lists.length).toBeGreaterThan(0);
+		for (const list of lists)
+			for (const [, level] of levels)
+				expect(list).toContain(`<w:lvl w:ilvl="${level}"`);
 		for (const word of words) expect(documentXml).toContain(`>${word}<`);
 	});
 

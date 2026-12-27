@@ -122,7 +122,7 @@ export function milkdownFlagEditing(
 		},
 		insertAt(at, note) {
 			const view = getView();
-			if (!view) return null;
+			if (!view?.editable) return null;
 			const { state } = view;
 			if (at > state.doc.content.size) return null;
 			const $at = state.doc.resolve(at);
@@ -148,8 +148,8 @@ export function milkdownFlagEditing(
 			const pos = view ? positionOf(view, target.index) : undefined;
 			return pos === undefined ? null : places.hold(pos, 1);
 		},
-		take(place) {
-			const at = places.take(place);
+		find(place) {
+			const at = places.find(place);
 			const view = getView();
 			if (at === null || !view || place.side === -1) return at;
 			const index = flagPositions(view.state.doc).indexOf(at);
@@ -157,12 +157,13 @@ export function milkdownFlagEditing(
 		},
 		setNote(index, note) {
 			const view = getView();
-			if (!view) return;
+			if (!view?.editable) return false;
 			const pos = positionOf(view, index);
-			if (pos === undefined) return;
+			if (pos === undefined) return false;
 			view.dispatch(
 				view.state.tr.setNodeMarkup(pos, undefined, { value: flagToken(note) }),
 			);
+			return true;
 		},
 		remove(index) {
 			const view = getView();

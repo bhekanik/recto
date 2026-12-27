@@ -406,7 +406,7 @@ function insertUploadedImage(
 	const place = places.hold(pos);
 	void uploader(file)
 		.then(({ url, alt }) => {
-			const at = places.take(place);
+			const at = places.find(place);
 			const view = viewRef.current;
 			if (!view) return;
 			if (at === null || view.state.readOnly) {
@@ -425,7 +425,8 @@ function insertUploadedImage(
 		})
 		.catch(() => {
 			// uploadImage already surfaced a toast; nothing to insert.
-		});
+		})
+		.finally(place.release);
 }
 
 const IMAGE_PASTE = "input.paste.image";
@@ -677,6 +678,7 @@ export const CodeMirrorEditor = forwardRef<
 		return () => {
 			cm?.off("vim-mode-change", vimHandler);
 			heldTextRef.current = view.state.doc;
+			placesRef.current.releaseAll();
 			view.destroy();
 			viewRef.current = null;
 		};
@@ -760,7 +762,7 @@ export const CodeMirrorEditor = forwardRef<
 			const current = view.state.doc.toString();
 			if (current === normalized) return;
 
-			placesRef.current.move(() => null);
+			placesRef.current.releaseAll();
 			programmaticRef.current = true;
 			view.dispatch({
 				changes: {

@@ -7,8 +7,9 @@ import type { FlagNoteDraft } from "@/lib/studio/use-flags";
 
 type FlagNoteFieldProps = {
 	draft: FlagNoteDraft;
-	onSave: (note: string) => boolean;
-	onClose: () => void;
+	onWrite: (id: number, note: string) => void;
+	onSave: (id: number, note: string) => boolean;
+	onClose: (id: number) => void;
 };
 
 const WIDTH = 288;
@@ -19,7 +20,12 @@ const WIDTH = 288;
  * in the sentence right after the flag. Clicking away saves too, so a half
  * written note is never lost. A note that can't be saved stays in the field.
  */
-export function FlagNoteField({ draft, onSave, onClose }: FlagNoteFieldProps) {
+export function FlagNoteField({
+	draft,
+	onWrite,
+	onSave,
+	onClose,
+}: FlagNoteFieldProps) {
 	const [note, setNote] = useState(draft.note);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const doneRef = useRef(false);
@@ -37,8 +43,8 @@ export function FlagNoteField({ draft, onSave, onClose }: FlagNoteFieldProps) {
 	const finish = (save: boolean) => {
 		if (doneRef.current) return;
 		doneRef.current = true;
-		if (save) doneRef.current = onSave(note);
-		else onClose();
+		if (save) doneRef.current = onSave(draft.id, note);
+		else onClose(draft.id);
 	};
 
 	return (
@@ -51,7 +57,10 @@ export function FlagNoteField({ draft, onSave, onClose }: FlagNoteFieldProps) {
 				value={note}
 				aria-label="Flag note"
 				placeholder="What's missing here?"
-				onChange={(event) => setNote(event.target.value)}
+				onChange={(event) => {
+					setNote(event.target.value);
+					onWrite(draft.id, event.target.value);
+				}}
 				onKeyDown={(event) => {
 					if (event.key === "Enter") {
 						event.preventDefault();

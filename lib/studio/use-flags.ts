@@ -11,39 +11,34 @@ import { toast } from "@/lib/ui/toast";
 import { type ShownMarkdownArgs, useShownMarkdown } from "./use-shown-markdown";
 
 /**
- * The note field that is open: for a new flag, where it will go (it is
- * written with its note, one edit); for an existing one, which flag. Both are
- * numbers from when the field opened: `place` follows the text from there.
+ * The note field that is open, for a new flag (written with its note, one
+ * edit) or an existing one. `place` follows it as the text changes, and `id`
+ * is a new one each time a field opens, so no field gets another one's words.
  */
 export type FlagNoteDraft = {
-	target: { kind: "new"; at: number } | { kind: "existing"; index: number };
+	id: number;
+	kind: "new" | "existing";
 	place: HeldPlace;
 	rect: DOMRect;
 	note: string;
 };
-
-/** A stable React key for a draft's field. */
-export function draftKey(draft: FlagNoteDraft): string {
-	return draft.target.kind === "new"
-		? `new-${draft.target.at}`
-		: `flag-${draft.target.index}`;
-}
 
 export type UseFlagsResult = {
 	flags: Flag[];
 	draft: FlagNoteDraft | null;
 	/** ⌘⇧X: open a note at the caret; the flag lands when it closes. */
 	addFlag: () => void;
+	writeNote: (id: number, note: string) => void;
 	/**
 	 * Save the draft's note (empty keeps a bare flag) and return to the text.
-	 * False when its place is gone: the field stays open with the words.
+	 * False when the text did not take it: the field stays open with the words.
 	 */
-	saveNote: (note: string) => boolean;
+	saveNote: (id: number, note: string) => boolean;
 	/**
 	 * Escape: leave an existing note as it was, or drop a new flag bare.
 	 * Either way, back to the text after the flag.
 	 */
-	closeDraft: () => void;
+	closeDraft: (id: number) => void;
 	goToFlag: (index: number) => void;
 	resolveFlag: (index: number) => void;
 };
@@ -59,99 +54,139 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 	const { markdown, getHandle, refresh } = useShownMarkdown(source);
 	const [draft, setDraft] = useState<FlagNoteDraft | null>(null);
 
+	const draftRef = useRef<FlagNoteDraft | null>(null);
+	const noteRef = useRef("");
+	const lastIdRef = useRef(0);
+	const addTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+	const showDraft = useCallback((next: Omit<FlagNoteDraft, "id"> | null) => {
+		draftRef.current?.place.release();
+		lastIdRef.current += 1;
+		draftRef.current = next && { ...next, id: lastIdRef.current };
+		noteRef.current = next?.note ?? "";
+		setDraft(draftRef.current);
+	}, []);
+
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the document changes
-	useEffect(() => {
-		setDraft(null);
-	}, [activeDocId]);
+	useEffect(
+		() => () => {
+			clearTimeout(addTimerRef.current);
+			showDraft(null);
+		},
+		[activeDocId],
+	);
 
 	const flags = useMemo(() => findFlags(markdown), [markdown]);
 
-	const openDraft = useCallback(
-		(index: number, note: string) => {
-			const flags = getHandle()?.flags;
-			const rect = flags?.rect(index);
-			const place = rect && flags?.hold({ index });
-			if (place)
-				setDraft({ target: { kind: "existing", index }, place, rect, note });
-		},
+	const noteAt = useCallback(
+		(index: number) =>
+			findFlags(getHandle()?.getCanonicalMarkdown() ?? "")[index]?.note,
 		[getHandle],
+	);
+
+	const findDraft = useCallback(
+		({ place, kind, note }: FlagNoteDraft): number | null => {
+			const found = getHandle()?.flags?.find(place) ?? null;
+			if (found === null || kind === "new") return found;
+			return noteAt(found) === note ? found : null;
+		},
+		[getHandle, noteAt],
+	);
+
+	const saveDraft = useCallback(
+		(note: string, returnsToText: boolean): boolean => {
+			const current = draftRef.current;
+			if (!current) return true;
+			draftRef.current = null;
+			const flags = getHandle()?.flags;
+			const found = findDraft(current);
+			const isNew = current.kind === "new";
+			const isChanged = note.trim() !== current.note;
+			// The flag and its note are one edit, so one undo takes both.
+			const isSaved =
+				found !== null &&
+				(isNew
+					? (flags?.insertAt(found, note) ?? null) !== null
+					: !isChanged || flags?.setNote(found, note));
+			draftRef.current = current;
+			if (!isSaved && isChanged) {
+				toast(
+					found === null
+						? "Note not saved because the text around it changed. Copy the note, then add it again."
+						: "Note not saved because the text can't be edited now. Try again in a moment.",
+					"error",
+				);
+				return false;
+			}
+			showDraft(null);
+			if (returnsToText && !isNew && found !== null) flags?.goTo(found);
+			refresh();
+			return true;
+		},
+		[findDraft, getHandle, refresh, showDraft],
+	);
+
+	const saveNote = useCallback(
+		(id: number, note: string) =>
+			draftRef.current?.id !== id || saveDraft(note, true),
+		[saveDraft],
+	);
+
+	const writeNote = useCallback((id: number, note: string) => {
+		if (draftRef.current?.id === id) noteRef.current = note;
+	}, []);
+
+	const openFlag = useCallback(
+		(index: number) => {
+			const flags = getHandle()?.flags;
+			const place = flags?.hold({ index });
+			if (!place) return;
+			const isFree = saveDraft(noteRef.current, false);
+			const found = (isFree ? flags?.find(place) : null) ?? -1;
+			const rect = flags?.rect(found);
+			const note = noteAt(found);
+			if (rect && note !== undefined)
+				showDraft({ kind: "existing", place, rect, note });
+			else place.release();
+		},
+		[getHandle, noteAt, saveDraft, showDraft],
 	);
 
 	const addFlag = useCallback(() => {
 		// One task later: the editors adopt a caret move from the DOM's
 		// selectionchange, which can still be queued behind this keydown, and
 		// the flag must land where the caret is now, not a keystroke ago.
-		setTimeout(() => {
+		clearTimeout(addTimerRef.current);
+		addTimerRef.current = setTimeout(() => {
 			const flags = getHandle()?.flags;
 			const anchor = flags?.caretAnchor();
-			const place = anchor && flags?.hold({ at: anchor.at });
-			if (!place) return;
-			setDraft({
-				target: { kind: "new", at: anchor.at },
-				place,
-				rect: anchor.rect,
-				note: "",
-			});
+			if (!flags || !anchor) return;
+			const open = draftRef.current;
+			if (open?.kind === "new" && flags.find(open.place) === anchor.at) return;
+			const place = flags.hold({ at: anchor.at });
+			if (place && saveDraft(noteRef.current, false))
+				showDraft({ kind: "new", place, rect: anchor.rect, note: "" });
+			else place?.release();
 		}, 0);
-	}, [getHandle]);
+	}, [getHandle, saveDraft, showDraft]);
 
-	const draftRef = useRef(draft);
-	draftRef.current = draft;
-
-	const takePlace = useCallback(
-		({ place, target, note }: FlagNoteDraft): number | null => {
-			const handle = getHandle();
-			const found = handle?.flags?.take(place) ?? null;
-			if (!handle || found === null || target.kind === "new") return found;
-			const flag = findFlags(handle.getCanonicalMarkdown())[found];
-			return flag?.note === note ? found : null;
-		},
-		[getHandle],
-	);
-
-	const saveNote = useCallback(
-		(note: string) => {
+	const closeDraft = useCallback(
+		(id: number) => {
 			const current = draftRef.current;
-			if (!current) return true;
+			if (current?.id !== id) return;
 			const flags = getHandle()?.flags;
-			const found = takePlace(current);
-			const isNew = current.target.kind === "new";
-			const isChanged = isNew || note.trim() !== current.note;
-			// The flag and its note are one edit, so one undo takes both.
-			const isLost =
-				found === null || (isNew && flags?.insertAt(found, note) === null);
-			if (isLost && isChanged) {
-				toast(
-					"Note not saved because the text around it changed. Copy the note, then add it again.",
-					"error",
-				);
-				return false;
-			}
-			setDraft(null);
-			if (!isNew && found !== null) {
-				if (isChanged) flags?.setNote(found, note);
+			const found = findDraft(current);
+			showDraft(null);
+			if (found === null) return;
+			if (current.kind === "new") {
+				flags?.insertAt(found, "");
+				refresh();
+			} else {
 				flags?.goTo(found);
 			}
-			refresh();
-			return true;
 		},
-		[getHandle, refresh, takePlace],
+		[findDraft, getHandle, refresh, showDraft],
 	);
-
-	const closeDraft = useCallback(() => {
-		const current = draftRef.current;
-		setDraft(null);
-		if (!current) return;
-		const flags = getHandle()?.flags;
-		const found = takePlace(current);
-		if (found === null) return;
-		if (current.target.kind === "new") {
-			flags?.insertAt(found, "");
-			refresh();
-		} else {
-			flags?.goTo(found);
-		}
-	}, [getHandle, refresh, takePlace]);
 
 	const goToFlag = useCallback(
 		(index: number) => {
@@ -184,18 +219,17 @@ export function useFlags(source: ShownMarkdownArgs): UseFlagsResult {
 	useEffect(() => {
 		const onClick = (event: Event) => {
 			const { index } = (event as CustomEvent<FlagClickDetail>).detail;
-			const note = findFlags(getHandle()?.getCanonicalMarkdown() ?? "")[index]
-				?.note;
-			if (note !== undefined) openDraft(index, note);
+			openFlag(index);
 		};
 		window.addEventListener(FLAG_CLICK_EVENT, onClick);
 		return () => window.removeEventListener(FLAG_CLICK_EVENT, onClick);
-	}, [getHandle, openDraft]);
+	}, [openFlag]);
 
 	return {
 		flags,
 		draft,
 		addFlag,
+		writeNote,
 		saveNote,
 		closeDraft,
 		goToFlag,

@@ -64,6 +64,14 @@ describe("Rich shows another device's changes around the writer's caret", () => 
 		["a space in a sentence", "One three.\n", "One", " "],
 		["a space in a table", "| a |\n| - |\n| c |\n", "c", " "],
 		["a space after bold text", "One **two**\n", "two", " "],
+		[
+			"a new line after a reference link",
+			"See [one][r].\n\n[r]: https://example.com/\n",
+			"See [one][r].",
+			"\v",
+		],
+		["a new line in an underlined heading", "One\n===\n\nTwo.\n", "One", "\v"],
+		["a letter at the start of a paragraph", "*One* two.\n", "", "a"],
 	])("%s", async (_, saved, before, first) => {
 		const { handle, type } = await openRich();
 		const typeBoth = (takeChanges: () => void) => {

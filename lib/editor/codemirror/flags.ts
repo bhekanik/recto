@@ -61,7 +61,8 @@ export function codeMirrorFlagEditing(
 		},
 		insertAt(at, note) {
 			const view = getView();
-			if (!view || at > view.state.doc.length) return null;
+			if (!view || view.state.readOnly || at > view.state.doc.length)
+				return null;
 			const insert = flagInsertion(view.state.doc.toString(), at, note);
 			view.dispatch({
 				changes: { from: at, insert },
@@ -79,8 +80,8 @@ export function codeMirrorFlagEditing(
 			const flag = view && flagAt(view, target.index);
 			return flag ? places.hold(flag.tokenFrom, 1) : null;
 		},
-		take(place) {
-			const at = places.take(place);
+		find(place) {
+			const at = places.find(place);
 			const view = getView();
 			if (at === null || !view || place.side === -1) return at;
 			const flags = findFlags(view.state.doc.toString());
@@ -89,12 +90,12 @@ export function codeMirrorFlagEditing(
 		},
 		setNote(index, note) {
 			const view = getView();
-			if (!view) return;
-			const flag = flagAt(view, index);
-			if (!flag) return;
+			const flag = view && !view.state.readOnly && flagAt(view, index);
+			if (!flag) return false;
 			view.dispatch({
 				changes: { from: flag.tokenFrom, to: flag.to, insert: flagToken(note) },
 			});
+			return true;
 		},
 		remove(index) {
 			const view = getView();
