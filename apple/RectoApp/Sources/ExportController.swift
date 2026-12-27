@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import RectoCoreJS
+import RectoSync
 import UniformTypeIdentifiers
 
 /// The native form of `lib/export/file.ts`: an `NSSavePanel` in place of the
