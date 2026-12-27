@@ -5,7 +5,7 @@ import { internal } from "./_generated/api";
 import type { DataModel } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
 import { claimBlob } from "./accountPurge";
-import { syncBlobReferences } from "./blobReferences";
+import { syncBlobReferences, syncBlobTokens } from "./blobReferences";
 import {
 	removeDocumentSummary,
 	SUMMARY_BACKFILL,
@@ -481,5 +481,652 @@ export const resumeDocumentSummaries = internalMutation({
 			internal.migrations.backfillDocumentSummaries,
 			{ run },
 		);
+	},
+});
+
+const OWNERSHIP_BATCH = 32;
+const OWNERSHIP_BLOB_SOURCE_BATCH = 4;
+
+type OwnershipStep = {
+	migrated: number;
+	deletedDuplicates: number;
+	exhausted: boolean;
+};
+
+async function migrateWorkspaceBatch(
+	ctx: MutationCtx,
+	fromUserId: string,
+	toUserId: string,
+	limit: number,
+): Promise<OwnershipStep> {
+	const rows = await ctx.db
+		.query("workspaces")
+		.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+		.take(limit);
+	let migrated = 0;
+	let deletedDuplicates = 0;
+	for (const row of rows) {
+		const existing =
+			row.deviceId !== undefined
+				? await ctx.db
+						.query("workspaces")
+						.withIndex("by_user_device", (q) =>
+							q.eq("userId", toUserId).eq("deviceId", row.deviceId),
+						)
+						.unique()
+				: ((
+						await ctx.db
+							.query("workspaces")
+							.withIndex("by_user", (q) => q.eq("userId", toUserId))
+							.collect()
+					).find((candidate) => candidate.deviceId === undefined) ?? null);
+		if (!existing) {
+			await ctx.db.patch(row._id, { userId: toUserId });
+			migrated += 1;
+			continue;
+		}
+		if (row.updatedAt > existing.updatedAt) {
+			await ctx.db.patch(existing._id, {
+				updatedAt: row.updatedAt,
+				deviceClass: row.deviceClass,
+				json: row.json,
+				paneTree: row.paneTree,
+				openDocumentIds: row.openDocumentIds,
+				activePaneId: row.activePaneId,
+				perPaneViewState: row.perPaneViewState,
+			});
+			migrated += 1;
+		}
+		await ctx.db.delete(row._id);
+		deletedDuplicates += 1;
+	}
+	return { migrated, deletedDuplicates, exhausted: rows.length >= limit };
+}
+
+export const migrateUserOwnership = internalMutation({
+	args: {
+		fromUserId: v.string(),
+		toUserId: v.string(),
+		limit: v.optional(v.number()),
+	},
+	handler: async (ctx, args) => {
+		const fromUserId = args.fromUserId.trim();
+		const toUserId = args.toUserId.trim();
+		if (!fromUserId || !toUserId) {
+			throw new Error("Both fromUserId and toUserId are required");
+		}
+		if (fromUserId === toUserId) {
+			throw new Error("fromUserId and toUserId must differ");
+		}
+		for (const userId of [fromUserId, toUserId]) {
+			const deletion = await ctx.db
+				.query("accountDeletions")
+				.withIndex("by_user", (q) => q.eq("userId", userId))
+				.unique();
+			if (deletion) {
+				throw new Error(
+					`Cannot migrate while account deletion is active for ${userId}`,
+				);
+			}
+		}
+
+		let remaining = clampLimit(args.limit, OWNERSHIP_BATCH);
+		let migrated = 0;
+		let deletedDuplicates = 0;
+
+		const take = <T>(rows: T[]) => {
+			remaining = Math.max(0, remaining - rows.length);
+			return rows;
+		};
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("documents")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { userId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("documentSummaries")
+					.withIndex("by_user_updated", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { userId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("documentOwners")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { userId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const step = await migrateWorkspaceBatch(
+				ctx,
+				fromUserId,
+				toUserId,
+				remaining,
+			);
+			migrated += step.migrated;
+			deletedDuplicates += step.deletedDuplicates;
+			if (step.exhausted) remaining = 0;
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("settings")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				const existing = await ctx.db
+					.query("settings")
+					.withIndex("by_user", (q) => q.eq("userId", toUserId))
+					.first();
+				if (!existing) {
+					await ctx.db.patch(row._id, { userId: toUserId });
+					migrated += 1;
+					continue;
+				}
+				if (row.updatedAt > existing.updatedAt) {
+					await ctx.db.patch(existing._id, {
+						json: row.json,
+						updatedAt: row.updatedAt,
+					});
+					migrated += 1;
+				}
+				await ctx.db.delete(row._id);
+				deletedDuplicates += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("aiConsents")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				const existing = await ctx.db
+					.query("aiConsents")
+					.withIndex("by_user", (q) => q.eq("userId", toUserId))
+					.first();
+				if (!existing) {
+					await ctx.db.patch(row._id, { userId: toUserId });
+					migrated += 1;
+					continue;
+				}
+				if (
+					row.version > existing.version ||
+					(row.version === existing.version &&
+						row.acceptedAt > existing.acceptedAt)
+				) {
+					await ctx.db.patch(existing._id, {
+						version: row.version,
+						acceptedAt: row.acceptedAt,
+					});
+					migrated += 1;
+				}
+				await ctx.db.delete(row._id);
+				deletedDuplicates += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("aiCredentials")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				const existing = await ctx.db
+					.query("aiCredentials")
+					.withIndex("by_user_provider", (q) =>
+						q.eq("userId", toUserId).eq("provider", row.provider),
+					)
+					.unique();
+				if (!existing) {
+					await ctx.db.patch(row._id, { userId: toUserId });
+					migrated += 1;
+					continue;
+				}
+				if (row.updatedAt > existing.updatedAt) {
+					await ctx.db.patch(existing._id, {
+						ciphertext: row.ciphertext,
+						iv: row.iv,
+						keyVersion: row.keyVersion,
+						last4: row.last4,
+						updatedAt: row.updatedAt,
+					});
+					migrated += 1;
+				}
+				await ctx.db.delete(row._id);
+				deletedDuplicates += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("aiCredentialIntents")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				const existing = await ctx.db
+					.query("aiCredentialIntents")
+					.withIndex("by_user", (q) => q.eq("userId", toUserId))
+					.first();
+				if (!existing) {
+					await ctx.db.patch(row._id, { userId: toUserId });
+					migrated += 1;
+					continue;
+				}
+				await ctx.db.patch(existing._id, {
+					generation: Math.max(existing.generation, row.generation),
+					updatedAt: Math.max(existing.updatedAt, row.updatedAt),
+				});
+				await ctx.db.delete(row._id);
+				deletedDuplicates += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("aiOAuthSessions")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { userId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("aiRuns")
+					.withIndex("by_user_created", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				const existing = await ctx.db
+					.query("aiRuns")
+					.withIndex("by_user_request", (q) =>
+						q.eq("userId", toUserId).eq("requestId", row.requestId),
+					)
+					.unique();
+				if (!existing) {
+					await ctx.db.patch(row._id, { userId: toUserId });
+					migrated += 1;
+					continue;
+				}
+				await ctx.db.delete(row._id);
+				deletedDuplicates += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("aiActiveRuns")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				const existing = await ctx.db
+					.query("aiActiveRuns")
+					.withIndex("by_user_document_kind_source", (q) =>
+						q
+							.eq("userId", toUserId)
+							.eq("documentId", row.documentId)
+							.eq("kind", row.kind)
+							.eq("sourceNodeId", row.sourceNodeId),
+					)
+					.unique();
+				if (!existing) {
+					await ctx.db.patch(row._id, { userId: toUserId });
+					migrated += 1;
+					continue;
+				}
+				if (row.updatedAt > existing.updatedAt) {
+					await ctx.db.patch(existing._id, {
+						runId: row.runId,
+						updatedAt: row.updatedAt,
+					});
+					migrated += 1;
+				}
+				await ctx.db.delete(row._id);
+				deletedDuplicates += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("aiUsage")
+					.withIndex("by_user_created", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { userId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("aiDocumentDeletions")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { userId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("commentReports")
+					.withIndex("by_reporter", (q) => q.eq("reporterUserId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				const existing = await ctx.db
+					.query("commentReports")
+					.withIndex("by_comment_reporter", (q) =>
+						q.eq("commentId", row.commentId).eq("reporterUserId", toUserId),
+					)
+					.unique();
+				if (existing) {
+					await ctx.db.delete(row._id);
+					deletedDuplicates += 1;
+					continue;
+				}
+				await ctx.db.patch(row._id, { reporterUserId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("commentReports")
+					.withIndex("by_reported", (q) => q.eq("reportedUserId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { reportedUserId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("userBlocks")
+					.withIndex("by_blocker_blocked", (q) =>
+						q.eq("blockerUserId", fromUserId),
+					)
+					.take(remaining),
+			);
+			for (const row of rows) {
+				const existing =
+					row.blockedUserId === toUserId
+						? true
+						: Boolean(
+								await ctx.db
+									.query("userBlocks")
+									.withIndex("by_blocker_blocked", (q) =>
+										q
+											.eq("blockerUserId", toUserId)
+											.eq("blockedUserId", row.blockedUserId),
+									)
+									.unique(),
+							);
+				if (existing) {
+					await ctx.db.delete(row._id);
+					deletedDuplicates += 1;
+					continue;
+				}
+				await ctx.db.patch(row._id, { blockerUserId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("userBlocks")
+					.withIndex("by_blocked", (q) => q.eq("blockedUserId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				const existing =
+					row.blockerUserId === toUserId
+						? true
+						: Boolean(
+								await ctx.db
+									.query("userBlocks")
+									.withIndex("by_blocker_blocked", (q) =>
+										q
+											.eq("blockerUserId", row.blockerUserId)
+											.eq("blockedUserId", toUserId),
+									)
+									.unique(),
+							);
+				if (existing) {
+					await ctx.db.delete(row._id);
+					deletedDuplicates += 1;
+					continue;
+				}
+				await ctx.db.patch(row._id, { blockedUserId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("docNodes")
+					.withIndex("by_author_document", (q) =>
+						q.eq("authorUserId", fromUserId),
+					)
+					.take(remaining),
+			);
+			const oldOrigin = `${REVIEW_ORIGIN_PREFIX}${fromUserId}`;
+			const nextOrigin = `${REVIEW_ORIGIN_PREFIX}${toUserId}`;
+			for (const row of rows) {
+				await ctx.db.patch(row._id, {
+					authorUserId: toUserId,
+					...(row.origin === oldOrigin ? { origin: nextOrigin } : {}),
+				});
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("documentShares")
+					.withIndex("by_owner_grantee_user", (q) =>
+						q.eq("ownerUserId", fromUserId),
+					)
+					.take(remaining),
+			);
+			for (const row of rows) {
+				if (row.granteeUserId === toUserId) {
+					await ctx.db.delete(row._id);
+					deletedDuplicates += 1;
+					continue;
+				}
+				await ctx.db.patch(row._id, { ownerUserId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("documentShares")
+					.withIndex("by_grantee_user", (q) =>
+						q.eq("granteeUserId", fromUserId),
+					)
+					.take(remaining),
+			);
+			for (const row of rows) {
+				if (row.ownerUserId === toUserId) {
+					await ctx.db.delete(row._id);
+					deletedDuplicates += 1;
+					continue;
+				}
+				await ctx.db.patch(row._id, { granteeUserId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("reviewBranches")
+					.withIndex("by_reviewer", (q) => q.eq("reviewerUserId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { reviewerUserId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("comments")
+					.withIndex("by_author", (q) => q.eq("authorUserId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { authorUserId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("docChunks")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { userId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("writingStats")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				const existing = await ctx.db
+					.query("writingStats")
+					.withIndex("by_user_date", (q) =>
+						q.eq("userId", toUserId).eq("date", row.date),
+					)
+					.unique();
+				if (!existing) {
+					await ctx.db.patch(row._id, { userId: toUserId });
+					migrated += 1;
+					continue;
+				}
+				await ctx.db.patch(existing._id, {
+					words: Math.max(existing.words, row.words),
+					updatedAt: Math.max(existing.updatedAt, row.updatedAt),
+				});
+				await ctx.db.delete(row._id);
+				deletedDuplicates += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("blobs")
+					.withIndex("by_owner", (q) => q.eq("ownerUserId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { ownerUserId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("legacyUploadGrants")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { userId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const blobLimit = Math.min(remaining, OWNERSHIP_BLOB_SOURCE_BATCH);
+			const rows = await ctx.db
+				.query("blobRefSources")
+				.withIndex("by_owner", (q) => q.eq("ownerUserId", fromUserId))
+				.take(blobLimit);
+			for (const row of rows) {
+				await syncBlobTokens(
+					ctx,
+					toUserId,
+					row.source,
+					row.sourceId,
+					row.tokens,
+				);
+				migrated += 1;
+			}
+			if (rows.length >= blobLimit) remaining = 0;
+		}
+
+		return {
+			migrated,
+			deletedDuplicates,
+			done: remaining > 0 && migrated === 0 && deletedDuplicates === 0,
+		};
 	},
 });
