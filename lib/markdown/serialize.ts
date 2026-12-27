@@ -1,4 +1,4 @@
-import type { Nodes, Root } from "mdast";
+import type { Nodes, Paragraph, Root } from "mdast";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkStringify, {
@@ -109,6 +109,18 @@ export function stringifyMdast(mdast: Root): string {
 		},
 	});
 	return markdown;
+}
+
+const NEXT: Paragraph = {
+	type: "paragraph",
+	children: [{ type: "text", value: "x" }],
+};
+
+export function writeBeforeNext(blocks: Root["children"]): string {
+	return stringifyMdast({ type: "root", children: [...blocks, NEXT] }).slice(
+		0,
+		-2,
+	);
 }
 
 export function writtenBlocks(mdast: Root): WrittenBlocks | undefined {

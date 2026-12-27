@@ -1,7 +1,7 @@
-import type { Nodes, Paragraph, Root } from "mdast";
+import type { Nodes, Root } from "mdast";
 
 import { parseMarkdown } from "./parse";
-import { stringifyMdast } from "./serialize";
+import { writeBeforeNext } from "./serialize";
 
 export type Piece = { source: string; root: Readonly<Root> };
 
@@ -9,10 +9,6 @@ const RULE_FIRST = /^\uFEFF?---[ \t]*[\r\n]/;
 const HEADER =
 	/^\uFEFF?---[ \t]*[\r\n](?:[\s\S]*?[\r\n])??---[ \t]*(?![^\r\n])/;
 const NEW_PARAGRAPH = /\n\n(?=\p{L})/gu;
-const NEXT: Paragraph = {
-	type: "paragraph",
-	children: [{ type: "text", value: "x" }],
-};
 
 let known: Map<string, Piece> | null = null;
 const written = new WeakMap<Piece, string>();
@@ -69,10 +65,7 @@ export function readPieces(markdown: string): Piece[] {
 }
 
 function write(piece: Piece): string {
-	const children = [...piece.root.children, NEXT];
-	const text =
-		written.get(piece) ??
-		stringifyMdast({ type: "root", children }).slice(0, -2);
+	const text = written.get(piece) ?? writeBeforeNext(piece.root.children);
 	written.set(piece, text);
 	return text;
 }
