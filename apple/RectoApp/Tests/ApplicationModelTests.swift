@@ -1414,6 +1414,10 @@ struct AITests {
         #expect(ai.sheet == nil)
         #expect(ai.transformState == .picking)
 
+        if function == ConvexFunction.aiRunsAcknowledge {
+            try await waitFor { model.storage.markdown == source }
+            #expect(model.storage.markdown == source)
+        }
         await api.release(function)
         await run.value
         #expect(model.storage.markdown == source)
@@ -1439,6 +1443,8 @@ struct AITests {
         #expect(model.storage.markdown.contains("Keep. Wordy. End."))
         #expect(ai.transformState == .running)
         ai.sheet = nil
+        try await waitFor { model.storage.markdown == source }
+        #expect(model.storage.markdown == source)
         await api.release(ConvexFunction.aiRunsAcknowledge)
         await run.value
         #expect(ai.sheet == nil)

@@ -1,6 +1,8 @@
 import Foundation
 import RectoHistory
 import RectoSync
+import RectoStore
+@testable import RectoAuth
 import Testing
 @testable import Recto
 
@@ -41,7 +43,15 @@ struct GuestReviewTests {
         let first = try await open("one")
         first.storage?.markdown = "Unsent"
         first.changed()
-        first.stop()
+        let store = try RectoStore.inMemory()
+        let auth = RectoAuth(store: store)
+        auth.onAccountEnd = { first.stop() }
+        auth.convexAuthProvider.convexLogout = {
+            #expect(first.storage == nil)
+            await api.push(ConvexFunction.reviewDocumentShareState, json: "null")
+        }
+        try await auth.signOut()
+        await api.respond(ConvexFunction.reviewDocumentShareState, json: #"{"role":"suggester"}"#)
         let other = try await open("two")
         #expect(other.storage?.markdown == "Merged suggestion")
         other.stop()

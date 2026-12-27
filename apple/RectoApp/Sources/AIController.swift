@@ -660,6 +660,9 @@ final class AIController {
     }
 
     private func stopTransform() {
+        if transformState == .running, let version = rewriteVersion {
+            Task { await self.takeBack(version) }
+        }
         opening?.cancel()
         opening = nil
         selection = nil
@@ -706,11 +709,16 @@ final class AIController {
             guard let version = committed else {
                 throw AIClient.Failure.message("The document changed during the rewrite. Nothing was applied.")
             }
+            guard transformRun == run else {
+                await takeBack(version)
+                _ = try? await client.acknowledge(requestId)
+                return
+            }
+            rewriteVersion = version
             if (try? await client.acknowledge(requestId)) != true, transformRun == run {
                 errorMessage = "The rewrite was saved, but Recto couldn’t close the request. Check recovery before rewriting again."
             }
-            guard transformRun == run else { return await takeBack(version) }
-            rewriteVersion = version
+            guard transformRun == run else { return }
             let pending = settings.aiTransformMode == .pending
             transformState = .done(output: output, warnings: warnings, awaitingDecision: pending)
             if !pending { sheet = nil }

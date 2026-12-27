@@ -823,6 +823,7 @@ public final class RectoAuth {
       expectedIdentity = nil
     }
 
+    onAccountEnd?()
     do {
       // The Convex client first, through the SDK's own `logout()`: it is the
       // only path that drops the FFI auth callback. Ending the Clerk session
@@ -834,12 +835,12 @@ public final class RectoAuth {
       // The text still has to go: a network error must not leave a signed-out
       // user's drafts readable on a shared Mac. One transaction, so ownership
       // never moves without the rows going with it.
-      try await purgeMirror(newOwner: nil)
+      try await store.purgeAndSetMirrorOwner(nil)
       await sessions?.invalidateAll()
       status = expectedIdentity == nil ? .signedOut : .loading
       throw error
     }
-    try await purgeMirror(newOwner: nil)
+    try await store.purgeAndSetMirrorOwner(nil)
     await sessions?.invalidateAll()
     status = expectedIdentity == nil ? .signedOut : .loading
   }
