@@ -32,7 +32,9 @@ A card has these other choices. `Undo` appears for a few seconds after you dismi
 2. Click a marked style issue or a mistake with no short correction. If you opened the card by hovering or using the arrows, choose `Suggest a rewrite`. A new request sends the draft, sentence and issue to OpenRouter and the model provider. LangSmith also receives the request and reply. If you use your own key, OpenRouter can charge your account.
 3. Compare up to three versions. Recto shows the changed words in bold. Choose one to replace that sentence. Undo restores it.
 
-You can ask as soon as you open a saved draft in Markdown or Vim. You do not need to edit it first. If the card offers the button instead, let the draft finish saving and choose `Suggest a rewrite`.
+If Markdown or Vim shows `_first_` where the saved version uses `*first*`, you can ask straight away. You do not need to edit the formatting.
+
+If the card offers the button instead, let the draft finish saving and choose `Suggest a rewrite`. A [reopened autosave or text from another window](../issues/assist-reads-drafts-it-did-not-save.md) can still differ from the last version. If Recto asks for an edit, check that these are the words you want to keep before you edit and try again.
 
 An edit in either window clears the suggestions from the open card. Click the mark again. If the sentence and issue still match, Recto reuses the answer without a new request. If the sentence occurs twice, click the copy you want to change. Switching documents, reloading the page or turning off Assist clears the saved answers.
 
