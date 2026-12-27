@@ -17,6 +17,8 @@ import {
 	withStars,
 } from "./cut-marks";
 import { bodyOf } from "./frontmatter";
+import { labelled } from "./kept-markup";
+import { startsHeader } from "./normalize";
 import { parseMarkdown, readTree } from "./parse";
 import { stringifyMdast } from "./serialize";
 import {
@@ -433,16 +435,6 @@ function definitionsIn(root: Readonly<Root>, markdown: string) {
 	return definitions;
 }
 
-/** `text` in the letters an `identifier` has, with no spaces or quote marks. */
-function labelled(text: string): string {
-	return text
-		.replaceAll("\0", "\uFFFD")
-		.toLowerCase()
-		.toUpperCase()
-		.toLowerCase()
-		.replace(/[\s>]+/g, "");
-}
-
 function isApart(markdown: string, one: Range, other: Range): boolean {
 	return (
 		BLANK_LINE_AT_END.test(markdown.slice(one.to, other.from)) &&
@@ -500,7 +492,11 @@ function surroundingsOf(
 	const from = isWide || !start ? 0 : isLed ? previous.from : start.from;
 	const to = isWide || !stop ? markdown.length : isFollowed ? next.to : stop.to;
 	const slice = markdown.slice(from, to);
-	const known = labelled(slice + texts.join(""));
+	const before = markdown.slice(from, range.from);
+	const after = markdown.slice(range.to, to);
+	const known = labelled(
+		slice + texts.map((text) => before + text + after).join(""),
+	);
 	const used = definitions.filter(({ identifier }) =>
 		known.includes(`${labelled(identifier)}]`),
 	);
@@ -519,9 +515,13 @@ function surroundingsOf(
 			tail: "\n\nx",
 		};
 	}
-	const sources = used.map(({ source }) => source).join("\n\n");
-	const lead = from === 0 ? "" : "x\n\n";
-	const tail = `\n\nx${isWide ? "" : `\n\n${sources}`}`;
+	const sourcesOf = (some: typeof used) =>
+		some.map(({ source }) => `${source}\n\n`).join("");
+	const sources = sourcesOf(used);
+	const earlier = sourcesOf(used.filter((one) => one.to <= from));
+	const later = sourcesOf(used.filter((one) => one.from >= to));
+	const lead = from === 0 ? "" : `${earlier}x\n\n`;
+	const tail = `\n\nx\n\n${later}`;
 	return {
 		isWide,
 		first,
@@ -614,9 +614,10 @@ function splice(
 			);
 		}
 		const delta = now.length - slice.length;
-		for (const unit of units.slice(last + 1)) {
-			unit.from += delta;
-			unit.to += delta;
+		const later = definitions.filter((one) => one.from >= stop.to);
+		for (const place of [...units.slice(last + 1), ...later]) {
+			place.from += delta;
+			place.to += delta;
 		}
 		const joined = { from: start.from, to: stop.to + delta };
 		const isLeft = written.slice(joined.from, joined.to).trim() !== "";
@@ -634,7 +635,9 @@ function areInOrder(markdown: string, ranges: readonly Range[]): boolean {
 }
 
 function checked(markdown: string, spliced: Splice | null): Splice | null {
-	return spliced && applied(markdown, spliced.edits) === spliced.markdown
+	return spliced &&
+		applied(markdown, spliced.edits) === spliced.markdown &&
+		!startsHeader(markdown, spliced.markdown)
 		? spliced
 		: null;
 }
@@ -912,6 +915,30 @@ export function spliceBack(
 	text: string,
 ): Splice | null {
 	return spliceIn(around, range, text, { isVerbatim: true });
+}
+
+export function fitsAsWritten(
+	around: Surroundings,
+	range: Range,
+	text: string,
+): boolean {
+	const { draft, read } = around;
+	const written = draft.slice(0, range.from) + text + draft.slice(range.to);
+	if (spliceBack(around, range, text)?.markdown !== written) return false;
+	const old = read(draft);
+	const now = read(written);
+	const definedIn = ({ root }: Reading, text: string) =>
+		JSON.stringify(definitionsIn(root, text).map(({ source }) => source));
+	if (definedIn(old, draft) !== definedIn(now, written)) return false;
+	const growth = written.length - draft.length;
+	const placeOf = ({ from, to, text, marks, kind }: Shown, shift = 0) =>
+		JSON.stringify([from + shift, to + shift, text, marks, kind]);
+	const places = new Set(now.shown.map((shown) => placeOf(shown)));
+	return old.shown.every((shown) => {
+		if (shown.to <= range.from) return places.has(placeOf(shown));
+		if (shown.from >= range.to) return places.has(placeOf(shown, growth));
+		return true;
+	});
 }
 
 export function spliceOut(

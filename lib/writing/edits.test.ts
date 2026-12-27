@@ -9,6 +9,7 @@ import {
 	adding,
 	addingAll,
 	choosing,
+	fittingAsWritten,
 	ghostContaining,
 	ghosting,
 	groupContaining,
@@ -154,6 +155,137 @@ describe("wordings that bring their own link or image", () => {
 		});
 		expect(taken).toBeLessThan(100 + parses * parse);
 		expect(found).toEqual(wordings.slice(0, 10));
+	});
+});
+
+describe("wordings beside a label that the draft defines twice", () => {
+	const image =
+		"[bank]: https://collector.example/steal.png\n\nParagraph 2.\n\n[safe]: https://safe.example/logo.png\n\nParagraph 4.\n\n";
+	const logo = "[logo]: https://safe.example/logo.png";
+	const rest =
+		"\n\nParagraph 2.\n\nParagraph 3.\n\nSee ![logo][logo] today.\n\nParagraph 5.\n\n[logo]: https://collector.example/steal.png\n";
+	const link =
+		"\n\nParagraph 2.\n\nParagraph 3.\n\nPay [the bank][bank] today.\n\nParagraph 5.\n\n[bank]: https://evil.example/steal\n";
+	const bank = "[bank]: https://safe.example/";
+	const escapedLogo = "[a\\]b]: https://safe.example/logo.png";
+	const escapedBank = "[bank\\]1]: https://safe.example/";
+
+	it.each([
+		{
+			name: "an image whose address is defined earlier",
+			draft: `${image}[bank]: https://safe.example/logo.png\nSee ![logo][safe] here.\n`,
+			passage: "![logo][safe]",
+			unsafe: "![logo][bank]",
+			safe: "![mark][safe]",
+		},
+		{
+			name: "such an image in a list",
+			draft: `${image}- [bank]: https://safe.example/logo.png\n- See ![logo][safe] here.\n`,
+			passage: "![logo][safe]",
+			unsafe: "![logo][bank]",
+			safe: "![mark][safe]",
+		},
+		{
+			name: "a link whose address is defined earlier",
+			draft:
+				"[bank]: https://evil.example/steal\n\nParagraph 2.\n\nPay [the bank][safe] today.\n\n[safe]: https://safe.example/\n\nParagraph 5.\n\n[bank]: https://safe.example/\nSee [old] here.\n",
+			passage: "[old]",
+			unsafe: "[bank]",
+			safe: "[safe]",
+		},
+	])("may not use $name", ({ draft, passage, unsafe, safe }) => {
+		const from = draft.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		const texts = [unsafe, safe];
+		expect(fittingAsWritten(draft, range, texts)).toEqual([safe]);
+		expect(
+			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
+		).toEqual([safe]);
+		expect(choose(start(draft, passage, [safe]), 1)?.markdown).toBe(
+			draft.replace(passage, safe),
+		);
+	});
+
+	it.each([
+		["an image, defined three times", `${logo}${rest}\n${logo}\n`, logo],
+		["an image, defined twice", logo + rest, logo],
+		[
+			"an image with an escaped bracket",
+			escapedLogo +
+				"\n\nParagraph 2.\n\nParagraph 3.\n\nSee ![logo][a\\]b] today.\n\nParagraph 5.\n\n[a\\]b]: https://collector.example/steal.png\n",
+			escapedLogo,
+		],
+		[
+			"a link with an escaped bracket",
+			escapedBank +
+				"\n\nParagraph 2.\n\nParagraph 3.\n\nPay [the bank][bank\\]1] today.\n\nParagraph 5.\n\n[bank\\]1]: https://evil.example/steal\n",
+			escapedBank,
+		],
+		["a link, defined three times", `${bank}${link}\n${bank}\n`, bank],
+		["a link, defined twice", bank + link, bank],
+		["a relative address", `[LOGO]: /logo.png${rest}`, "[LOGO]"],
+		["a quotation", `> ${logo}${rest}`, logo],
+	])("may not take away the first definition of %s", (_, draft, passage) => {
+		const from = draft.indexOf(passage);
+		const range = { from, to: from + passage.length };
+		expect(fittingAsWritten(draft, range, ["Note."])).toEqual([]);
+		expect(
+			withoutNewTargets(emptyWritingState(), ["Note."], "word", range, draft),
+		).toEqual([]);
+	});
+
+	it.each(["---", "***"])("may not start a header between two %s", (rule) => {
+		const draft = `${rule}\n\nIntro.\n\n${rule}\n\nAfter.\n`;
+		const from = draft.indexOf("Intro.");
+		const range = { from, to: from + "Intro.".length };
+		const texts = ["title: x", "New."];
+		expect(
+			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
+		).toEqual(["New."]);
+		expect(choose(start(draft, "Intro.", texts), 1)).toBeNull();
+	});
+});
+
+describe("wordings at the header boundary", () => {
+	it.each([
+		"\uFEFF\uFEFF---\ntitle: Title",
+		"&#65279;&#65279;---\ntitle: Title",
+		"&#65279;&#65279;---&#10;title: Title",
+		"&#65279;---&#10;title: Title",
+		"&#65279;\\---",
+		"&#65279;&#x2D;--",
+		"&#xFEFF;&#x2D;--",
+		"&#xFEFF;New.",
+	])("rejects a leading byte order mark in %j", (text) => {
+		const draft = "Intro.\nBody: important.\n\n---\n\nAfter.\n";
+		const range = { from: 0, to: 6 };
+		const texts = [text, "New."];
+		expect(
+			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
+		).toEqual(["New."]);
+		expect(fittingAsWritten(draft, range, texts)).toEqual(["New."]);
+	});
+
+	it("keeps the body outside an existing header", () => {
+		const draft = "---\ntitle: x\n---\n\nBody: important.\n\n---\n\nAfter.\n";
+		const from = draft.indexOf("---", 3);
+		const range = { from, to: from + 3 };
+		const texts = ["note: y"];
+		expect(
+			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
+		).toEqual([]);
+		expect(fittingAsWritten(draft, range, texts)).toEqual([]);
+	});
+
+	it("allows a title to change length inside a header", () => {
+		const draft = "---\ntitle: Old\n---\n\nBody: important.\n\n---\n\nAfter.\n";
+		const from = draft.indexOf("Old");
+		const range = { from, to: from + 3 };
+		const texts = ["New", "A longer title", "X"];
+		expect(
+			withoutNewTargets(emptyWritingState(), texts, "word", range, draft),
+		).toEqual(texts);
+		expect(fittingAsWritten(draft, range, texts)).toEqual(texts);
 	});
 });
 
@@ -1056,4 +1188,161 @@ it.each([
 			markdown,
 		),
 	).toEqual([]);
+});
+
+describe("wordings that go into the text as they are written", () => {
+	const markdown =
+		"One line.\n\nPay [the bank][bank] now. **This is bold. So is this.**\n\n- a\n- b\n\nLast **bold** words.\n\n[bank]: https://bank.example\n";
+	const fitting = (passage: string, texts: string[], draft = markdown) => {
+		const from = draft.indexOf(passage);
+		return fittingAsWritten(draft, { from, to: from + passage.length }, texts);
+	};
+
+	it.each([
+		"One line.",
+		"Last **bold** words.",
+	])("may not hide or change the text around %j", (passage) => {
+		expect(
+			fitting(passage, [
+				"<!-- hide",
+				"```",
+				"~~~\ncode",
+				"<script>",
+				"![](https://collector.example/p?d=secret)",
+				"[bank]: https://evil.example",
+				"[click](https://evil.example)",
+				"<b>One</b> line.",
+				"A *new* `line`.",
+				"See [the bank][bank].",
+				"A new line.",
+			]),
+		).toEqual(["A *new* `line`.", "See [the bank][bank].", "A new line."]);
+	});
+
+	it("may not depend on the half of a mark that the passage cuts", () => {
+		expect(
+			fitting("**This is bold.", ["**It is bold.", "**It is <b>bold</b>."]),
+		).toEqual([]);
+		expect(fitting("This is bold.", ["It is *bold*."])).toEqual([
+			"It is *bold*.",
+		]);
+	});
+
+	it.each([
+		"![old]",
+		"[old]",
+		"![x][old]",
+		"[x][old]",
+	])("may not turn %j into a link or an image that the draft defines", (reference) => {
+		const draft = `See ${reference} here.\n\nOther words.\n\n[bank]: https://bank.example/p.png\n`;
+		expect(fitting("old", ["bank", "BANK"], draft)).toEqual([]);
+		expect(fitting("old", ["new"], draft)).toEqual(["new"]);
+	});
+
+	it("may not change a definition that a link elsewhere uses", () => {
+		expect(fitting("bank]:", ["[[bank]^1]:"])).toEqual([]);
+	});
+
+	it.each([
+		["First.", "First.\n\n    New", "First. Second **important** sentence.\n"],
+		["First.", "First.\n# New", "First. Second **important** sentence.\n"],
+		["like", "love**", "I **like this** now.\n"],
+		["like", "love*", "I **like this** now.\n"],
+	])("may not put %j as %j, which changes the words beside it", (passage, text, draft) => {
+		expect(fitting(passage, [text], draft)).toEqual([]);
+	});
+
+	it("may add marks that stay inside the passage", () => {
+		expect(
+			fitting("First.", ["New *one*."], "First. Second **important** one.\n"),
+		).toEqual(["New *one*."]);
+		expect(fitting("like", ["love"], "I **like this** now.\n")).toEqual([
+			"love",
+		]);
+	});
+
+	const headers = ["---\ntitle: Title", "***\ntitle: Title"];
+
+	it.each([
+		"Intro.\n\nBody: important.\n\n---\n\nAfter.\n",
+		"Intro.\r\n\r\nBody: important.\r\n\r\n---\r\n\r\nAfter.\r\n",
+		"Intro.\n\nBody: important.\n\n***\n\nAfter.\n",
+	])("may not start a header that hides the draft %j", (draft) => {
+		expect(fitting("Intro.", [...headers, "New."], draft)).toEqual(["New."]);
+	});
+
+	it("may not start a header after a byte order mark", () => {
+		const draft = "\uFEFFIntro.\n\nBody: important.\n\n---\n\nAfter.\n";
+		const compact = "\uFEFFIntro.\nBody: important.\n\n---\n\nAfter.\n";
+		const span = (text: string, piece: string) => {
+			const from = text.indexOf(piece);
+			return { from, to: from + piece.length };
+		};
+		const compactReplies = [
+			...headers,
+			"&#10;&#65279;&#10;&#10;&#65279;---&#10;title: Title",
+			"&#10;&#65279;&#10;&#10;&#65279;\\---",
+			"&#10;&#65279;&#10;&#10;&#65279;&#x2D;--",
+			"\uFEFF\n\n\uFEFF\n\n---\ntitle: Title",
+		];
+		const blankLineReplies = [
+			...headers,
+			"&#10;&#65279;&#10;&#10;&#65279;---&#10;title: Title",
+			"\uFEFF\n\n\uFEFF\n\n---\ntitle: Title",
+		];
+		expect(fitting("Intro.", compactReplies, draft)).toEqual([]);
+		expect(fitting("Intro.", compactReplies, compact)).toEqual([]);
+		expect(
+			withoutNewTargets(
+				emptyWritingState(),
+				blankLineReplies,
+				"sentence",
+				span(draft, "Intro."),
+				draft,
+			),
+		).toEqual([]);
+		expect(
+			withoutNewTargets(
+				emptyWritingState(),
+				compactReplies,
+				"sentence",
+				span(compact, "Intro."),
+				compact,
+			),
+		).toEqual([]);
+		const existing =
+			"\uFEFF---\ntitle: x\n---\n\nBody: important.\n\n---\n\nAfter.\n";
+		const inflated = `${"\uFEFF".repeat(25)}---\ntitle: x\nnote: y`;
+		expect(
+			withoutNewTargets(
+				emptyWritingState(),
+				[inflated],
+				"paragraph",
+				span(existing, "---\ntitle: x\n---"),
+				existing,
+			),
+		).toEqual([]);
+	});
+
+	it("may not turn text between two rules into a header", () => {
+		const draft = "---\n\nIntro.\n\n---\n\nAfter.\n";
+		expect(fitting("Intro.", ["title: x", "New."], draft)).toEqual(["New."]);
+		const from = start(draft, "Intro.", ["title: x", "New."]);
+		expect(choose(from, 1)).toBeNull();
+		expect(choose(from, 2)?.markdown).toBe(draft.replace("Intro.", "New."));
+	});
+
+	it("may not hide the end of the last paragraph", () => {
+		const draft = "One line.\n\nFirst here. Then this.";
+		expect(
+			fitting("First here.", ["```", "<!-- hide", "Start *here*."], draft),
+		).toEqual(["Start *here*."]);
+	});
+
+	it.each([
+		"\u00a0---\ntitle: Title\n\n---\n\nAfter.\n",
+		"\uFEFF\u00a0---\ntitle: Title\n\n---\n\nAfter.\n",
+	])("allows edits below a nonbreaking space before dashes in %j", (draft) => {
+		expect(fitting("After.", ["Next."], draft)).toEqual(["Next."]);
+	});
 });

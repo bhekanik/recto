@@ -5,6 +5,7 @@ import {
 	changedPassages,
 	type KnownText,
 } from "./changed-passage";
+import { addsHeader, hasHeader } from "./frontmatter";
 import { readTree } from "./parse";
 import { stringifyMdast, writeBeforeNext } from "./serialize";
 
@@ -40,6 +41,26 @@ export function normalizeMarkdown(markdown: string): string {
 		stringifyMdast(root);
 	if (written === markdown) normal = { markdown, starts };
 	return written;
+}
+
+export function startsHeader(old: string, written: string): boolean {
+	if (/^\p{L}/u.test(written)) return false;
+	if (addsHeader(old, written)) return true;
+	if (hasHeader(written)) return false;
+	let current = written;
+	for (let step = 0; step < 6; step += 1) {
+		const normalized = normalizeMarkdown(current);
+		if (addsHeader(old, normalized) || addsHeader(written, normalized)) {
+			return true;
+		}
+		const stripped = normalized.replace(/^[ \t\r\n\f\uFEFF]+/, "");
+		if (addsHeader(old, stripped) || addsHeader(written, stripped)) {
+			return true;
+		}
+		if (stripped === current) return false;
+		current = stripped;
+	}
+	return true;
 }
 
 let latest: { saved: string; shown: string } | null = null;

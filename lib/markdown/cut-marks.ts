@@ -376,7 +376,7 @@ function joining(
 		end - head.length,
 	);
 	const tail = inLine(markdown.slice(start));
-	const rights = marksAt(tail, 2, "after", start - 2);
+	const rights = marksAt(`${tail}\n\n${definitions}`, 2, "after", start - 2);
 	const keys = (marks: Mark[]) =>
 		marks
 			.map(({ key }) => key)

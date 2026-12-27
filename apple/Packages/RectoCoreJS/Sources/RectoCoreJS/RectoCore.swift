@@ -308,11 +308,53 @@ public final class RectoCore: @unchecked Sendable {
             let result = try Self.call(
                 engine, "transformWarnings",
                 [.string(original), .string(rewritten), presetId.map(Argument.string) ?? .null])
-            guard result.isArray, let elements = result.toArray() as? [String] else {
-                throw RectoCoreError.unexpectedResult(call: "transformWarnings", detail: "a non-string array")
-            }
-            return elements
+            return try Self.strings(result, from: "transformWarnings")
         }
+    }
+
+    public func passage(in markdown: String, range: NSRange) async throws -> String {
+        try await string("passage", [.string(markdown)] + Self.bounds(range))
+    }
+
+    public func applyRewrite(
+        _ replacement: String, to markdown: String, range: NSRange
+    ) async throws -> RewriteResult {
+        try await run("applyRewrite") { engine in
+            let result = try Self.call(
+                engine, "applyRewrite",
+                [.string(markdown)] + Self.bounds(range) + [.string(replacement)])
+            guard let fields = result.toDictionary(), let isApplied = fields["ok"] as? Bool else {
+                throw RectoCoreError.unexpectedResult(call: "applyRewrite", detail: "a malformed result")
+            }
+            if isApplied, let next = fields["markdown"] as? String { return .applied(next) }
+            if !isApplied, let refusal = (fields["reason"] as? String).flatMap(RewriteResult.Refusal.init) {
+                return .refused(refusal)
+            }
+            throw RectoCoreError.unexpectedResult(call: "applyRewrite", detail: "a malformed result")
+        }
+    }
+
+    public func fittingWordings(
+        _ wordings: [String], in markdown: String, range: NSRange
+    ) async throws -> [String] {
+        try await run("fittingWordings") { engine in
+            let result = try Self.call(
+                engine, "fittingWordings",
+                [.string(markdown)] + Self.bounds(range) + [.strings(wordings)])
+            return try Self.strings(result, from: "fittingWordings")
+        }
+    }
+
+    private static func bounds(_ range: NSRange) -> [Argument] {
+        let end = range.location == NSNotFound ? NSNotFound : NSMaxRange(range)
+        return [.integer(range.location), .integer(end)]
+    }
+
+    private static func strings(_ result: JSValue, from call: String) throws -> [String] {
+        guard result.isArray, let elements = result.toArray() as? [String] else {
+            throw RectoCoreError.unexpectedResult(call: call, detail: "a non-string array")
+        }
+        return elements
     }
 
     /// Consecutive written days counting back from `today`, which is a local
@@ -333,6 +375,7 @@ public final class RectoCore: @unchecked Sendable {
     private enum Argument: Sendable {
         case string(String)
         case strings([String])
+        case integer(Int)
         case days([WritingDay])
         case null
 
@@ -341,6 +384,7 @@ public final class RectoCore: @unchecked Sendable {
             case .null: return NSNull()
             case .string(let value): return value
             case .strings(let values): return values
+            case .integer(let value): return value
             case .days(let days):
                 return days.map { ["date": $0.date, "words": $0.words] as [String: Any] }
             }

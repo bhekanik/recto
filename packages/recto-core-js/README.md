@@ -32,6 +32,9 @@ Evaluating the bundle defines one global, `RectoCore`:
 | `htmlFromMarkdown` | `(md: string) => string` | `lib/preview/render.ts` — the **sanitized** preview pipeline |
 | `markdownFromHtml` | `(html: string) => string` | smart paste; rehype-parse, no DOM |
 | `lint` | `(md: string, categories?: string[]) => Promise<LintIssue[]>` | see below |
+| `passage` | `(md: string, from: number, to: number) => string` | the selected text with each mark that the selection cuts closed; send this text, not the raw slice, when the reply goes to `applyRewrite` |
+| `applyRewrite` | `(md: string, from: number, to: number, replacement: string) => { ok: true, markdown } \| { ok: false, reason }` | `lib/ai/apply-transform.ts`; UTF-16 offsets. `reason` is `"empty"`, `"cannot_splice"` or `"target_added"`. Never fall back to a plain replace |
+| `fittingWordings` | `(md: string, from: number, to: number, wordings: string[]) => string[]` | the wordings that can take the place of the range as they are written, with no new link, image, note or HTML and no change around them |
 | `streak` | `(days: {date,words}[], today: string) => number` | dates are local `"YYYY-MM-DD"` and are validated |
 
 `htmlFromMarkdown` is the preview renderer, not `lib/export/html.ts`. The export

@@ -8,6 +8,11 @@
  * deliberately NOT reachable from here (see README).
  */
 
+import {
+	applyRewrite,
+	type Rewrite,
+	type TransformRange,
+} from "@/lib/ai/apply-transform";
 import { type Chunk, chunk } from "@/lib/ai/chunk";
 import type { TransformPresetId } from "@/lib/ai/instructions";
 import { transformWarnings } from "@/lib/ai/transform-checks";
@@ -21,9 +26,11 @@ import {
 	splitFrontmatter,
 } from "@/lib/markdown/frontmatter";
 import { normalizeMarkdown } from "@/lib/markdown/normalize";
+import { passageIn } from "@/lib/markdown/splice";
 import { extractOutline, type OutlineHeading } from "@/lib/outline/extract";
 import { renderPreviewHtml } from "@/lib/preview/render";
 import { currentStreak, type DailyStat } from "@/lib/stats/streak";
+import { fittingAsWritten } from "@/lib/writing/edits";
 
 import { labReview } from "./lab";
 
@@ -66,6 +73,23 @@ function requireFiniteNumber(value: unknown, fn: string, arg: string): number {
 		throw new TypeError(`RectoCore.${fn}: ${arg} must be a finite number`);
 	}
 	return value;
+}
+
+function requireRange(
+	markdown: string,
+	from: unknown,
+	to: unknown,
+	fn: string,
+): TransformRange {
+	const start = requireFiniteNumber(from, fn, "from");
+	const end = requireFiniteNumber(to, fn, "to");
+	if (!Number.isInteger(start) || !Number.isInteger(end)) {
+		throw new TypeError(`RectoCore.${fn}: from and to must be integers`);
+	}
+	if (start < 0 || start > end || end > markdown.length) {
+		throw new RangeError(`RectoCore.${fn}: from and to must be in markdown`);
+	}
+	return { from: start, to: end };
 }
 
 const CATEGORY_SET = new Set<string>(ALL_CATEGORIES);
@@ -184,6 +208,46 @@ const RectoCore = {
 			// which is exactly the free-text behaviour.
 			presetId: (presetId ?? undefined) as TransformPresetId | undefined,
 		});
+	},
+
+	passage(markdown: string, from: number, to: number): string {
+		const draft = requireString(markdown, "passage", "markdown");
+		return passageIn(draft, requireRange(draft, from, to, "passage"));
+	},
+
+	applyRewrite(
+		markdown: string,
+		from: number,
+		to: number,
+		replacement: string,
+	): Rewrite {
+		const draft = requireString(markdown, "applyRewrite", "markdown");
+		return applyRewrite(
+			draft,
+			requireRange(draft, from, to, "applyRewrite"),
+			requireString(replacement, "applyRewrite", "replacement"),
+		);
+	},
+
+	fittingWordings(
+		markdown: string,
+		from: number,
+		to: number,
+		wordings: readonly string[],
+	): string[] {
+		const draft = requireString(markdown, "fittingWordings", "markdown");
+		if (!Array.isArray(wordings)) {
+			throw new TypeError(
+				"RectoCore.fittingWordings: wordings must be an array",
+			);
+		}
+		return fittingAsWritten(
+			draft,
+			requireRange(draft, from, to, "fittingWordings"),
+			wordings.map((text, i) =>
+				requireString(text, "fittingWordings", `wordings[${i}]`),
+			),
+		);
 	},
 
 	/** Current writing streak in days, counting back from `today` ("YYYY-MM-DD"). */

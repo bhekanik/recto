@@ -10,7 +10,7 @@ import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
 import type { HistoryController } from "@/lib/history/use-document-history";
 import { normalizeMarkdown } from "@/lib/markdown";
 import { targetKeeper } from "@/lib/markdown/kept-markup";
-import { isShownFormOf } from "@/lib/markdown/normalize";
+import { isShownFormOf, startsHeader } from "@/lib/markdown/normalize";
 import type { AiTransformMode } from "@/lib/studio/use-studio-settings";
 import { applyTransform, type TransformRange } from "./apply-transform";
 import { requireConvexSiteUrl } from "./convex-http";
@@ -102,6 +102,7 @@ type TransformCommitController = Pick<
 type TransformCommitResult =
 	| { status: "source-changed" }
 	| { status: "target-added" }
+	| { status: "unusable" }
 	| {
 			status: "committed";
 			nodeId: string | null;
@@ -124,6 +125,9 @@ function commitTransformAtCurrentSource(args: {
 	const sourceNodeId = args.controller.getHeadNodeId();
 	if (!sourceNodeId || args.getMarkdown() !== args.sourceMarkdown) {
 		return { status: "source-changed" };
+	}
+	if (startsHeader(args.sourceMarkdown, args.nextMarkdown)) {
+		return { status: "unusable" };
 	}
 	const aiMarkdown = normalizeMarkdown(args.nextMarkdown);
 	if (!targetKeeper(args.sourceMarkdown)(aiMarkdown)) {
@@ -149,11 +153,7 @@ export async function commitTransformAfterAcknowledgement(args: {
 	isCurrent: () => boolean;
 	nextMarkdown: string | null;
 	origin: string;
-}): Promise<
-	| TransformCommitResult
-	| { status: "acknowledgement-failed" }
-	| { status: "unusable" }
-> {
+}): Promise<TransformCommitResult | { status: "acknowledgement-failed" }> {
 	try {
 		if (!(await args.acknowledge())) {
 			return { status: "acknowledgement-failed" };
@@ -962,6 +962,16 @@ export function useAiTransform(args: {
 				nextMarkdown,
 				origin: `ai:${unresolved.instructionLabel}`,
 			});
+			if (commit.status === "unusable") {
+				unresolvedRef.current = null;
+				setState({
+					...INITIAL,
+					status: "error",
+					error:
+						"The transform finished, but its selection could not be restored.",
+				});
+				return;
+			}
 			if (commit.status === "target-added") {
 				unresolvedRef.current = null;
 				setState({

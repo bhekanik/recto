@@ -1,11 +1,8 @@
 import { dump, load } from "js-yaml";
 import type { Root } from "mdast";
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
 
 import { headerOf } from "./header";
-import { parseMarkdown } from "./parse";
+import { parseMarkdown, parseWithoutHeader } from "./parse";
 
 /** The header/metadata fields Recto surfaces from YAML frontmatter. */
 export type DocumentMeta = {
@@ -117,7 +114,35 @@ export function splitFrontmatter(markdown: string): SplitDocument {
 	};
 }
 
-const bodyParser = unified().use(remarkParse).use(remarkGfm);
+function headerText(markdown: string): string {
+	const { frontmatter } = splitFrontmatter(markdown.replace(/^\uFEFF+/, ""));
+	return /[^\s-]/.test(frontmatter) ? frontmatter.trimEnd() : "";
+}
+
+export function hasHeader(markdown: string): boolean {
+	return headerText(markdown) !== "";
+}
+
+function leadingBoms(markdown: string): number {
+	let count = 0;
+	while (markdown.charCodeAt(count) === 0xfeff) count += 1;
+	return count;
+}
+
+export function addsHeader(old: string, changed: string): boolean {
+	const oldBoms = leadingBoms(old);
+	const changedBoms = leadingBoms(changed);
+	if (changedBoms > oldBoms) return true;
+	const after = headerText(changed);
+	if (!after) return false;
+	const before = headerText(old);
+	if (!before) return true;
+	return (
+		before !== after &&
+		changed.length - changedBoms - after.length <
+			old.length - oldBoms - before.length
+	);
+}
 
 const bodies = new WeakMap<Root, Root>();
 
@@ -129,7 +154,7 @@ export function bodyOf(root: Root, markdown: string): Root {
 	if (known) return known;
 	const body = parseHeader(first.value)
 		? { ...root, children }
-		: bodyParser.parse(markdown);
+		: parseWithoutHeader(markdown);
 	bodies.set(root, body);
 	return body;
 }
