@@ -32,8 +32,12 @@ import { CANONICAL_STRINGIFY, normalizeMarkdown } from "@/lib/markdown";
 import { flagPlaceIn } from "@/lib/markdown/flag-place";
 import { findFlags } from "@/lib/markdown/flags";
 import { visibleText } from "@/lib/markdown/visible-text";
+import type { Issue } from "@/lib/proofing/types";
+import { toast } from "@/lib/ui/toast";
 import type { LabMarksDetail, LabReview } from "./lab";
+import type { Rewrites } from "./rewrites";
 
+vi.mock("@/lib/ui/toast", () => ({ toast: vi.fn() }));
 const runReview = vi.fn();
 vi.mock("convex/react", () => ({
 	useAction: () => runReview,
@@ -160,8 +164,10 @@ const open = async (mode: Mode, text: string) =>
 	mode === "rich" ? openRich(text) : openCode(mode, text);
 
 const SAVED = {
-	getHeadNodeId: () => "node",
-	flush() {},
+	getHeadNodeId: (): string | null => "node",
+	flush(_?: { typedOnly?: boolean }) {},
+	hasPendingDraft: () => false,
+	getHeldText: () => null,
 	hasPendingWrites: false,
 	hasQueuedWrites: () => false,
 };
@@ -174,8 +180,11 @@ function mountLab({ handle, mode }: Surface, controller = SAVED) {
 		activePaneId: "pane",
 		activeMode: mode,
 		enabled: true,
-		headNodeId: "node",
-		getController: () => controller,
+		projectionGeneration: "shown",
+		getController: () => ({
+			getRecordedText: () => handle.getCanonicalMarkdown(),
+			...controller,
+		}),
 		alternatives: { keep: async () => {}, targets: null },
 	} as unknown as Parameters<typeof useLab>[0];
 	const Harness = () => {
@@ -765,4 +774,238 @@ it("reads the text at the node saved for it, also when the writer types during t
 			sourceHash: await sha256Text("A third pillar."),
 		}),
 	);
+});
+
+const rangeOf = (markdown: string, from = markdown.indexOf("various")) => ({
+	from,
+	to: from + "various".length,
+});
+
+const SEEN =
+	"Before it.\n\n- One thing. The _film_ explores [love](https://a.b) in its various forms. After.";
+
+it.each(MODES)("rewrites the marked sentence in %s", async (mode) => {
+	const surface = await open(mode, SEEN);
+	const markdown = surface.handle.getCanonicalMarkdown();
+	Object.assign(surface.handle, {
+		checks: { rangeIn: () => rangeOf(markdown) },
+	});
+	const commitWriting = vi.fn();
+	const lab = mountLab(surface, {
+		...SAVED,
+		nodes: [],
+		materializeAt: () => markdown,
+		commitWriting,
+	} as typeof SAVED);
+	runReview.mockResolvedValueOnce({
+		rewrites: [
+			"The _film_ explores love.",
+			"The film explores [love](https://a.b) in its forms.",
+		],
+	});
+	const issue = { id: "x", text: "various", message: "Vague." } as Issue;
+	const answer: { current: Rewrites | null } = { current: null };
+	await act(async () => {
+		answer.current = await lab().rewriteIssue(issue, { isQuiet: true });
+	});
+	const passage =
+		"The _film_ explores [love](https://a.b) in its various forms.";
+	expect(runReview).toHaveBeenLastCalledWith(
+		expect.objectContaining({
+			passage,
+			passageFrom: markdown.indexOf(passage),
+			problem: "Vague. (various)",
+		}),
+	);
+	const text = "The film explores [love](https://a.b) in its forms.";
+	expect(answer.current?.texts).toEqual([text]);
+	if (!answer.current) throw new Error("no answer");
+	expect(lab().applyRewrite(answer.current, text)).toBe(true);
+	expect(commitWriting).toHaveBeenCalledWith(
+		expect.any(String),
+		markdown.replace(passage, text),
+	);
+	surface.type("various", "many");
+	expect(lab().applyRewrite(answer.current, text)).toBe(false);
+	expect(commitWriting).toHaveBeenCalledOnce();
+});
+
+describe("a click on a marked word", () => {
+	const issue = { id: "x", text: "various", message: "Vague." } as Issue;
+	const COPY = "It has various forms.";
+	const NEEDS_EDIT =
+		"Assist cannot read this draft until you edit it once. Change a word, then try again.";
+
+	async function mount(shown: string, saved: string | null, clickedAt = 0) {
+		const surface = await open("raw", shown);
+		const at = shown.indexOf("various", clickedAt);
+		Object.assign(surface.handle, {
+			checks: { rangeIn: () => rangeOf(shown, at) },
+		});
+		const draft = { saved, isTyped: false };
+		const flush = vi.fn((_?: { typedOnly?: boolean }) => {
+			if (!draft.isTyped) return;
+			draft.isTyped = false;
+			draft.saved = surface.handle.getCanonicalMarkdown();
+		});
+		const commitWriting = vi.fn();
+		const lab = mountLab(surface, {
+			...SAVED,
+			nodes: [],
+			materializeAt: () => shown,
+			getRecordedText: () => draft.saved,
+			hasPendingDraft: () => draft.isTyped,
+			flush,
+			commitWriting,
+		} as typeof SAVED);
+		runReview.mockReset();
+		runReview.mockResolvedValue({ rewrites: ["It has forms."] });
+		vi.mocked(toast).mockClear();
+		const ask = async (isQuiet = true) => {
+			const answer: { current: Rewrites | null } = { current: null };
+			await act(async () => {
+				answer.current = await lab().rewriteIssue(issue, { isQuiet });
+			});
+			return answer.current;
+		};
+		return { surface, lab, draft, flush, commitWriting, ask };
+	}
+
+	it("asks about the copy that was clicked", async () => {
+		const markdown = `${COPY}\n\nNew section.\n\n${COPY}`;
+		const from = markdown.lastIndexOf(COPY);
+		const { ask, flush } = await mount(markdown, markdown, from);
+		expect(await ask()).toEqual({
+			documentId: "document",
+			draft: markdown,
+			passage: COPY,
+			from,
+			texts: ["It has forms."],
+		});
+		expect(runReview).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				sourceNodeId: "node",
+				sourceHash: await sha256Text(markdown),
+				passage: COPY,
+				passageFrom: from,
+			}),
+		);
+		expect(flush).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["is in another form", "A _first_ one.\n\n", "A *first* one.\n\n"],
+		["is older than the words on screen", "Held words.\n\n", ""],
+	])("sends and stores nothing when the saved draft %s", async (_how, shown, saved) => {
+		const { ask, draft } = await mount(shown + COPY, saved + COPY);
+		expect(await ask()).toBeNull();
+		expect(toast).not.toHaveBeenCalled();
+		expect(await ask(false)).toBeNull();
+		expect(toast).toHaveBeenCalledExactlyOnceWith(NEEDS_EDIT, "info");
+		expect(draft.saved).toBe(saved + COPY);
+		expect(runReview).not.toHaveBeenCalled();
+	});
+
+	it("stores typed words for the button, and waits for them after a click", async () => {
+		const { ask, draft, flush } = await mount(`${COPY} Typed.`, COPY);
+		draft.isTyped = true;
+		expect((await ask(false))?.texts).toEqual(["It has forms."]);
+		expect(flush).toHaveBeenCalledWith({ typedOnly: true });
+		expect(draft.saved).toBe(`${COPY} Typed.`);
+
+		draft.saved = COPY;
+		draft.isTyped = true;
+		flush.mockClear();
+		runReview.mockClear();
+		setTimeout(() => {
+			draft.isTyped = false;
+			draft.saved = `${COPY} Typed.`;
+		}, 150);
+		expect((await ask())?.texts).toEqual(["It has forms."]);
+		expect(flush).not.toHaveBeenCalled();
+		expect(runReview).toHaveBeenCalledOnce();
+	});
+
+	it("shows nothing when the draft changed while Assist wrote", async () => {
+		const { ask, surface } = await mount(COPY, COPY);
+		runReview.mockImplementationOnce(async () => {
+			surface.type("forms", "shapes");
+			return { rewrites: ["It has forms."] };
+		});
+		expect(await ask()).toBeNull();
+	});
+
+	it.each([
+		[
+			"the clicked copy was edited",
+			(one: string) => one.replace("various forms", "many shapes"),
+		],
+		[
+			"the clicked copy was edited and another one added",
+			(one: string) =>
+				`${one.replace("various forms", "many shapes")}\n\n${COPY}`,
+		],
+		["a copy came before it", (one: string) => `${COPY}\n\n${one}`],
+		["only another paragraph was edited", (one: string) => `${one}\n\nMore.`],
+	])("replaces and stores nothing when %s", async (_what, edit) => {
+		const markdown = `${COPY}\n\n${COPY}`;
+		const { ask, lab, surface, flush, commitWriting } = await mount(
+			markdown,
+			markdown,
+		);
+		const answer = await ask();
+		if (!answer) throw new Error("no answer");
+		const edited = edit(markdown);
+		surface.type(markdown, edited);
+		expect(lab().applyRewrite(answer, "It has forms.")).toBe(false);
+		expect(toast).toHaveBeenCalledExactlyOnceWith(
+			"The draft changed, so nothing was replaced. Ask for new suggestions.",
+			"info",
+		);
+		expect(surface.read()).toBe(edited);
+		expect(flush).not.toHaveBeenCalled();
+		expect(commitWriting).not.toHaveBeenCalled();
+	});
+
+	it("does not use an answer in another document with the same words", async () => {
+		const { ask, lab, commitWriting } = await mount(COPY, COPY);
+		const answer = await ask();
+		if (!answer) throw new Error("no answer");
+		expect(answer.documentId).toBe("document");
+		const elsewhere = { ...answer, documentId: "another" };
+		expect(lab().applyRewrite(elsewhere, "It has forms.")).toBe(false);
+		expect(commitWriting).not.toHaveBeenCalled();
+		expect(lab().applyRewrite(answer, "It has forms.")).toBe(true);
+	});
+
+	it.each([
+		[
+			"**It has forms.",
+			"**It has forms.**",
+			"**It has forms.** **It ends** here.",
+		],
+		["It has forms.", "It has forms.", "It has forms. **It ends** here."],
+	])("closes the bold that %s cuts", async (text, closed, written) => {
+		const markdown = "**It has various forms. It ends** here.";
+		const { ask, lab, commitWriting } = await mount(markdown, markdown);
+		runReview.mockResolvedValueOnce({ rewrites: [text] });
+		const answer = await ask();
+		expect(answer?.texts).toEqual([closed]);
+		if (!answer) throw new Error("no answer");
+		expect(lab().applyRewrite(answer, closed)).toBe(true);
+		expect(commitWriting).toHaveBeenCalledWith(expect.any(String), written);
+	});
+
+	it("shows and makes no rewrite that breaks or leaves a mark", async () => {
+		const markdown = `${COPY} Use \`code\` now.`;
+		const { ask, lab, commitWriting } = await mount(markdown, markdown);
+		runReview.mockResolvedValueOnce({
+			rewrites: ["It has `forms.", "*It has forms.", "It has forms."],
+		});
+		const answer = await ask();
+		expect(answer?.texts).toEqual(["It has forms."]);
+		if (!answer) throw new Error("no answer");
+		expect(lab().applyRewrite(answer, "It has `forms.")).toBe(false);
+		expect(commitWriting).not.toHaveBeenCalled();
+	});
 });

@@ -21,6 +21,7 @@ import {
 } from "@/lib/proofing/actions";
 import {
 	type ActiveCheck,
+	askForRewrite,
 	hasFailed,
 	openFirstIssue,
 	openOneOf,
@@ -63,7 +64,6 @@ const section =
 	"flex flex-col gap-[var(--space-2)] border-t border-[var(--color-line)] pt-[var(--space-3)]";
 
 type OnGoTo = (go: () => void) => void;
-type OnRewrite = (issue: Issue) => void;
 
 function engineNote(engine: EngineState, spellcheck: boolean): string | null {
 	if (engine === "loading") return "Loading the checks. This happens once.";
@@ -108,14 +108,14 @@ function GroupRow({
 	openId,
 	followsOpen,
 	onGoTo,
-	onRewrite,
+	canRewrite,
 }: {
 	group: IssueGroup;
 	check: ActiveCheck;
 	openId: string | null;
 	followsOpen: boolean;
 	onGoTo: OnGoTo;
-	onRewrite?: OnRewrite;
+	canRewrite: boolean;
 }) {
 	const { issues, first, sharedFix } = group;
 	const { addToDictionary } = useStudioSettingsContext();
@@ -191,6 +191,15 @@ function GroupRow({
 							{fixLabel(fix)}
 						</Button>
 					))}
+				{canRewrite && !many && !word && first.fixes.length === 0 && (
+					<Button
+						size="xs"
+						variant="outline"
+						onClick={() => onGoTo(() => askForRewrite(first))}
+					>
+						Suggest a rewrite
+					</Button>
+				)}
 				{!many && first.fixes.length === 0 && (
 					<Button
 						size="xs"
@@ -236,11 +245,6 @@ function GroupRow({
 						Add to dictionary
 					</Button>
 				)}
-				{onRewrite && first.category === "readability" && (
-					<Button size="xs" variant="ghost" onClick={() => onRewrite(first)}>
-						Suggest rewrites
-					</Button>
-				)}
 				<Button
 					size="xs"
 					variant="ghost"
@@ -261,13 +265,13 @@ function CategorySection({
 	issues,
 	check,
 	onGoTo,
-	onRewrite,
+	canRewrite,
 }: {
 	category: IssueCategory;
 	issues: readonly Issue[];
 	check: ActiveCheck;
 	onGoTo: OnGoTo;
-	onRewrite?: OnRewrite;
+	canRewrite: boolean;
 }) {
 	const { open } = useActiveCheck();
 	const id = useId();
@@ -300,7 +304,7 @@ function CategorySection({
 						openId={open?.id ?? null}
 						followsOpen={open?.by !== "hover"}
 						onGoTo={onGoTo}
-						onRewrite={onRewrite}
+						canRewrite={canRewrite}
 					/>
 				))}
 			</ul>
@@ -494,12 +498,12 @@ function CheckSettings() {
 
 export function CheckPanel({
 	isPreview,
-	onRewrite,
+	canRewrite,
 	onProofread,
 	onGoTo,
 }: {
 	isPreview: boolean;
-	onRewrite?: OnRewrite;
+	canRewrite: boolean;
 	onProofread?: () => void;
 	onGoTo: OnGoTo;
 }) {
@@ -593,7 +597,7 @@ export function CheckPanel({
 								issues={found}
 								check={check}
 								onGoTo={onGoTo}
-								onRewrite={onRewrite}
+								canRewrite={canRewrite}
 							/>
 						)
 					);

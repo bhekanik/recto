@@ -4,9 +4,19 @@ import type { AlternativeGroup } from "./state";
 export type Scope = AlternativeGroup["scope"];
 export type Range = { from: number; to: number };
 export type AlternativeTargets = {
-	ranges: Partial<Record<Scope, Range>>;
+	/** By scope. A scope without a passage has no entry, not `undefined`. */
+	ranges: Record<string, Range>;
 	initial: Scope;
 };
+
+export function rangesOf(
+	found: Record<Scope, Range | null | undefined>,
+): AlternativeTargets["ranges"] {
+	const ranges: AlternativeTargets["ranges"] = {};
+	for (const [scope, range] of Object.entries(found))
+		if (range) ranges[scope] = range;
+	return ranges;
+}
 
 function trimmed(text: string, from: number, to: number): Range {
 	let start = from;
@@ -67,13 +77,10 @@ export function alternativeTargets(
 	selection: Range,
 ): AlternativeTargets | null {
 	const caret = selection.from;
-	const ranges: Partial<Record<Scope, Range>> = {};
 	const word = wordAt(text, caret);
 	const sentence = sentenceAt(text, caret);
 	const paragraph = paragraphAt(text, caret);
-	if (word) ranges.word = word;
-	if (sentence) ranges.sentence = sentence;
-	if (paragraph) ranges.paragraph = paragraph;
+	const ranges = rangesOf({ word, sentence, paragraph });
 	if (selection.to > selection.from) {
 		const scope: Scope = /\s/.test(text.slice(selection.from, selection.to))
 			? "sentence"
@@ -98,7 +105,7 @@ export async function articleFix(
 	from: number,
 	wording: string,
 ): Promise<{ from: number; to: number; text: string } | null> {
-	const match = /(?:^|[^\p{L}\p{N}])(an?|AN?|An)(\s+)$/u.exec(
+	const match = /(?:^|[^\p{L}\p{N}])(an?|AN?|An)(\s+[*_~`[]*)$/u.exec(
 		text.slice(0, from),
 	);
 	const article = match?.[1];

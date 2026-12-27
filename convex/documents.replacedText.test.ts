@@ -156,6 +156,63 @@ describe.each(Object.entries(writes))("%s over a web draft", (name, send) => {
 	});
 });
 
+describe.each(Object.entries(writes))("%s after a rename", (_name, send) => {
+	async function renamed(rig: Rig, title = "New name"): Promise<Rig> {
+		const { owner, documentId } = rig;
+		await owner.mutation(api.documents.rename, { documentId, title });
+		const document = await rig.document();
+		return { ...rig, latest: document?.updatedAt ?? 0 };
+	}
+
+	it("keeps nothing for a caller that saw the text before it", async () => {
+		const rig = await draftOver("one web");
+		await send(await renamed(await renamed(rig), "Newer name"), rig.latest);
+		expect(await rig.kept()).toEqual([]);
+	});
+
+	it("keeps text that the caller had not seen, with the time it was saved", async () => {
+		const rig = await draftOver("one web");
+		await send(await renamed(await renamed(rig), "Newer name"), rig.seen);
+		expect(await rig.kept()).toMatchObject([
+			{ text: "one web", createdAt: rig.latest },
+		]);
+	});
+
+	it("keeps newer text that was saved after it", async () => {
+		const rig = await draftOver("one web");
+		const after = await renamed(rig);
+		const newer = await rig.owner.mutation(api.documents.updateMarkdown, {
+			documentId: rig.documentId,
+			markdown: "one web more",
+			wordCount: 3,
+			expectedUpdatedAt: after.latest,
+			expectedHeadNodeId: "one",
+		});
+		await send({ ...rig, latest: newer.updatedAt }, rig.latest);
+		expect(await rig.kept()).toMatchObject([
+			{ text: "one web more", createdAt: newer.updatedAt },
+		]);
+	});
+});
+
+it("refuses an edit that names itself as its parent, and keeps no draft for it", async () => {
+	const rig = await draftOver("one web");
+	for (const nodeId of ["one", "new"]) {
+		for (const clientMutationId of ["first", "again"]) {
+			await expect(
+				rig.owner.mutation(api.documents.commitEdit, {
+					...rig.write(nodeId, nodeId, "one mac"),
+					clientMutationId,
+					textSeenAt: rig.seen,
+				}),
+			).rejects.toMatchObject({ data: { code: "invalid_argument" } });
+		}
+	}
+	expect(await rig.kept()).toEqual([]);
+	expect(await rig.nodes()).toHaveLength(2);
+	expect((await rig.document())?.markdown).toBe("one web");
+});
+
 it("never stores a client's edit as a draft that the server kept", async () => {
 	const rig = await draftOver("one web");
 	const { documentId, owner } = rig;
