@@ -301,7 +301,6 @@ describe("review — per-edit AI suggestions are independently acceptable (Phase
 		const hunks = groupHunks(runs);
 		expect(hunks.length).toBe(2);
 
-		// Direct unvalidated partial accept on an AI branch is refused.
 		await expect(
 			owner.mutation(api.review.acceptHunks, {
 				documentId,
@@ -311,7 +310,6 @@ describe("review — per-edit AI suggestions are independently acceptable (Phase
 			}),
 		).rejects.toMatchObject({ data: { code: "review_validation_required" } });
 
-		// Owner accepts only the FIRST AI edit via the validated Node action; the second is rejected.
 		const res = await owner.action(api.ai.review.acceptHunks, {
 			documentId,
 			branchId: branchId as Id<"reviewBranches">,

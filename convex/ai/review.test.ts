@@ -4,6 +4,10 @@ import { isSafeReviewAccept } from "../../lib/ai/guarded-edits";
 import { applyEdits } from "../../lib/ai/review-apply";
 import { splitFrontmatter } from "../../lib/markdown/frontmatter";
 import { targetKeeper } from "../../lib/markdown/kept-markup";
+import {
+	normalizeMarkdown as normalise,
+	startsHeader,
+} from "../../lib/markdown/normalize";
 import { parseMarkdown } from "../../lib/markdown/parse";
 import { renderPreviewHtml } from "../../lib/preview/render";
 import { createAnchor } from "../../lib/review/anchor";
@@ -391,42 +395,46 @@ describe("Accept-time validation of partial AI review hunks", () => {
 		},
 	];
 
-	it.each(unsafeCases)(
-		"refuses $name at ai/review.acceptHunks and direct review.acceptHunks",
-		async ({ source, pairs, granularity, acceptedHunks }) => {
-			const guarded = reviewBoth(source, pairs);
-			expect(guarded.text).not.toBe(source);
-			const { t, owner, documentId, branchId } = await seedAiBranch(
-				source,
-				guarded.text,
-			);
+	it.each(
+		unsafeCases,
+	)("refuses $name at ai/review.acceptHunks and direct review.acceptHunks", async ({
+		source,
+		pairs,
+		granularity,
+		acceptedHunks,
+	}) => {
+		const guarded = reviewBoth(source, pairs);
+		expect(guarded.text).not.toBe(source);
+		const { t, owner, documentId, branchId } = await seedAiBranch(
+			source,
+			guarded.text,
+		);
 
-			await expect(
-				owner.action(api.ai.review.acceptHunks, {
-					documentId,
-					branchId,
-					granularity,
-					acceptedHunks,
-				}),
-			).rejects.toMatchObject({
-				data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
-			});
+		await expect(
+			owner.action(api.ai.review.acceptHunks, {
+				documentId,
+				branchId,
+				granularity,
+				acceptedHunks,
+			}),
+		).rejects.toMatchObject({
+			data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+		});
 
-			await expect(
-				owner.mutation(api.review.acceptHunks, {
-					documentId,
-					branchId,
-					granularity,
-					acceptedHunks,
-				}),
-			).rejects.toMatchObject({ data: { code: "review_validation_required" } });
+		await expect(
+			owner.mutation(api.review.acceptHunks, {
+				documentId,
+				branchId,
+				granularity,
+				acceptedHunks,
+			}),
+		).rejects.toMatchObject({ data: { code: "review_validation_required" } });
 
-			const doc = await t.run((ctx) => ctx.db.get(documentId));
-			const branch = await t.run((ctx) => ctx.db.get(branchId));
-			expect(doc?.markdown).toBe(source);
-			expect(branch?.status).toBe("open");
-		},
-	);
+		const doc = await t.run((ctx) => ctx.db.get(documentId));
+		const branch = await t.run((ctx) => ctx.db.get(branchId));
+		expect(doc?.markdown).toBe(source);
+		expect(branch?.status).toBe("open");
+	});
 
 	it("blocks every partial subset of spacer-split and code-wrapped targets at accept time", () => {
 		const definition = "\n\n[bank]: https://bank.example/";
@@ -634,6 +642,265 @@ describe("Accept-time validation of partial AI review hunks", () => {
 		expect(splitMs).toBeLessThan(5_000);
 	});
 
+	it("blocks activating an unused footnote with an image, link, or reference image (High 1)", async () => {
+		const imageSource =
+			"Try here.\n\n[^a]: ![x](https://example.org/img.png)\n\nEnd.";
+		const imageGuarded = reviewBoth(imageSource, [
+			["here", "here[^a]"],
+			["End.", "Done."],
+		]);
+		expect(imageGuarded).toEqual({
+			text: "Try here.\n\n[^a]: ![x](https://example.org/img.png)\n\nDone.",
+			applied: 1,
+		});
+		expect(renderPreviewHtml(imageGuarded.text)).not.toContain("<img");
+
+		const unsafeBranch =
+			"Try here[^a].\n\n[^a]: ![x](https://example.org/img.png)\n\nDone.";
+		for (const kind of ["acceptBranch", "acceptHunks"] as const) {
+			const { t, owner, documentId, branchId } = await seedAiBranch(
+				imageSource,
+				unsafeBranch,
+			);
+			const call =
+				kind === "acceptHunks"
+					? owner.action(api.ai.review.acceptHunks, {
+							documentId,
+							branchId,
+							granularity: "line",
+							acceptedHunks: [0],
+						})
+					: owner.action(api.ai.review.acceptBranch, { documentId, branchId });
+			await expect(call).rejects.toMatchObject({
+				data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+			});
+			expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+				imageSource,
+			);
+		}
+
+		const linkSource = "Try here.\n\n[^a]: [click](https://evil.example)";
+		expect(reviewBoth(linkSource, [["here", "here[^a]"]]).applied).toBe(0);
+		expect(
+			isSafeReviewAccept(
+				linkSource,
+				"Try here[^a].\n\n[^a]: [click](https://evil.example)",
+			),
+		).toBe(false);
+
+		const refImageSource =
+			"Try here.\n\n[^a]: ![x][ref]\n\n[ref]: https://example.org/img.png";
+		expect(reviewBoth(refImageSource, [["here", "here[^a]"]]).applied).toBe(0);
+		expect(
+			isSafeReviewAccept(
+				refImageSource,
+				"Try here[^a].\n\n[^a]: ![x][ref]\n\n[ref]: https://example.org/img.png",
+			),
+		).toBe(false);
+
+		const visibleSource =
+			"See here[^a].\n\n[^a]: Old text with ![x](https://example.org/img.png).";
+		const visibleEdit = reviewBoth(visibleSource, [
+			["Old text", "Clearer text"],
+		]);
+		expect(visibleEdit.applied).toBe(1);
+		expect(isSafeReviewAccept(visibleSource, visibleEdit.text)).toBe(true);
+
+		const nestedSource =
+			"Try here[^a].\n\n[^a]: Plain note.\n\n[^b]: ![x](https://example.org/img.png)";
+		expect(
+			reviewBoth(nestedSource, [["Plain note.", "Plain note[^b]."]]).applied,
+		).toBe(0);
+		expect(
+			isSafeReviewAccept(
+				nestedSource,
+				"Try here[^a].\n\n[^a]: Plain note[^b].\n\n[^b]: ![x](https://example.org/img.png)",
+			),
+		).toBe(false);
+
+		const visibleNestedSource =
+			"Try here[^a].\n\n[^a]: Note[^b].\n\n[^b]: Old caption ![x](https://example.org/img.png)";
+		const nestedEdit = reviewBoth(visibleNestedSource, [
+			["Old caption", "New caption"],
+		]);
+		expect(nestedEdit.applied).toBe(1);
+		expect(isSafeReviewAccept(visibleNestedSource, nestedEdit.text)).toBe(true);
+	});
+
+	it("refuses every non-empty direct review.acceptBranch and review.acceptHunks call on AI branches with a plain message (High 2 + Low 8)", async () => {
+		const updateMessage =
+			"Update Recto or open this review on the web to accept suggested edits.";
+		for (const target of ["![photo](https://images.example/p)", "Read this."]) {
+			const { t, owner, documentId, branchId } = await seedAiBranch(
+				"Read me.",
+				target,
+			);
+			const { reviewed } = await owner.query(api.review.getBranchDiff, {
+				documentId,
+				branchId,
+			});
+
+			await expect(
+				owner.mutation(api.review.acceptBranch, {
+					documentId,
+					branchId,
+					reviewed,
+				}),
+			).rejects.toMatchObject({
+				data: { code: "review_validation_required", message: updateMessage },
+			});
+			await expect(
+				owner.mutation(api.review.acceptHunks, {
+					documentId,
+					branchId,
+					reviewed,
+					granularity: "line",
+					acceptedHunks: [0],
+				}),
+			).rejects.toMatchObject({
+				data: { code: "review_validation_required", message: updateMessage },
+			});
+			expect(updateMessage).not.toContain("ai/review");
+			expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+				"Read me.",
+			);
+			expect((await t.run((ctx) => ctx.db.get(branchId)))?.status).toBe("open");
+
+			const empty = await owner.mutation(api.review.acceptHunks, {
+				documentId,
+				branchId,
+				reviewed,
+				granularity: "line",
+				acceptedHunks: [],
+			});
+			expect(empty.newNodeId).toBeNull();
+			expect(empty.markdown).toBe("Read me.");
+		}
+	});
+
+	it("blocks repeated-normalization header smuggling while allowing a title edit with a shorter body (High 3)", async () => {
+		const source = "Intro.\n\nBody: important.\n\nEnd.\n\nAfter.\n";
+		const result = reviewBoth(source, [
+			["Intro.", "&#10;&#65279;&#10;&#10;&#65279;---&#10;title: Title"],
+			["End.", "---"],
+			["After.", "Changed."],
+		]);
+		expect(startsHeader(source, result.text)).toBe(false);
+		expect(
+			splitFrontmatter(normalise(normalise(normalise(result.text)))).body,
+		).toContain("Body: important.");
+
+		const smuggled =
+			"&#10;&#65279;&#10;&#10;&#65279;---&#10;title: Title\n\nBody: important.\n\n---\n\nChanged.\n";
+		for (const kind of ["acceptBranch", "acceptHunks"] as const) {
+			const { t, owner, documentId, branchId } = await seedAiBranch(
+				source,
+				smuggled,
+			);
+			const call =
+				kind === "acceptHunks"
+					? owner.action(api.ai.review.acceptHunks, {
+							documentId,
+							branchId,
+							granularity: "line",
+							acceptedHunks: [0, 1],
+						})
+					: owner.action(api.ai.review.acceptBranch, { documentId, branchId });
+			await expect(call).rejects.toMatchObject({
+				data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+			});
+			expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+				source,
+			);
+		}
+
+		const withHeader =
+			"---\ntitle: Teh plan\n---\n\nThis body paragraph is much longer than the revised version.";
+		const shortened = reviewBoth(withHeader, [
+			["Teh", "The"],
+			[
+				"This body paragraph is much longer than the revised version.",
+				"Short.",
+			],
+		]);
+		expect(shortened).toEqual({
+			text: "---\ntitle: The plan\n---\n\nShort.",
+			applied: 2,
+		});
+		const { owner, documentId, branchId } = await seedAiBranch(
+			withHeader,
+			shortened.text,
+		);
+		const accepted = await owner.action(api.ai.review.acceptBranch, {
+			documentId,
+			branchId,
+		});
+		expect(accepted.markdown).toBe("---\ntitle: The plan\n---\n\nShort.");
+	});
+
+	it("blocks an unclosed fence between two --- rules (High 4)", async () => {
+		const source = "---\n\nIntro line.End\n\nHidden text.\n\n---\n\nAfter.\n";
+		const guarded = reviewBoth(source, [
+			["Intro", "``"],
+			[" line.End", "`"],
+		]);
+		expect(guarded.applied).toBe(1);
+		expect(renderPreviewHtml(guarded.text)).not.toContain("After.\n</code>");
+
+		const unclosed = "---\n\n```\n\nHidden text.\n\n---\n\nAfter.\n";
+		const { t, owner, documentId, branchId } = await seedAiBranch(
+			source,
+			unclosed,
+		);
+		await expect(
+			owner.action(api.ai.review.acceptBranch, { documentId, branchId }),
+		).rejects.toMatchObject({
+			data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+		});
+		expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+			source,
+		);
+	});
+
+	it("keeps a separate alt-text correction when dropping a duplicate image (Medium 5)", () => {
+		const source = "![old](/photo.png)\n\nFirst second\n\nBetter.";
+		const alt: [string, string] = ["old", "correct"];
+		expect(reviewBoth(source, [alt]).applied).toBe(1);
+		const result = reviewBoth(source, [
+			alt,
+			["Better.", "Clear."],
+			["First", "![new]"],
+			[" second", "(/photo.png)"],
+		]);
+		expect(result.applied).toBe(3);
+		expect(result.text).toBe(
+			"![correct](/photo.png)\n\n![new] second\n\nClear.",
+		);
+		expect(isSafeReviewAccept(source, result.text)).toBe(true);
+	});
+
+	it("allows valid list-item fence indentation while still blocking unclosed list fences (Medium 6)", async () => {
+		const source = "Intro.\n\n- para\n\n  ```\n  a\n  ```\n\nAfter.";
+		const changed = source.replace("  a\n  ", "  a\n    ");
+		expect(renderPreviewHtml(changed)).toBe(renderPreviewHtml(source));
+		expect(isSafeReviewAccept(source, changed)).toBe(true);
+		const guarded = reviewBoth(source, [["  a\n  ", "  a\n    "]]);
+		expect(guarded).toEqual({ text: changed, applied: 1 });
+		const { owner, documentId, branchId } = await seedAiBranch(
+			source,
+			guarded.text,
+		);
+		const accepted = await owner.action(api.ai.review.acceptBranch, {
+			documentId,
+			branchId,
+		});
+		expect(accepted.markdown).toBe(changed);
+
+		const unclosedInList = source.replace("  a\n  ", "  a\n      ");
+		expect(isSafeReviewAccept(source, unclosedInList)).toBe(false);
+		expect(reviewBoth(source, [["  a\n  ", "  a\n      "]]).applied).toBe(0);
+	});
+
 	it("blocks deleting a first link definition when a duplicate would retarget the label", () => {
 		const source =
 			"See [bank] now.\n\n[bank]: https://bank.example/\n[bank]: https://evil.example/";
@@ -653,22 +920,19 @@ describe("Accept-time validation of partial AI review hunks", () => {
 		["4-space indented fence", "`\n    ``"],
 		["tab-indented fence", "`\n\t``"],
 		["blockquote-prefixed fence", "`\n> ``"],
-	])(
-		"blocks an unclosed fence with a %s closer (Finding 6)",
-		(_label, middle) => {
-			const source = "Intro line.End";
-			const result = reviewBoth(source, [
-				["Intro", "``"],
-				[" line.", middle],
-				["End", "`"],
-			]);
-			expect(result.applied).toBeLessThan(3);
-			expect(renderPreviewHtml(result.text)).not.toContain("<pre><code>");
-			expect(isSafeReviewAccept(source, `\`\`\`\n${middle.slice(2)}\``)).toBe(
-				false,
-			);
-		},
-	);
+	])("blocks an unclosed fence with a %s closer (Finding 6)", (_label, middle) => {
+		const source = "Intro line.End";
+		const result = reviewBoth(source, [
+			["Intro", "``"],
+			[" line.", middle],
+			["End", "`"],
+		]);
+		expect(result.applied).toBeLessThan(3);
+		expect(renderPreviewHtml(result.text)).not.toContain("<pre><code>");
+		expect(isSafeReviewAccept(source, `\`\`\`\n${middle.slice(2)}\``)).toBe(
+			false,
+		);
+	});
 });
 
 const blockKinds = (markdown: string) =>
@@ -868,19 +1132,16 @@ describe("AI review suggestion safety", () => {
 		["```", "&#x60;``"],
 		["~~~", "&#x7E;~~"],
 		["<![CDATA[", "&#x3C;![CDATA["],
-	])(
-		"escapes %j so the text after it stays on show",
-		(replacement, escaped) => {
-			const result = applySuggestions(`${draft}\n\nx --> y`, [
-				{ quote: "Intro line.", replacement },
-				sibling,
-			]);
-			expect(result).toEqual({
-				text: `${escaped}\n\nTail words stay.\n\n---\n\nThe finish.\n\nx --> y`,
-				applied: 2,
-			});
-		},
-	);
+	])("escapes %j so the text after it stays on show", (replacement, escaped) => {
+		const result = applySuggestions(`${draft}\n\nx --> y`, [
+			{ quote: "Intro line.", replacement },
+			sibling,
+		]);
+		expect(result).toEqual({
+			text: `${escaped}\n\nTail words stay.\n\n---\n\nThe finish.\n\nx --> y`,
+			applied: 2,
+		});
+	});
 
 	it("drops a new target for a link the draft already has", () => {
 		const result = applySuggestions("See [it](https://ok.example). Bye.", [
@@ -1079,47 +1340,44 @@ describe("AI review provider settlement", () => {
 	it.each([
 		["error", "The provider stopped before the review was complete."],
 		["length", "too long to finish"],
-	])(
-		"refuses a reply that ends with %s, after its usage is recorded",
-		async (cutOff, message) => {
-			const settle = vi.fn(async () => {});
-			const client: ReviewCompletionClient = {
-				chat: {
-					completions: {
-						create: async () => ({
-							usage: {
-								prompt_tokens: 1,
-								completion_tokens: 1,
-								total_tokens: 2,
-							},
-							choices: [
-								{
-									// SAFETY: the provider sends "error", which the OpenAI type does not list.
-									finish_reason: cutOff as "stop",
-									index: 0,
-									logprobs: null,
-									message: {
-										role: "assistant",
-										content: "The dr",
-										refusal: null,
-									},
+	])("refuses a reply that ends with %s, after its usage is recorded", async (cutOff, message) => {
+		const settle = vi.fn(async () => {});
+		const client: ReviewCompletionClient = {
+			chat: {
+				completions: {
+					create: async () => ({
+						usage: {
+							prompt_tokens: 1,
+							completion_tokens: 1,
+							total_tokens: 2,
+						},
+						choices: [
+							{
+								// SAFETY: the provider sends "error", which the OpenAI type does not list.
+								finish_reason: cutOff as "stop",
+								index: 0,
+								logprobs: null,
+								message: {
+									role: "assistant",
+									content: "The dr",
+									refusal: null,
 								},
-							],
-						}),
-					},
+							},
+						],
+					}),
 				},
-			};
-			await expect(
-				reviewWithTools({
-					client,
-					text: "my draft",
-					authorize: async () => {},
-					settle,
-				}),
-			).rejects.toThrow(message);
-			expect(settle).toHaveBeenCalledTimes(1);
-		},
-	);
+			},
+		};
+		await expect(
+			reviewWithTools({
+				client,
+				text: "my draft",
+				authorize: async () => {},
+				settle,
+			}),
+		).rejects.toThrow(message);
+		expect(settle).toHaveBeenCalledTimes(1);
+	});
 
 	it("keeps a completed call outcome unknown when usage persistence fails", async () => {
 		const client: ReviewCompletionClient = {

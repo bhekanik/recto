@@ -530,19 +530,18 @@ describe("who can call what", () => {
 		);
 	});
 
-	it.each(rows.map(([name = "", ...expected]) => ({ name, expected })))(
-		"$name",
-		async ({ name, expected }) => {
-			vi.stubGlobal("fetch", async () => {
-				throw new Error("no network in this test");
-			});
-			const registered = (await publicFunctions()).get(name);
-			if (!registered) throw new Error(`${name} is not a public function`);
-			const answers: string[] = [];
-			for (const caller of Object.keys(CALLERS) as (keyof typeof CALLERS)[]) {
-				answers.push(await outcome(name, registered, caller));
-			}
-			expect(answers).toEqual(expected);
-		},
-	);
+	it.each(
+		rows.map(([name = "", ...expected]) => ({ name, expected })),
+	)("$name", async ({ name, expected }) => {
+		vi.stubGlobal("fetch", async () => {
+			throw new Error("no network in this test");
+		});
+		const registered = (await publicFunctions()).get(name);
+		if (!registered) throw new Error(`${name} is not a public function`);
+		const answers: string[] = [];
+		for (const caller of Object.keys(CALLERS) as (keyof typeof CALLERS)[]) {
+			answers.push(await outcome(name, registered, caller));
+		}
+		expect(answers).toEqual(expected);
+	});
 });

@@ -1164,7 +1164,6 @@ type OwnerText = {
 
 type LoadedMerge = {
 	path: HistoryPath;
-	base: string;
 	owner: OwnerText;
 	merge: BranchMerge;
 };
@@ -1186,7 +1185,6 @@ async function loadMerge(
 	const owner = { atHead, markdown: draftAhead ? doc.markdown : atHead };
 	return {
 		path,
-		base,
 		owner,
 		merge: mergeBranch(base, owner.markdown, suggested),
 	};
@@ -1444,16 +1442,8 @@ export const getBranchDiff = query({
 	},
 });
 
-function ownerHasDiverged(
-	doc: Doc<"documents">,
-	branch: Doc<"reviewBranches">,
-	loaded: LoadedMerge,
-): boolean {
-	return (
-		doc.currentNodeId !== branch.baseNodeId ||
-		loaded.owner.markdown !== loaded.base
-	);
-}
+const AI_ACCEPT_UPDATE_MESSAGE =
+	"Update Recto or open this review on the web to accept suggested edits.";
 
 async function computeBranchAccept(
 	ctx: QueryCtx | MutationCtx,
@@ -1558,12 +1548,9 @@ export const acceptBranch = mutation({
 		);
 		if (
 			branch.reviewerUserId === AI_REVIEWER_AUTHOR_ID &&
-			ownerHasDiverged(doc, branch, loaded)
+			merged !== loaded.owner.markdown
 		) {
-			refuseReview(
-				"review_validation_required",
-				"Accepting AI suggestions after editing the draft requires ai/review:acceptBranch.",
-			);
+			refuseReview("review_validation_required", AI_ACCEPT_UPDATE_MESSAGE);
 		}
 		return await applyAccepted(ctx, doc, branch, loaded, merged);
 	},
@@ -1601,12 +1588,9 @@ export const acceptHunks = mutation({
 		if (
 			branch.reviewerUserId === AI_REVIEWER_AUTHOR_ID &&
 			acceptedCount > 0 &&
-			(acceptedCount < hunkCount || ownerHasDiverged(doc, branch, loaded))
+			merged !== loaded.owner.markdown
 		) {
-			refuseReview(
-				"review_validation_required",
-				"Partial or merged acceptance of AI suggestions requires ai/review:acceptHunks.",
-			);
+			refuseReview("review_validation_required", AI_ACCEPT_UPDATE_MESSAGE);
 		}
 		const result = await applyAccepted(ctx, doc, branch, loaded, merged);
 		return { ...result, acceptedCount, hunkCount };

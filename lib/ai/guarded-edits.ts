@@ -5,8 +5,13 @@ import type { Edit } from "../markdown/cut-marks";
 import { bodyOf, splitFrontmatter } from "../markdown/frontmatter";
 import { headerOf as rawHeaderOf } from "../markdown/header";
 import { harmlessWords } from "../markdown/kept-markup";
-import { createMarkdownNormalizer } from "../markdown/normalize";
-import { asideFromTrees, parseMarkdown, readTree } from "../markdown/parse";
+import { createMarkdownNormalizer, startsHeader } from "../markdown/normalize";
+import {
+	asideFromTrees,
+	parseMarkdown,
+	parseWithoutHeader,
+	readTree,
+} from "../markdown/parse";
 import { spliceMarkdown, surroundings } from "../markdown/splice";
 import { textEdits } from "../review/merge";
 
@@ -26,52 +31,125 @@ type Change = Edit & {
 
 type Header = { block: string; body: string; isOpened: boolean };
 type OpenFence = { from: number; to: number };
+type FootnoteDefNode = Extract<Nodes, { type: "footnoteDefinition" }>;
+type TargetOccurrence = { key: string; from: number; to: number };
+type TargetSummary = {
+	targets: Map<string, number>;
+	addresses: Map<string, string>;
+	occurrences: TargetOccurrence[];
+};
 
 const FENCE = /```|~~~/;
 const OPENS_FENCE = /^(?:`{3,}|~{3,})/;
 const CLOSES_TOP_LEVEL_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/;
 const MAY_OPEN_A_HEADER = /^\uFEFF?\s*([-*_])[ \t]*(?:\1[ \t]*){2,}/;
+const STARTS_WITH_LETTER = /^\p{L}/u;
 
-type TargetSummary = {
-	targets: Map<string, number>;
-	addresses: Map<string, string>;
-};
+function leadingBoms(markdown: string): number {
+	let count = 0;
+	while (markdown.charCodeAt(count) === 0xfeff) count += 1;
+	return count;
+}
 
-function targetsOf(markdown: string): TargetSummary {
+function scanTargets(markdown: string): TargetSummary {
 	const root = bodyOf(readTree(markdown), markdown);
+	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
 	const addresses = new Map<string, string>();
-	visit(root, "definition", ({ identifier, url }) => {
-		if (!addresses.has(identifier)) addresses.set(identifier, url);
-	});
+	const footnoteDefs = new Map<string, FootnoteDefNode>();
+	const queue: string[] = [];
+
+	const collect = (node: Nodes, inFootnote: boolean) => {
+		if (node.type === "definition") {
+			if (!addresses.has(node.identifier)) {
+				addresses.set(node.identifier, node.url);
+			}
+			return;
+		}
+		if (node.type === "footnoteDefinition") {
+			if (!footnoteDefs.has(node.identifier)) {
+				footnoteDefs.set(node.identifier, node);
+			}
+			for (const child of node.children) collect(child, true);
+			return;
+		}
+		if (node.type === "footnoteReference" && !inFootnote) {
+			queue.push(node.identifier);
+			return;
+		}
+		if ("children" in node) {
+			for (const child of node.children) collect(child, inFootnote);
+		}
+	};
+	collect(root, false);
+
+	const reachedFootnotes = new Set<string>();
+	const collectRefsInFootnote = (node: Nodes) => {
+		if (node.type === "footnoteDefinition") return;
+		if (node.type === "footnoteReference") {
+			if (!reachedFootnotes.has(node.identifier)) queue.push(node.identifier);
+			return;
+		}
+		if ("children" in node) {
+			for (const child of node.children) collectRefsInFootnote(child);
+		}
+	};
+	while (queue.length > 0) {
+		const id = queue.pop();
+		if (id === undefined || reachedFootnotes.has(id)) continue;
+		reachedFootnotes.add(id);
+		const def = footnoteDefs.get(id);
+		if (def) {
+			for (const child of def.children) collectRefsInFootnote(child);
+		}
+	}
+
 	const targets = new Map<string, number>();
-	const count = (...target: (string | undefined)[]) => {
+	const occurrences: TargetOccurrence[] = [];
+	const record = (node: Nodes, ...target: (string | undefined)[]) => {
 		const key = JSON.stringify(target);
 		targets.set(key, (targets.get(key) ?? 0) + 1);
+		occurrences.push({
+			key,
+			from: (node.position?.start.offset ?? 0) + bom,
+			to: (node.position?.end.offset ?? 0) + bom,
+		});
 	};
-	visit(root, (node) => {
+
+	const walk = (node: Nodes, active: boolean) => {
 		switch (node.type) {
+			case "definition":
+				record(node, node.type, node.identifier, node.url);
+				return;
+			case "footnoteDefinition": {
+				record(node, node.type, node.identifier);
+				const nextActive =
+					active &&
+					footnoteDefs.get(node.identifier) === node &&
+					reachedFootnotes.has(node.identifier);
+				for (const child of node.children) walk(child, nextActive);
+				return;
+			}
 			case "image":
 			case "link":
-				count(node.type, node.url);
+				if (active) record(node, node.type, node.url);
 				break;
 			case "imageReference":
-				count("image", addresses.get(node.identifier));
+				if (active) record(node, "image", addresses.get(node.identifier));
 				break;
 			case "linkReference":
-				count("link", addresses.get(node.identifier));
-				break;
-			case "definition":
-				count(node.type, node.identifier, node.url);
-				break;
-			case "footnoteDefinition":
-				count(node.type, node.identifier);
+				if (active) record(node, "link", addresses.get(node.identifier));
 				break;
 			case "html":
-				count(node.type, node.value);
-				break;
+				if (active) record(node, node.type, node.value);
+				return;
 		}
-	});
-	return { targets, addresses };
+		if ("children" in node) {
+			for (const child of node.children) walk(child, active);
+		}
+	};
+	walk(root, true);
+
+	return { targets, addresses, occurrences };
 }
 
 function keepsTargets(
@@ -79,7 +157,7 @@ function keepsTargets(
 	known: TargetSummary,
 	changed: string,
 ): boolean {
-	const now = targetsOf(changed);
+	const now = scanTargets(changed);
 	for (const [target, count] of now.targets) {
 		if (target.startsWith('["link"')) {
 			if (!known.targets.has(target)) return false;
@@ -95,51 +173,71 @@ function keepsTargets(
 
 function isFenceClosed(
 	markdown: string,
-	lineStart: number,
+	topStart: number,
+	isTopLevel: boolean,
 	start: number,
 	end: number,
-	written: string,
 	value: string,
 ): boolean {
+	const written = markdown.slice(start, end);
 	const opener = OPENS_FENCE.exec(written)?.[0];
 	if (!opener) return true;
-	const prefix = markdown.slice(lineStart, start);
-	if (/^ {0,3}$/.test(prefix)) {
+	if (isTopLevel) {
 		const lastLineStart = written.lastIndexOf("\n");
-		if (lastLineStart >= 0) {
-			const closer = CLOSES_TOP_LEVEL_FENCE.exec(
-				written.slice(lastLineStart + 1),
-			)?.[1];
-			if (closer && closer[0] === opener[0] && closer.length >= opener.length) {
-				return true;
-			}
-		}
+		if (lastLineStart < 0) return false;
+		const closer = CLOSES_TOP_LEVEL_FENCE.exec(
+			written.slice(lastLineStart + 1),
+		)?.[1];
+		return Boolean(
+			closer && closer[0] === opener[0] && closer.length >= opener.length,
+		);
 	}
-	const containerPrefix = prefix.replace(/[^>\t ]/g, " ");
-	const slice = markdown.slice(lineStart, end);
+	const lineStart = markdown.lastIndexOf("\n", start - 1) + 1;
+	const containerPrefix = markdown
+		.slice(lineStart, start)
+		.replace(/[^>\t ]/g, " ");
+	const slice = markdown.slice(topStart, end);
 	const probe = slice.endsWith("\n")
 		? `${slice}${containerPrefix}x`
 		: `${slice}\n${containerPrefix}x`;
 	let probedValue: string | undefined;
-	visit(parseMarkdown(probe), "code", (node) => {
-		if (probedValue === undefined) probedValue = node.value;
+	visit(parseWithoutHeader(probe), "code", (node) => {
+		if (node.position?.start.offset === start - topStart) {
+			probedValue = node.value;
+		}
 	});
 	return probedValue === value;
 }
 
 function openFencesIn(markdown: string): OpenFence[] {
 	if (!FENCE.test(markdown)) return [];
+	const root = bodyOf(readTree(markdown), markdown);
 	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
 	const open: OpenFence[] = [];
-	visit(readTree(markdown), "code", ({ position, value }) => {
-		const start = (position?.start.offset ?? 0) + bom;
-		const end = (position?.end.offset ?? 0) + bom;
-		const written = markdown.slice(start, end);
-		const lineStart = markdown.lastIndexOf("\n", start - 1) + 1;
-		if (!isFenceClosed(markdown, lineStart, start, end, written, value)) {
-			open.push({ from: lineStart, to: end });
-		}
-	});
+	for (const child of root.children) {
+		const topOffset = (child.position?.start.offset ?? 0) + bom;
+		const topStart = Math.max(
+			bom,
+			markdown.lastIndexOf("\n", topOffset - 1) + 1,
+		);
+		visit(child, "code", (node) => {
+			const start = (node.position?.start.offset ?? 0) + bom;
+			const end = (node.position?.end.offset ?? 0) + bom;
+			if (
+				!isFenceClosed(
+					markdown,
+					topStart,
+					node === child,
+					start,
+					end,
+					node.value,
+				)
+			) {
+				const lineStart = markdown.lastIndexOf("\n", start - 1) + 1;
+				open.push({ from: lineStart, to: end });
+			}
+		});
+	}
 	return open;
 }
 
@@ -204,9 +302,11 @@ function keepsValidFrontmatter(
 	const old = headerOf(ownerBase);
 	const now = headerOf(merged);
 	if (old.block === "") {
-		return addsNoHeader(old, now);
+		return addsNoHeader(old, now) && !startsHeader(ownerBase, merged);
 	}
-	if (now.block === "") return false;
+	if (now.block === "" || leadingBoms(merged) > leadingBoms(ownerBase)) {
+		return false;
+	}
 	const oldEnd = headerEndOffset(ownerBase);
 	const newEnd = headerEndOffset(merged);
 	if (oldEnd === 0 || newEnd === 0) return false;
@@ -227,7 +327,9 @@ function keepsValidNormalizedFrontmatter(
 ): boolean {
 	const old = headerOf(shownBase);
 	const now = headerOf(shownMerged);
-	if (old.block === "") return addsNoHeader(old, now);
+	if (old.block === "") {
+		return addsNoHeader(old, now) && !startsHeader(shownBase, shownMerged);
+	}
 	return now.block !== "";
 }
 
@@ -260,7 +362,7 @@ function placesIn(markdown: string): string[] {
 		}
 		if ("children" in node) for (const child of node.children) walk(child, own);
 	};
-	walk(readTree(markdown), "");
+	walk(bodyOf(readTree(markdown), markdown), "");
 	return places;
 }
 
@@ -294,64 +396,22 @@ function badTargetCauses(
 	known: TargetSummary,
 	candidate: string,
 	changes: readonly Change[],
-): Set<Change> {
-	const root = bodyOf(readTree(candidate), candidate);
-	const bom = candidate.startsWith("\uFEFF") ? 1 : 0;
-	const addresses = new Map<string, string>();
-	visit(root, "definition", ({ identifier, url }) => {
-		if (!addresses.has(identifier)) addresses.set(identifier, url);
-	});
-	const counts = new Map<string, number>();
-	const occurrences: { key: string; from: number; to: number }[] = [];
-	const record = (key: string, from: number, to: number) => {
-		counts.set(key, (counts.get(key) ?? 0) + 1);
-		occurrences.push({ key, from, to });
-	};
-	visit(root, (node) => {
-		const from = (node.position?.start.offset ?? 0) + bom;
-		const to = (node.position?.end.offset ?? 0) + bom;
-		switch (node.type) {
-			case "image":
-			case "link":
-				record(JSON.stringify([node.type, node.url]), from, to);
-				break;
-			case "imageReference":
-				record(
-					JSON.stringify(["image", addresses.get(node.identifier)]),
-					from,
-					to,
-				);
-				break;
-			case "linkReference":
-				record(
-					JSON.stringify(["link", addresses.get(node.identifier)]),
-					from,
-					to,
-				);
-				break;
-			case "definition":
-				record(
-					JSON.stringify([node.type, node.identifier, node.url]),
-					from,
-					to,
-				);
-				break;
-			case "footnoteDefinition":
-				record(JSON.stringify([node.type, node.identifier]), from, to);
-				break;
-			case "html":
-				record(JSON.stringify([node.type, node.value]), from, to);
-				break;
-		}
-	});
-	const badKeys = new Set<string>();
-	for (const [key, count] of counts) {
+): { permanent: Set<Change>; retryable: Set<Change> } {
+	const now = scanTargets(candidate);
+	const addedKeys = new Set<string>();
+	const grownKeys = new Set<string>();
+	for (const [key, count] of now.targets) {
+		const previous = known.targets.get(key) ?? 0;
 		const isBad = key.startsWith('["link"')
 			? !known.targets.has(key)
-			: count > (known.targets.get(key) ?? 0);
-		if (isBad) badKeys.add(key);
+			: count > previous;
+		if (!isBad) continue;
+		if (previous === 0) addedKeys.add(key);
+		else grownKeys.add(key);
 	}
-	if (badKeys.size === 0) return new Set();
+	if (addedKeys.size === 0 && grownKeys.size === 0) {
+		return { permanent: new Set(), retryable: new Set() };
+	}
 	const ascending = changes.toSorted((a, b) => a.from - b.from);
 	const ranges: { from: number; to: number; change: Change }[] = [];
 	let shift = 0;
@@ -361,13 +421,17 @@ function badTargetCauses(
 		ranges.push({ from, to, change });
 		shift += change.insert.length - (change.to - change.from);
 	}
-	const causes = new Set<Change>();
-	for (const { key, from, to } of occurrences) {
-		if (!badKeys.has(key)) continue;
+	const permanent = new Set<Change>();
+	const retryable = new Set<Change>();
+	for (const { key, from, to } of now.occurrences) {
+		const isAdded = addedKeys.has(key);
+		if (!isAdded && !grownKeys.has(key)) continue;
 		const hit = ranges.findLast((range) => range.from < to && from < range.to);
-		if (hit) causes.add(hit.change);
+		if (!hit) continue;
+		if (isAdded) permanent.add(hit.change);
+		else retryable.add(hit.change);
 	}
-	return causes;
+	return { permanent, retryable };
 }
 
 function causeOf(
@@ -379,15 +443,16 @@ function causeOf(
 
 function guardFor(source: string) {
 	readTree(source);
-	const knownWritten = targetsOf(source);
+	const knownWritten = scanTargets(source);
 	const openFences = openFencesIn(source);
 	const header = headerOf(source);
 	const { frontmatter } = splitFrontmatter(source);
+	const sourceBoms = leadingBoms(source);
 	const normalizeMarkdown = createMarkdownNormalizer();
 	const shownSource = normalizeMarkdown(source);
 	const shownHeader = headerOf(shownSource);
 	const shownOpenFences = openFencesIn(shownSource);
-	const knownShown = targetsOf(shownSource);
+	const knownShown = scanTargets(shownSource);
 	readTree(source);
 
 	let cachedPlaces: string[] | null = null;
@@ -420,21 +485,22 @@ function guardFor(source: string) {
 			}
 			const near =
 				draft.slice(0, localFrom) + change.insert + draft.slice(localTo);
-			if (!keepsTargets(targetsOf(draft), knownWritten, near)) return false;
+			if (!keepsTargets(scanTargets(draft), knownWritten, near)) return false;
 			const localNormalizer = createMarkdownNormalizer();
 			const shownDraft = localNormalizer(draft);
 			const shownNear = localNormalizer(near);
-			return keepsTargets(targetsOf(shownDraft), knownShown, shownNear);
+			return keepsTargets(scanTargets(shownDraft), knownShown, shownNear);
 		});
 	};
 
 	const keepsHeaderAlone = (candidate: string) => {
 		if (header.block !== "" && candidate.startsWith(frontmatter)) return true;
-		if (header.block === "" && !MAY_OPEN_A_HEADER.test(candidate)) return true;
+		if (header.block === "" && STARTS_WITH_LETTER.test(candidate)) return true;
 		return asideFromTrees(
 			() =>
 				addsNoHeader(header, headerOf(candidate)) &&
-				addsNoHeader(shownHeader, headerOf(normalizeMarkdown(candidate))),
+				addsNoHeader(shownHeader, headerOf(normalizeMarkdown(candidate))) &&
+				(header.block !== "" || !startsHeader(source, candidate)),
 		);
 	};
 
@@ -443,7 +509,10 @@ function guardFor(source: string) {
 		if (source.slice(from, to) === replacement) return null;
 		if (header.block === "") {
 			const raw = source.slice(0, from) + replacement + source.slice(to);
-			if (MAY_OPEN_A_HEADER.test(raw) && !addsNoHeader(header, headerOf(raw))) {
+			if (
+				MAY_OPEN_A_HEADER.test(raw) &&
+				(!addsNoHeader(header, headerOf(raw)) || startsHeader(source, raw))
+			) {
 				return null;
 			}
 		}
@@ -469,7 +538,13 @@ function guardFor(source: string) {
 		const isHeader = header.block !== "" && reachesTo <= frontmatter.length;
 		if (isHeader) {
 			const now = headerOf(next);
-			if (now.block === "" || now.body !== header.body) return null;
+			if (
+				now.block === "" ||
+				now.body !== header.body ||
+				leadingBoms(next) > sourceBoms
+			) {
+				return null;
+			}
 		} else if (
 			!keepsHeaderAlone(next) ||
 			!keepsTargetsNear(edit, changeSpan, next)
@@ -494,7 +569,13 @@ function guardFor(source: string) {
 					: header;
 			const now = headerOf(candidate);
 			if (header.block !== "") {
-				if (now.block === "" || expected.body !== header.body) return false;
+				if (
+					now.block === "" ||
+					expected.body !== header.body ||
+					leadingBoms(candidate) > sourceBoms
+				) {
+					return false;
+				}
 				const bodyChanges = changes.filter(({ isHeader }) => !isHeader);
 				const expectedBody = written(source, bodyChanges).slice(
 					frontmatter.length,
@@ -502,7 +583,12 @@ function guardFor(source: string) {
 				if (now.body !== expectedBody) return false;
 			}
 			if (now.block !== expected.block) return false;
-			if (header.block === "" && now.isOpened && !header.isOpened) return false;
+			if (
+				header.block === "" &&
+				((now.isOpened && !header.isOpened) || startsHeader(source, candidate))
+			) {
+				return false;
+			}
 			if (!keepsClosedFences(source, candidate, openFences, changes)) {
 				return false;
 			}
@@ -512,6 +598,9 @@ function guardFor(source: string) {
 				headerChanges.length === 0 &&
 				!addsNoHeader(shownHeader, headerOf(shown))
 			) {
+				return false;
+			}
+			if (header.block === "" && startsHeader(shownSource, shown)) {
 				return false;
 			}
 			if (
@@ -537,7 +626,7 @@ function guardFor(source: string) {
 			? asideFromTrees(() =>
 					badTargetCauses(knownWritten, written(source, changes), changes),
 				)
-			: new Set<Change>();
+			: { permanent: new Set<Change>(), retryable: new Set<Change>() };
 
 	return { alone, badTargetsIn, movedBy, together };
 }
@@ -576,14 +665,26 @@ function guarded(
 	if (together(standing)) {
 		return { markdown: written(source, standing), applied: standing.length };
 	}
-	for (let bad = badTargetsIn(standing); bad.size > 0; ) {
-		standing = standing.filter((change) => !bad.has(change));
+	const retryable: Change[] = [];
+	for (
+		let bad = badTargetsIn(standing);
+		bad.permanent.size > 0 || bad.retryable.size > 0;
+	) {
+		for (const change of standing) {
+			if (bad.retryable.has(change) && !bad.permanent.has(change)) {
+				retryable.push(change);
+			}
+		}
+		standing = standing.filter(
+			(change) => !bad.permanent.has(change) && !bad.retryable.has(change),
+		);
 		bad = badTargetsIn(standing);
 	}
 	if (standing.length > 0 && movedBy(standing) === null && together(standing)) {
-		return { markdown: written(source, standing), applied: standing.length };
+		const kept = retryable.length > 0 ? adding(standing, retryable) : standing;
+		return { markdown: written(source, kept), applied: kept.length };
 	}
-	const kept = adding([], standing);
+	const kept = adding([], [...standing, ...retryable]);
 	return { markdown: written(source, kept), applied: kept.length };
 }
 
@@ -599,7 +700,7 @@ export function isSafeReviewAccept(ownerBase: string, merged: string): boolean {
 	if (merged === ownerBase) return true;
 	return asideFromTrees(() => {
 		readTree(ownerBase);
-		const knownWritten = targetsOf(ownerBase);
+		const knownWritten = scanTargets(ownerBase);
 		const openWritten = openFencesIn(ownerBase);
 		const edits = textEdits(ownerBase, merged);
 		if (!keepsValidFrontmatter(ownerBase, merged, edits)) return false;
@@ -608,7 +709,7 @@ export function isSafeReviewAccept(ownerBase: string, merged: string): boolean {
 
 		const normalizeMarkdown = createMarkdownNormalizer();
 		const shownBase = normalizeMarkdown(ownerBase);
-		const knownShown = targetsOf(shownBase);
+		const knownShown = scanTargets(shownBase);
 		const openShown = openFencesIn(shownBase);
 		const shownMerged = normalizeMarkdown(merged);
 		if (!keepsValidNormalizedFrontmatter(shownBase, shownMerged)) return false;
