@@ -247,6 +247,7 @@ extension CloudLibraryView {
     private func handle(_ request: RectoApplicationModel.KeyboardRequest.Kind) {
         switch request {
         case .focusDocuments:
+            editorWantsKeyboard = false
             if columnVisibility == .detailOnly { columnVisibility = .all }
             documentsFocused = true
         case .focusEditor:
@@ -254,6 +255,7 @@ extension CloudLibraryView {
         case .toggleSidebar:
             columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
         case .focusSearch:
+            editorWantsKeyboard = false
             if columnVisibility == .detailOnly { columnVisibility = .all }
             searchFocused = true
         }
@@ -308,6 +310,10 @@ extension CloudLibraryView {
                             ? model.pendingCaret?.caret : nil,
                         clearCaret: { model.pendingCaret = nil },
                         wantsKeyboard: isActive && editorWantsKeyboard,
+                        stillWantsKeyboard: {
+                            editorWantsKeyboard && layout.activePaneId == pane.id
+                                && layout.activePane?.documentId == localId && model.guests?.selected == nil
+                        },
                         tookKeyboard: { editorWantsKeyboard = false }))
                     .id("\(pane.id)-\(localId)")
             } else {

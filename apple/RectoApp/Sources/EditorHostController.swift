@@ -178,10 +178,10 @@ final class EditorHostController {
     /// ``focusText()`` once the text view is in its window. On a window's
     /// first appearance that is several turns after the editor attaches, so
     /// this waits for it, briefly (about a second), then gives up.
-    func focusTextWhenOnScreen(then done: @escaping () -> Void = {}) {
+    func focusTextWhenOnScreen(while wanted: @escaping () -> Bool = { true }, then done: @escaping () -> Void = {}) {
         Task { @MainActor [weak self] in
             for _ in 0..<60 {
-                guard let self else { return }
+                guard let self, wanted() else { return }
                 if self.focusText() {
                     done()
                     return

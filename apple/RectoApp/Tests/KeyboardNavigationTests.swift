@@ -141,9 +141,12 @@ struct KeyboardNavigationTests {
         _ = try #require(await editor(in: window))
         model.request(.focusSearch)
         // A search field edits through the window's field editor.
-        #expect(await until {
+        func searchHasFocus() -> Bool {
             ((window.firstResponder as? NSTextView)?.delegate as? NSSearchField) != nil
-        }, "\(String(describing: window.firstResponder))")
+        }
+        #expect(await until { searchHasFocus() }, "\(String(describing: window.firstResponder))")
+        await settle()
+        #expect(searchHasFocus(), "The editor must not take focus back after search opens")
     }
 
     @Test("opening a document and taking the keyboard never edits it", arguments: ["rich", "vim", "raw"])

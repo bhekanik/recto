@@ -32,6 +32,7 @@ struct PaneContext {
     /// Give this pane's text the keyboard once it is on screen, then report
     /// back so a later document mounting here does not take it again.
     var wantsKeyboard = false
+    var stillWantsKeyboard: () -> Bool = { true }
     var tookKeyboard: () -> Void = {}
 }
 

@@ -233,7 +233,7 @@ struct CloudDocumentView: View {
     /// take it again.
     private func takeKeyboardIfWanted() {
         guard let panes, panes.wantsKeyboard, editorOnScreen else { return }
-        chrome.focusTextWhenOnScreen(then: panes.tookKeyboard)
+        chrome.focusTextWhenOnScreen(while: panes.stillWantsKeyboard, then: panes.tookKeyboard)
     }
 
     /// Hook the window's chrome up to this document.
