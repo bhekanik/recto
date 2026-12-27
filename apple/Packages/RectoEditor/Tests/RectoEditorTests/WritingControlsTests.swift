@@ -156,6 +156,26 @@ struct WritingControlsTests {
         }
     }
 
+    @Test("Normal text and a repeated heading remove the heading and keep the words", arguments: [
+        ("# Title", RectoEditorCommand.paragraph, "Title"),
+        ("### A **bold** title", .paragraph, "A **bold** title"),
+        ("Plain", .paragraph, "Plain"),
+        ("- # Item", .paragraph, "- Item"),
+        ("> ## Quoted", .paragraph, "> Quoted"),
+        ("# One\n\n## Two", .paragraph, "One\n\nTwo"),
+        ("## Title", .heading(level: 2), "Title"),
+        ("## Title", .heading(level: 1), "# Title"),
+        ("# One\nTwo", .heading(level: 1), "# One\n# Two"),
+    ])
+    func normalText(markdown: String, command: RectoEditorCommand, expected: String) throws {
+        let edit = try #require(RectoCommandTransformer.edit(
+            command: command,
+            markdown: markdown,
+            selection: NSRange(location: 0, length: (markdown as NSString).length)
+        ))
+        #expect(edit.patch.replacement == expected)
+    }
+
     @Test("mounted line commands refuse indented code")
     func mountedLineCommandsRefuseIndentedCode() throws {
         for (commandIndex, command) in [

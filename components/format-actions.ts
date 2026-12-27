@@ -9,6 +9,7 @@ import {
 	List,
 	ListOrdered,
 	type LucideIcon,
+	Pilcrow,
 	Quote,
 	SquareCode,
 	Strikethrough,
@@ -17,8 +18,7 @@ import {
 import type { FormatCommand } from "@/lib/editor/format";
 
 export type FormatAction = {
-	/** Every toolbar command but paragraph, which the toolbar has no button for. */
-	command: Exclude<FormatCommand, "paragraph">;
+	command: FormatCommand;
 	label: string;
 	icon: LucideIcon;
 };
@@ -32,8 +32,9 @@ export const INLINE_ACTIONS: FormatAction[] = [
 	{ command: "link", label: "Link", icon: Link2 },
 ];
 
-/** Block transforms — headings, quote, lists, code block. */
+/** Block transforms — normal text, headings, quote, lists, code block. */
 export const BLOCK_ACTIONS: FormatAction[] = [
+	{ command: "paragraph", label: "Normal text", icon: Pilcrow },
 	{ command: "h1", label: "Heading 1", icon: Heading1 },
 	{ command: "h2", label: "Heading 2", icon: Heading2 },
 	{ command: "h3", label: "Heading 3", icon: Heading3 },
@@ -46,6 +47,7 @@ export const BLOCK_ACTIONS: FormatAction[] = [
 /** Compact set for the floating selection bar (inline + the most-used blocks). */
 export const SELECTION_ACTIONS: FormatAction[] = [
 	...INLINE_ACTIONS,
+	{ command: "paragraph", label: "Normal text", icon: Pilcrow },
 	{ command: "h1", label: "Heading 1", icon: Heading1 },
 	{ command: "h2", label: "Heading 2", icon: Heading2 },
 	{ command: "quote", label: "Quote", icon: Quote },
