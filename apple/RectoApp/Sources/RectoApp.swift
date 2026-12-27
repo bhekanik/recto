@@ -132,6 +132,8 @@ private struct StudioCommands: Commands {
     let model: RectoApplicationModel
     let editors: EditorHostRegistry
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openURL) private var openURL
 
     @ObservedObject private var updates = AppUpdates.shared
 
@@ -207,6 +209,8 @@ private struct StudioCommands: Commands {
             }
         }
         CommandGroup(after: .saveItem) {
+            Button(title("edit-email-fields")) { perform("edit-email-fields") }
+                .disabled(editors.controller(in: NSApp.keyWindow) == nil)
             Button(title("checkpoint")) { editors.controller(in: NSApp.keyWindow)?.checkpoint?() }
                 .keyboardShortcut("s")
         }
@@ -342,6 +346,18 @@ private struct StudioCommands: Commands {
     /// creating there brings the library window forward, since ⌘K may have
     /// been pressed in a file document's window.
     private var library: PaletteLibrary {
+        var commands = documentCommands
+        commands.showSettings = { tab in
+            if let tab { UserDefaults.standard.set(tab.rawValue, forKey: "settings.tab") }
+            openSettings()
+        }
+        commands.viewSource = {
+            if let url = URL(string: "https://github.com/bhekanik/recto") { openURL(url) }
+        }
+        return commands
+    }
+
+    private var documentCommands: PaletteLibrary {
         guard case .signedIn = model.authStatus else { return PaletteLibrary() }
         return PaletteLibrary(
             isSignedIn: true,

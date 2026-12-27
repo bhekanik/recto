@@ -201,6 +201,8 @@ enum CommandRegistry {
         CommandAction(id: "cycle-dim-scope", label: "Dimming keeps the paragraph", section: .view,
                       aliases: ["sentence", "paragraph", "scope", "dim scope", "focus scope: sentence / paragraph"], shortcut: "",
                       toggle: .init(whenOff: "Dim all but this paragraph", whenOn: "Dim all but this sentence")),
+        CommandAction(id: "edit-email-fields", label: "Edit title and email fields…", section: .view,
+                      aliases: ["newsletter", "subject", "preheader", "subtitle", "preview text", "frontmatter"], shortcut: ""),
         CommandAction(id: "toggle-email-preview", label: "Email preview", section: .view,
                       aliases: ["mail", "email", "newsletter", "inbox", "preheader", "subject", "toggle email/inbox preview"], shortcut: "",
                       toggle: .init(whenOff: "Preview as an email", whenOn: "Preview as a document")),
@@ -210,6 +212,10 @@ enum CommandRegistry {
                       aliases: ["ring", "bar", "goal style", "progress", "toggle goal display (ring / bar)"], shortcut: ""),
         CommandAction(id: "toggle-goal-scope", label: "Goal for the day", section: .view,
                       aliases: ["daily goal", "document goal", "goal scope", "toggle goal scope (document / daily)"], shortcut: ""),
+        CommandAction(id: "show-shortcuts", label: "Show keyboard shortcuts", section: .view,
+                      aliases: ["keys", "hotkeys", "help", "commands"], shortcut: ""),
+        CommandAction(id: "view-source", label: "View source on GitHub", section: .view,
+                      aliases: ["code", "repository", "license"], shortcut: ""),
         CommandAction(id: "appearance-system", label: "Match system appearance", section: .theme,
                       aliases: ["mode", "auto", "light", "dark", "system", "os", "prefers-color-scheme"], shortcut: ""),
         CommandAction(id: "appearance-light", label: "Use light appearance", section: .theme,
@@ -304,7 +310,7 @@ enum CommandRegistry {
         case "toggle-focus-blur": settings.focusBlur
         case "toggle-quiet-chrome": settings.quietChrome
         case "cycle-dim-scope": settings.focusDimScope == .paragraph
-        case "toggle-email-preview": settings.previewVariant == .email
+        case "toggle-email-preview": settings.previewVariant == .email && editor?.currentPresentation() == .preview
         case "toggle-goal-style": settings.goalStyle == .bar
         case "toggle-goal-scope": settings.goalScope == .daily
         default: nil

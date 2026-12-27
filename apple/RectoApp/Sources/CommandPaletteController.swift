@@ -24,6 +24,8 @@ struct PaletteLibrary {
     var toggleSidebar: () -> Void = {}
     var focusSearch: () -> Void = {}
     var signOut: () -> Void = {}
+    var showSettings: (SettingsTab?) -> Void = { _ in }
+    var viewSource: () -> Void = {}
 }
 
 /// Opens the ⌘K palette over the key window and carries out what it picks.
@@ -218,6 +220,9 @@ final class CommandPaletteController {
             if section == .panes, editor?.panes == nil {
                 actions.removeAll()
             }
+            if section == .view, editor == nil {
+                actions.removeAll { $0.id == "edit-email-fields" }
+            }
             if section == .copyExport, editor?.cloud?.convexId == nil {
                 actions.removeAll { $0.id == "export-docx" }
             }
@@ -324,10 +329,10 @@ final class CommandPaletteController {
             library.toggleSidebar()
         case "search-documents":
             Task { @MainActor in library.focusSearch() }
-        case "open-settings":
-            Task { @MainActor in
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-            }
+        case "open-settings", "show-shortcuts":
+            Task { @MainActor in library.showSettings(id == "show-shortcuts" ? .shortcuts : nil) }
+        case "view-source":
+            library.viewSource()
         case "sign-out":
             library.signOut()
         case "toggle-lint":
@@ -495,8 +500,16 @@ final class CommandPaletteController {
             settings.cycleFocusDimScope()
         case "toggle-smart-paste":
             settings.toggleSmartPaste()
+        case "edit-email-fields":
+            editor?.choosePresentation(.rich)
+            editor?.documentFields.isPresented = true
         case "toggle-email-preview":
-            settings.togglePreviewVariant()
+            if let editor, editor.currentPresentation() != .preview {
+                settings.previewVariant = .email
+                editor.choosePresentation(.preview)
+            } else {
+                settings.togglePreviewVariant()
+            }
         case "set-goal":
             // After the palette's own close, so the goal panel is not dismissed
             // by the key-window change that close makes.

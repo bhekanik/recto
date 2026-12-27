@@ -16,6 +16,10 @@ import { ALL_CATEGORIES, type LintOptions } from "@/lib/lint/types";
 import { countWords } from "@/lib/markdown/count-words";
 import { type Flag, findFlags } from "@/lib/markdown/flags";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
+import {
+	composeFrontmatter,
+	splitFrontmatter,
+} from "@/lib/markdown/frontmatter";
 import { normalizeMarkdown } from "@/lib/markdown/normalize";
 import { extractOutline, type OutlineHeading } from "@/lib/outline/extract";
 import { renderPreviewHtml } from "@/lib/preview/render";
@@ -90,6 +94,26 @@ function toLintOptions(
 
 const RectoCore = {
 	version: __RECTO_CORE_VERSION__,
+
+	documentFields(markdown: string): string {
+		const { meta, frontmatter } = splitFrontmatter(markdown);
+		return JSON.stringify({ ...meta, frontmatter });
+	},
+
+	updateDocumentFields(
+		markdown: string,
+		fields: [string, string, string, string],
+	): string {
+		const { frontmatter, body } = splitFrontmatter(markdown);
+		const [title, subtitle, subject, preview] = fields;
+		const result = composeFrontmatter(
+			{ title, subtitle, subject, preview },
+			body,
+			frontmatter,
+		);
+		if (!result.endsWith(body)) throw new Error("Document body changed");
+		return result.slice(0, result.length - body.length);
+	},
 
 	/** Canonical `serialize(parse(md))` — the single MDAST↔string crossing. */
 	normalize(markdown: string): string {

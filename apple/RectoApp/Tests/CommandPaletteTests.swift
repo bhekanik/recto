@@ -97,10 +97,13 @@ struct CommandRegistryTests {
         ("toggle-focus-blur", .view, "Blur other text", "⌃⇧B"),
         ("toggle-quiet-chrome", .view, "Fade the bars while typing", ""),
         ("cycle-dim-scope", .view, "Dimming keeps the paragraph", ""),
+        ("edit-email-fields", .view, "Edit title and email fields…", ""),
         ("toggle-email-preview", .view, "Email preview", ""),
         ("set-goal", .view, "Set a word goal…", ""),
         ("toggle-goal-style", .view, "Goal as a bar", ""),
         ("toggle-goal-scope", .view, "Goal for the day", ""),
+        ("show-shortcuts", .view, "Show keyboard shortcuts", ""),
+        ("view-source", .view, "View source on GitHub", ""),
         ("appearance-system", .theme, "Match system appearance", ""),
         ("appearance-light", .theme, "Use light appearance", ""),
         ("appearance-dark", .theme, "Use dark appearance", ""),
@@ -117,6 +120,23 @@ struct CommandRegistryTests {
         for (action, expected) in zip(actual, Self.expected) {
             #expect(action == expected, "\(action.0)")
         }
+    }
+
+    @Test("the Mac palette covers all shared commands and accounts for Mac commands")
+    func sharedCommands() throws {
+        struct Inventory: Decodable {
+            let shared: [String]
+            let mac: [String]
+            let web: [String]
+        }
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "docs/quality/commands.json")
+        let inventory = try JSONDecoder().decode(Inventory.self, from: Data(contentsOf: url))
+        let registered = CommandRegistry.allActions.map(\.id).sorted()
+        #expect(registered == (inventory.shared + inventory.mac).sorted())
+        #expect(Set(registered).isDisjoint(with: inventory.web))
     }
 
     @Test("sections follow SECTION_ORDER and ids are unique")
@@ -508,6 +528,13 @@ struct CommandPaletteControllerTests {
         #expect(log == [
             "undo", "redo", "mode:raw", "mode:vim", "mode:rich", "mode:preview", "mode:rich", "mode:vim",
         ], "mode switches go to this window's lens, not a global")
+        mounted.chrome.currentPresentation = { .raw }
+        controller.perform("toggle-email-preview", editor: editor, library: PaletteLibrary())
+        #expect(log.last == "mode:preview")
+        #expect(mounted.settings.previewVariant == .email)
+        controller.perform("edit-email-fields", editor: editor, library: PaletteLibrary())
+        #expect(log.last == "mode:rich")
+        #expect(mounted.chrome.documentFields.isPresented)
         controller.perform("copy-markdown", editor: editor, library: PaletteLibrary())
         #expect(pasteboard.string(forType: .string) == "# Title\n\nbody")
     }

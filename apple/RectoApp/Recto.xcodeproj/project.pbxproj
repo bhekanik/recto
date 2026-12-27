@@ -48,6 +48,7 @@
 		57FCF6A7BFB1333924E4C57F /* EditorHostController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C615302D3E7E2CA08AD39F6 /* EditorHostController.swift */; };
 		58006658EEBBF3A6E9838451 /* AppConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD3F7F786A85496318A94A06 /* AppConfigurationTests.swift */; };
 		593DE7EC83C686EAEC33363B /* DocumentHistoryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A282BB58F2CBFAB242091377 /* DocumentHistoryModel.swift */; };
+		5B000245DD10645D968CE2F4 /* DocumentFields.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33E3647230240805E54054E5 /* DocumentFields.swift */; };
 		5DB993115F8609B25D20CBA8 /* AppUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BC424BBCD3F984B7386D565 /* AppUpdates.swift */; };
 		630041CC8F79B129D33CCB17 /* HiddenTestWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8A38C172703001455126C8B /* HiddenTestWindows.swift */; };
 		66EA966A8506D70C38405B71 /* CommandPaletteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F03D2999A598D80B0686FA9 /* CommandPaletteTests.swift */; };
@@ -169,6 +170,7 @@
 		2EAA6744E41BCF30F17C9A05 /* AIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIClient.swift; sourceTree = "<group>"; };
 		2F03D2999A598D80B0686FA9 /* CommandPaletteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteTests.swift; sourceTree = "<group>"; };
 		3043896BC9224FA46A887898 /* EditorHostViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHostViewTests.swift; sourceTree = "<group>"; };
+		33E3647230240805E54054E5 /* DocumentFields.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentFields.swift; sourceTree = "<group>"; };
 		341717FE9FB8EA699E110104 /* r-dark-paper.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "r-dark-paper.png"; sourceTree = "<group>"; };
 		363C26A512770F4ABD73F2E9 /* OutlinePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutlinePanel.swift; sourceTree = "<group>"; };
 		36A1E659419C4C6FEBDA5FBE /* OfflineTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineTransport.swift; sourceTree = "<group>"; };
@@ -345,6 +347,7 @@
 				84FB5F625AF33871E9BF815A /* CommentsPanel.swift */,
 				4917121300357E420890F37B /* DiffRunsView.swift */,
 				08898BE55D91DA265879530D /* DisplaySettingsPanel.swift */,
+				33E3647230240805E54054E5 /* DocumentFields.swift */,
 				A282BB58F2CBFAB242091377 /* DocumentHistoryModel.swift */,
 				5607FF90F1BEA6D3ED8F410D /* DocumentLink.swift */,
 				7C615302D3E7E2CA08AD39F6 /* EditorHostController.swift */,
@@ -664,6 +667,7 @@
 				210E09D9ACA16CAC3A4F8A04 /* CommentsPanel.swift in Sources */,
 				B071F52BEA2C0858EDDC7F65 /* DiffRunsView.swift in Sources */,
 				9B852E1FE0A9DFA036A90F56 /* DisplaySettingsPanel.swift in Sources */,
+				5B000245DD10645D968CE2F4 /* DocumentFields.swift in Sources */,
 				593DE7EC83C686EAEC33363B /* DocumentHistoryModel.swift in Sources */,
 				4B7768AF1639661E35CE9474 /* DocumentLink.swift in Sources */,
 				57FCF6A7BFB1333924E4C57F /* EditorHostController.swift in Sources */,

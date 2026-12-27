@@ -158,6 +158,7 @@ struct CloudDocumentView: View {
         }
         .onDisappear { WritingStatsModel.shared.flush() }
         .preference(key: ZenPreferenceKey.self, value: zen.isOn)
+        .modifier(DocumentFieldsPresenter(editor: chrome))
         .onAppear { wire(model) }
         .background {
             CommentHighlightTracker(storage: paneStorage(model), comments: comments, decorations: chrome.decorations)

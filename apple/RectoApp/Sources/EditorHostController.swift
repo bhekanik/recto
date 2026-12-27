@@ -99,6 +99,7 @@ final class EditorHostController {
     /// The notes (writing flags) panel's open state and the note being
     /// written; see `WritingFlags.swift`.
     let notes = NotesPanelState()
+    let documentFields = DocumentFieldsState()
     var notePopover: FlagNotePopover?
     /// The writer moved into this editor: a click or a caret move while it is
     /// first responder. Pane hosts use it to track the active pane.

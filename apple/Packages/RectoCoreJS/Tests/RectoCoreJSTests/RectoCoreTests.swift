@@ -13,6 +13,34 @@ struct RectoCoreTests {
     let core: RectoCore
     let corpus: Corpus
 
+    @Test("editing newsletter fields preserves other YAML, line endings and concurrent body edits")
+    func documentFields() async throws {
+        let before = "---\r\ntags: [news]\r\nsubject: old\r\n---\r\n\r\n"
+        var fields = try await core.documentFields(before + "draft")
+        #expect(fields.subject == "old")
+        fields.subject = "Hello: world"
+        fields.preview = "👋"
+        let header = try await core.updatedHeader(before + "new text", fields: fields)
+        #expect(header.contains("tags: [news]\r\n"))
+        let after = try await core.documentFields(header + "new text")
+        #expect(after.preview == fields.preview)
+        #expect(after.subject == fields.subject)
+        await #expect(throws: RectoCoreError.self) {
+            try await core.updatedHeader(header + "new text", fields: fields)
+        }
+    }
+
+    @Test("a first header and the last cleared field leave the body intact")
+    func firstHeader() async throws {
+        var fields = try await core.documentFields("body")
+        fields.title = "Title"
+        let header = try await core.updatedHeader("body", fields: fields)
+        var cleared = try await core.documentFields(header + "body")
+        #expect(cleared.title == "Title")
+        cleared.title = ""
+        #expect(try await core.updatedHeader(header + "body", fields: cleared) == "")
+    }
+
     init() throws {
         core = try Fixtures.shared()
         corpus = try Fixtures.load(Corpus.self, "markdown-corpus.json")

@@ -148,6 +148,29 @@ public final class RectoCore: @unchecked Sendable {
 
     // MARK: - API
 
+    public struct DocumentFields: Decodable, Equatable, Sendable {
+        public var title: String
+        public var subtitle: String
+        public var subject: String
+        public var preview: String
+        public let frontmatter: String
+    }
+
+    public func documentFields(_ markdown: String) async throws -> DocumentFields {
+        let json = try await string("documentFields", [.string(markdown)])
+        return try JSONDecoder().decode(DocumentFields.self, from: Data(json.utf8))
+    }
+
+    public func updatedHeader(_ markdown: String, fields: DocumentFields) async throws -> String {
+        let current = try await documentFields(markdown)
+        guard current.frontmatter.utf8.elementsEqual(fields.frontmatter.utf8) else {
+            throw RectoCoreError.unexpectedResult(call: "updateDocumentFields", detail: "the header changed")
+        }
+        return try await string("updateDocumentFields", [
+            .string(markdown), .strings([fields.title, fields.subtitle, fields.subject, fields.preview])
+        ])
+    }
+
     /// `serialize(parse(md))` with the canonical stringify options — the one
     /// MDAST↔string crossing, and the contract the web shares.
     public func normalize(_ markdown: String) async throws -> String {
