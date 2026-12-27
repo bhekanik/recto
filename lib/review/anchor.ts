@@ -87,8 +87,7 @@ export function createAnchor(
 	};
 }
 
-/** Every index where `needle` occurs in `haystack` (overlapping not needed here). */
-function allOccurrences(haystack: string, needle: string): number[] {
+export function allOccurrences(haystack: string, needle: string): number[] {
 	if (!needle) return [];
 	const hits: number[] = [];
 	let i = haystack.indexOf(needle);

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 
@@ -121,5 +122,50 @@ struct MarkdownHandlerSettingsTests {
         let tags = try #require(declaration["UTTypeTagSpecification"] as? [String: Any])
         let extensions = try #require(tags["public.filename-extension"] as? [String])
         #expect(Set(extensions) == ["md", "markdown"])
+    }
+}
+
+@MainActor
+struct SettingsAccessibilityTests {
+    @Test("Switching from Writing to General exposes the default Markdown app")
+    func switchingTabs() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(SettingsTab.writing.rawValue, forKey: "settings.tab")
+
+        let attribute = "AXEnhancedUserInterface" as NSString
+        let read = NSSelectorFromString("accessibilityAttributeValue:")
+        let write = NSSelectorFromString("accessibilitySetValue:forAttribute:")
+        let previous = try #require(NSApp.perform(read, with: attribute)?.takeUnretainedValue() as? NSNumber)
+        NSApp.perform(write, with: NSNumber(value: true), with: attribute)
+        defer { NSApp.perform(write, with: previous, with: attribute) }
+
+        let settings = StudioSettings(defaults: defaults)
+        let workspace = FakeWorkspace(defaultURL: Bundle.main.bundleURL)
+        let view = RectoSettingsView(settings: settings, markdownWorkspace: workspace)
+            .defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: settingsTabWidth, height: 800),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+
+        for tab in [SettingsTab.writing, .general, .writing, .general] {
+            defaults.set(tab.rawValue, forKey: "settings.tab")
+            let expected = tab == .writing ? "Spelling check" : "Recto is the default"
+            host.layoutSubtreeIfNeeded()
+            #expect(accessibleText(host).contains(expected))
+        }
+    }
+
+    private func accessibleText(_ element: AnyObject) -> [String] {
+        let value: Any? = element.accessibilityValue?()
+        let text = [element.accessibilityLabel?(), value as? String].compactMap { $0 }
+        let children = element.accessibilityChildren?() ?? []
+        return text + children.flatMap { accessibleText($0 as AnyObject) }
     }
 }

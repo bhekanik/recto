@@ -44,6 +44,8 @@ ai/lab.alternatives               refused    refused    refused    refused    st
 ai/lab.review                     refused    refused    refused    refused    stopped
 ai/lab.rewrite                    refused    refused    refused    refused    stopped
 ai/lab.run                        refused    refused    refused    refused    stopped
+ai/review.acceptBranch            refused    refused    refused    refused    reads+writes
+ai/review.acceptHunks             refused    refused    refused    refused    reads+writes
 ai/review.run                     refused    refused    refused    refused    stopped
 ai/runs.acknowledge               refused    ok         ok         ok         writes
 ai/runs.cancel                    refused    ok         ok         ok         writes
@@ -164,6 +166,12 @@ const ARGUMENTS: Record<string, (world: World) => Arguments> = {
 		problem: "vague",
 	}),
 	"ai/lab.run": (world) => ({ ...aiRequest(world), target: 10 }),
+	"ai/review.acceptBranch": branch,
+	"ai/review.acceptHunks": (world) => ({
+		...branch(world),
+		granularity: "word",
+		acceptedHunks: [0],
+	}),
 	"ai/review.run": (world) => ({ ...aiRequest(world), text: TEXT }),
 	"ai/runs.acknowledge": run,
 	"ai/runs.cancel": run,

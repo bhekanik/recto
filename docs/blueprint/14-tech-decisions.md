@@ -2264,3 +2264,37 @@ The memory also grew with each document that the writer opened. `WorkspaceProvid
 - **A Milkdown upgrade needs a look at its document serializer.** If its choices change, `kept-source.test.ts` fails.
 - One list or code block that is as long as the document still costs a whole read.
 - No unit test covers the memory chain, because it needs the production build. To check it, switch documents 100 times or more and compare the heap after each 25.
+
+## ADR-59 — AI review edits are checked by the Markdown parser at generation time and at accept time
+
+**Status:** Accepted (2026-12-27).
+
+### Context
+
+A review branch can look harmless as a whole while a partial hunk selection or a three-way merge activates a link, an image, raw HTML, broken YAML frontmatter, or an unclosed code fence. Trying to predict every partial hunk combination at generation time with static regex heuristics both missed real multi-edit bypasses and dropped ordinary prose rewrites over eight hunks.
+
+### Decision
+
+1. **Generation time (`applyGuardedEdits` in `lib/ai/guarded-edits.ts`).** Both `ai/review.run` and `applyEdits` run every suggestion through the real Markdown parser (`bodyOf(readTree(markdown), markdown)`):
+   - Parse the source document and collect both all-node targets (matching Rich, including unreferenced footnote definitions) and preview-reachable targets (main body plus footnote definitions resolved globally by first definition and followed transitively through footnote references), plus link-definition addresses, once per run.
+   - Check each edit alone through `spliceMarkdown`, local target and address preservation (written and normalized), and frontmatter/header validity (including repeated-normalization checks via `startsHeader`).
+   - Check the surviving edits together for all-node and preview-reachable target and definition-address preservation (written and normalized), frontmatter validity and repeated-normalization header checks, untouched body tree positions (`firstMoved`), and CommonMark/GFM fence-closure token checks (`micromark` `codeFencedFenceSequence` parsed over the full document with the matching YAML or body parser, keeping any pre-existing open fence in its container type path at its mapped line start and before the refined word-level boundary of text originally after it).
+   - Drop edits that move untouched text or introduce new targets by location, retrying edits that only touched pre-existing target occurrences before falling back to halving.
+2. **Accept time (`ai/review:acceptBranch` and `ai/review:acceptHunks` in `convex/ai/review.ts`).** Both actions run in the Node runtime (`"use node"`, 512 MiB heap) with a zero-TOCTOU sequence:
+   - Read the owner's current text, head ids, timestamp, and exact merged markdown through an internal query (`review:prepareAcceptBranch` / `review:prepareAcceptHunks`) using the same merge and conflict logic as `review:accept*`.
+   - Validate the exact `merged` string against `ownerBase` with `isSafeReviewAccept`: written and normalized all-node and preview-reachable target and link-definition address preservation, valid frontmatter boundaries and repeated-normalization checks (`startsHeader`) with no metadata leak or swallowed body prose, and full-document `micromark` fence-closure checks ensuring any pre-existing open fence stays in its container type path and does not cross the refined boundary of text originally after it. Refuse with `ConvexError` (`review_unsafe_edit`) if any check fails.
+   - Commit through an atomic internal mutation (`review:commitAcceptBranch` / `review:commitAcceptHunks`) that recomputes `merged` and verifies that owner head, branch head, owner `updatedAt`, and `merged` all match identically.
+3. **Direct mutation guard (`convex/review.ts`).** On AI review branches (`reviewerUserId === "ai-reviewer"`), direct `review:acceptBranch` and `review:acceptHunks` refuse every non-empty acceptance (whole or partial, diverged or not) with `review_validation_required` and a plain message telling the writer to update Recto or open the review on the web. Human review branches and empty/no-op selections are unchanged. Web (`components/review/review-surface.tsx`) and Mac (`ReviewSurfaceModel.swift`) route AI review branch accepts to `ai/review:acceptBranch` and `ai/review:acceptHunks`.
+
+### Alternatives rejected
+
+- **Static regex heuristics and per-edit partial-hunk enumeration.** Rejected: regex truncation and multi-edit combinations still bypassed partial acceptance, while an 8-hunk cap dropped legitimate prose rewrites.
+- **Parse Markdown inside `review:acceptHunks` mutation.** Rejected: Convex mutations have 1 second and 64 MiB, which cannot parse a large draft.
+- **Allow direct `review:acceptBranch` on unmodified AI branches without accept-time validation.** Rejected: branches written by legacy paths or opened before a guard update lack server-side validation proof tied to the current guard.
+- **Check only the combined branch at generation time.** Rejected: partial acceptance or a diverged 3-way merge can create a text that generation never produced.
+
+### Consequences
+
+- Ordinary prose rewrites with links, colons, slashes, ampersands, inline code, valid list-item fence indentation, and 9+ word hunks apply and accept cleanly.
+- Every non-empty AI review acceptance (whole branch, partial hunk selection, or diverged 3-way merge) is validated in Node against the exact merged Markdown before commit, checking all-node and preview-reachable targets, link-definition addresses, frontmatter boundaries and repeated normalization, and container-bounded fence closure.
+- Older Mac clients that call `review:acceptBranch` or `review:acceptHunks` directly on an AI branch receive `review_validation_required` and are prompted to update Recto or open the review on the web.

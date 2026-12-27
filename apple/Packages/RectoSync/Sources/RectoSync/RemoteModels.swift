@@ -30,6 +30,8 @@ public enum ConvexFunction {
   public static let aiLabAlternatives = "ai/lab:alternatives"
   public static let aiLabReview = "ai/lab:review"
   public static let aiReviewRun = "ai/review:run"
+  public static let aiReviewAcceptBranch = "ai/review:acceptBranch"
+  public static let aiReviewAcceptHunks = "ai/review:acceptHunks"
   public static let aiEmbedRun = "ai/embed:run"
   public static let aiRunsLatestRecoverable = "ai/runs:latestRecoverable"
   public static let aiRunsAcknowledge = "ai/runs:acknowledge"
@@ -61,7 +63,7 @@ public enum ConvexFunction {
     documentsRemove, docNodesListRange, docNodesNewestPosition, docNodesAppend, writingStatsRecord,
     writingStatsList, exportDocx, versionsList, versionsCreate, versionsRemove, versionsRename,
     reviewAddShare, reviewListShares, reviewRevokeShare, reviewDocumentShareState, reviewListOpenBranches, reviewGetBranchDiff, reviewAcceptBranch, reviewAcceptHunks, reviewRejectBranch, reviewAddComment, reviewListComments, reviewSetCommentResolved, reviewRemoveComment,
-    aiConsentGet, aiConsentAccept, aiConsentRevoke, aiCredentialsStatus, aiCredentialsSaveKey, aiCredentialsRemove, aiTransformRun, aiLabRun, aiLabAlternatives, aiLabReview, aiReviewRun, aiEmbedRun, aiRunsLatestRecoverable, aiRunsAcknowledge, embeddingsSearchByVector, embeddingsReplaceChunks,
+    aiConsentGet, aiConsentAccept, aiConsentRevoke, aiCredentialsStatus, aiCredentialsSaveKey, aiCredentialsRemove, aiTransformRun, aiLabRun, aiLabAlternatives, aiLabReview, aiReviewRun, aiReviewAcceptBranch, aiReviewAcceptHunks, aiEmbedRun, aiRunsLatestRecoverable, aiRunsAcknowledge, embeddingsSearchByVector, embeddingsReplaceChunks,
   ]
 }
 

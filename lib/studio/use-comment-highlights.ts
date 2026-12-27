@@ -7,8 +7,12 @@ import type { CommentDraft } from "@/components/review/comments-panel";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
+import { bodyOf } from "@/lib/markdown/frontmatter";
+import { readTree } from "@/lib/markdown/parse";
+import { readVisible } from "@/lib/markdown/visible-text";
 import type { Mode } from "@/lib/modes/types";
 import {
+	allOccurrences,
 	type CommentAnchor,
 	createAnchor,
 	locateAnchor,
@@ -86,8 +90,9 @@ export function useCommentHighlights({
 	activeCommentsRef.current = activeComments;
 
 	const activePaneId = workspace?.activePaneId;
-	const activePane = `${activePaneId}:${activeDocId}`;
-	const clearedPaneRef = useRef<string | null>(null);
+	const activeSurface = `${activePaneId}:${activeDocId}:${activeMode}`;
+	const clearedSurfaceRef = useRef<string | null>(null);
+	const previousSurfaceRef = useRef(activeSurface);
 
 	// Locate each comment's anchor in the live canonical markdown and push the
 	// resulting highlights to the active pane's editors. Orphaned comments (anchor
@@ -96,15 +101,17 @@ export function useCommentHighlights({
 	const pushCommentHighlights = useCallback(() => {
 		const comments = activeCommentsRef.current;
 		if (!comments?.length) {
-			if (clearedPaneRef.current === activePane) return;
-			clearedPaneRef.current = activePane;
+			if (clearedSurfaceRef.current === activeSurface) return;
+			clearedSurfaceRef.current = activeSurface;
 			dispatchSetComments({ cm: [], pm: [] });
 			return;
 		}
-		clearedPaneRef.current = null;
+		clearedSurfaceRef.current = null;
 		const markdown = getActiveMarkdown();
 		const cm: CommentHighlight[] = [];
 		const pm: CommentMark[] = [];
+		let shown: ReturnType<typeof readVisible> | undefined;
+		let visibleText: string | undefined;
 		for (const c of comments) {
 			// Only top-level comments carry a highlight (replies share the thread).
 			if (c.threadParentId) continue;
@@ -117,16 +124,32 @@ export function useCommentHighlights({
 				to: range.to,
 				resolved: c.resolved,
 			});
+			shown ??= readVisible(
+				markdown,
+				markdown,
+				bodyOf(readTree(markdown), markdown),
+			);
+			visibleText ??= shown.text.replace(/\s/g, "");
+			const start = shown.places.findIndex(({ to }) => to > range.from);
+			const end = shown.places.findLastIndex(({ from }) => from < range.to) + 1;
+			if (start < 0 || end <= start) continue;
+			const quote = shown.text.slice(start, end).trim();
+			const matches = allOccurrences(visibleText, quote.replace(/\s/g, ""));
+			const offset = shown.text.slice(0, start).replace(/\s/g, "").length;
+			const occurrence = matches.indexOf(offset);
+			if (occurrence < 0) continue;
 			pm.push({
 				commentId: c._id,
-				quote: anchor.quote,
+				quote,
+				occurrence,
+				matchCount: matches.length,
 				resolved: c.resolved,
 			});
 		}
 		dispatchSetComments({ cm, pm });
-	}, [activePane, getActiveMarkdown]);
+	}, [activeSurface, getActiveMarkdown]);
 
-	const debouncedPushComments = useDebouncedCallback(() => {
+	const pushWhenSettled = () => {
 		const handle =
 			activeDocId && activePaneId
 				? registry.getPrimaryHandle(activeDocId, activePaneId)
@@ -134,14 +157,19 @@ export function useCommentHighlights({
 		if (activeCommentsRef.current?.length && handle?.hasUnreportedEdit?.())
 			debouncedPushComments();
 		else pushCommentHighlights();
-	}, 250);
+	};
+	const debouncedPushComments = useDebouncedCallback(pushWhenSettled, 250);
 
-	// Re-derive highlights whenever the comment set changes or the doc text changes
-	// (the synced markdown is the change signal; the push re-reads the live handle).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: activeComments + the synced markdown are the change SIGNALS; the debounced push re-reads the live handle and the latest comments ref
+	// biome-ignore lint/correctness/useExhaustiveDependencies: text and query changes schedule a fresh read, and surface changes refresh at once
 	useEffect(() => {
-		debouncedPushComments();
-	}, [activeComments, syncedMarkdown, debouncedPushComments]);
+		if (previousSurfaceRef.current !== activeSurface) {
+			previousSurfaceRef.current = activeSurface;
+			debouncedPushComments.cancel();
+			pushWhenSettled();
+		} else {
+			debouncedPushComments();
+		}
+	}, [activeComments, syncedMarkdown, activeSurface, debouncedPushComments]);
 
 	// Bring a comment's anchor into view, with the caret at its start.
 	const jumpToComment = useCallback(

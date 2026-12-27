@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Id } from "@/convex/_generated/dataModel";
+import { AI_REVIEWER_AUTHOR_ID } from "@/lib/ai/review";
 import { asQueryResult } from "@/lib/live-query/fake-server";
 import { ReviewSurface } from "./review-surface";
 
@@ -11,6 +12,7 @@ const convex = vi.hoisted(() => ({
 	branches: [] as unknown[],
 	diff: {} as Record<string, unknown>,
 	mutate: vi.fn(),
+	action: vi.fn(),
 }));
 
 vi.mock("convex/react", async () => {
@@ -30,6 +32,10 @@ vi.mock("convex/react", async () => {
 		useMutation: (ref: Parameters<typeof getFunctionName>[0]) => {
 			const name = getFunctionName(ref);
 			return (args: unknown) => convex.mutate(name, args);
+		},
+		useAction: (ref: Parameters<typeof getFunctionName>[0]) => {
+			const name = getFunctionName(ref);
+			return (args: unknown) => convex.action(name, args);
 		},
 	};
 });
@@ -53,6 +59,7 @@ describe("the review surface", () => {
 		root = null;
 		document.body.replaceChildren();
 		convex.mutate.mockReset();
+		convex.action.mockReset();
 	});
 
 	async function show(
@@ -62,9 +69,17 @@ describe("the review surface", () => {
 		},
 		hasConflicts = true,
 		branchMarkdown = "One and theirs.",
+		reviewerUserId = "reviewer-1",
 	) {
 		convex.branches = [
-			{ _id: "branch", reviewerName: "Ada", nodeCount: 1, updatedAt: 0 },
+			{
+				_id: "branch",
+				reviewerUserId,
+				reviewerName:
+					reviewerUserId === AI_REVIEWER_AUTHOR_ID ? "AI · GLM 5.2" : "Ada",
+				nodeCount: 1,
+				updatedAt: 0,
+			},
 		];
 		convex.diff = {
 			currentMarkdown: "Uno and mine.",
@@ -158,6 +173,45 @@ describe("the review surface", () => {
 		await press("Review each change");
 		expect(document.body.textContent).toContain("1 change needs your choice.");
 		await press("Accept change 1");
+	});
+
+	it("routes AI review branch accepts through the validated actions and shows refusals", async () => {
+		await show(
+			{ word: [], line: [] },
+			false,
+			"One and theirs.",
+			AI_REVIEWER_AUTHOR_ID,
+		);
+		await press("Accept all");
+		expect(convex.action).toHaveBeenLastCalledWith("ai/review:acceptBranch", {
+			documentId: "doc",
+			branchId: "branch",
+			reviewed,
+		});
+		expect(convex.mutate).not.toHaveBeenCalled();
+
+		await press("Review each change");
+		await press("Reject change 2");
+		convex.action.mockRejectedValueOnce(
+			new ConvexError({
+				code: "review_unsafe_edit",
+				message:
+					"This selection would add a link, image, HTML, or broken formatting, so nothing was applied.",
+			}),
+		);
+		await press("Accept 1");
+		expect(convex.action).toHaveBeenLastCalledWith("ai/review:acceptHunks", {
+			documentId: "doc",
+			branchId: "branch",
+			granularity: "word",
+			acceptedHunks: [0],
+			acceptedConflicts: [],
+			reviewed,
+		});
+		expect(document.body.textContent).toContain(
+			"This selection would add a link, image, HTML, or broken formatting, so nothing was applied.",
+		);
+		expect(convex.mutate).not.toHaveBeenCalled();
 	});
 
 	it("holds the focus while it is open, and gives it back when its opener is gone", async () => {

@@ -3,7 +3,12 @@ import SwiftUI
 /// Settings › General: which app opens Markdown files, and the AI switch.
 struct GeneralSettingsTab: View {
     @Bindable var settings: StudioSettings
-    @State private var markdownHandler = MarkdownHandlerSettings()
+    @State private var markdownHandler: MarkdownHandlerSettings
+
+    init(settings: StudioSettings, workspace: any MarkdownHandlerWorkspace = LaunchServicesWorkspace()) {
+        self.settings = settings
+        _markdownHandler = State(initialValue: MarkdownHandlerSettings(workspace: workspace))
+    }
 
     var body: some View {
         Form {
@@ -15,7 +20,7 @@ struct GeneralSettingsTab: View {
                         if markdownHandler.isRectoDefault {
                             Label("Recto", systemImage: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
-                                .accessibilityLabel("Recto is the default")
+                                .accessibilityRepresentation { Text("Recto is the default") }
                         } else {
                             Text(markdownHandler.defaultApplicationName ?? "No app")
                                 .foregroundStyle(.secondary)
