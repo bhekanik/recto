@@ -50,6 +50,7 @@
 | [ADR-53](#adr-53--deletion-is-limited-by-bytes-and-ends-reviewers-access-first) | Deletion is limited by bytes and ends reviewers' access first | — |
 | [ADR-54](#adr-54--a-reviewers-unsent-text-stays-on-the-device-and-the-head-never-moves-to-a-suggestion) | A reviewer's unsent text stays on the device, and the head never moves to a suggestion | P1 |
 | [ADR-55](#adr-55--a-failed-live-query-never-takes-the-editor-away) | A failed live query never takes the editor away | — |
+| [ADR-57](#adr-57--an-edit-in-rich-reads-and-writes-only-the-blocks-it-changed) | An edit in Rich reads and writes only the blocks it changed | D1, ADR-43 |
 
 ---
 
@@ -1787,7 +1788,7 @@ The studio page loaded both editors, the preview, the HTML export and the prose 
 
 ### Consequences
 
-- The first load of the studio is 447 KB of compressed JavaScript. The editor follows.
+- The editor follows the first load of the studio. ADR-57 gives the current size.
 - The preview renders when the writer opens it, not while they type.
 
 ### References
@@ -2195,6 +2196,73 @@ The `errorPage` group in `next.config.ts` puts every first-party module of `app/
 - If a Next upgrade changes the chunk name `app/error`, the copies come back. The pages still work. Only the download gets larger.
 - To check, build with source maps and look for `lib/sync/tab-identity.ts` in more than one chunk of `/`.
 
+## ADR-57 — Closed panels, dialogs and menus load after the editor
+
+**Status:** Accepted (2026-12-27). Extends **ADR-47**.
+
+### Context
+
+The first load of `/` was 549 KB of compressed JavaScript. The target is 450 KB. Every side panel, dialog and menu was in it, although all of them are closed when the page opens. One small schema in `convex/ai/errors.ts` also brought the full `zod` library into the browser.
+
+### Decision
+
+1. **`lib/studio/load.ts` holds three modules:** `studioPanels`, `studioDialogs` and `studioMenus`. Each one is a `lazyModule`. The studio loads all three when the active editor is ready and the browser is idle. A writer who opens one sooner starts the load.
+2. **A static import of a panel, dialog or menu puts it back into the first load.** Use `import type` for its types. Add a new one to the `components/studio-*.ts` file it belongs to.
+3. **Keys that the writer presses while a dialog loads are dropped.** They do not go into the draft, and the dialog does not get them later. A normal open is too fast to notice this, because the code is already there.
+   - `usePendingSurface` moves the focus out of the draft at once and clears the selection there. Chromium puts composed text at the selection, not in the element that has the focus. The hook also stops typing, paste, cut, drop and text from an input method. A key that a writer pastes for a provider must never reach the document history.
+   - Escape cancels. When the load ends, is cancelled or fails, the focus goes back to where it was, and then to the dialog if there is one.
+   - Only the newest dialog or menu that loads has control. It closes the older one, and it closes itself when a loaded dialog takes the focus. A side panel does not close. It waits and gets control back. The field for a flag note counts as a dialog here.
+   - A side panel that arrives while a dialog is open does not take the focus from it (`takeFocusWhenFree`). If the focus has nowhere to go when the dialog closes, the panel takes it then. If the focus goes anywhere else first, the panel stops waiting, so it can never take text that the writer types for the draft.
+   - After 400 ms it says "Opening…". If the load fails, it says so, closes, and the next try loads again. A failed load does not change the draft, so a new flag is not added. Escape on a new flag adds it without a note, as it does when the field is open.
+4. **The buttons of the menus are in the first load.** `LazyPopover` shows the real button and adds the popover when the writer opens it. While the menu loads, a second click on the button or a click outside it cancels.
+5. **A side panel that was open at the last visit keeps its place** while its code loads, so the text does not move.
+6. **Code in `convex/` that the browser imports does not use `zod`.** `convex/ai/errors.ts` checks the error data with a type guard.
+
+### Alternatives rejected
+
+- **`next/dynamic`.** It is `React.lazy`, which remembers a failed import. The dialog could not open again until the writer reloads the page, and the failure would replace the studio with the error page. ADR-47 forbids both.
+- **Load the whole studio behind the sign-in check.** It makes the first number much smaller, but a signed-in writer needs the same code and would wait for one more request.
+
+### Consequences
+
+- The first load of `/` is 433 KB of compressed JavaScript. About 247 KB of that is shared with `/login`: Next.js, React, Clerk and Convex.
+- The Markdown and YAML libraries stay in the first load, because the studio must read a document before it can show it (ADR-47).
+
+### References
+
+- [`02-architecture.md`](./02-architecture.md) §6.3
+
+## ADR-58 — An edit in Rich reads and writes only the blocks it changed
+
+**Status:** Accepted (2026-12-27). Supports **ADR-43** (Rich mode keeps the text it was given).
+
+### Context
+
+After each typing pause, Rich wrote the whole document as Markdown and read it back to check it. Recto then read and wrote the same text again for the canonical form and the word count. One pause in a document of 500 KB blocked the page for up to 700 ms.
+
+The memory also grew with each document that the writer opened. `WorkspaceProvider` made `getDocumentSync` and `getDocumentHistory` as closures. Each one held the render that made it, and that render held the closures of the render before it. After 46 switches the chain was 761 objects deep, and each link held a list of all documents.
+
+### Decision
+
+1. **`changedPassages` in `lib/markdown/changed-passage.ts` finds the text that an edit changed.** The passage starts and ends at a block that no text above or below can join. `readTree`, `normalizeMarkdown` and the Rich serializer read only that passage. The other blocks keep the result they had.
+2. **When the passage is not safe to read alone, the whole text is read.** This applies to a passage with a link definition, a passage with `[` in a text that has definitions, a byte order mark, and an opening `---` that no second rule closes.
+3. **`createChangeSerializer` writes each Rich block once and keeps the text with the node.** A list and the block after it are written together, because the bullet of a list depends on the list before it.
+4. **`keepSourceOfEditedDocuments` replaces Milkdown's `documentSerializerCtx`.** It makes the same choices as Milkdown 7.25, and it uses Milkdown's `preserveSource`. Only the reads and the writes are shorter.
+5. **The readers of a document come from `DocumentStore`, not from a closure in the provider.** The production build moves small functions into the provider, so the chain appears only there.
+
+### Alternatives rejected
+
+- **A worker for the whole read.** The document must be copied to the worker, and a switch of mode or a save still has to wait for the result.
+- **A longer pause before the read.** The page would block as long as before, only less often.
+- **No check of the written text.** The check is what stops Rich from saving a block that reads differently.
+
+### Consequences
+
+- Random edits compare each result with a read and a write of the whole text: `lib/markdown/changed-passage.test.ts` and `lib/editor/milkdown/kept-source.test.ts`.
+- **A Milkdown upgrade needs a look at its document serializer.** If its choices change, `kept-source.test.ts` fails.
+- One list or code block that is as long as the document still costs a whole read.
+- No unit test covers the memory chain, because it needs the production build. To check it, switch documents 100 times or more and compare the heap after each 25.
+
 ## ADR-59 — A model's review edits add no address, and are checked alone and together
 
 `applyGuardedEdits` (`lib/ai/guarded-edits.ts`) is the only way review suggestions reach a draft. The server action and `applyEdits` both use it.
@@ -2216,3 +2284,4 @@ The owner accepts a suggestion branch one diff hunk at a time, and `acceptHunks`
 
 - A review cannot add a link or an email address, even a correct one. The suggestion is dropped and counted.
 - The review action runs in the Node runtime. The check parses the whole draft, and the Convex runtime has 64 MiB. A 940 KB draft needs a 448 MB heap, close to the Node limit of 512 MiB.
+||||||| 3b96509c

@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
+import { headerOf } from "./header";
 import { parseMarkdown } from "./parse";
 
 /** The header/metadata fields Recto surfaces from YAML frontmatter. */
@@ -103,9 +104,8 @@ function metaFrom(values: YamlMap): DocumentMeta {
  */
 export function splitFrontmatter(markdown: string): SplitDocument {
 	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
-	const first = markdown.startsWith("---", bom)
-		? parseMarkdown(markdown.slice(bom)).children[0]
-		: undefined;
+	const header = headerOf(bom ? markdown.slice(bom) : markdown);
+	const first = header ? parseMarkdown(header).children[0] : undefined;
 	const values = first?.type === "yaml" ? parseHeader(first.value) : null;
 	const end = values ? bom + (first?.position?.end.offset ?? 0) : 0;
 	const blankLines = /^(?:[^\S\r\n]*(?:\r\n?|\n))*/.exec(markdown.slice(end));

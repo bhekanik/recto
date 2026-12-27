@@ -60,6 +60,22 @@
 	<string>$(RECTO_CONVEX_URL)</string>
 	<key>RectoWebURL</key>
 	<string>$(RECTO_WEB_URL)</string>
+	<key>SUAutomaticallyUpdate</key>
+	<false/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUEnableInstallerLauncherService</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/bhekanik/recto/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>+caWzwjPTLqQSFCAEF568J1jAfrIIt0cNbQb9JlQHh0=</string>
+	<key>SURequireFeedBundleIdentifier</key>
+	<true/>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>

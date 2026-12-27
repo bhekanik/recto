@@ -131,6 +131,20 @@ export function countWholeCharacters(Vim, newlineAndIndent) {
 		}
 	});
 
+	Vim.defineAction("toggleVisualBlock", function (cm, actionArgs, vim) {
+		this.toggleVisualMode(cm, actionArgs, vim);
+		if (!vim.visualBlock) return;
+		const { head } = vim.sel;
+		const start = startOf(cm, head);
+		if (start.ch === head.ch) return;
+		vim.sel.head = start;
+		vim.visualBlock = false;
+		this.toggleVisualMode(cm, actionArgs, vim);
+	});
+	for (const keys of ["<C-v>", "<C-q>"]) {
+		Vim.mapCommand(keys, "action", "toggleVisualBlock", { blockwise: true });
+	}
+
 	/**
 	 * `p`, `P`, `]p` and `[p` are upstream's. A block paste moves the cursor to a
 	 * column and selects that column in every row before it writes. Snapped to a

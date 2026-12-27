@@ -1,5 +1,5 @@
 {
-  "originHash" : "6618cc017cdf8a15acde1466ad8f6db765fed193cfdf42f0f47e2feb23bf9ba6",
+  "originHash" : "96eb5986e09ef69e28c9a7ce10ce913d4af6b4074ba11d4f65caa1acf92f4090",
   "pins" : [
     {
       "identity" : "clerk-ios",
@@ -53,6 +53,15 @@
       "state" : {
         "revision" : "cf2f1df6f2fe8b49701f4b43f0e97c7bd113d034",
         "version" : "5.0.8"
+      }
+    },
+    {
+      "identity" : "sparkle",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/sparkle-project/Sparkle",
+      "state" : {
+        "revision" : "7653e0fd5fedeac1951de8059ca891396f8b808c",
+        "version" : "2.11.1"
       }
     },
     {

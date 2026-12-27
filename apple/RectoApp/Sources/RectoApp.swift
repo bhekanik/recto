@@ -43,6 +43,12 @@ struct RectoApp: App {
     private let settings = StudioSettings.shared
     private let palette = CommandPaletteController(settings: .shared)
 
+    init() {
+        #if !DEBUG
+        AppUpdates.shared.start()
+        #endif
+    }
+
     var body: some Scene {
         Window("Recto", id: "cloud-library") {
             StudioAppearance(settings: settings) {
@@ -127,7 +133,14 @@ private struct StudioCommands: Commands {
     let editors: EditorHostRegistry
     @Environment(\.openWindow) private var openWindow
 
+    @ObservedObject private var updates = AppUpdates.shared
+
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…", action: updates.checkNow)
+                .disabled(!updates.canCheck)
+        }
+
         // The window toolbars no longer carry undo/redo (the web-parity
         // TopFormatToolbar already owns them), so the Edit menu answers ⌘Z
         // instead: the key window's host history where the host registered one,

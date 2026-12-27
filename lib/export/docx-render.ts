@@ -154,6 +154,47 @@ const keepListsInWordLevels: RemarkDocxPlugin = async () => ({
 	},
 });
 
+const INDENT_STEP = 400;
+
+const codeInWordParagraphs: RemarkDocxPlugin = async ({ root }) => {
+	const { Paragraph, ShadingType, Tab, TextRun } = await import("docx");
+	const opensListItem = new WeakSet<object>();
+	visit(root, "listItem", ({ children: [first] }) => {
+		if (first?.type === "code") opensListItem.add(first);
+	});
+	return {
+		code: (node, { list, quote }) => {
+			const quoted = quote === undefined ? 0 : quote + 1;
+			const left = INDENT_STEP * (1 + quoted + (list?.level ?? 0));
+			const marker =
+				list && opensListItem.has(node)
+					? {
+							level: list.level,
+							reference:
+								list.meta.type === "ordered" ? list.meta.reference : "bullet",
+						}
+					: undefined;
+			return new Paragraph({
+				numbering: marker,
+				indent: marker ? undefined : { left },
+				shading: { type: ShadingType.CLEAR, color: "auto", fill: "F2F2F2" },
+				children: node.value.split(/\r\n|\r|\n/).map(
+					(line, at) =>
+						new TextRun({
+							font: "Courier New",
+							break: at === 0 ? undefined : 1,
+							children: line
+								.split("\t")
+								.flatMap((text, column) =>
+									column === 0 ? [text] : [new Tab(), text],
+								),
+						}),
+				),
+			});
+		},
+	};
+};
+
 /**
  * Compile canonical Markdown to `.docx` bytes — real OOXML (footnotes, GFM
  * table alignment, task lists) straight from the MDAST, no HTML round-trip.
@@ -182,7 +223,7 @@ export async function renderDocx(
 		.use(remarkDocx, {
 			title: docTitle,
 			thematicBreak: "line",
-			plugins: [keepListsInWordLevels],
+			plugins: [keepListsInWordLevels, codeInWordParagraphs],
 		});
 	const tree = parseBody(markdown);
 	await processor.run(tree);

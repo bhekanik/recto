@@ -7,6 +7,20 @@ import Testing
 struct AppConfigurationTests {
     private let validKey = "pk_test_bW9jay5jbGVyay5hY2NvdW50cy5kZXYk"
 
+    @Test("the app checks for signed updates and leaves installation to the user by default")
+    func updatePolicy() throws {
+        let info = try #require(Bundle.main.infoDictionary)
+        #expect(info["SUFeedURL"] as? String == "https://github.com/bhekanik/recto/releases/latest/download/appcast.xml")
+        #expect(info["SUEnableAutomaticChecks"] as? Bool == true)
+        #expect(info["SUAutomaticallyUpdate"] as? Bool == false)
+        #expect(info["SUEnableInstallerLauncherService"] as? Bool == true)
+        #expect(info["SURequireSignedFeed"] as? Bool == true)
+        #expect(info["SURequireFeedBundleIdentifier"] as? Bool == true)
+        #expect(info["SUVerifyUpdateBeforeExtraction"] as? Bool == true)
+        let key = try #require(info["SUPublicEDKey"] as? String)
+        #expect(Data(base64Encoded: key)?.count == 32)
+    }
+
     @Test("validates the values embedded into the application bundle")
     func acceptsValidConfiguration() throws {
         let configuration = try AppConfiguration(values: [
