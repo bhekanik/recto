@@ -244,12 +244,7 @@ struct CloudDocumentView: View {
                   let range = chrome.seam?.selectedRange else { return }
             Task { await model.toggleGhost(range) }
         }
-        chrome.readerText = { [model] in
-            let writing = model.writing
-            let source = model.storage.markdown
-            let omission = writing.ghosts.isEmpty ? nil : ReaderOmission(markdown: source, ranges: writing.ghosts.map(\.range))
-            return (writing.readerMarkdown(source), omission)
-        }
+        chrome.readerText = { [model] in model.readerMarkdown }
         chrome.suggestAlternatives = { [chrome, model] in
             guard settings.aiEnabled, chrome.currentPresentation().isEditable, model.isEditable,
                   let textView = chrome.seam?.nsTextView,

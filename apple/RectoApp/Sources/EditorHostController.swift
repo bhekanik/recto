@@ -34,8 +34,6 @@ struct ReviewHooks {
 struct CloudDocumentContext {
     let api: any RectoAPI
     let convexId: String?
-    /// Push this Mac's edits and wait for the server to hold them. `true` when
-    /// it does; anything the server renders (the `.docx`) is its own copy.
     var syncForExport: @MainActor () async -> Bool = { true }
 }
 
@@ -63,9 +61,7 @@ final class EditorHostController {
     var suggestAlternatives: (() -> Void)?
     /// Set by the synced host: ghost the selection, or revive the ghost at the caret.
     var toggleGhost: (() -> Void)?
-    /// Set by the synced host: the text with ghosted passages left out, and
-    /// what to send the server so its own export can leave them out too.
-    var readerText: (() -> (markdown: String, omit: ReaderOmission?))?
+    var readerText: (() -> String)?
 
     func noteOverflowFocused() {
         registry.noteFocused(self)
@@ -205,7 +201,7 @@ final class EditorHostController {
 
     /// What exports and rich copies use: the reader's text where a host
     /// provides one, otherwise the source.
-    var readerMarkdown: String? { readerText?().markdown ?? markdown }
+    var readerMarkdown: String? { readerText?() ?? markdown }
 
     /// The web's `onJumpToHeading`: place the caret at the heading's offset —
     /// UTF-16 source units, which is what the outline reports and the editor

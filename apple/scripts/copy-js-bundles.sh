@@ -158,6 +158,8 @@ Xcode Cloud installs a pinned bun in ci_scripts/ci_post_clone.sh before this run
 
 install_bundle recto-core-js recto-core.js core:build \
 	"$repo/apple/Packages/RectoCoreJS/Sources/RectoCoreJS/JS"
+install_bundle recto-word-js recto-word.js word:build \
+	"$repo/apple/Packages/RectoCoreJS/Sources/RectoCoreJS/JS"
 install_bundle recto-vim-js recto-vim.js vim:build \
 	"$repo/apple/Packages/RectoVim/Sources/RectoVim/JS"
 

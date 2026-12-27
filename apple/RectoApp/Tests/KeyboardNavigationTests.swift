@@ -443,8 +443,7 @@ struct ShortcutHintTests {
             sections: CommandPaletteController.sections(settings: settings, library: PaletteLibrary(), editor: editor),
             run: { _ in }, close: {})
         model.query = "Export"
-        #expect(model.visibleItems.map(\.id).filter { $0.hasPrefix("export") } == ["export-md", "export-html"],
-                "Word export needs a synced document, so this editor has two")
+        #expect(model.visibleItems.map(\.id).filter { $0.hasPrefix("export") } == ["export-md", "export-html", "export-docx"])
         #expect(model.selectedItem?.id == "export-md")
     }
 

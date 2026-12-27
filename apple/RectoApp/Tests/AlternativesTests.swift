@@ -952,13 +952,9 @@ struct GhostTests {
         #expect(model.state.markdown == draft)
         #expect(model.writing.ghosts.map(\.range) == [cut])
         #expect(model.readerMarkdown == "Keep this. Keep that.")
-        let omit = ReaderOmission(markdown: draft, ranges: [cut])
-        guard case let .object(fields) = omit.convexValue, case let .string(hash) = fields["markdownSha256"] else {
-            Issue.record("omission did not encode as an object with a hash")
-            return
-        }
-        #expect(hash.count == 64)
-        #expect(fields["ranges"] == .array([.object(["from": .number(Double(cut.location)), "to": .number(Double(NSMaxRange(cut)))])]))
+        let editor = EditorHostController(settings: StudioSettings())
+        editor.readerText = { model.readerMarkdown }
+        #expect(editor.readerMarkdown == "Keep this. Keep that.")
 
         await model.toggleGhost(NSRange(location: cut.location + 4, length: 0))
         #expect(model.writing.ghosts.isEmpty)

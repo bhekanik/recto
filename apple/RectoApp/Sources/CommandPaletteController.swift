@@ -172,9 +172,6 @@ final class CommandPaletteController {
     /// The web's palette body: `SECTION_ORDER`, Documents first with "New
     /// document" then the library, and the dark-only theme hidden while the
     /// appearance resolves to light (Paper is the one light palette).
-    /// `export-docx` needs a synced document with a convex id — the server
-    /// exports its own markdown — so it is absent without one, the way the
-    /// web hides "Open in Recto app" off macOS.
     static func sections(
         settings: StudioSettings,
         library: PaletteLibrary,
@@ -223,7 +220,7 @@ final class CommandPaletteController {
             if section == .view, editor == nil {
                 actions.removeAll { $0.id == "edit-email-fields" }
             }
-            if section == .copyExport, editor?.cloud?.convexId == nil {
+            if section == .copyExport, editor == nil {
                 actions.removeAll { $0.id == "export-docx" }
             }
             // The sidebar and the account are the library window's.
@@ -474,16 +471,10 @@ final class CommandPaletteController {
             let window = editor.window
             Task { await ExportController.exportHtml(markdown: markdown, title: title, window: window) }
         case "export-docx":
-            guard let editor,
-                let cloud = editor.cloud,
-                let convexId = cloud.convexId
-            else { return true }
+            guard let editor, let markdown = editor.readerMarkdown else { return true }
             let title = editor.documentTitle
             let window = editor.window
-            let omit = editor.readerText?().omit
-            Task { @MainActor in
-                await ExportController.exportDocx(cloud: cloud, convexId: convexId, title: title, omit: omit, window: window)
-            }
+            Task { await ExportController.exportDocx(markdown: markdown, title: title, window: window) }
         case "find-replace":
             editor?.showFindAndReplace()
         case "go-to-heading":

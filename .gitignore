@@ -28,6 +28,7 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # manifests carry the sha256 the Xcode copy step checks.
 packages/recto-core-js/manifest.json
 packages/recto-vim-js/manifest.json
+packages/recto-word-js/manifest.json
 # `apple/scripts/copy-js-bundles.sh` installs the same bundles here. Committing
 # them would put a 1 MB unreadable diff in every `lib/` change and let the copy
 # drift from the source it was built from.

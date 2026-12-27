@@ -365,12 +365,13 @@ struct CommandPaletteControllerTests {
         #expect(dawn.visibleItems.map(\.id) == ["appearance-dark"])
         #expect(search("italic", nil, light).notice?.hasSuffix("No document is open.") == true)
 
+        #expect(search("export word", nil, light).notice?.hasSuffix("No document is open.") == true)
         let file = EditorHostController(settings: light)
         let shorten = search("shorten", file, light)
         #expect(shorten.notice?.hasSuffix("It needs a document from your Recto library.") == true)
         #expect(shorten.selectedItem == nil)
         file.cloud = CloudDocumentContext(api: UnusedAPI(), convexId: nil)
-        #expect(search("export word", file, light).notice?.hasSuffix("This document hasn’t synced yet.") == true)
+        #expect(search("export word", file, light).selectedItem?.id == "export-docx")
 
         let nonsense = search("zzz", file, light)
         #expect(nonsense.notice == "Nothing matches “zzz”.")
@@ -722,8 +723,6 @@ struct CommandPaletteControllerTests {
 
     // MARK: - P3: navigate and export
 
-    /// A stand-in for the generic call surface: `export-docx`'s palette
-    /// gating only needs an `any RectoAPI` to exist; nothing on it is called.
     private actor UnusedAPI: RectoAPI {
         private func unused() -> RemoteCallError {
             RemoteCallError(code: nil, message: "the tests never call this")
@@ -761,19 +760,16 @@ struct CommandPaletteControllerTests {
         #expect(!settings.showOutline)
     }
 
-    /// The web's `export-docx` action renders the server's own markdown, so
-    /// the palette offers it only where there is a server document to export —
-    /// the same "absent rather than offered dead" posture as `open-in-web`.
-    @Test("Export as Word appears only for a synced document with a convex id")
-    func exportDocxGatedByCloudDocument() {
+    @Test("Word export works for files and library drafts before and after sync")
+    func exportDocxAvailableLocally() {
         let editor = EditorHostController(settings: settings())
         func copyExportIds() -> [String]? {
             CommandPaletteController.sections(settings: settings(), library: PaletteLibrary(), editor: editor)
                 .first { $0.title == CommandSection.copyExport.rawValue }?.items.map(\.id)
         }
-        #expect(copyExportIds()?.contains("export-docx") == false, "a file document is local")
+        #expect(copyExportIds()?.contains("export-docx") == true, "a file document is local")
         editor.cloud = CloudDocumentContext(api: UnusedAPI(), convexId: nil)
-        #expect(copyExportIds()?.contains("export-docx") == false, "no convex id until the first sync")
+        #expect(copyExportIds()?.contains("export-docx") == true, "no convex id until the first sync")
         editor.cloud = CloudDocumentContext(api: UnusedAPI(), convexId: "kd57")
         #expect(copyExportIds()?.contains("export-docx") == true)
         #expect(
