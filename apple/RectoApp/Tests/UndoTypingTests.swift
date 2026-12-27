@@ -121,7 +121,7 @@ struct UndoTypingTests {
         await model.close()
     }
 
-    enum Step: Sendable { case undo, redo, key(String) }
+    enum Step: Sendable { case undo, redo, key(String), type(String) }
 
     @Test("quick moves and keys take effect in the order they were pressed", arguments: [
         ([Step.undo, .undo, .key("q")], "One.q"),
@@ -137,12 +137,263 @@ struct UndoTypingTests {
             case .undo: _ = model.performHistory(.undo)
             case .redo: _ = model.performHistory(.redo)
             case .key(let key): press(key, in: model)
+            case .type(let text): type(text, in: model, structural: true)
             }
         }
         await model.save()
         #expect(model.storage.markdown == expected)
         #expect(model.state.markdown == expected)
         #expect(model.editError == nil)
+        await model.close()
+    }
+
+    @Test("a key that touches words which waiting moves change is placed after the last of them, or kept with a message", arguments: [
+        (["Alpha.", "Alpha. New."], [Step.undo, .redo, .type("Alpha. New")], "Alpha. New", nil, "Alpha. New."),
+        (["Alpha.", "Alpha. New."], [.undo, .redo, .type("Alpha. New"), .type("Alpha. Ne")], "Alpha. Ne", nil, "Alpha. New"),
+        (["Alpha.", "Alpha. New."], [.undo, .redo, .type("Alpha.q New.")], "Alpha.q New.", nil, "Alpha. New."),
+        (["One.", "One. Two.", "One. Two. Three."], [.undo, .undo, .type("One. Two. Three")], "One. Two. Three", "Undo", "One."),
+        (["One.", "One. Two.", "One. Two. Three."], [.undo, .undo, .type("One. Two. Three"), .type("One. Two. Thre")],
+         "One. Two. Thre", "Undo", "One. Two. Three"),
+        (["One.", "One. Two.", "One. Two. Three."], [.undo, .key("q"), .undo, .type("One. Two. ThXree.q")],
+         "One. Two. ThXree.q", "Undo", "One. Two."),
+        (["One.", "One. Two.", "One. Two. Three."], [.undo, .key("q"), .undo, .type("One.X Two. Three.q")], "One.X Two.", nil, "One. Two."),
+        (["One.", "One. Two."], [.undo, .type("One. TXwo."), .redo], "One. TXwo.", "Undo", "One."),
+        (["One.", "One. Two."], [.undo, .type("One. TXwo."), .undo], "One.", nil, ""),
+        (["One."], [.undo, .undo, .type("One")], "One", "Undo", ""),
+    ] as [([String], [Step], String, String?, String)])
+    func keyTouchingWaitingMoves(versions: [String], steps: [Step], expected: String, notice: String?, undone: String) async throws {
+        let model = try await open(versions).model
+        for step in steps {
+            switch step {
+            case .undo: _ = model.performHistory(.undo)
+            case .redo: _ = model.performHistory(.redo)
+            case .key(let key): press(key, in: model)
+            case .type(let text): type(text, in: model, structural: true)
+            }
+        }
+        await model.save()
+        #expect(model.storage.markdown == expected)
+        #expect(model.state.markdown == expected)
+        if let notice { #expect(model.editError?.contains(notice) == true) } else { #expect(model.editError == nil) }
+        #expect(try await Set(versions).isSubset(of: history(of: model)))
+        await model.undo()
+        #expect(model.storage.markdown == undone)
+        await model.close()
+    }
+
+    @Test("a key typed after Undo, while a rewrite deletes words, lands once", arguments: [
+        ([Step.undo, .type("Alpha. OXld.")], "Alpha. OXld."),
+        ([.undo, .type("Alpha. Old.q")], "Alpha. Old.q"),
+        ([.type("aAlpha. Old."), .undo, .undo, .type("aAlpha. OXld.")], "Alpha. OXld."),
+    ])
+    func keyAfterUndoOfARewrite(steps: [Step], expected: String) async throws {
+        let model = try await open(["Alpha. Old."]).model
+        let rewriting = Task { try await model.applyRewrite("Alpha.", of: "Alpha. Old.", origin: "ai:test") }
+        await Task.yield()
+        for step in steps {
+            switch step {
+            case .undo: _ = model.performHistory(.undo)
+            case .redo: _ = model.performHistory(.redo)
+            case .key(let key): press(key, in: model)
+            case .type(let text): type(text, in: model, structural: true)
+            }
+        }
+        try #require(model.state.markdown == "Alpha. Old." && model.pendingEditCount == 0)
+        #expect(try await rewriting.value != nil)
+        await model.save()
+        #expect(model.storage.markdown == expected)
+        #expect(model.state.markdown == expected)
+        #expect(model.editError == nil)
+        #expect(try await history(of: model).contains("Alpha."))
+        await model.undo()
+        #expect(model.storage.markdown == "Alpha. Old.")
+        await model.close()
+    }
+
+    private struct SeededNumbers: RandomNumberGenerator {
+        var state: UInt64
+
+        mutating func next() -> UInt64 {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return state ^ (state >> 29)
+        }
+    }
+
+    @Test("quick moves and keys in any order, also during a rewrite, double no character and lose no key", arguments: 1...100)
+    func randomMovesAndKeys(seed: Int) async throws {
+        var numbers = SeededNumbers(state: UInt64(seed))
+        var unused = (0x4E00..<0x4F00).compactMap(UnicodeScalar.init).map(Character.init)[...]
+        func edited(_ text: String, longest: Int) -> String {
+            var characters = Array(text)
+            let place = Int.random(in: 0...characters.count, using: &numbers)
+            if characters.count > 2, Int.random(in: 0..<3, using: &numbers) == 0 {
+                let end = min(place + Int.random(in: 1...longest, using: &numbers), characters.count)
+                characters.removeSubrange(min(place, end - 1)..<end)
+            } else {
+                let count = Int.random(in: 1...longest, using: &numbers)
+                characters.insert(contentsOf: unused.prefix(count), at: place)
+                unused = unused.dropFirst(count)
+            }
+            return String(characters)
+        }
+        var versions = [String(unused.prefix(6))]
+        unused = unused.dropFirst(6)
+        for _ in 0..<3 { versions.append(edited(versions[versions.count - 1], longest: 4)) }
+        let model = try await open(versions).model
+        var rewriting: Task<String?, any Error>?
+        if Bool.random(using: &numbers) {
+            let text = model.storage.markdown
+            let next = edited(text, longest: 4)
+            rewriting = Task { try await model.applyRewrite(next, of: text, origin: "ai:test") }
+            await Task.yield()
+        }
+        var typed: Set<Character> = []
+        for _ in 0..<Int.random(in: 2...8, using: &numbers) {
+            switch Int.random(in: 0..<10, using: &numbers) {
+            case 0..<4: _ = model.performHistory(.undo)
+            case 4..<6: _ = model.performHistory(.redo)
+            case 6..<9:
+                let before = model.storage.markdown
+                let after = edited(before, longest: 1)
+                typed.formUnion(Set(after).subtracting(before))
+                type(after, in: model, structural: true)
+            default: for _ in 0..<Int.random(in: 1...30, using: &numbers) { await Task.yield() }
+            }
+        }
+        _ = try await rewriting?.value
+        await model.save()
+        let texts = try await history(of: model)
+        for text in texts + [model.storage.markdown] { #expect(Set(text).count == text.count, "doubled text in \(text)") }
+        #expect(typed.isSubset(of: Set(texts.joined())))
+        #expect(model.state.markdown == model.storage.markdown)
+        await model.close()
+    }
+
+    private func recordConflict(in world: World, with text: String) async throws {
+        let document = try #require(try await world.store.document(localId: world.model.localId))
+        let root = try #require(try await world.store.nodes(documentLocalId: document.localId).first { $0.parentNodeId == nil })
+        let remote = DocNodeRecord(
+            documentLocalId: document.localId, nodeId: ulid(), parentNodeId: root.nodeId,
+            patch: computePatch("", text).encoded, origin: "web", createdAt: root.createdAt + 1, synced: true)
+        try await world.store.mergeRemoteNodes(documentLocalId: document.localId, nodes: [remote])
+        let commit = try #require(try await world.store.pendingJobs(documentLocalId: document.localId).last { $0.kind == .commitEdit }?.id)
+        try #require(try await world.store.recordCommitDivergence(
+            documentLocalId: document.localId, jobId: commit, syncedNodeId: document.localHeadNodeId,
+            remoteHeadNodeId: remote.nodeId, remotePointerRevision: 2))
+    }
+
+    private func whileStoreIsBusy(_ store: RectoStore, _ body: () async -> Void) async {
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let writer = store.writer
+        Thread.detachNewThread {
+            try? writer.write { _ in
+                start.finish()
+                release.wait()
+            }
+        }
+        for await _ in started {}
+        await body()
+        release.signal()
+    }
+
+    @Test("a conflict choice waits for Undo and the keys typed after it",
+          arguments: [true, false], [("OnXe. Two.", true), ("OnXe. Two.", false), ("One. TXwo.", true), ("One. TXwo.", false)])
+    func choiceDuringUndo(keepsLocal: Bool, key: (typed: String, undoIsRunning: Bool)) async throws {
+        let (typed, undoIsRunning) = key
+        let world = try await open(["One.", "One. Two."])
+        let model = world.model
+        try await recordConflict(in: world, with: "Remote.")
+        var choice: Task<Void, Never>?
+        func choose() -> Task<Void, Never> {
+            Task { keepsLocal ? await model.keepLocalBranch() : await model.keepRemoteBranch() }
+        }
+        if undoIsRunning {
+            await whileStoreIsBusy(world.store) {
+                _ = model.performHistory(.undo)
+                type(typed, in: model)
+                for _ in 0..<20 { await Task.yield() }
+                choice = choose()
+                for _ in 0..<20 { await Task.yield() }
+            }
+            let deadline = ContinuousClock.now + .milliseconds(300)
+            while try world.store.documentSynchronously(localId: model.localId)?.divergedRemoteHeadNodeId != nil,
+                  ContinuousClock.now < deadline { usleep(1_000) }
+        } else {
+            _ = model.performHistory(.undo)
+            type(typed, in: model)
+            choice = choose()
+        }
+        await choice?.value
+        await model.save()
+
+        let kept = typed == "OnXe. Two." ? "OnXe." : typed
+        let expected = keepsLocal ? kept : "Remote."
+        #expect(model.storage.markdown == expected)
+        #expect(model.state.markdown == expected)
+        #expect(try await world.store.document(localId: model.localId)?.divergedRemoteHeadNodeId == nil)
+        #expect(try await Set(["One. Two.", "Remote.", kept]).isSubset(of: history(of: model)))
+        #expect((model.editError?.contains("Undo") == true) == (keepsLocal && kept == typed))
+        await model.close()
+    }
+
+    @Test("a stash and a move from Overflow wait for Undo and keep the place that the writer chose")
+    func overflowDuringUndo() async throws {
+        let world = try await open(["Keep.\n\nSet aside.\n\nEnd.", "Keep.\n\nSet aside.\n\nEnd.\n\nNew."])
+        let model = world.model
+        let notes = try OverflowModel.open(store: world.store, localId: model.localId)
+        _ = model.performHistory(.undo)
+        type("Keep.q\n\nSet aside.\n\nEnd.\n\nNew.", in: model)
+        await model.stashInOverflow((model.storage.markdown as NSString).range(of: "Set aside.\n\n"))
+        notes.refresh()
+        #expect(model.editError == nil)
+        #expect(model.storage.markdown == "Keep.q\n\nEnd.")
+        #expect(notes.record.markdown == "Set aside.\n\n")
+
+        type("Keep.q\n\nEnd.\n\nMore.", in: model, structural: true)
+        await model.save()
+        _ = model.performHistory(.undo)
+        type("aKeep.q\n\nEnd.\n\nMore.", in: model)
+        let place = (model.storage.markdown as NSString).range(of: "End.").location
+        await model.moveFromOverflow(notes, notesRange: NSRange(location: 0, length: 12), into: NSRange(location: place, length: 0))
+        notes.refresh()
+        #expect(model.editError == nil)
+        #expect(model.storage.markdown == "aKeep.q\n\nSet aside.\n\nEnd.")
+        #expect(notes.record.markdown.isEmpty)
+        await model.undo()
+        #expect(model.storage.markdown == "aKeep.q\n\nEnd.")
+        await model.close()
+    }
+
+    @Test("Overflow text moves into an empty draft and to the end of a draft", arguments: [[], ["One."]])
+    func overflowAtTheEnd(versions: [String]) async throws {
+        let world = try await open(versions)
+        let notes = try OverflowModel.open(store: world.store, localId: world.model.localId)
+        #expect(notes.accept("note"))
+        let end = (world.model.storage.markdown as NSString).length
+        await world.model.moveFromOverflow(notes, notesRange: NSRange(location: 0, length: 4), into: NSRange(location: end, length: 0))
+        #expect(world.model.editError == nil)
+        #expect(world.model.storage.markdown == versions.joined() + "note")
+        await world.model.close()
+    }
+
+    @Test("an Overflow move of words that Undo removes moves nothing and says so", arguments: [true, false])
+    func overflowOfUndoneWords(stashes: Bool) async throws {
+        let world = try await open(["Keep.", "Keep.\n\nNew words."])
+        let model = world.model
+        let notes = try OverflowModel.open(store: world.store, localId: model.localId)
+        #expect(notes.accept("note"))
+        _ = model.performHistory(.undo)
+        let words = (model.storage.markdown as NSString).range(of: "words")
+        if stashes {
+            await model.stashInOverflow(words)
+        } else {
+            await model.moveFromOverflow(notes, notesRange: NSRange(location: 0, length: 4), into: NSRange(location: words.location, length: 0))
+        }
+        notes.refresh()
+        #expect(model.storage.markdown == "Keep.")
+        #expect(notes.record.markdown == "note")
+        #expect(model.editError?.contains("The draft changed") == true)
         await model.close()
     }
 
