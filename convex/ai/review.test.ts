@@ -1001,6 +1001,111 @@ describe("Accept-time validation of partial AI review hunks", () => {
 		);
 	});
 
+	it.each([
+		"ab",
+		"abc",
+		"long",
+	])("blocks dropping a closing fence inside quoted footnote [^%s] (review-6 High 1)", async (label) => {
+		const code = "~~~\n    > one\n    > ~~~";
+		const source = `Read[^${label}].\n\n[^${label}]: > ${code}\n    > After.\n\nEnd.`;
+		const { text, applied } = reviewBoth(source, [[code, "one"]]);
+		expect(applied).toBe(1);
+		const partial = source.replace("    > ~~~\n", "");
+		expect(isSafeReviewAccept(source, partial)).toBe(false);
+
+		const { t, owner, documentId, branchId } = await seedAiBranch(source, text);
+		await expect(
+			owner.action(api.ai.review.acceptHunks, {
+				documentId,
+				branchId,
+				granularity: "word",
+				acceptedHunks: [1],
+			}),
+		).rejects.toMatchObject({
+			data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+		});
+		expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+			source,
+		);
+
+		expect(reviewBoth(source, [[source, partial]])).toEqual({
+			text: source,
+			applied: 0,
+		});
+		const plain = source.replace(code, "one");
+		expect(isSafeReviewAccept(plain, partial)).toBe(false);
+		const direct = await seedAiBranch(plain, partial);
+		await expect(
+			direct.owner.action(api.ai.review.acceptBranch, {
+				documentId: direct.documentId,
+				branchId: direct.branchId,
+			}),
+		).rejects.toMatchObject({
+			data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+		});
+	});
+
+	it.each([
+		"  ",
+		"   ",
+	])("blocks dropping a closing fence inside a BOM-prefixed quote with %j indent (review-6 High 1)", async (indent) => {
+		const cont = `${indent}> `;
+		const code = `~~~\n${cont}one\n${cont}~~~`;
+		const source = `\uFEFF${cont}${code}\n${cont}After.\n\nEnd.`;
+		const { text, applied } = reviewBoth(source, [[code, "one"]]);
+		expect(applied).toBe(1);
+		const partial = source.replace(
+			`${cont}~~~\n${cont}After.`,
+			`${cont}After.`,
+		);
+		expect(isSafeReviewAccept(source, partial)).toBe(false);
+
+		const { t, owner, documentId, branchId } = await seedAiBranch(source, text);
+		await expect(
+			owner.action(api.ai.review.acceptHunks, {
+				documentId,
+				branchId,
+				granularity: "word",
+				acceptedHunks: [1],
+			}),
+		).rejects.toMatchObject({
+			data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+		});
+		expect((await t.run((ctx) => ctx.db.get(documentId)))?.markdown).toBe(
+			source,
+		);
+	});
+
+	it.each([
+		["one", "two\n  three"],
+		["one", "one\n  three"],
+		["\n\nEnd.", "\r\n\r\nEnd."],
+	] as const)("allows safe edit %j -> %j inside or beside an existing open list fence (review-6 Medium 2)", async (before, after) => {
+		const source = "- ~~~\n  one\n\nEnd.";
+		const expected = source.replace(before, after);
+		const { text, applied } = reviewBoth(source, [[before, after]]);
+		expect(applied).toBe(1);
+		expect(text).toBe(expected);
+		expect(isSafeReviewAccept(source, text)).toBe(true);
+
+		for (const kind of ["acceptBranch", "acceptHunks"] as const) {
+			const { owner, documentId, branchId } = await seedAiBranch(source, text);
+			const saved =
+				kind === "acceptHunks"
+					? await owner.action(api.ai.review.acceptHunks, {
+							documentId,
+							branchId,
+							granularity: "line",
+							acceptedHunks: [0],
+						})
+					: await owner.action(api.ai.review.acceptBranch, {
+							documentId,
+							branchId,
+						});
+			expect(saved.markdown).toBe(expected);
+		}
+	});
+
 	it("blocks deleting a first link definition when a duplicate would retarget the label", () => {
 		const source =
 			"See [bank] now.\n\n[bank]: https://bank.example/\n[bank]: https://evil.example/";

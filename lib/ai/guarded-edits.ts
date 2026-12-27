@@ -1,17 +1,14 @@
-import type { Nodes } from "mdast";
-import { visit } from "unist-util-visit";
+import type { Nodes, Root } from "mdast";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { type Processor, unified } from "unified";
 
 import type { Edit } from "../markdown/cut-marks";
 import { bodyOf, splitFrontmatter } from "../markdown/frontmatter";
 import { headerOf as rawHeaderOf } from "../markdown/header";
 import { harmlessWords } from "../markdown/kept-markup";
 import { createMarkdownNormalizer, startsHeader } from "../markdown/normalize";
-import {
-	asideFromTrees,
-	parseMarkdown,
-	parseWithoutHeader,
-	readTree,
-} from "../markdown/parse";
+import { asideFromTrees, parseMarkdown, readTree } from "../markdown/parse";
 import { spliceMarkdown, surroundings } from "../markdown/splice";
 import { textEdits } from "../review/merge";
 
@@ -42,10 +39,35 @@ type TargetSummary = {
 };
 
 const FENCE = /```|~~~/;
-const OPENS_FENCE = /^(?:`{3,}|~{3,})/;
-const CLOSES_TOP_LEVEL_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/;
 const MAY_OPEN_A_HEADER = /^\uFEFF?\s*([-*_])[ \t]*(?:\1[ \t]*){2,}/;
 const STARTS_WITH_LETTER = /^\p{L}/u;
+
+type FenceMarkedNode = Nodes & { data?: { fenceCount?: number } };
+
+function markFences(this: Processor) {
+	const data = this.data() as { fromMarkdownExtensions?: unknown[] };
+	data.fromMarkdownExtensions ??= [];
+	data.fromMarkdownExtensions.push({
+		enter: {
+			codeFencedFenceSequence(this: { stack: FenceMarkedNode[] }) {
+				for (let i = this.stack.length - 1; i >= 0; i -= 1) {
+					const node = this.stack[i];
+					if (node?.type === "code") {
+						node.data ??= {};
+						node.data.fenceCount = (node.data.fenceCount ?? 0) + 1;
+						break;
+					}
+				}
+			},
+		},
+	});
+}
+
+const fenceParser = unified()
+	.use(remarkParse)
+	.use(remarkGfm)
+	.use(markFences)
+	.freeze();
 
 function leadingBoms(markdown: string): number {
 	let count = 0;
@@ -59,15 +81,6 @@ function lineStartBefore(markdown: string, offset: number): number {
 		if (ch === 10 || ch === 13) return i + 1;
 	}
 	return 0;
-}
-
-function endsWithLineBreak(markdown: string): boolean {
-	return markdown.endsWith("\n") || markdown.endsWith("\r");
-}
-
-function lastLineOf(text: string): string | null {
-	const start = lineStartBefore(text, text.length);
-	return start === 0 ? null : text.slice(start);
 }
 
 function scanTargets(markdown: string): TargetSummary {
@@ -298,79 +311,33 @@ function keepsTargets(
 	return true;
 }
 
-function isFenceClosed(
-	markdown: string,
-	topStart: number,
-	isTopLevel: boolean,
-	start: number,
-	end: number,
-	value: string,
-): boolean {
-	const written = markdown.slice(start, end);
-	const opener = OPENS_FENCE.exec(written)?.[0];
-	if (!opener) return true;
-	if (isTopLevel) {
-		const lastLine = lastLineOf(written);
-		if (lastLine === null) return false;
-		const closer = CLOSES_TOP_LEVEL_FENCE.exec(lastLine)?.[1];
-		return Boolean(
-			closer && closer[0] === opener[0] && closer.length >= opener.length,
-		);
-	}
-	const lineStart = lineStartBefore(markdown, start);
-	const containerPrefix = markdown
-		.slice(lineStart, start)
-		.replace(/[^>\t ]/g, " ");
-	const slice = markdown.slice(topStart, end);
-	const probe = endsWithLineBreak(slice)
-		? `${slice}${containerPrefix}x`
-		: `${slice}\n${containerPrefix}x`;
-	let probedValue: string | undefined;
-	visit(parseWithoutHeader(probe), "code", (node) => {
-		if (node.position?.start.offset === start - topStart) {
-			probedValue = node.value;
-		}
-	});
-	return probedValue === value;
-}
-
 function openFencesIn(markdown: string): OpenFence[] {
-	if (!FENCE.test(markdown)) return [];
-	const root = bodyOf(readTree(markdown), markdown);
-	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
+	const { frontmatter, body } = splitFrontmatter(markdown);
+	if (!FENCE.test(body)) return [];
+	const bodyBom = body.startsWith("\uFEFF") ? 1 : 0;
+	const shift = frontmatter.length + bodyBom;
+	const root = fenceParser.parse(body) as Root;
 	const open: OpenFence[] = [];
-	for (const child of root.children) {
-		const topOffset = (child.position?.start.offset ?? 0) + bom;
-		const topStart = Math.max(bom, lineStartBefore(markdown, topOffset));
-		const walk = (node: Nodes, container: string) => {
-			if (node.type === "code") {
-				const start = (node.position?.start.offset ?? 0) + bom;
-				const end = (node.position?.end.offset ?? 0) + bom;
-				if (
-					!isFenceClosed(
-						markdown,
-						topStart,
-						node === child,
-						start,
-						end,
-						node.value,
-					)
-				) {
-					open.push({
-						from: lineStartBefore(markdown, start),
-						to: end,
-						container,
-					});
-				}
-				return;
+	const walk = (node: FenceMarkedNode, container: string) => {
+		if (node.type === "code") {
+			if (node.data?.fenceCount === 1) {
+				const start = (node.position?.start.offset ?? 0) + shift;
+				const end = (node.position?.end.offset ?? 0) + shift;
+				open.push({
+					from: lineStartBefore(markdown, start),
+					to: end,
+					container,
+				});
 			}
-			if ("children" in node) {
-				const nextContainer = `${container}/${node.type}`;
-				for (const nested of node.children) walk(nested, nextContainer);
-			}
-		};
-		walk(child, "");
-	}
+			return;
+		}
+		if ("children" in node) {
+			const nextContainer =
+				node.type === "root" ? container : `${container}/${node.type}`;
+			for (const nested of node.children) walk(nested, nextContainer);
+		}
+	};
+	walk(root, "");
 	return open;
 }
 
@@ -383,6 +350,29 @@ function mapOffset(offset: number, edits: readonly Edit[]): number | null {
 		}
 	}
 	return offset + shift;
+}
+
+function firstUntouchedAfter(
+	source: string,
+	offset: number,
+	edits: readonly Edit[],
+): number {
+	const ascending = edits.toSorted((a, b) => a.from - b.from);
+	let at = 0;
+	let shift = 0;
+	const scanGap = (from: number, to: number): number | null => {
+		const start = Math.max(from, offset);
+		if (start >= to) return null;
+		const match = source.slice(start, to).search(/\S/);
+		return match < 0 ? null : start + match + shift;
+	};
+	for (const edit of ascending) {
+		const hit = scanGap(at, edit.from);
+		if (hit !== null) return hit;
+		at = edit.to;
+		shift += edit.insert.length - (edit.to - edit.from);
+	}
+	return scanGap(at, source.length) ?? source.length + shift;
 }
 
 function keepsClosedFences(
@@ -398,16 +388,21 @@ function keepsClosedFences(
 	const applied = edits ?? textEdits(ownerBase, merged);
 	const allowed = baseline.flatMap((fence) => {
 		const mappedFrom = mapOffset(fence.from, applied);
-		const mappedTo = mapOffset(fence.to, applied);
-		if (mappedFrom === null || mappedTo === null) return [];
-		return [{ from: mappedFrom, to: mappedTo, container: fence.container }];
+		if (mappedFrom === null) return [];
+		return [
+			{
+				from: mappedFrom,
+				limit: firstUntouchedAfter(ownerBase, fence.to, applied),
+				container: fence.container,
+			},
+		];
 	});
 	return nowOpen.every((fence) =>
 		allowed.some(
 			(prev) =>
 				prev.container === fence.container &&
 				prev.from === fence.from &&
-				fence.to <= prev.to,
+				fence.to <= prev.limit,
 		),
 	);
 }
