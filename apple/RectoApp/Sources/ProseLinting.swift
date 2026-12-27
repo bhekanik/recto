@@ -112,6 +112,21 @@ final class ProseLint {
         }
     }
 
+    func disableRule(_ rule: String, in settings: StudioSettings) {
+        let previous = settings.checksOff
+        let updated = WritingPreferences.clean(previous + [rule], dictionary: false)
+        guard updated != previous else { return }
+        settings.checksOff = updated
+        undoAction = { [weak settings] in
+            guard let settings else { return }
+            if settings.checksOff == updated {
+                settings.checksOff = previous
+            } else {
+                settings.checksOff.removeAll { $0 == rule }
+            }
+        }
+    }
+
     func hide(_ group: [WritingIssue]) {
         let old = dismissed
         setDismissed(Array((old + group.map(\.key)).suffix(2000)))

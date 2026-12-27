@@ -104,6 +104,23 @@ struct ProseLintingTests {
         #expect(storage.markdown == text)
     }
 
+    @Test("Undo restores the last disabled rule without losing later changes")
+    func undoDisabledRule() {
+        let settings = StudioSettings(defaults: scratchDefaults(), systemAppearance: { .dark })
+        let check = ProseLint()
+        let previous = (0..<200).map { String($0) }
+        settings.checksOff = previous
+        check.disableRule("AnA", in: settings)
+        #expect(settings.checksOff.last == "AnA")
+        check.undoAction?()
+        #expect(settings.checksOff == previous)
+        settings.checksOff = []
+        check.disableRule("AnA", in: settings)
+        settings.checksOff.append("Other")
+        check.undoAction?()
+        #expect(settings.checksOff == ["Other"])
+    }
+
     @Test("dictionary limits and disabled checks match the web")
     func preferences() throws {
         let settings = StudioSettings(defaults: scratchDefaults(), systemAppearance: { .dark })

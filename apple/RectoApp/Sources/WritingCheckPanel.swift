@@ -199,8 +199,7 @@ struct WritingCheckPanel: View {
                         }
                     }
                     Button("Turn off “\(issue.ruleLabel)”") {
-                        settings.checksOff = WritingPreferences.clean(settings.checksOff + [issue.rule], dictionary: false)
-                        check.undoAction = { [weak settings] in settings?.checksOff.removeAll { $0 == issue.rule } }
+                        check.disableRule(issue.rule, in: settings)
                     }
                 }
             }
