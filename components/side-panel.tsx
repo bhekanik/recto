@@ -9,14 +9,13 @@ import {
 	type LucideIcon,
 	MessageSquare,
 	SpellCheck,
-	X,
 } from "lucide-react";
 import { Component, isValidElement, type ReactNode } from "react";
 
+import { SidePanelClose, SidePanelFrame } from "@/components/side-panel-frame";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { SideTool } from "@/lib/studio/settings-schema";
-import { cn } from "@/lib/utils";
 
 const TOOL: Record<SideTool, { label: string; icon: LucideIcon }> = {
 	outline: { label: "Outline", icon: ListTree },
@@ -88,41 +87,15 @@ export function SidePanel({
 			{body}
 		</PanelFaultBoundary>
 	);
-	const closeButton = (
-		<Button
-			variant="ghost"
-			size="icon-sm"
-			aria-label="Close side panel"
-			title="Close"
-			className="ml-auto text-[var(--color-ink-tertiary)]"
-			onClick={close}
-		>
-			<X aria-hidden />
-		</Button>
-	);
 	return (
-		<aside
-			aria-label="Side panel"
-			className={cn(
-				"flex min-h-0 flex-col bg-[var(--color-bg-raised)] md:static md:h-auto md:w-[22rem] md:shrink-0 md:border-t-0 md:border-l md:border-[var(--color-line)]",
-				task
-					? "h-1/2 shrink-0 border-t border-[var(--color-line)]"
-					: "absolute inset-0 z-20",
-			)}
-			onKeyDown={(event) => {
-				if (event.key !== "Escape" || event.defaultPrevented) return;
-				event.preventDefault();
-				event.stopPropagation();
-				close();
-			}}
-		>
+		<SidePanelFrame isTask={task !== null} onClose={close}>
 			{task ? (
 				<>
 					<div className="flex h-10 shrink-0 items-center gap-[var(--space-2)] border-b border-[var(--color-line)] px-[var(--space-2)] pl-[var(--space-4)]">
 						<h2 className="text-[length:var(--text-ui-sm)] font-medium text-[var(--color-ink-primary)]">
 							{task.title}
 						</h2>
-						{closeButton}
+						<SidePanelClose onClose={close} />
 					</div>
 					<div className="min-h-0 flex-1">{guarded(task.title)}</div>
 				</>
@@ -155,7 +128,7 @@ export function SidePanel({
 								);
 							})}
 						</TabsList>
-						{closeButton}
+						<SidePanelClose onClose={close} />
 					</div>
 					<TabsContent
 						key={tool}
@@ -166,6 +139,6 @@ export function SidePanel({
 					</TabsContent>
 				</Tabs>
 			) : null}
-		</aside>
+		</SidePanelFrame>
 	);
 }

@@ -1,10 +1,11 @@
 "use client";
 
 import { Circle, Lightbulb, LoaderCircle, Minus } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { takeFocusWhenFree } from "@/lib/ui/take-focus";
 import { cn } from "@/lib/utils";
 import type { AlternativeGroup } from "@/lib/writing/state";
 import type { Range, Scope } from "@/lib/writing/targets";
@@ -34,6 +35,10 @@ export function AlternativesPanel({
 	const targets = alternatives.targets;
 	const [scope, setScope] = useState<Scope | null>(null);
 	const [draft, setDraft] = useState("");
+	const inputRef = useRef<HTMLInputElement>(null);
+	useLayoutEffect(() => {
+		if (inputRef.current) return takeFocusWhenFree(inputRef.current);
+	}, []);
 	if (!targets) return null;
 	const current = scope ?? targets.initial;
 	const range = targets.ranges[current];
@@ -163,7 +168,7 @@ export function AlternativesPanel({
 			</ul>
 			<div className="flex flex-col gap-[var(--space-2)] border-t border-[var(--color-line)] px-[var(--space-4)] py-[var(--space-3)]">
 				<Input
-					autoFocus
+					ref={inputRef}
 					aria-label="Add a wording"
 					placeholder="Add a wording"
 					value={draft}

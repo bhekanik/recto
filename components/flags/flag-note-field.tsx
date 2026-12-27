@@ -49,6 +49,8 @@ export function FlagNoteField({
 
 	return (
 		<div
+			role="dialog"
+			aria-label="Note on this flag"
 			className="recto-panel fixed z-[95] p-[var(--space-2)]"
 			style={{ left, top, width: WIDTH }}
 		>

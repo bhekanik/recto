@@ -22,9 +22,17 @@ version="${1:?usage: release-mac.sh VERSION (e.g. 0.1.0)}"
 : "${RECTO_WEB_URL:?set RECTO_WEB_URL}"
 notary_profile="${RECTO_NOTARY_PROFILE:-recto-notary}"
 team=WAVMJLFY95
+sparkle="${SPARKLE_BIN:?set SPARKLE_BIN to the Sparkle tools directory}"
+account=com.bhekani.recto
 
 repo="$(cd "$(dirname "${(%):-%x}")/../.." && pwd)"
 cd "$repo"
+public_key="$("$sparkle/generate_keys" --account "$account" -p)"
+[[ -n "$public_key" && "$public_key" == "$(plutil -extract SUPublicEDKey raw apple/RectoApp/Support/Info.plist)" ]] || {
+  echo "The Recto update key in Keychain does not match the app." >&2
+  exit 1
+}
+
 [[ -z "$(git status --porcelain)" ]] || { echo "working tree is not clean" >&2; exit 1; }
 git rev-parse -q --verify "refs/tags/v$version" >/dev/null && { echo "v$version already exists" >&2; exit 1; }
 
@@ -33,7 +41,9 @@ echo "working in $work"
 archive="$work/Recto.xcarchive"
 export_dir="$work/export"
 app="$export_dir/Recto.app"
-dmg="$work/Recto.dmg"
+mkdir "$work/updates"
+dmg="$work/updates/Recto.dmg"
+feed="$work/updates/appcast.xml"
 
 # The version counts builds: one per release commit is enough to keep macOS
 # from treating two releases as the same bundle.
@@ -86,9 +96,17 @@ xcrun notarytool submit "$dmg" --keychain-profile "$notary_profile" --wait
 xcrun stapler staple "$dmg"
 spctl --assess --type open --context context:primary-signature --verbose "$dmg"
 
+"$sparkle/generate_appcast" --account "$account" \
+  --download-url-prefix "https://github.com/bhekanik/recto/releases/download/v$version/" \
+  --link "https://github.com/bhekanik/recto/releases/tag/v$version" "$work/updates"
+"$sparkle/sign_update" --account "$account" --verify "$feed"
+signature="$(xmllint --xpath 'string(/rss/channel/item/enclosure/@*[local-name()="edSignature"])' "$feed")"
+[[ -n "$signature" ]] || { echo "No update signature in $feed" >&2; exit 1; }
+"$sparkle/sign_update" --account "$account" --verify "$dmg" "$signature"
+
 git tag -a "v$version" -m "Recto for Mac $version"
 git push origin "v$version"
-gh release create "v$version" "$dmg" \
+gh release create "v$version" "$dmg" "$feed" \
   --title "Recto for Mac $version" \
   --notes "Recto for Mac $version. Requires macOS 26 or later on Apple silicon. Open Recto.dmg and drag Recto to Applications."
 echo "published: https://github.com/bhekanik/recto/releases/tag/v$version"

@@ -7,6 +7,8 @@ struct GeneralSettingsTab: View {
 
     var body: some View {
         Form {
+            UpdateSettings()
+
             Section {
                 LabeledContent {
                     HStack(spacing: 10) {
