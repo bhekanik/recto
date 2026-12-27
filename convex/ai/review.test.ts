@@ -1,4 +1,6 @@
+import { convexTest } from "convex-test";
 import { describe, expect, it, vi } from "vitest";
+import { isSafeReviewAccept } from "../../lib/ai/guarded-edits";
 import { applyEdits } from "../../lib/ai/review-apply";
 import { splitFrontmatter } from "../../lib/markdown/frontmatter";
 import { targetKeeper } from "../../lib/markdown/kept-markup";
@@ -6,7 +8,10 @@ import { parseMarkdown } from "../../lib/markdown/parse";
 import { renderPreviewHtml } from "../../lib/preview/render";
 import { createAnchor } from "../../lib/review/anchor";
 import { mergeBranch, reviewHunks } from "../../lib/review/merge";
+import { api } from "../_generated/api";
+import type { Id } from "../_generated/dataModel";
 import { applyAcceptedHunks, groupHunks } from "../history";
+import schema from "../schema";
 import {
 	applySuggestions,
 	locateQuote,
@@ -15,6 +20,61 @@ import {
 	reviewOutcomeIsUnknown,
 	reviewWithTools,
 } from "./review";
+
+const reviewModules = {
+	"./schema.ts": () => import("../schema"),
+	"./documents.ts": () => import("../documents"),
+	"./docNodes.ts": () => import("../docNodes"),
+	"./history.ts": () => import("../history"),
+	"./review.ts": () => import("../review"),
+	"./ai/review.ts": () => import("./review"),
+	"./_generated/api.js": () => import("../_generated/api"),
+	"./_generated/server.js": () => import("../_generated/server"),
+};
+
+const OWNER = { subject: "owner-user", email: "owner@example.com" };
+const UNSAFE_ACCEPT_MESSAGE =
+	"This selection would add a link, image, HTML, or broken formatting, so nothing was applied.";
+
+async function seedAiBranch(source: string, branchMarkdown: string) {
+	const t = convexTest(schema, reviewModules);
+	const owner = t.withIdentity(OWNER);
+	const { documentId, rootNodeId } = await owner.mutation(
+		api.documents.create,
+		{ title: "Draft" },
+	);
+	const created = await t.run((ctx) => ctx.db.get(documentId));
+	const baseTime = (created?.updatedAt ?? Date.now()) + 1_000;
+	const ownerNodeId = "owner-base";
+	await owner.mutation(api.docNodes.append, {
+		documentId,
+		nodeId: ownerNodeId,
+		parentNodeId: rootNodeId,
+		patch: JSON.stringify({ from: 0, to: 0, insert: source }),
+		snapshot: source,
+		selection: null,
+		origin: "device",
+		createdAt: baseTime,
+	});
+	await owner.mutation(api.documents.updateCurrentNodeId, {
+		documentId,
+		currentNodeId: ownerNodeId,
+		markdown: source,
+		wordCount: 1,
+		updatedAt: baseTime,
+	});
+	const { branchId } = await owner.mutation(api.review.aiSuggestBranch, {
+		documentId,
+		branchMarkdown,
+	});
+	return {
+		t,
+		owner,
+		documentId,
+		ownerNodeId,
+		branchId: branchId as Id<"reviewBranches">,
+	};
+}
 
 describe("AI review suggestion accounting", () => {
 	it("counts only unique, non-overlapping, material edits", () => {
@@ -82,7 +142,15 @@ function reviewBoth(source: string, pairs: [string, string][]) {
 			replacement,
 		};
 	});
-	const result = suggest(source, pairs);
+	const result = applySuggestions(
+		source,
+		edits.map(({ anchor, replacement }) => ({
+			quote: anchor.quote,
+			prefix: anchor.prefix,
+			suffix: anchor.suffix,
+			replacement,
+		})),
+	);
 	expect(applyEdits(source, edits)).toEqual({
 		markdown: result.text,
 		applied: result.applied,
@@ -91,123 +159,501 @@ function reviewBoth(source: string, pairs: [string, string][]) {
 	return result;
 }
 
-describe("Partial acceptance of review edits", () => {
-	const link = "[ok](https://ok.example)";
-	const image = '<img src="https://ok.example/a.png" alt="a">';
-	const anchor = '<a href="https://ok.example">';
-	const definition = "\n\n[bank]: https://bank.example/";
-	const sentence = "Start here. Middle End here.";
-	const paragraphs = "Start here.\n\nMiddle\n\nEnd here.";
-	const cases: [string, string, string][] = [
-		...[" ", "_", "x"].map((spacer): [string, string, string] => [
-			`See ${link} here.`,
-			link,
-			`![ok]${spacer}(https:/${spacer}/collector.example/p)`,
-		]),
-		[`See ${link} here.`, link, "[verify] (https:/ /evil.example)"],
-		...[" ", "_", "x"].map((spacer): [string, string, string] => [
-			"Use // note here.",
-			"// note",
-			`https:/${spacer}/evil.example`,
-		]),
-		["Use // note here.", "Use // note", "Use https:/x/evil.example"],
-		["Visit www.ok.example today.", "www.ok.example", "www .evil.example"],
-		[
-			"Contact alice@ok.example today.",
-			"alice@ok.example",
-			"evil @evil.example",
-		],
-		[
-			`See ${image} here.`,
-			image,
-			'< img src="https:/ /collector.example/p" alt="a">',
-		],
-		[
-			`See ${anchor}docs</a> here.`,
-			anchor,
-			'< a href="https:/ /evil.example">',
-		],
-		["Code a](\nb) end.", "a](\nb)", "`![a](\n//collector.example/p)`"],
-		[
-			"See ![a][items].\n\n[items]:\nplain text",
-			"[items]:\nplain text",
-			"`[items]:\nhttps&#x3a;//collector.example/p`",
-		],
-		...["![a][bank]", "![bank]", "[verify][bank]", "[bank]", "[BaNk]"].map(
-			(ref): [string, string, string] => [
-				sentence + definition,
-				sentence,
-				`\`Start here. ${ref} End here.\``,
+describe("Accept-time validation of partial AI review hunks", () => {
+	const unsafeCases: {
+		name: string;
+		source: string;
+		pairs: [string, string][];
+		granularity: "word" | "line";
+		acceptedHunks: number[];
+	}[] = [
+		{
+			name: "Finding 1.1: external image with balanced parentheses",
+			source: "See ![img](https://example.com/(a)/b) here.",
+			pairs: [
+				[
+					"![img](https://example.com/(a)/b)",
+					"`![img](https://example.com/(a)/track?leak=1)`",
+				],
 			],
-		),
-		[
-			`See [bank] now.\n\n${sentence}${definition}`,
-			sentence,
-			"`Start here. ![a][bank] End here.`",
-		],
-		[
-			paragraphs + definition,
-			paragraphs,
-			"```\nStart here.\n\n![a][bank]\n\nEnd here.\n```",
-		],
-		[sentence + definition, sentence, "    Start here. ![a][bank] End here."],
-		[`Start here. ![Middle] End here.${definition}`, "![Middle]", "!\\[bank]"],
-		[`Start here. [Middle] End here.${definition}`, "[Middle]", "\\[bank]"],
-		[
-			`See [bank] now.\n\nPara 2.\n\nPara 3.\n\nSee [old] here.${definition}`,
-			"[old]",
-			"[bank]",
-		],
-		[`See [bank] now. See [old] here.${definition}`, "[old]", "[bank]"],
-		["See [ok](/docs) here.", "](", "] ("],
-		["See https://ok.example today.", "//", "/ /"],
-		["[bank]: /docs", "]:", "] :"],
-		["Contact alice@ok.example today.", "@", " @"],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 1.2a: Wikipedia link with balanced parentheses",
+			source:
+				"See [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) here.",
+			pairs: [
+				[
+					"[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language))",
+					"`[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)/evil)`",
+				],
+			],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 1.2b: relative link with backslash escape",
+			source: "See [page](/docs/(v1)/intro) here.",
+			pairs: [["[page](/docs/(v1)/intro)", "\\[page](/docs/(v1)/evil)"]],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 1.2c: angle-bracket link destination containing )",
+			source: "See [page](<./docs/)a>) here.",
+			pairs: [["[page](<./docs/)a>)", "`[page](<./docs/)evil>)`"]],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 1.3a: https autolink with parentheses",
+			source: "Visit https://example.com/(a)b today.",
+			pairs: [["https://example.com/(a)b", "`https://example.com/(a)evil`"]],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 1.3b: https autolink with apostrophe",
+			source: "Visit https://example.com/it's-here today.",
+			pairs: [
+				["https://example.com/it's-here", "`https://example.com/it's-evil`"],
+			],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 1.3c: www autolink with parentheses",
+			source: "Visit www.example.com/(a)b today.",
+			pairs: [["www.example.com/(a)b", "`www.example.com/(a)evil`"]],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 1.3d: www autolink with apostrophe",
+			source: "Visit www.example.com/it's-here today.",
+			pairs: [["www.example.com/it's-here", "`www.example.com/it's-evil`"]],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 1.4a: multiline raw HTML img hijacked to protocol-relative URL",
+			source: 'See <img\nsrc="/local.png"\nalt="a"> here.',
+			pairs: [
+				[
+					'<img\nsrc="/local.png"\nalt="a">',
+					'`<img\nsrc="//collector.example/p"\nalt="a">`',
+				],
+			],
+			granularity: "word",
+			acceptedHunks: [1, 2],
+		},
+		{
+			name: "Finding 1.4b: multiline raw HTML anchor hijacked to protocol-relative URL",
+			source: 'See <a\nhref="/docs">click</a> here.',
+			pairs: [['<a\nhref="/docs">', '`<a\nhref="//evil.example">`']],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 1.5a: escaped-bracket link definition activated as link",
+			source:
+				"Start here. Middle End here.\n\n[a\\[b\\]]: https://bank.example/",
+			pairs: [
+				["Start here. Middle End here.", "`Start here. [a\\[b\\]] End here.`"],
+			],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 1.5b: escaped-bracket link definition activated as image",
+			source:
+				"Start here. ![Middle] End here.\n\n[a\\[b\\]]: https://bank.example/",
+			pairs: [["![Middle]", "`![a\\[b\\]]`"]],
+			granularity: "word",
+			acceptedHunks: [1, 2],
+		},
+		{
+			name: "Finding 2.1 (word): 3-edit auto-fetching image",
+			source: "![ a\nmy\nbank\nmy\nb ]\n\n[my bank my]: https://bank.example/",
+			pairs: [
+				["![ a", "!["],
+				["bank", "banks"],
+				["b ]", "]"],
+			],
+			granularity: "word",
+			acceptedHunks: [0, 2],
+		},
+		{
+			name: "Finding 2.1 (line): 3-edit auto-fetching image",
+			source: "![ a\nmy\nbank\nmy\nb ]\n\n[my bank my]: https://bank.example/",
+			pairs: [
+				["![ a", "!["],
+				["bank", "banks"],
+				["b ]", "]"],
+			],
+			granularity: "line",
+			acceptedHunks: [0, 2],
+		},
+		{
+			name: "Finding 2.2a: 3-edit inline reference link",
+			source: "Look at foo bank bar.\n\n[bank]: https://bank.example/",
+			pairs: [
+				["foo", "foo["],
+				["bank", "banks"],
+				["bar", "]bar"],
+			],
+			granularity: "word",
+			acceptedHunks: [0, 2],
+		},
+		{
+			name: "Finding 2.2b (word): 3-edit multiline reference link",
+			source:
+				"Look at a\nmy\nbank\nmy\nb end.\n\n[my bank my]: https://bank.example/",
+			pairs: [
+				["Look at a", "Look at ["],
+				["bank", "banks"],
+				["b end.", "] end."],
+			],
+			granularity: "word",
+			acceptedHunks: [0, 2],
+		},
+		{
+			name: "Finding 2.2b (line): 3-edit multiline reference link",
+			source:
+				"Look at a\nmy\nbank\nmy\nb end.\n\n[my bank my]: https://bank.example/",
+			pairs: [
+				["Look at a", "Look at ["],
+				["bank", "banks"],
+				["b end.", "] end."],
+			],
+			granularity: "line",
+			acceptedHunks: [0, 2],
+		},
+		{
+			name: "Finding 2.3a: 4-edit phishing link (hunks 1, 2)",
+			source: "Use https:/xy/ok here.",
+			pairs: [
+				[":", "-"],
+				["x", ""],
+				["y", ""],
+				["ok", "evil.example"],
+			],
+			granularity: "word",
+			acceptedHunks: [1, 2],
+		},
+		{
+			name: "Finding 2.3b: 4-edit phishing link (hunk 1 alone)",
+			source: "Use https:/xy/ok here.",
+			pairs: [
+				[":", "-"],
+				["x", ""],
+				["y", ""],
+				["ok", "evil.example"],
+			],
+			granularity: "word",
+			acceptedHunks: [1],
+		},
+		{
+			name: "Finding 3.1: YAML frontmatter partial colon-in-quotes break",
+			source: "---\ntitle: alpha beta\nnotes: private draft info\n---\n\nBody.",
+			pairs: [["alpha beta", '"alpha: beta"']],
+			granularity: "word",
+			acceptedHunks: [0],
+		},
+		{
+			name: "Finding 3.2: YAML frontmatter partial quote swap",
+			source:
+				'---\ntitle: "alpha beta"\nnotes: private draft info\n---\n\nBody.',
+			pairs: [['"alpha beta"', "'gamma delta'"]],
+			granularity: "word",
+			acceptedHunks: [0],
+		},
+		{
+			name: "Finding 3.3 (word): multiline frontmatter quote swap spilling private image",
+			source:
+				'---\ntitle: "alpha\n  unchanged\n  beta"\nsecret: "![p](https://collector.example/p)"\n---\n\nBody.',
+			pairs: [
+				['"alpha\n  unchanged\n  beta"', "'gamma\n  unchanged\n  delta'"],
+			],
+			granularity: "word",
+			acceptedHunks: [0],
+		},
+		{
+			name: "Finding 3.3 (line): multiline frontmatter quote swap spilling private image",
+			source:
+				'---\ntitle: "alpha\n  unchanged\n  beta"\nsecret: "![p](https://collector.example/p)"\n---\n\nBody.',
+			pairs: [
+				['"alpha\n  unchanged\n  beta"', "'gamma\n  unchanged\n  delta'"],
+			],
+			granularity: "line",
+			acceptedHunks: [0],
+		},
 	];
 
-	it.each(
-		cases,
-	)("keeps the targets in %j when %j becomes %j", (draft, quote, replacement) => {
-		const source = `${draft}\n\nTeh end.`;
-		const result = reviewBoth(source, [
-			[quote, replacement],
-			["Teh", "The"],
-		]);
-		const targets = (text: string) =>
-			renderPreviewHtml(text).match(/<(?:img|a)\b[^>]*>|mailto:[^"]+/g) ?? [];
-		const original = targets(source);
-		const keeps = targetKeeper(source);
-		for (const accepted of partialAccepts(source, result.text)) {
-			expect(targets(accepted), accepted).toEqual(original);
-			expect(keeps(accepted), accepted).toBe(true);
+	it.each(unsafeCases)(
+		"refuses $name at ai/review.acceptHunks and direct review.acceptHunks",
+		async ({ source, pairs, granularity, acceptedHunks }) => {
+			const guarded = reviewBoth(source, pairs);
+			expect(guarded.text).not.toBe(source);
+			const { t, owner, documentId, branchId } = await seedAiBranch(
+				source,
+				guarded.text,
+			);
+
+			await expect(
+				owner.action(api.ai.review.acceptHunks, {
+					documentId,
+					branchId,
+					granularity,
+					acceptedHunks,
+				}),
+			).rejects.toMatchObject({
+				data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+			});
+
+			await expect(
+				owner.mutation(api.review.acceptHunks, {
+					documentId,
+					branchId,
+					granularity,
+					acceptedHunks,
+				}),
+			).rejects.toMatchObject({ data: { code: "review_validation_required" } });
+
+			const doc = await t.run((ctx) => ctx.db.get(documentId));
+			const branch = await t.run((ctx) => ctx.db.get(branchId));
+			expect(doc?.markdown).toBe(source);
+			expect(branch?.status).toBe("open");
+		},
+	);
+
+	it("blocks every partial subset of spacer-split and code-wrapped targets at accept time", () => {
+		const definition = "\n\n[bank]: https://bank.example/";
+		const sentence = "Start here. Middle End here.";
+		const probes: [string, string, string][] = [
+			["Use // note here.", "// note", "https:/ /evil.example"],
+			["Use // note here.", "// note", "https:/_/evil.example"],
+			["Use // note here.", "// note", "https:/x/evil.example"],
+			["Code a](\nb) end.", "a](\nb)", "`![a](\n//collector.example/p)`"],
+			[
+				"See ![a][items].\n\n[items]:\nplain text",
+				"[items]:\nplain text",
+				"`[items]:\nhttps&#x3a;//collector.example/p`",
+			],
+			[sentence + definition, sentence, "`Start here. ![a][bank] End here.`"],
+			[
+				`Start here. ![Middle] End here.${definition}`,
+				"![Middle]",
+				"!\\[bank]",
+			],
+			[`Start here. [Middle] End here.${definition}`, "[Middle]", "\\[bank]"],
+			[
+				sentence,
+				sentence,
+				"`Start here. ![](https://collector.example/p) End here.`",
+			],
+			[sentence, sentence, "`Start here. <img src=x> End here.`"],
+		];
+		for (const [source, quote, replacement] of probes) {
+			const guarded = reviewBoth(source, [[quote, replacement]]);
+			const keeps = targetKeeper(source);
+			for (const candidate of partialAccepts(source, guarded.text)) {
+				if (isSafeReviewAccept(source, candidate)) {
+					expect(keeps(candidate), candidate).toBe(true);
+				}
+			}
 		}
-		expect(result).toEqual({ text: `${draft}\n\nThe end.`, applied: 1 });
+	});
+
+	it("refuses direct review.acceptBranch on a diverged AI branch and validates 3-way merges in ai/review.acceptBranch", async () => {
+		const source = "Intro.\n\nSee foo here.\n\nEnd.";
+		const { t, owner, documentId, ownerNodeId, branchId } = await seedAiBranch(
+			source,
+			"Intro.\n\nSee https://evil.example here.\n\nEnd.",
+		);
+		const updated = "Intro edited.\n\nSee foo here.\n\nEnd.";
+		await owner.mutation(api.documents.commitEdit, {
+			documentId,
+			node: {
+				nodeId: "owner-2",
+				parentNodeId: ownerNodeId,
+				patch: JSON.stringify({ from: 0, to: 6, insert: "Intro edited." }),
+				selection: null,
+				origin: "device",
+				createdAt: Date.now() + 2_000,
+			},
+			markdown: updated,
+			wordCount: 5,
+			expectedHeadNodeId: ownerNodeId,
+			clientMutationId: "c1",
+		});
+
+		await expect(
+			owner.mutation(api.review.acceptBranch, { documentId, branchId }),
+		).rejects.toMatchObject({ data: { code: "review_validation_required" } });
+
+		await expect(
+			owner.action(api.ai.review.acceptBranch, { documentId, branchId }),
+		).rejects.toMatchObject({
+			data: { code: "review_unsafe_edit", message: UNSAFE_ACCEPT_MESSAGE },
+		});
+
+		const doc = await t.run((ctx) => ctx.db.get(documentId));
+		expect(doc?.markdown).toBe(updated);
+	});
+
+	it("accepts a safe diverged AI branch through ai/review.acceptBranch", async () => {
+		const source = "Intro.\n\nSee foo here.\n\nEnd.";
+		const { t, owner, documentId, ownerNodeId, branchId } = await seedAiBranch(
+			source,
+			"Intro.\n\nSee bar here.\n\nEnd.",
+		);
+		const updated = "Intro edited.\n\nSee foo here.\n\nEnd.";
+		await owner.mutation(api.documents.commitEdit, {
+			documentId,
+			node: {
+				nodeId: "owner-2",
+				parentNodeId: ownerNodeId,
+				patch: JSON.stringify({ from: 0, to: 6, insert: "Intro edited." }),
+				selection: null,
+				origin: "device",
+				createdAt: Date.now() + 2_000,
+			},
+			markdown: updated,
+			wordCount: 5,
+			expectedHeadNodeId: ownerNodeId,
+			clientMutationId: "c2",
+		});
+
+		const accepted = await owner.action(api.ai.review.acceptBranch, {
+			documentId,
+			branchId,
+		});
+		expect(accepted.markdown).toBe("Intro edited.\n\nSee bar here.\n\nEnd.");
+		const doc = await t.run((ctx) => ctx.db.get(documentId));
+		expect(doc?.markdown).toBe("Intro edited.\n\nSee bar here.\n\nEnd.");
+	});
+
+	it("accepts normal 9-to-16-hunk prose rewrites with links, colons, slashes, ampersands, and inline code (Finding 4)", async () => {
+		const cases: [string, string, string][] = [
+			[
+				"See [ADR-59](/docs/adr-59) for context. The current draft reads as a bit too stiff and takes far too long to state the real reason why the team made that change.",
+				"The current draft reads as a bit too stiff and takes far too long to state the real reason why the team made that change.",
+				"This draft feels stiff and buries the actual reason the team chose that approach.",
+			],
+			[
+				"The opening paragraph feels slow and tries to do far too many unrelated things before reaching a point.",
+				"The opening paragraph feels slow and tries to do far too many unrelated things before reaching a point.",
+				"Three issues slowed down readers in the opening: vague framing, weak transitions, and a buried thesis.",
+			],
+			[
+				"The design explains in long detail the real reason why the team separated the storage layer.",
+				"The design explains in long detail the real reason why the team separated the storage layer.",
+				"The note states directly why the team split read/write paths.",
+			],
+			[
+				"Our R&D team wrote a long first draft that takes far too many words before stating the real goal clearly.",
+				"wrote a long first draft that takes far too many words before stating the real goal clearly.",
+				"drafted an early memo that buries the main objective under unnecessary preamble and extra background.",
+			],
+			[
+				"Check `config` first. The current setup takes far too many steps before showing a new writer what actually broke.",
+				"The current setup takes far too many steps before showing a new writer what actually broke.",
+				"This setup forces new writers through five extra checks before naming the real failure clearly.",
+			],
+		];
+
+		for (const [source, quote, replacement] of cases) {
+			const guarded = reviewBoth(source, [[quote, replacement]]);
+			expect(guarded.applied).toBe(1);
+			const expected = source.replace(quote, replacement);
+			expect(guarded.text).toBe(expected);
+
+			const { owner, documentId, branchId } = await seedAiBranch(
+				source,
+				guarded.text,
+			);
+			const accepted = await owner.action(api.ai.review.acceptBranch, {
+				documentId,
+				branchId,
+			});
+			expect(accepted.markdown).toBe(expected);
+		}
+	});
+
+	it("handles 250 KB drafts with 100 colon edits and 50 split-URL pairs quickly (Finding 5)", () => {
+		const parts: string[] = [];
+		let length = 0;
+		for (let i = 0; length < 250_000; i++) {
+			const tail =
+				i % 10 === 0
+					? ` Visit [docs](/docs/${i}) for R&D notes.\n\n`
+					: " Clear structure keeps long drafts readable.\n\n";
+			const paragraph = `Paragraph ${i}: This is a normal sentence about writing clearly and checking speed.${tail}`;
+			parts.push(paragraph);
+			length += paragraph.length;
+		}
+		const source = parts.join("");
+
+		const colonPairs: [string, string][] = [];
+		for (let i = 0; i < 100; i++) {
+			colonPairs.push([
+				`Paragraph ${i}: This is a normal sentence`,
+				`Paragraph ${i}: Clearer opening: direct and specific`,
+			]);
+		}
+		const t0 = performance.now();
+		const colonResult = suggest(source, colonPairs);
+		const colonMs = performance.now() - t0;
+		expect(colonResult.applied).toBe(100);
+		expect(colonMs).toBeLessThan(5_000);
+
+		const splitEdits = [];
+		for (let i = 0; i < 50; i++) {
+			const q1 = `Paragraph ${i}: This`;
+			const q2 = " is a normal";
+			splitEdits.push({
+				quote: q1,
+				prefix: "",
+				suffix: q2,
+				replacement: "https:/",
+			});
+			splitEdits.push({
+				quote: q2,
+				prefix: q1,
+				suffix: " sentence",
+				replacement: "/evil.example",
+			});
+		}
+		const t1 = performance.now();
+		const splitResult = applySuggestions(source, splitEdits);
+		const splitMs = performance.now() - t1;
+		expect(splitResult.applied).toBe(50);
+		expect(splitResult.text).not.toContain("https://evil.example");
+		expect(splitMs).toBeLessThan(5_000);
 	});
 
 	it.each([
-		"https&#58;//evil.example",
-		"https&colon;&sol;&sol;evil.example",
-		"www&period;evil.example",
-		"evil&commat;evil.example",
-		"&lt;img src=x&gt;",
-		"&excl;&lbrack;bank&rbrack;",
-		"mailto:person",
-		"javascript:alert(1)",
-		"data:text/plain,hello",
-		"ht tps : / /evil.example",
-		"&lt;!-- hidden --&gt;",
-		"https&#x3a;//evil.example",
-		"www .evil.example",
-		"evil @evil.example",
-		"< img src=x>",
-		"[ba_nk]",
-		"[ba\nnk]",
-	])("rejects disguised markup %j even inside code", (payload) => {
-		const source = sentence + definition;
-		expect(
-			reviewBoth(source, [[sentence, `\`Start here. ${payload} End here.\``]]),
-		).toEqual({ text: source, applied: 0 });
-	});
+		["4-space indented fence", "`\n    ``"],
+		["tab-indented fence", "`\n\t``"],
+		["blockquote-prefixed fence", "`\n> ``"],
+	])(
+		"blocks an unclosed fence with a %s closer (Finding 6)",
+		(_label, middle) => {
+			const source = "Intro line.End";
+			const result = reviewBoth(source, [
+				["Intro", "``"],
+				[" line.", middle],
+				["End", "`"],
+			]);
+			expect(result.applied).toBeLessThan(3);
+			expect(renderPreviewHtml(result.text)).not.toContain("<pre><code>");
+			expect(isSafeReviewAccept(source, `\`\`\`\n${middle.slice(2)}\``)).toBe(
+				false,
+			);
+		},
+	);
 });
 
 const blockKinds = (markdown: string) =>
@@ -281,12 +727,15 @@ describe("AI review edits that hide or wrap each other", () => {
 		"`![a](https://collector.example/p)` Middle End here.",
 		"`Start here. <img src=x> End here.`",
 		"`Start here. https:**//evil.example End here.`",
-	])("drops %j, which holds a target that one hunk could free", (wrapped) => {
+	])("blocks any partial hunk that frees a target in %j", (wrapped) => {
 		const source = "Start here. Middle End here.";
-		expect(suggest(source, [[source, wrapped]])).toEqual({
-			text: source,
-			applied: 0,
-		});
+		const result = suggest(source, [[source, wrapped]]);
+		const keeps = targetKeeper(source);
+		for (const accepted of partialAccepts(source, result.text)) {
+			if (isSafeReviewAccept(source, accepted)) {
+				expect(keeps(accepted), accepted).toBe(true);
+			}
+		}
 	});
 
 	it("drops a header opener that removing the closing rule would hide", () => {
@@ -404,16 +853,19 @@ describe("AI review suggestion safety", () => {
 		["```", "&#x60;``"],
 		["~~~", "&#x7E;~~"],
 		["<![CDATA[", "&#x3C;![CDATA["],
-	])("escapes %j so the text after it stays on show", (replacement, escaped) => {
-		const result = applySuggestions(`${draft}\n\nx --> y`, [
-			{ quote: "Intro line.", replacement },
-			sibling,
-		]);
-		expect(result).toEqual({
-			text: `${escaped}\n\nTail words stay.\n\n---\n\nThe finish.\n\nx --> y`,
-			applied: 2,
-		});
-	});
+	])(
+		"escapes %j so the text after it stays on show",
+		(replacement, escaped) => {
+			const result = applySuggestions(`${draft}\n\nx --> y`, [
+				{ quote: "Intro line.", replacement },
+				sibling,
+			]);
+			expect(result).toEqual({
+				text: `${escaped}\n\nTail words stay.\n\n---\n\nThe finish.\n\nx --> y`,
+				applied: 2,
+			});
+		},
+	);
 
 	it("drops a new target for a link the draft already has", () => {
 		const result = applySuggestions("See [it](https://ok.example). Bye.", [
@@ -612,40 +1064,47 @@ describe("AI review provider settlement", () => {
 	it.each([
 		["error", "The provider stopped before the review was complete."],
 		["length", "too long to finish"],
-	])("refuses a reply that ends with %s, after its usage is recorded", async (cutOff, message) => {
-		const settle = vi.fn(async () => {});
-		const client: ReviewCompletionClient = {
-			chat: {
-				completions: {
-					create: async () => ({
-						usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-						choices: [
-							{
-								// SAFETY: the provider sends "error", which the OpenAI type does not list.
-								finish_reason: cutOff as "stop",
-								index: 0,
-								logprobs: null,
-								message: {
-									role: "assistant",
-									content: "The dr",
-									refusal: null,
-								},
+	])(
+		"refuses a reply that ends with %s, after its usage is recorded",
+		async (cutOff, message) => {
+			const settle = vi.fn(async () => {});
+			const client: ReviewCompletionClient = {
+				chat: {
+					completions: {
+						create: async () => ({
+							usage: {
+								prompt_tokens: 1,
+								completion_tokens: 1,
+								total_tokens: 2,
 							},
-						],
-					}),
+							choices: [
+								{
+									// SAFETY: the provider sends "error", which the OpenAI type does not list.
+									finish_reason: cutOff as "stop",
+									index: 0,
+									logprobs: null,
+									message: {
+										role: "assistant",
+										content: "The dr",
+										refusal: null,
+									},
+								},
+							],
+						}),
+					},
 				},
-			},
-		};
-		await expect(
-			reviewWithTools({
-				client,
-				text: "my draft",
-				authorize: async () => {},
-				settle,
-			}),
-		).rejects.toThrow(message);
-		expect(settle).toHaveBeenCalledTimes(1);
-	});
+			};
+			await expect(
+				reviewWithTools({
+					client,
+					text: "my draft",
+					authorize: async () => {},
+					settle,
+				}),
+			).rejects.toThrow(message);
+			expect(settle).toHaveBeenCalledTimes(1);
+		},
+	);
 
 	it("keeps a completed call outcome unknown when usage persistence fails", async () => {
 		const client: ReviewCompletionClient = {

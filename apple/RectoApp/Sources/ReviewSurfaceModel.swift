@@ -184,37 +184,54 @@ final class ReviewSurfaceModel {
         return perHunk && !hunks.isEmpty ? !accepted.isEmpty : !diff.hasConflicts
     }
 
+    private var selectedBranchIsAI: Bool {
+        guard let selectedId else { return false }
+        return branches.first { $0.id == selectedId }?.isAIReview == true
+    }
+
     /// The web's accept: the whole branch, unless reviewing each change with
     /// some left out or in conflict, in which case only the accepted ones merge.
     func accept() async {
         guard canAccept, let preview else { return }
+        let isAI = selectedBranchIsAI
         if !perHunk || (accepted.count == preview.hunks.count && !preview.diff.hasConflicts) {
-            await mutate(ConvexFunction.reviewAcceptBranch, ["reviewed": preview.diff.reviewed.argument])
+            await call(
+                isAI ? ConvexFunction.aiReviewAcceptBranch : ConvexFunction.reviewAcceptBranch,
+                ["reviewed": preview.diff.reviewed.argument],
+                isAction: isAI)
         } else {
-            await mutate(ConvexFunction.reviewAcceptHunks, [
-                "granularity": .string(preview.granularity.rawValue),
-                "acceptedHunks": Self.indices(accepted),
-                "acceptedConflicts": Self.indices(accepted.intersection(preview.conflicts)),
-                "reviewed": preview.diff.reviewed.argument,
-            ])
+            await call(
+                isAI ? ConvexFunction.aiReviewAcceptHunks : ConvexFunction.reviewAcceptHunks,
+                [
+                    "granularity": .string(preview.granularity.rawValue),
+                    "acceptedHunks": Self.indices(accepted),
+                    "acceptedConflicts": Self.indices(accepted.intersection(preview.conflicts)),
+                    "reviewed": preview.diff.reviewed.argument,
+                ],
+                isAction: isAI)
         }
     }
 
     func reject() async {
-        await mutate(ConvexFunction.reviewRejectBranch, [:])
+        await call(ConvexFunction.reviewRejectBranch, [:])
     }
 
     private static func indices(_ hunks: Set<Int>) -> ConvexValue {
         .array(hunks.sorted().map { .number(Double($0)) })
     }
 
-    private func mutate(_ name: String, _ args: [String: ConvexValue]) async {
+    private func call(_ name: String, _ args: [String: ConvexValue], isAction: Bool = false) async {
         guard !isPending, let cloud, let convexId = cloud.convexId, let branchId = selectedId else { return }
         isPending = true
         defer { isPending = false }
         let branch: [String: ConvexValue] = ["documentId": .string(convexId), "branchId": .string(branchId)]
+        let payload = args.merging(branch) { $1 }
         do {
-            let _: ConvexVoid = try await cloud.api.mutation(name, args: args.merging(branch) { $1 })
+            if isAction {
+                let _: ConvexVoid = try await cloud.api.action(name, args: payload)
+            } else {
+                let _: ConvexVoid = try await cloud.api.mutation(name, args: payload)
+            }
             if selectedId == branchId { deselect() }
         } catch {
             report(error)

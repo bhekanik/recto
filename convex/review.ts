@@ -20,7 +20,12 @@ import {
 } from "../lib/writing/state";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, mutation, query } from "./_generated/server";
+import {
+	internalMutation,
+	internalQuery,
+	mutation,
+	query,
+} from "./_generated/server";
 import { assertNotDeleting, findTombstone } from "./accountGuard";
 import { AI_CONSENT_VERSION } from "./ai/consent";
 import { aiError } from "./ai/errors";
@@ -1062,7 +1067,8 @@ type ReviewRefusalCode =
 	| "review_conflict"
 	| "review_history_missing"
 	| "review_history_too_long"
-	| "review_too_many_changes";
+	| "review_too_many_changes"
+	| "review_validation_required";
 
 function refuseReview(code: ReviewRefusalCode, message: string): never {
 	throw new ConvexError({ code, message });
@@ -1122,6 +1128,7 @@ type OwnerText = {
 
 type LoadedMerge = {
 	path: HistoryPath;
+	base: string;
 	owner: OwnerText;
 	merge: BranchMerge;
 };
@@ -1141,11 +1148,16 @@ async function loadMerge(
 	if (atHead === null || base === null || suggested === null) return null;
 	const draftAhead = doc.markdownHeadNodeId === doc.currentNodeId;
 	const owner = { atHead, markdown: draftAhead ? doc.markdown : atHead };
-	return { path, owner, merge: mergeBranch(base, owner.markdown, suggested) };
+	return {
+		path,
+		base,
+		owner,
+		merge: mergeBranch(base, owner.markdown, suggested),
+	};
 }
 
 async function requireMerge(
-	ctx: MutationCtx,
+	ctx: QueryCtx | MutationCtx,
 	doc: Doc<"documents">,
 	branch: Doc<"reviewBranches">,
 ): Promise<LoadedMerge> {
@@ -1396,6 +1408,100 @@ export const getBranchDiff = query({
 	},
 });
 
+function ownerHasDiverged(
+	doc: Doc<"documents">,
+	branch: Doc<"reviewBranches">,
+	loaded: LoadedMerge,
+): boolean {
+	return (
+		doc.currentNodeId !== branch.baseNodeId ||
+		loaded.owner.markdown !== loaded.base
+	);
+}
+
+async function computeBranchAccept(
+	ctx: QueryCtx | MutationCtx,
+	args: {
+		documentId: Id<"documents">;
+		branchId: Id<"reviewBranches">;
+		reviewed?: Reviewed;
+	},
+) {
+	const doc = await requireOwnedDocument(ctx, args.documentId);
+	const branch = await requireBranch(ctx, args);
+	requireOpenBranch(branch);
+	requireReviewed(args.reviewed, doc, branch);
+	const loaded = await requireMerge(ctx, doc, branch);
+	if (loaded.merge.conflicts.length > 0) {
+		refuseReview(
+			"review_conflict",
+			"Some suggestions change text you also edited. Nothing was changed. Review each change and accept the ones you want.",
+		);
+	}
+	return { doc, branch, loaded, merged: loaded.merge.markdown };
+}
+
+const diffGranularityValidator = v.union(v.literal("word"), v.literal("line"));
+
+async function computeHunksAccept(
+	ctx: QueryCtx | MutationCtx,
+	args: {
+		documentId: Id<"documents">;
+		branchId: Id<"reviewBranches">;
+		granularity: "word" | "line";
+		acceptedHunks: number[];
+		acceptedConflicts?: number[];
+		reviewed?: Reviewed;
+	},
+) {
+	const doc = await requireOwnedDocument(ctx, args.documentId);
+	const branch = await requireBranch(ctx, args);
+	requireOpenBranch(branch);
+	requireReviewed(args.reviewed, doc, branch);
+	const loaded = await requireMerge(ctx, doc, branch);
+	const { owner, merge } = loaded;
+
+	const review = reviewHunks(owner.markdown, merge, args.granularity);
+	if (!review) {
+		refuseReview(
+			"review_too_many_changes",
+			"There are too many changes to review word by word. Nothing was changed. Switch to the line diff and choose the changes there.",
+		);
+	}
+	const { runs, conflicts } = review;
+	const hunkCount = groupHunks(runs).length;
+	for (const idx of args.acceptedHunks) {
+		if (!Number.isInteger(idx) || idx < 0 || idx >= hunkCount) {
+			refuseReview(
+				"review_changed",
+				"Stale hunk selection — reopen the diff and try again.",
+			);
+		}
+	}
+
+	const accepted = new Set(args.acceptedHunks);
+	const chosen = new Set(args.acceptedConflicts);
+	const unchosen = conflicts.filter(
+		(index) => accepted.has(index) && !chosen.has(index),
+	);
+	if (unchosen.length > 0) {
+		const numbers = unchosen.map((index) => index + 1).join(", ");
+		refuseReview(
+			"review_conflict",
+			`Nothing was changed. These changes replace text you also edited: ${numbers}. Leave them out, or choose the reviewer's version of each.`,
+		);
+	}
+
+	return {
+		doc,
+		branch,
+		loaded,
+		merged: applyAcceptedHunks(runs, accepted),
+		acceptedCount: accepted.size,
+		hunkCount,
+	};
+}
+
 /**
  * Owner-only ACCEPT of a whole branch: a three-way merge (ADR-40) of what the
  * reviewer changed onto the owner's current text, appended as a node on the
@@ -1410,22 +1516,22 @@ export const acceptBranch = mutation({
 		reviewed: v.optional(reviewedValidator),
 	},
 	handler: async (ctx, args) => {
-		const doc = await requireOwnedDocument(ctx, args.documentId);
-		const branch = await requireBranch(ctx, args);
-		requireOpenBranch(branch);
-		requireReviewed(args.reviewed, doc, branch);
-		const loaded = await requireMerge(ctx, doc, branch);
-		if (loaded.merge.conflicts.length > 0) {
+		const { doc, branch, loaded, merged } = await computeBranchAccept(
+			ctx,
+			args,
+		);
+		if (
+			branch.reviewerUserId === AI_REVIEWER_AUTHOR_ID &&
+			ownerHasDiverged(doc, branch, loaded)
+		) {
 			refuseReview(
-				"review_conflict",
-				"Some suggestions change text you also edited. Nothing was changed. Review each change and accept the ones you want.",
+				"review_validation_required",
+				"Accepting AI suggestions after editing the draft requires ai/review:acceptBranch.",
 			);
 		}
-		return await applyAccepted(ctx, doc, branch, loaded, loaded.merge.markdown);
+		return await applyAccepted(ctx, doc, branch, loaded, merged);
 	},
 });
-
-const diffGranularityValidator = v.union(v.literal("word"), v.literal("line"));
 
 /**
  * Owner-only PARTIAL ACCEPT: write only the chosen hunks of the diff between the
@@ -1454,54 +1560,127 @@ export const acceptHunks = mutation({
 		reviewed: v.optional(reviewedValidator),
 	},
 	handler: async (ctx, args) => {
-		const doc = await requireOwnedDocument(ctx, args.documentId);
-		const branch = await requireBranch(ctx, args);
-		requireOpenBranch(branch);
-		requireReviewed(args.reviewed, doc, branch);
-		const loaded = await requireMerge(ctx, doc, branch);
-		const { owner, merge } = loaded;
-
-		const review = reviewHunks(owner.markdown, merge, args.granularity);
-		if (!review) {
+		const { doc, branch, loaded, merged, acceptedCount, hunkCount } =
+			await computeHunksAccept(ctx, args);
+		if (
+			branch.reviewerUserId === AI_REVIEWER_AUTHOR_ID &&
+			acceptedCount > 0 &&
+			(acceptedCount < hunkCount || ownerHasDiverged(doc, branch, loaded))
+		) {
 			refuseReview(
-				"review_too_many_changes",
-				"There are too many changes to review word by word. Nothing was changed. Switch to the line diff and choose the changes there.",
+				"review_validation_required",
+				"Partial or merged acceptance of AI suggestions requires ai/review:acceptHunks.",
 			);
 		}
-		const { runs, conflicts } = review;
-		const hunkCount = groupHunks(runs).length;
-		// An index out of range means the client's diff drifted from the server's.
-		// Fail closed rather than apply the wrong hunk.
-		for (const idx of args.acceptedHunks) {
-			if (!Number.isInteger(idx) || idx < 0 || idx >= hunkCount) {
-				refuseReview(
-					"review_changed",
-					"Stale hunk selection — reopen the diff and try again.",
-				);
-			}
-		}
+		const result = await applyAccepted(ctx, doc, branch, loaded, merged);
+		return { ...result, acceptedCount, hunkCount };
+	},
+});
 
-		const accepted = new Set(args.acceptedHunks);
-		const chosen = new Set(args.acceptedConflicts);
-		const unchosen = conflicts.filter(
-			(index) => accepted.has(index) && !chosen.has(index),
-		);
-		if (unchosen.length > 0) {
-			const numbers = unchosen.map((index) => index + 1).join(", ");
-			refuseReview(
-				"review_conflict",
-				`Nothing was changed. These changes replace text you also edited: ${numbers}. Leave them out, or choose the reviewer's version of each.`,
-			);
-		}
-
-		const result = await applyAccepted(
+export const prepareAcceptBranch = internalQuery({
+	args: {
+		documentId: v.id("documents"),
+		branchId: v.id("reviewBranches"),
+		reviewed: v.optional(reviewedValidator),
+	},
+	handler: async (ctx, args) => {
+		const { doc, branch, loaded, merged } = await computeBranchAccept(
 			ctx,
-			doc,
-			branch,
-			loaded,
-			applyAcceptedHunks(runs, accepted),
+			args,
 		);
-		return { ...result, acceptedCount: accepted.size, hunkCount };
+		return {
+			ownerBase: loaded.owner.markdown,
+			ownerHeadNodeId: doc.currentNodeId,
+			branchHeadNodeId: branch.headNodeId,
+			ownerUpdatedAt: doc.updatedAt,
+			merged,
+		};
+	},
+});
+
+export const commitAcceptBranch = internalMutation({
+	args: {
+		documentId: v.id("documents"),
+		branchId: v.id("reviewBranches"),
+		reviewed: v.optional(reviewedValidator),
+		expectedOwnerHeadNodeId: v.string(),
+		expectedBranchHeadNodeId: v.string(),
+		expectedOwnerUpdatedAt: v.number(),
+		expectedMerged: v.string(),
+	},
+	handler: async (ctx, args) => {
+		const { doc, branch, loaded, merged } = await computeBranchAccept(
+			ctx,
+			args,
+		);
+		if (
+			doc.currentNodeId !== args.expectedOwnerHeadNodeId ||
+			branch.headNodeId !== args.expectedBranchHeadNodeId ||
+			doc.updatedAt !== args.expectedOwnerUpdatedAt ||
+			merged !== args.expectedMerged
+		) {
+			refuseReview(
+				"review_changed",
+				"The draft or the suggestions changed after you opened this review. Nothing was changed. Check the updated changes and accept again.",
+			);
+		}
+		return await applyAccepted(ctx, doc, branch, loaded, merged);
+	},
+});
+
+export const prepareAcceptHunks = internalQuery({
+	args: {
+		documentId: v.id("documents"),
+		branchId: v.id("reviewBranches"),
+		granularity: diffGranularityValidator,
+		acceptedHunks: v.array(v.number()),
+		acceptedConflicts: v.optional(v.array(v.number())),
+		reviewed: v.optional(reviewedValidator),
+	},
+	handler: async (ctx, args) => {
+		const { doc, branch, loaded, merged, acceptedCount, hunkCount } =
+			await computeHunksAccept(ctx, args);
+		return {
+			ownerBase: loaded.owner.markdown,
+			ownerHeadNodeId: doc.currentNodeId,
+			branchHeadNodeId: branch.headNodeId,
+			ownerUpdatedAt: doc.updatedAt,
+			merged,
+			acceptedCount,
+			hunkCount,
+		};
+	},
+});
+
+export const commitAcceptHunks = internalMutation({
+	args: {
+		documentId: v.id("documents"),
+		branchId: v.id("reviewBranches"),
+		granularity: diffGranularityValidator,
+		acceptedHunks: v.array(v.number()),
+		acceptedConflicts: v.optional(v.array(v.number())),
+		reviewed: v.optional(reviewedValidator),
+		expectedOwnerHeadNodeId: v.string(),
+		expectedBranchHeadNodeId: v.string(),
+		expectedOwnerUpdatedAt: v.number(),
+		expectedMerged: v.string(),
+	},
+	handler: async (ctx, args) => {
+		const { doc, branch, loaded, merged, acceptedCount, hunkCount } =
+			await computeHunksAccept(ctx, args);
+		if (
+			doc.currentNodeId !== args.expectedOwnerHeadNodeId ||
+			branch.headNodeId !== args.expectedBranchHeadNodeId ||
+			doc.updatedAt !== args.expectedOwnerUpdatedAt ||
+			merged !== args.expectedMerged
+		) {
+			refuseReview(
+				"review_changed",
+				"The draft or the suggestions changed after you opened this review. Nothing was changed. Check the updated changes and accept again.",
+			);
+		}
+		const result = await applyAccepted(ctx, doc, branch, loaded, merged);
+		return { ...result, acceptedCount, hunkCount };
 	},
 });
 

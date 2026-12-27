@@ -2263,24 +2263,35 @@ The memory also grew with each document that the writer opened. `WorkspaceProvid
 - One list or code block that is as long as the document still costs a whole read.
 - No unit test covers the memory chain, because it needs the production build. To check it, switch documents 100 times or more and compare the heap after each 25.
 
-## ADR-59 — A model's review edits add no address, and are checked alone and together
+## ADR-59 — AI review edits are checked by the Markdown parser at generation time and at accept time
 
-`applyGuardedEdits` (`lib/ai/guarded-edits.ts`) is the only way review suggestions reach a draft. The server action and `applyEdits` both use it.
+**Status:** Accepted (2026-12-27).
 
-The owner accepts a suggestion branch one diff hunk at a time, and `acceptHunks` does not check the result again. A hunk is not an edit. So a safe branch is not enough: a code span or a second edit can hide an image in the branch, and one accepted hunk sets it free.
+### Context
 
-- No edit can add the text of a URL, a link or image target, a definition, an HTML tag, an email address or a `---` line, also where it has no effect. Markup characters are removed before the comparison, so they cannot split an address.
-- Each edit is checked alone against the original draft. It goes through `spliceMarkdown`, must add no target, and must not start a header. A header field can change when the body stays the same. The target check reads only the blocks around the edit.
-- The edits that pass are then checked together. Text that no edit changed must keep its place in the document tree, so two edits cannot wrap it in a fence, a code span or a strikethrough, or break a bold mark. No code fence is left open.
-- When the combined check fails, the edit nearest before the first changed place is dropped. Failures without a place are found by halving.
+A review branch can look harmless as a whole while a partial hunk selection or a three-way merge activates a link, an image, raw HTML, broken YAML frontmatter, or an unclosed code fence. Trying to predict every partial hunk combination at generation time with static regex heuristics both missed real multi-edit bypasses and dropped ordinary prose rewrites over eight hunks.
+
+### Decision
+
+1. **Generation time (`applyGuardedEdits` in `lib/ai/guarded-edits.ts`).** Both `ai/review.run` and `applyEdits` run every suggestion through the real Markdown parser:
+   - Parse the source document and collect its known targets once per run.
+   - Check each edit alone through `spliceMarkdown`, local target preservation (written and normalized), and frontmatter/header validity.
+   - Check the surviving edits together for target preservation (written and normalized), frontmatter validity, untouched tree positions (`firstMoved`), and CommonMark fence closure (at most three leading spaces at top level, container-matched otherwise).
+   - Drop edits that move untouched text or introduce new targets directly by location before falling back to halving.
+2. **Accept time (`ai/review:acceptBranch` and `ai/review:acceptHunks` in `convex/ai/review.ts`).** Both actions run in the Node runtime (`"use node"`, 512 MiB heap) with a zero-TOCTOU sequence:
+   - Read the owner's current text, head ids, timestamp, and exact merged markdown through an internal query (`review:prepareAcceptBranch` / `review:prepareAcceptHunks`) using the same merge and conflict logic as `review:accept*`.
+   - Validate the exact `merged` string against `ownerBase` with `isSafeReviewAccept`: written and normalized `targetKeeper` parity, valid frontmatter boundaries with no metadata leak or swallowed body prose, and no newly opened code fence or raw HTML block. Refuse with `ConvexError` (`review_unsafe_edit`) if any check fails.
+   - Commit through an atomic internal mutation (`review:commitAcceptBranch` / `review:commitAcceptHunks`) that recomputes `merged` and verifies that owner head, branch head, owner `updatedAt`, and `merged` all match identically.
+3. **Direct mutation guard (`convex/review.ts`).** On AI review branches (`reviewerUserId === "ai-reviewer"`), direct `review:acceptHunks` refuses any partial or diverged acceptance, and direct `review:acceptBranch` refuses diverged merges, returning `review_validation_required`. Web (`components/review/review-surface.tsx`) and Mac (`ReviewSurfaceModel.swift`) route AI review branch accepts to `ai/review:acceptBranch` and `ai/review:acceptHunks`.
 
 ### Alternatives rejected
 
-- **Check only the combined result.** One edit can hide another.
-- **Check again in `acceptHunks`.** It runs in a mutation, which has 1 second and 64 MiB. It cannot parse a large draft.
-- **Splice one edit after another.** Each splice then reads a new draft.
+- **Static regex heuristics and per-edit partial-hunk enumeration.** Rejected: regex truncation and multi-edit combinations still bypassed partial acceptance, while an 8-hunk cap dropped legitimate prose rewrites.
+- **Parse Markdown inside `review:acceptHunks` mutation.** Rejected: Convex mutations have 1 second and 64 MiB, which cannot parse a large draft.
+- **Check only the combined branch at generation time.** Rejected: partial acceptance or a diverged 3-way merge can create a text that generation never produced.
 
 ### Consequences
 
-- A review cannot add a link or an email address, even a correct one. The suggestion is dropped and counted.
-- The review action runs in the Node runtime. The check parses the whole draft, and the Convex runtime has 64 MiB. A 940 KB draft needs a 448 MB heap, close to the Node limit of 512 MiB.
+- Ordinary prose rewrites with links, colons, slashes, ampersands, inline code, and 9+ word hunks apply and accept cleanly.
+- Any partial hunk selection or 3-way merge on an AI branch that would introduce a new link, image, HTML, broken frontmatter, or unclosed fence is refused cleanly with no document change.
+- Older Mac clients can still accept an unmodified whole AI branch through `review:acceptBranch`, while partial or diverged AI accepts require an updated client that calls `ai/review:accept*`.

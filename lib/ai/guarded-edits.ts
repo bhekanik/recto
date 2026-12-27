@@ -1,15 +1,14 @@
-import { characterEntities } from "character-entities";
 import type { Nodes } from "mdast";
 import { visit } from "unist-util-visit";
 
-import { applyAcceptedHunks, groupHunks } from "../history/diff";
 import type { Edit } from "../markdown/cut-marks";
-import { splitFrontmatter } from "../markdown/frontmatter";
-import { harmlessWords, targetKeeper } from "../markdown/kept-markup";
+import { bodyOf, splitFrontmatter } from "../markdown/frontmatter";
+import { headerOf as rawHeaderOf } from "../markdown/header";
+import { harmlessWords } from "../markdown/kept-markup";
 import { createMarkdownNormalizer } from "../markdown/normalize";
-import { asideFromTrees, readTree } from "../markdown/parse";
+import { asideFromTrees, parseMarkdown, readTree } from "../markdown/parse";
 import { spliceMarkdown, surroundings } from "../markdown/splice";
-import { previewRuns } from "../review/merge";
+import { textEdits } from "../review/merge";
 
 export type ResolvedEdit = {
 	from: number;
@@ -26,132 +25,201 @@ type Change = Edit & {
 };
 
 type Header = { block: string; body: string; isOpened: boolean };
+type OpenFence = { from: number; to: number };
 
-const ENTITY = /&(?:#(\d+)|#[xX]([\da-fA-F]+)|([a-zA-Z][a-zA-Z0-9]+));/g;
-const DISGUISE = /[\s`~*_\\]/g;
-const ADDRESSES = [
-	/(?:(?<![a-z\d+.-])[a-z][a-z\d+.-]*:\/\/|www\.|mailto:|javascript:|data:)[^\s<>()[\]"']*/gi,
-	/(?<![\w.+%-])[\w.+%-]+@[\w.-]+/g,
-	/\]\s*\([^)]*\)?/g,
-	/\]\s*:\s*\S*/g,
-	/!\[|\]\s*\[[^\]]*\]?/g,
-	/<[a-z!?/][^<>\n]*>?/gi,
-];
-const RULE = /^[ \t>]*---[ \t]*\r?$/gm;
-const MAX_PARTIAL_HUNKS = 8;
-const OPEN_DECLARATION = /^<!(?:--|\[CDATA\[)[^>]*$/;
-const ESCAPED_DECLARATION = /&#x3C;!(?:--|\[CDATA\[)/g;
-const MARKERS =
-	/:\/\/|www\.|mailto:|javascript:|data:|(?<=[\w.+%-])@(?=[\w.-])|<[a-z!?/]|\][(:[]|!\[/gi;
 const FENCE = /```|~~~/;
 const OPENS_FENCE = /^(?:`{3,}|~{3,})/;
-const ENDS_WITH_FENCE = /\n[ \t>]*(`{3,}|~{3,})[ \t\r]*$/;
+const CLOSES_TOP_LEVEL_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/;
 const MAY_OPEN_A_HEADER = /^\uFEFF?\s*([-*_])[ \t]*(?:\1[ \t]*){2,}/;
 
-function decoded(text: string): string {
-	return text.replace(
-		ENTITY,
-		(written: string, decimal: string, hex: string, name: string) => {
-			if (name)
-				return Object.hasOwn(characterEntities, name)
-					? (characterEntities[name] ?? written)
-					: written;
-			const code = decimal ? Number(decimal) : Number.parseInt(hex, 16);
-			return code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code);
-		},
-	);
-}
-
-function labelKey(label: string): string {
-	return decoded(label).replace(DISGUISE, "").toLowerCase().toUpperCase();
-}
-
-function addressesIn(markdown: string, labels: ReadonlySet<string>): string[] {
-	if (!/[:@<[\]&]|w[\s`~*_\\]*w/i.test(markdown)) return [];
-	const plain = decoded(markdown);
-	const matches = (text: string) =>
-		ADDRESSES.flatMap((pattern) => text.match(pattern) ?? []);
-	const raw = matches(markdown);
-	const found = raw.concat(plain === markdown ? raw : matches(plain));
-	const collapsed = plain.replace(DISGUISE, "");
-	for (const [marker] of collapsed.matchAll(MARKERS)) found.push(marker);
-	if (labels.size > 0) {
-		for (const [reference, label = ""] of plain.matchAll(/\[([^[\]]+)\]/g)) {
-			if (labels.has(labelKey(label))) found.push(reference);
-		}
-	}
-	return found;
-}
-
-function addressKeeper(
-	source: string,
-	labels: ReadonlySet<string>,
-	beforeSplice = false,
-) {
-	const scan = (text: string) =>
-		addressesIn(
-			beforeSplice ? text : text.replace(ESCAPED_DECLARATION, ""),
-			labels,
-		);
-	const original = scan(source);
-	const rules = source.match(RULE)?.length ?? 0;
-	return (candidate: string) => {
-		if ((candidate.match(RULE)?.length ?? 0) > rules) return false;
-		const next = scan(candidate);
-		return (
-			original.length === next.length &&
-			original.every((value, index) => next[index] === value)
-		);
+function targetsOf(markdown: string): Map<string, number> {
+	const root = bodyOf(readTree(markdown), markdown);
+	const addresses = new Map<string, string>();
+	visit(root, "definition", ({ identifier, url }) => {
+		if (!addresses.has(identifier)) addresses.set(identifier, url);
+	});
+	const targets = new Map<string, number>();
+	const count = (...target: (string | undefined)[]) => {
+		const key = JSON.stringify(target);
+		targets.set(key, (targets.get(key) ?? 0) + 1);
 	};
+	visit(root, (node) => {
+		switch (node.type) {
+			case "image":
+			case "link":
+				count(node.type, node.url);
+				break;
+			case "imageReference":
+				count("image", addresses.get(node.identifier));
+				break;
+			case "linkReference":
+				count("link", addresses.get(node.identifier));
+				break;
+			case "definition":
+				count(node.type, node.identifier, node.url);
+				break;
+			case "footnoteDefinition":
+				count(node.type, node.identifier);
+				break;
+			case "html":
+				count(node.type, node.value);
+				break;
+		}
+	});
+	return targets;
 }
 
-function keepsPartialEdits(
-	draft: string,
-	near: string,
-	labels: ReadonlySet<string>,
+function keepsTargets(
+	old: ReadonlyMap<string, number>,
+	known: ReadonlyMap<string, number>,
+	changed: string,
 ): boolean {
-	const keeps = addressKeeper(draft, labels);
-	for (const unit of ["word", "line"] as const) {
-		const preview = previewRuns(draft, near, unit);
-		if (!preview) return false;
-		const { runs } = preview;
-		const hunks = groupHunks(runs).map(({ index }) => index);
-		if (hunks.length > MAX_PARTIAL_HUNKS) return false;
-		for (let mask = 1; mask < 2 ** hunks.length - 1; mask++) {
-			const accepted = hunks.filter((index) => mask & (1 << index));
-			if (!keeps(applyAcceptedHunks(runs, accepted))) return false;
+	for (const [target, count] of targetsOf(changed)) {
+		if (target.startsWith('["link"')) {
+			if (!known.has(target)) return false;
+		} else if (count > (old.get(target) ?? 0)) {
+			return false;
 		}
 	}
 	return true;
 }
 
-function openFencesIn(markdown: string): number {
-	if (!FENCE.test(markdown)) return 0;
+function isFenceClosed(
+	markdown: string,
+	lineStart: number,
+	start: number,
+	end: number,
+	written: string,
+	value: string,
+): boolean {
+	const opener = OPENS_FENCE.exec(written)?.[0];
+	if (!opener) return true;
+	const prefix = markdown.slice(lineStart, start);
+	if (/^ {0,3}$/.test(prefix)) {
+		const lastLineStart = written.lastIndexOf("\n");
+		if (lastLineStart >= 0) {
+			const closer = CLOSES_TOP_LEVEL_FENCE.exec(
+				written.slice(lastLineStart + 1),
+			)?.[1];
+			if (closer && closer[0] === opener[0] && closer.length >= opener.length) {
+				return true;
+			}
+		}
+	}
+	const containerPrefix = prefix.replace(/[^>\t ]/g, " ");
+	const slice = markdown.slice(lineStart, end);
+	const probe = slice.endsWith("\n")
+		? `${slice}${containerPrefix}x`
+		: `${slice}\n${containerPrefix}x`;
+	let probedValue: string | undefined;
+	visit(parseMarkdown(probe), "code", (node) => {
+		if (probedValue === undefined) probedValue = node.value;
+	});
+	return probedValue === value;
+}
+
+function openFencesIn(markdown: string): OpenFence[] {
+	if (!FENCE.test(markdown)) return [];
 	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
-	let open = 0;
-	visit(readTree(markdown), "code", ({ position }) => {
-		const written = markdown.slice(
-			(position?.start.offset ?? 0) + bom,
-			(position?.end.offset ?? 0) + bom,
-		);
-		const opener = OPENS_FENCE.exec(written)?.[0];
-		const closer = ENDS_WITH_FENCE.exec(written)?.[1];
-		if (opener && !closer?.startsWith(opener)) open++;
+	const open: OpenFence[] = [];
+	visit(readTree(markdown), "code", ({ position, value }) => {
+		const start = (position?.start.offset ?? 0) + bom;
+		const end = (position?.end.offset ?? 0) + bom;
+		const written = markdown.slice(start, end);
+		const lineStart = markdown.lastIndexOf("\n", start - 1) + 1;
+		if (!isFenceClosed(markdown, lineStart, start, end, written, value)) {
+			open.push({ from: lineStart, to: end });
+		}
 	});
 	return open;
 }
 
+function mapOffset(offset: number, edits: readonly Edit[]): number | null {
+	let shift = 0;
+	for (const edit of edits) {
+		if (edit.from < offset && offset < edit.to) return null;
+		if (edit.to <= offset) {
+			shift += edit.insert.length - (edit.to - edit.from);
+		}
+	}
+	return offset + shift;
+}
+
+function keepsClosedFences(
+	ownerBase: string,
+	merged: string,
+	oldOpen?: readonly OpenFence[],
+	edits?: readonly Edit[],
+): boolean {
+	const nowOpen = openFencesIn(merged);
+	if (nowOpen.length === 0) return true;
+	const baseline = oldOpen ?? openFencesIn(ownerBase);
+	if (nowOpen.length > baseline.length) return false;
+	const applied = edits ?? textEdits(ownerBase, merged);
+	const allowedStarts = new Set<number>();
+	for (const fence of baseline) {
+		const mapped = mapOffset(fence.from, applied);
+		if (mapped !== null) allowedStarts.add(mapped);
+	}
+	return nowOpen.every((fence) => allowedStarts.has(fence.from));
+}
+
+function headerEndOffset(markdown: string): number {
+	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
+	const raw = rawHeaderOf(bom ? markdown.slice(bom) : markdown);
+	return raw === "" ? 0 : bom + raw.length;
+}
+
 function headerOf(markdown: string): Header {
 	const { frontmatter, body } = splitFrontmatter(markdown);
+	const bom = markdown.startsWith("\uFEFF") ? 1 : 0;
+	const raw = rawHeaderOf(bom ? markdown.slice(bom) : markdown);
+	const isOpened =
+		raw !== "" && parseMarkdown(raw).children[0]?.type === "yaml";
 	return {
 		block: frontmatter.trim(),
 		body,
-		isOpened: readTree(markdown).children[0]?.type === "yaml",
+		isOpened,
 	};
 }
 
 function addsNoHeader(old: Header, now: Header): boolean {
 	return now.block === old.block && (old.isOpened || !now.isOpened);
+}
+
+function keepsValidFrontmatter(
+	ownerBase: string,
+	merged: string,
+	edits: readonly Edit[],
+): boolean {
+	const old = headerOf(ownerBase);
+	const now = headerOf(merged);
+	if (old.block === "") {
+		return addsNoHeader(old, now);
+	}
+	if (now.block === "") return false;
+	const oldEnd = headerEndOffset(ownerBase);
+	const newEnd = headerEndOffset(merged);
+	if (oldEnd === 0 || newEnd === 0) return false;
+	let shift = 0;
+	for (const edit of edits) {
+		if (edit.from < oldEnd && edit.to > oldEnd) return false;
+		if (edit.to <= oldEnd && edit.from < oldEnd) {
+			shift += edit.insert.length - (edit.to - edit.from);
+		}
+	}
+	const mappedEnd = oldEnd + shift;
+	return newEnd === mappedEnd;
+}
+
+function keepsValidNormalizedFrontmatter(
+	shownBase: string,
+	shownMerged: string,
+): boolean {
+	const old = headerOf(shownBase);
+	const now = headerOf(shownMerged);
+	if (old.block === "") return addsNoHeader(old, now);
+	return now.block !== "";
 }
 
 function written(source: string, changes: readonly Change[]): string {
@@ -189,11 +257,11 @@ function placesIn(markdown: string): string[] {
 
 function firstMoved(
 	source: string,
+	old: readonly string[],
 	candidate: string,
 	changes: readonly Change[],
 ): number | null {
-	const old = placesIn(source);
-	const now = placesIn(candidate);
+	const now = asideFromTrees(() => placesIn(candidate));
 	let at = 0;
 	let shift = 0;
 	const movedBefore = (end: number) => {
@@ -213,6 +281,86 @@ function firstMoved(
 	return movedBefore(source.length);
 }
 
+function badTargetCauses(
+	known: ReadonlyMap<string, number>,
+	candidate: string,
+	changes: readonly Change[],
+): Set<Change> {
+	const root = bodyOf(readTree(candidate), candidate);
+	const bom = candidate.startsWith("\uFEFF") ? 1 : 0;
+	const addresses = new Map<string, string>();
+	visit(root, "definition", ({ identifier, url }) => {
+		if (!addresses.has(identifier)) addresses.set(identifier, url);
+	});
+	const counts = new Map<string, number>();
+	const occurrences: { key: string; from: number; to: number }[] = [];
+	const record = (key: string, from: number, to: number) => {
+		counts.set(key, (counts.get(key) ?? 0) + 1);
+		occurrences.push({ key, from, to });
+	};
+	visit(root, (node) => {
+		const from = (node.position?.start.offset ?? 0) + bom;
+		const to = (node.position?.end.offset ?? 0) + bom;
+		switch (node.type) {
+			case "image":
+			case "link":
+				record(JSON.stringify([node.type, node.url]), from, to);
+				break;
+			case "imageReference":
+				record(
+					JSON.stringify(["image", addresses.get(node.identifier)]),
+					from,
+					to,
+				);
+				break;
+			case "linkReference":
+				record(
+					JSON.stringify(["link", addresses.get(node.identifier)]),
+					from,
+					to,
+				);
+				break;
+			case "definition":
+				record(
+					JSON.stringify([node.type, node.identifier, node.url]),
+					from,
+					to,
+				);
+				break;
+			case "footnoteDefinition":
+				record(JSON.stringify([node.type, node.identifier]), from, to);
+				break;
+			case "html":
+				record(JSON.stringify([node.type, node.value]), from, to);
+				break;
+		}
+	});
+	const badKeys = new Set<string>();
+	for (const [key, count] of counts) {
+		const isBad = key.startsWith('["link"')
+			? !known.has(key)
+			: count > (known.get(key) ?? 0);
+		if (isBad) badKeys.add(key);
+	}
+	if (badKeys.size === 0) return new Set();
+	const ascending = changes.toSorted((a, b) => a.from - b.from);
+	const ranges: { from: number; to: number; change: Change }[] = [];
+	let shift = 0;
+	for (const change of ascending) {
+		const from = change.from + shift;
+		const to = from + change.insert.length;
+		ranges.push({ from, to, change });
+		shift += change.insert.length - (change.to - change.from);
+	}
+	const causes = new Set<Change>();
+	for (const { key, from, to } of occurrences) {
+		if (!badKeys.has(key)) continue;
+		const hit = ranges.findLast((range) => range.from < to && from < range.to);
+		if (hit) causes.add(hit.change);
+	}
+	return causes;
+}
+
 function causeOf(
 	changes: readonly Change[],
 	moved: number,
@@ -221,81 +369,78 @@ function causeOf(
 }
 
 function guardFor(source: string) {
-	const labels = new Set<string>();
-	visit(readTree(source), "definition", ({ identifier }) => {
-		labels.add(labelKey(identifier));
-	});
-	const keepsAddresses = addressKeeper(source, labels);
+	readTree(source);
+	const knownWritten = targetsOf(source);
 	const openFences = openFencesIn(source);
 	const header = headerOf(source);
 	const { frontmatter } = splitFrontmatter(source);
 	const normalizeMarkdown = createMarkdownNormalizer();
 	const shownSource = normalizeMarkdown(source);
 	const shownHeader = headerOf(shownSource);
-	const keepsWritten = targetKeeper(source);
-	const keepsShown = targetKeeper(shownSource);
+	const shownOpenFences = openFencesIn(shownSource);
+	const knownShown = targetsOf(shownSource);
+	readTree(source);
+
+	let cachedPlaces: string[] | null = null;
+	const sourcePlaces = () => (cachedPlaces ??= placesIn(source));
 
 	const keepsTargetsNear = (
 		{ from, to, replacement }: ResolvedEdit,
+		change: { from: number; to: number; insert: string },
 		candidate: string,
 	) => {
-		if (
-			!/[:/]/.test(replacement) &&
-			harmlessWords(source, { from, to })(replacement)
-		)
-			return true;
+		if (harmlessWords(source, { from, to })(replacement)) return true;
 		readTree(source);
 		return asideFromTrees(() => {
-			const { draft, shift } = surroundings(source, { from, to }, [
-				replacement,
-			]);
-			const near = spliceMarkdown(
-				draft,
-				{ from: from - shift, to: to - shift },
-				replacement,
-			)?.markdown;
-			if (near === undefined) {
+			const { draft, shift } = surroundings(
+				source,
+				{ from: Math.min(from, change.from), to: Math.max(to, change.to) },
+				[change.insert],
+			);
+			const localFrom = change.from - shift;
+			const localTo = change.to - shift;
+			if (
+				localFrom < 0 ||
+				localTo > draft.length ||
+				draft.slice(localFrom, localTo) !== source.slice(change.from, change.to)
+			) {
 				return (
-					keepsPartialEdits(source, candidate, labels) &&
-					keepsWritten(candidate) &&
-					keepsShown(normalizeMarkdown(candidate))
+					keepsTargets(knownWritten, knownWritten, candidate) &&
+					keepsTargets(knownShown, knownShown, normalizeMarkdown(candidate))
 				);
 			}
-			return (
-				keepsPartialEdits(draft, near, labels) &&
-				targetKeeper(draft, source)(near) &&
-				targetKeeper(
-					normalizeMarkdown(draft),
-					shownSource,
-				)(normalizeMarkdown(near))
-			);
+			const near =
+				draft.slice(0, localFrom) + change.insert + draft.slice(localTo);
+			if (!keepsTargets(targetsOf(draft), knownWritten, near)) return false;
+			const localNormalizer = createMarkdownNormalizer();
+			const shownDraft = localNormalizer(draft);
+			const shownNear = localNormalizer(near);
+			return keepsTargets(targetsOf(shownDraft), knownShown, shownNear);
 		});
 	};
 
 	const keepsHeaderAlone = (candidate: string) => {
 		if (header.block !== "" && candidate.startsWith(frontmatter)) return true;
 		if (header.block === "" && !MAY_OPEN_A_HEADER.test(candidate)) return true;
-		return (
-			addsNoHeader(header, headerOf(candidate)) &&
-			addsNoHeader(shownHeader, headerOf(normalizeMarkdown(candidate)))
+		return asideFromTrees(
+			() =>
+				addsNoHeader(header, headerOf(candidate)) &&
+				addsNoHeader(shownHeader, headerOf(normalizeMarkdown(candidate))),
 		);
 	};
 
 	const alone = (edit: ResolvedEdit): Change | null => {
 		const { from, to, replacement } = edit;
-		const quoted = source.slice(from, to);
-		if (
-			quoted === replacement ||
-			(!OPEN_DECLARATION.test(replacement) &&
-				!addressKeeper(quoted, labels, true)(replacement))
-		) {
-			return null;
+		if (source.slice(from, to) === replacement) return null;
+		if (header.block === "") {
+			const raw = source.slice(0, from) + replacement + source.slice(to);
+			if (MAY_OPEN_A_HEADER.test(raw) && !addsNoHeader(header, headerOf(raw))) {
+				return null;
+			}
 		}
 		readTree(source);
 		const next = spliceMarkdown(source, { from, to }, replacement)?.markdown;
-		if (next === undefined || next === source || !keepsAddresses(next)) {
-			return null;
-		}
+		if (next === undefined || next === source) return null;
 		const shorter = Math.min(source.length, next.length);
 		let head = 0;
 		while (head < shorter && source[head] === next[head]) head++;
@@ -306,67 +451,93 @@ function guardFor(source: string) {
 		) {
 			tail++;
 		}
-		const reachesTo = Math.max(to, source.length - tail);
+		const changeSpan = {
+			from: head,
+			to: source.length - tail,
+			insert: next.slice(head, next.length - tail),
+		};
+		const reachesTo = Math.max(to, changeSpan.to);
 		const isHeader = header.block !== "" && reachesTo <= frontmatter.length;
 		if (isHeader) {
 			const now = headerOf(next);
 			if (now.block === "" || now.body !== header.body) return null;
-		} else if (!keepsHeaderAlone(next) || !keepsTargetsNear(edit, next)) {
+		} else if (
+			!keepsHeaderAlone(next) ||
+			!keepsTargetsNear(edit, changeSpan, next)
+		) {
 			return null;
 		}
 		return {
-			from: head,
-			to: source.length - tail,
-			insert: next.slice(head, next.length - tail),
+			...changeSpan,
 			reachesFrom: Math.min(from, head),
 			reachesTo,
 			isHeader,
 		};
 	};
 
-	const together = (changes: readonly Change[]): boolean => {
-		const candidate = written(source, changes);
-		if (!keepsAddresses(candidate)) return false;
-		const headerChanges = changes.filter(({ isHeader }) => isHeader);
-		const expected =
-			headerChanges.length > 0
-				? headerOf(written(source, headerChanges))
-				: header;
-		const now = headerOf(candidate);
-		if (header.block !== "") {
-			if (now.block === "" || expected.body !== header.body) return false;
-			const bodyChanges = changes.filter(({ isHeader }) => !isHeader);
-			const expectedBody = written(source, bodyChanges).slice(
-				frontmatter.length,
-			);
-			if (now.body !== expectedBody) return false;
-		}
-		if (now.block !== expected.block) return false;
-		if (header.block === "" && now.isOpened && !header.isOpened) return false;
-		if (openFencesIn(candidate) > openFences) return false;
-		if (!keepsWritten(candidate)) return false;
-		const shown = normalizeMarkdown(candidate);
-		if (
-			headerChanges.length === 0 &&
-			!addsNoHeader(shownHeader, headerOf(shown))
-		)
-			return false;
-		return keepsShown(shown);
-	};
+	const together = (changes: readonly Change[]): boolean =>
+		asideFromTrees(() => {
+			const candidate = written(source, changes);
+			const headerChanges = changes.filter(({ isHeader }) => isHeader);
+			const expected =
+				headerChanges.length > 0
+					? headerOf(written(source, headerChanges))
+					: header;
+			const now = headerOf(candidate);
+			if (header.block !== "") {
+				if (now.block === "" || expected.body !== header.body) return false;
+				const bodyChanges = changes.filter(({ isHeader }) => !isHeader);
+				const expectedBody = written(source, bodyChanges).slice(
+					frontmatter.length,
+				);
+				if (now.body !== expectedBody) return false;
+			}
+			if (now.block !== expected.block) return false;
+			if (header.block === "" && now.isOpened && !header.isOpened) return false;
+			if (!keepsClosedFences(source, candidate, openFences, changes)) {
+				return false;
+			}
+			if (!keepsTargets(knownWritten, knownWritten, candidate)) return false;
+			const shown = normalizeMarkdown(candidate);
+			if (
+				headerChanges.length === 0 &&
+				!addsNoHeader(shownHeader, headerOf(shown))
+			) {
+				return false;
+			}
+			if (
+				header.block !== "" &&
+				headerChanges.length > 0 &&
+				headerOf(shown).block === ""
+			) {
+				return false;
+			}
+			if (!keepsClosedFences(shownSource, shown, shownOpenFences)) {
+				return false;
+			}
+			return keepsTargets(knownShown, knownShown, shown);
+		});
 
 	const movedBy = (changes: readonly Change[]) =>
 		changes.length > 1
-			? firstMoved(source, written(source, changes), changes)
+			? firstMoved(source, sourcePlaces(), written(source, changes), changes)
 			: null;
 
-	return { alone, movedBy, together };
+	const badTargetsIn = (changes: readonly Change[]) =>
+		changes.length > 1
+			? asideFromTrees(() =>
+					badTargetCauses(knownWritten, written(source, changes), changes),
+				)
+			: new Set<Change>();
+
+	return { alone, badTargetsIn, movedBy, together };
 }
 
 function guarded(
 	source: string,
 	edits: readonly ResolvedEdit[],
 ): GuardedResult {
-	const { alone, movedBy, together } = guardFor(source);
+	const { alone, badTargetsIn, movedBy, together } = guardFor(source);
 	const changes: Change[] = [];
 	let previousFrom = source.length;
 	for (const edit of edits.toSorted((a, b) => b.from - a.from || b.to - a.to)) {
@@ -376,6 +547,7 @@ function guarded(
 		changes.push(change);
 		previousFrom = change.reachesFrom;
 	}
+	if (changes.length === 0) return { markdown: source, applied: 0 };
 	const holds = (tried: Change[]) => together(tried) && movedBy(tried) === null;
 	const adding = (kept: Change[], group: Change[]): Change[] => {
 		if (group.length === 0) return kept;
@@ -391,6 +563,17 @@ function guarded(
 		standing = standing.filter((change) => change !== cause);
 		moved = movedBy(standing);
 	}
+	if (standing.length === 0) return { markdown: source, applied: 0 };
+	if (together(standing)) {
+		return { markdown: written(source, standing), applied: standing.length };
+	}
+	for (let bad = badTargetsIn(standing); bad.size > 0; ) {
+		standing = standing.filter((change) => !bad.has(change));
+		bad = badTargetsIn(standing);
+	}
+	if (standing.length > 0 && movedBy(standing) === null && together(standing)) {
+		return { markdown: written(source, standing), applied: standing.length };
+	}
 	const kept = adding([], standing);
 	return { markdown: written(source, kept), applied: kept.length };
 }
@@ -401,4 +584,26 @@ export function applyGuardedEdits(
 ): GuardedResult {
 	if (edits.length === 0) return { markdown: source, applied: 0 };
 	return asideFromTrees(() => guarded(source, edits));
+}
+
+export function isSafeReviewAccept(ownerBase: string, merged: string): boolean {
+	if (merged === ownerBase) return true;
+	return asideFromTrees(() => {
+		readTree(ownerBase);
+		const knownWritten = targetsOf(ownerBase);
+		const openWritten = openFencesIn(ownerBase);
+		const edits = textEdits(ownerBase, merged);
+		if (!keepsValidFrontmatter(ownerBase, merged, edits)) return false;
+		if (!keepsClosedFences(ownerBase, merged, openWritten, edits)) return false;
+		if (!keepsTargets(knownWritten, knownWritten, merged)) return false;
+
+		const normalizeMarkdown = createMarkdownNormalizer();
+		const shownBase = normalizeMarkdown(ownerBase);
+		const knownShown = targetsOf(shownBase);
+		const openShown = openFencesIn(shownBase);
+		const shownMerged = normalizeMarkdown(merged);
+		if (!keepsValidNormalizedFrontmatter(shownBase, shownMerged)) return false;
+		if (!keepsClosedFences(shownBase, shownMerged, openShown)) return false;
+		return keepsTargets(knownShown, knownShown, shownMerged);
+	});
 }

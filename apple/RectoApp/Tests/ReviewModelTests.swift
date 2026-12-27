@@ -83,9 +83,12 @@ struct ReviewModelTests {
         """
     }
 
-    private func reviewing(_ diff: String) async throws -> (ReviewSurfaceModel, ScriptedAPI, RemoteBranch) {
+    private func reviewing(
+        _ diff: String,
+        branchesJSON: String = #"[{"_id":"b1","reviewerUserId":"u1","reviewerName":"Ada","nodeCount":2,"updatedAt":5}]"#
+    ) async throws -> (ReviewSurfaceModel, ScriptedAPI, RemoteBranch) {
         let api = ScriptedAPI()
-        await api.respond(ConvexFunction.reviewListOpenBranches, json: #"[{"_id":"b1","reviewerName":"Ada","nodeCount":2,"updatedAt":5}]"#)
+        await api.respond(ConvexFunction.reviewListOpenBranches, json: branchesJSON)
         await api.respond(ConvexFunction.reviewGetBranchDiff, json: diff)
         let review = ReviewSurfaceModel()
         review.follow(CloudDocumentContext(api: api, convexId: "doc1"))
@@ -122,6 +125,38 @@ struct ReviewModelTests {
         try await waitUntil { review.preview != nil }
         await review.reject()
         #expect(await api.calls(to: ConvexFunction.reviewRejectBranch).count == 1)
+    }
+
+    @Test("AI review branches accept through the validated actions and report refusals")
+    func aiReviewBranchUsesValidatedActions() async throws {
+        let aiBranches = #"[{"_id":"b1","reviewerUserId":"ai-reviewer","reviewerName":"AI · GLM 5.2","nodeCount":1,"updatedAt":5}]"#
+        let (review, api, branch) = try await reviewing(
+            diffJSON("One 2. Three 4.", "One two. Three four."),
+            branchesJSON: aiBranches)
+        #expect(branch.isAIReview)
+
+        await review.accept()
+        let whole = try #require(await api.calls(to: ConvexFunction.aiReviewAcceptBranch).first)
+        #expect(whole.args["reviewed"] == reviewed)
+        #expect(await api.calls(to: ConvexFunction.reviewAcceptBranch).isEmpty)
+
+        review.select(branch)
+        try await waitUntil { review.preview != nil }
+        review.perHunk = true
+        review.toggle(0)
+        await api.fail(
+            ConvexFunction.aiReviewAcceptHunks,
+            RemoteCallError(
+                code: "review_unsafe_edit",
+                message: "This selection would add a link, image, HTML, or broken formatting, so nothing was applied."))
+        await review.accept()
+        let partial = try #require(await api.calls(to: ConvexFunction.aiReviewAcceptHunks).first)
+        #expect(partial.args["acceptedHunks"] == [1])
+        #expect(partial.args["acceptedConflicts"] == [])
+        #expect(partial.args["granularity"] == "word")
+        #expect(partial.args["reviewed"] == reviewed)
+        #expect(await api.calls(to: ConvexFunction.reviewAcceptHunks).isEmpty)
+        #expect(review.errorMessage == "This selection would add a link, image, HTML, or broken formatting, so nothing was applied.")
     }
 
     @Test("a change that replaces the owner's own edit is accepted only when the owner picks it")

@@ -49,14 +49,19 @@ struct RemoteComment: Decodable, Equatable, Identifiable, Sendable {
 
 /// `review.listOpenBranches`: a reviewer's (or the AI's) suggested edits.
 struct RemoteBranch: Decodable, Equatable, Identifiable, Sendable {
+    static let aiReviewerAuthorId = "ai-reviewer"
+
     let id: String
+    let reviewerUserId: String?
     let reviewerName: String
     let nodeCount: Double
     let updatedAt: Double
 
+    var isAIReview: Bool { reviewerUserId == Self.aiReviewerAuthorId }
+
     private enum CodingKeys: String, CodingKey {
         case id = "_id"
-        case reviewerName, nodeCount, updatedAt
+        case reviewerUserId, reviewerName, nodeCount, updatedAt
     }
 }
 

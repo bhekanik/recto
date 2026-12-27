@@ -3,7 +3,10 @@
 import { ConvexError, v } from "convex/values";
 import type OpenAI from "openai";
 import { z } from "zod";
-import { applyGuardedEdits } from "../../lib/ai/guarded-edits";
+import {
+	applyGuardedEdits,
+	isSafeReviewAccept,
+} from "../../lib/ai/guarded-edits";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { action } from "../_generated/server";
@@ -550,5 +553,86 @@ export const run = action({
 		} finally {
 			await flushProvider(provider);
 		}
+	},
+});
+
+const UNSAFE_ACCEPT_MESSAGE =
+	"This selection would add a link, image, HTML, or broken formatting, so nothing was applied.";
+
+const reviewedValidator = v.object({
+	branchHeadNodeId: v.string(),
+	headNodeId: v.string(),
+	updatedAt: v.number(),
+});
+
+const diffGranularityValidator = v.union(v.literal("word"), v.literal("line"));
+
+export const acceptBranch = action({
+	args: {
+		documentId: v.id("documents"),
+		branchId: v.id("reviewBranches"),
+		reviewed: v.optional(reviewedValidator),
+	},
+	handler: async (
+		ctx,
+		args,
+	): Promise<{ newNodeId: string | null; markdown: string }> => {
+		await requireActionUserId(ctx);
+		const prepared = await ctx.runQuery(
+			internal.review.prepareAcceptBranch,
+			args,
+		);
+		if (!isSafeReviewAccept(prepared.ownerBase, prepared.merged)) {
+			throw new ConvexError({
+				code: "review_unsafe_edit",
+				message: UNSAFE_ACCEPT_MESSAGE,
+			});
+		}
+		return await ctx.runMutation(internal.review.commitAcceptBranch, {
+			...args,
+			expectedOwnerHeadNodeId: prepared.ownerHeadNodeId,
+			expectedBranchHeadNodeId: prepared.branchHeadNodeId,
+			expectedOwnerUpdatedAt: prepared.ownerUpdatedAt,
+			expectedMerged: prepared.merged,
+		});
+	},
+});
+
+export const acceptHunks = action({
+	args: {
+		documentId: v.id("documents"),
+		branchId: v.id("reviewBranches"),
+		granularity: diffGranularityValidator,
+		acceptedHunks: v.array(v.number()),
+		acceptedConflicts: v.optional(v.array(v.number())),
+		reviewed: v.optional(reviewedValidator),
+	},
+	handler: async (
+		ctx,
+		args,
+	): Promise<{
+		newNodeId: string | null;
+		markdown: string;
+		acceptedCount: number;
+		hunkCount: number;
+	}> => {
+		await requireActionUserId(ctx);
+		const prepared = await ctx.runQuery(
+			internal.review.prepareAcceptHunks,
+			args,
+		);
+		if (!isSafeReviewAccept(prepared.ownerBase, prepared.merged)) {
+			throw new ConvexError({
+				code: "review_unsafe_edit",
+				message: UNSAFE_ACCEPT_MESSAGE,
+			});
+		}
+		return await ctx.runMutation(internal.review.commitAcceptHunks, {
+			...args,
+			expectedOwnerHeadNodeId: prepared.ownerHeadNodeId,
+			expectedBranchHeadNodeId: prepared.branchHeadNodeId,
+			expectedOwnerUpdatedAt: prepared.ownerUpdatedAt,
+			expectedMerged: prepared.merged,
+		});
 	},
 });
