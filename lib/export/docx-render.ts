@@ -4,6 +4,7 @@ import type {
 	Root as MdastRoot,
 	PhrasingContent,
 } from "mdast";
+import type { RemarkDocxPlugin } from "remark-docx";
 import { unified } from "unified";
 import { SKIP, visit } from "unist-util-visit";
 
@@ -142,6 +143,17 @@ function keepXmlText() {
 	};
 }
 
+const DEEPEST_WORD_LEVEL = 8;
+
+/** Word has nine list levels, so a deeper list goes on the ninth. */
+const keepListsInWordLevels: RemarkDocxPlugin = async () => ({
+	list: (node, ctx) => {
+		if (!ctx.list || ctx.list.level < DEEPEST_WORD_LEVEL) return null;
+		const list = { ...ctx.list, level: DEEPEST_WORD_LEVEL - 1 };
+		return ctx.render([node], { ...ctx, list });
+	},
+});
+
 /**
  * Compile canonical Markdown to `.docx` bytes — real OOXML (footnotes, GFM
  * table alignment, task lists) straight from the MDAST, no HTML round-trip.
@@ -167,7 +179,11 @@ export async function renderDocx(
 		.use(() => unwrapUnsafeLinks(origin))
 		.use(keepXmlText)
 		// The dialect's `---` is a horizontal rule, not a page break.
-		.use(remarkDocx, { title: docTitle, thematicBreak: "line" });
+		.use(remarkDocx, {
+			title: docTitle,
+			thematicBreak: "line",
+			plugins: [keepListsInWordLevels],
+		});
 	const tree = parseBody(markdown);
 	await processor.run(tree);
 	return await processor.stringify(tree);
