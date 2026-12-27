@@ -1273,7 +1273,55 @@ describe("wordings that go into the text as they are written", () => {
 
 	it("may not start a header after a byte order mark", () => {
 		const draft = "\uFEFFIntro.\n\nBody: important.\n\n---\n\nAfter.\n";
-		expect(fitting("Intro.", headers, draft)).toEqual([]);
+		const compact = "\uFEFFIntro.\nBody: important.\n\n---\n\nAfter.\n";
+		const span = (text: string, piece: string) => {
+			const from = text.indexOf(piece);
+			return { from, to: from + piece.length };
+		};
+		const compactReplies = [
+			...headers,
+			"&#10;&#65279;&#10;&#10;&#65279;---&#10;title: Title",
+			"&#10;&#65279;&#10;&#10;&#65279;\\---",
+			"&#10;&#65279;&#10;&#10;&#65279;&#x2D;--",
+			"\uFEFF\n\n\uFEFF\n\n---\ntitle: Title",
+		];
+		const blankLineReplies = [
+			...headers,
+			"&#10;&#65279;&#10;&#10;&#65279;---&#10;title: Title",
+			"\uFEFF\n\n\uFEFF\n\n---\ntitle: Title",
+		];
+		expect(fitting("Intro.", compactReplies, draft)).toEqual([]);
+		expect(fitting("Intro.", compactReplies, compact)).toEqual([]);
+		expect(
+			withoutNewTargets(
+				emptyWritingState(),
+				blankLineReplies,
+				"sentence",
+				span(draft, "Intro."),
+				draft,
+			),
+		).toEqual([]);
+		expect(
+			withoutNewTargets(
+				emptyWritingState(),
+				compactReplies,
+				"sentence",
+				span(compact, "Intro."),
+				compact,
+			),
+		).toEqual([]);
+		const existing =
+			"\uFEFF---\ntitle: x\n---\n\nBody: important.\n\n---\n\nAfter.\n";
+		const inflated = `${"\uFEFF".repeat(25)}---\ntitle: x\nnote: y`;
+		expect(
+			withoutNewTargets(
+				emptyWritingState(),
+				[inflated],
+				"paragraph",
+				span(existing, "---\ntitle: x\n---"),
+				existing,
+			),
+		).toEqual([]);
 	});
 
 	it("may not turn text between two rules into a header", () => {

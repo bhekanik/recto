@@ -47,12 +47,20 @@ export function startsHeader(old: string, written: string): boolean {
 	if (/^\p{L}/u.test(written)) return false;
 	if (addsHeader(old, written)) return true;
 	if (hasHeader(written)) return false;
-	const normalized = normalizeMarkdown(written);
-	if (addsHeader(written, normalized)) return true;
-	const stripped = normalized.replace(/^\uFEFF+/, "");
-	return (
-		stripped !== written && addsHeader(written, normalizeMarkdown(stripped))
-	);
+	let current = written;
+	for (let step = 0; step < 6; step += 1) {
+		const normalized = normalizeMarkdown(current);
+		if (addsHeader(old, normalized) || addsHeader(written, normalized)) {
+			return true;
+		}
+		const stripped = normalized.replace(/^[\s\uFEFF]+/, "");
+		if (addsHeader(old, stripped) || addsHeader(written, stripped)) {
+			return true;
+		}
+		if (stripped === current) return false;
+		current = stripped;
+	}
+	return true;
 }
 
 let latest: { saved: string; shown: string } | null = null;

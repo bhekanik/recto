@@ -346,6 +346,36 @@ describe("applyRewrite", () => {
 			"title: x\n---",
 			"title: y",
 		],
+		[
+			"\uFEFFIntro.\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			"&#10;&#65279;&#10;&#10;&#65279;---&#10;title: Title",
+		],
+		[
+			"\uFEFFIntro.\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			"&#10;&#65279;&#10;&#10;&#65279;\\---",
+		],
+		[
+			"\uFEFFIntro.\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			"&#10;&#65279;&#10;&#10;&#65279;&#x2D;--",
+		],
+		[
+			"\uFEFFIntro.\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			"\uFEFF\n\n\uFEFF\n\n---\ntitle: Title",
+		],
+		[
+			"\uFEFFIntro.\n\nBody: important.\n\n---\n\nAfter.\n",
+			"Intro.",
+			"&#10;&#65279;&#10;&#10;&#65279;---&#10;title: Title",
+		],
+		[
+			"\uFEFF---\ntitle: x\n---\n\nBody: important.\n\n---\n\nAfter.\n",
+			"---\ntitle: x\n---",
+			`${"\uFEFF".repeat(25)}---\ntitle: x\nnote: y`,
+		],
 	])("does not let the text of %j take %j to %j and hide it", (doc = "", passage = "", reply = "") => {
 		const from = doc.indexOf(passage);
 		const range = { from, to: from + passage.length };

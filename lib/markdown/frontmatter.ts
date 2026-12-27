@@ -123,15 +123,24 @@ export function hasHeader(markdown: string): boolean {
 	return headerText(markdown) !== "";
 }
 
+function leadingBoms(markdown: string): number {
+	let count = 0;
+	while (markdown.charCodeAt(count) === 0xfeff) count += 1;
+	return count;
+}
+
 export function addsHeader(old: string, changed: string): boolean {
-	if (changed.startsWith("\uFEFF") && !old.startsWith("\uFEFF")) return true;
+	const oldBoms = leadingBoms(old);
+	const changedBoms = leadingBoms(changed);
+	if (changedBoms > oldBoms) return true;
 	const after = headerText(changed);
 	if (!after) return false;
 	const before = headerText(old);
 	if (!before) return true;
 	return (
 		before !== after &&
-		changed.length - after.length < old.length - before.length
+		changed.length - changedBoms - after.length <
+			old.length - oldBoms - before.length
 	);
 }
 
