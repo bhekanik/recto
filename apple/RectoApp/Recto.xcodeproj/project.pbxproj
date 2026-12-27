@@ -81,6 +81,7 @@
 		A27999E05D5E6B25C82E7734 /* HistoryPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FE2398821A83F66312028FC /* HistoryPanel.swift */; };
 		A31B534CE1D375A3731C0C0D /* WritingFlagsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E7B807DECEF3FDBAD631B2D /* WritingFlagsTests.swift */; };
 		A347F6A7844DF668348C8C80 /* WritingSettingsTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74A4C6FC5F98C41BD07E4141 /* WritingSettingsTab.swift */; };
+		A64CB4457A9938D81C842175 /* UndoTypingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAE27154A9DC4328138631ED /* UndoTypingTests.swift */; };
 		A69E275C753052A3B33B0261 /* MarkdownHandlerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26EF72694687925314503054 /* MarkdownHandlerSettings.swift */; };
 		A769940BFFE515C5B4C758E2 /* QuietChromeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A191B57376848CDC3A511CE6 /* QuietChromeTests.swift */; };
 		A7B6B93988B966AC74FECF57 /* DocumentLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 974F77168BF315CC83C58C3E /* DocumentLinkTests.swift */; };
@@ -236,6 +237,7 @@
 		B8DA1AB1DBA751F64421DC99 /* RootLifecycleAttackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootLifecycleAttackTests.swift; sourceTree = "<group>"; };
 		B9F5C256848CE3E71B3FBBF0 /* RectoDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RectoDocumentTests.swift; sourceTree = "<group>"; };
 		BA24465686AB4748FE498A70 /* OrderedDocumentEditsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrderedDocumentEditsTests.swift; sourceTree = "<group>"; };
+		BAE27154A9DC4328138631ED /* UndoTypingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UndoTypingTests.swift; sourceTree = "<group>"; };
 		BCEBFE1A5165F1BE37FD346D /* RootForegroundInterleavingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootForegroundInterleavingTests.swift; sourceTree = "<group>"; };
 		BEE9F7192940DC6EA6DC79C9 /* NotesPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesPanel.swift; sourceTree = "<group>"; };
 		C18C6AD908DF2B8695049C6A /* EmailPreviewChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmailPreviewChrome.swift; sourceTree = "<group>"; };
@@ -465,6 +467,7 @@
 				2E1ECC25183D46D1E47201DE /* StudioSettingsTests.swift */,
 				081000DF06421E2AB99C4D14 /* TopFormatToolbarTests.swift */,
 				788C99D87920A5A0188A723E /* TypingLatencyBench.swift */,
+				BAE27154A9DC4328138631ED /* UndoTypingTests.swift */,
 				5EF8528C9DE808904C45C672 /* VimHistoryTests.swift */,
 				59B4F0B273ADA1DDC96FDDD0 /* VimPresentationHostTests.swift */,
 				CD732FDE9A42768F4D278301 /* VimUndoRegimeTests.swift */,
@@ -619,6 +622,7 @@
 				CA5CE73AF6951C8A1C0A9874 /* StudioSettingsTests.swift in Sources */,
 				3A33650ED0EDD6B6845B4946 /* TopFormatToolbarTests.swift in Sources */,
 				AB8F396304EFCA649159D793 /* TypingLatencyBench.swift in Sources */,
+				A64CB4457A9938D81C842175 /* UndoTypingTests.swift in Sources */,
 				BD0BB267D3FA29633D32B897 /* VimHistoryTests.swift in Sources */,
 				9A0126F78D54CBD645461F94 /* VimPresentationHostTests.swift in Sources */,
 				D55F86FAC4D81DFAFF619FBE /* VimUndoRegimeTests.swift in Sources */,

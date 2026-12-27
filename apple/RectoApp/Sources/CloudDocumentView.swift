@@ -275,8 +275,8 @@ struct CloudDocumentView: View {
             catch { overflowOpenError = writerMessage(
                 error, otherwise: "Recto couldn’t read these notes. Close the document, then open it again.") }
         }
-        chrome.undo = { [model] in Task { await model.undo() } }
-        chrome.redo = { [model] in Task { await model.redo() } }
+        chrome.undo = { [model] in _ = model.performHistory(.undo) }
+        chrome.redo = { [model] in _ = model.performHistory(.redo) }
         chrome.choosePresentation = choose
         chrome.currentPresentation = { [model] in self.styler(model).presentation }
         chrome.zen = zen
