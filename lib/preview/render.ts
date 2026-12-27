@@ -3,7 +3,7 @@ import rehypeStringify from "rehype-stringify";
 import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 
-import { parseBody } from "@/lib/markdown/frontmatter";
+import { parseBody } from "../markdown/frontmatter";
 
 const sanitizeSchema = {
 	...defaultSchema,

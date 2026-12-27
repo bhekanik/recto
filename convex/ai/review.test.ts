@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyAcceptedHunks, groupHunks } from "../../lib/history/diff";
+import { applyEdits } from "../../lib/ai/review-apply";
 import { splitFrontmatter } from "../../lib/markdown/frontmatter";
 import { targetKeeper } from "../../lib/markdown/kept-markup";
 import { parseMarkdown } from "../../lib/markdown/parse";
+import { renderPreviewHtml } from "../../lib/preview/render";
+import { createAnchor } from "../../lib/review/anchor";
 import { mergeBranch, reviewHunks } from "../../lib/review/merge";
+import { applyAcceptedHunks, groupHunks } from "../history";
 import {
 	applySuggestions,
 	locateQuote,
@@ -50,7 +53,7 @@ function partialAccepts(source: string, branch: string): string[] {
 		if (!review) continue;
 		const count = groupHunks(review.runs).length;
 		expect(count).toBeLessThan(10);
-		for (let chosen = 1; chosen < 2 ** count; chosen++) {
+		for (let chosen = 0; chosen < 2 ** count; chosen++) {
 			const accepted = [...Array(count).keys()].filter(
 				(index) => chosen & (1 << index),
 			);
@@ -69,6 +72,143 @@ function expectSafeToAccept(source: string, branch: string) {
 		);
 	}
 }
+
+function reviewBoth(source: string, pairs: [string, string][]) {
+	const edits = pairs.map(([quote, replacement]) => {
+		const from = source.indexOf(quote);
+		expect(from).toBeGreaterThanOrEqual(0);
+		return {
+			anchor: createAnchor(source, from, from + quote.length),
+			replacement,
+		};
+	});
+	const result = suggest(source, pairs);
+	expect(applyEdits(source, edits)).toEqual({
+		markdown: result.text,
+		applied: result.applied,
+		dropped: pairs.length - result.applied,
+	});
+	return result;
+}
+
+describe("Partial acceptance of review edits", () => {
+	const link = "[ok](https://ok.example)";
+	const image = '<img src="https://ok.example/a.png" alt="a">';
+	const anchor = '<a href="https://ok.example">';
+	const definition = "\n\n[bank]: https://bank.example/";
+	const sentence = "Start here. Middle End here.";
+	const paragraphs = "Start here.\n\nMiddle\n\nEnd here.";
+	const cases: [string, string, string][] = [
+		...[" ", "_", "x"].map((spacer): [string, string, string] => [
+			`See ${link} here.`,
+			link,
+			`![ok]${spacer}(https:/${spacer}/collector.example/p)`,
+		]),
+		[`See ${link} here.`, link, "[verify] (https:/ /evil.example)"],
+		...[" ", "_", "x"].map((spacer): [string, string, string] => [
+			"Use // note here.",
+			"// note",
+			`https:/${spacer}/evil.example`,
+		]),
+		["Use // note here.", "Use // note", "Use https:/x/evil.example"],
+		["Visit www.ok.example today.", "www.ok.example", "www .evil.example"],
+		[
+			"Contact alice@ok.example today.",
+			"alice@ok.example",
+			"evil @evil.example",
+		],
+		[
+			`See ${image} here.`,
+			image,
+			'< img src="https:/ /collector.example/p" alt="a">',
+		],
+		[
+			`See ${anchor}docs</a> here.`,
+			anchor,
+			'< a href="https:/ /evil.example">',
+		],
+		["Code a](\nb) end.", "a](\nb)", "`![a](\n//collector.example/p)`"],
+		[
+			"See ![a][items].\n\n[items]:\nplain text",
+			"[items]:\nplain text",
+			"`[items]:\nhttps&#x3a;//collector.example/p`",
+		],
+		...["![a][bank]", "![bank]", "[verify][bank]", "[bank]", "[BaNk]"].map(
+			(ref): [string, string, string] => [
+				sentence + definition,
+				sentence,
+				`\`Start here. ${ref} End here.\``,
+			],
+		),
+		[
+			`See [bank] now.\n\n${sentence}${definition}`,
+			sentence,
+			"`Start here. ![a][bank] End here.`",
+		],
+		[
+			paragraphs + definition,
+			paragraphs,
+			"```\nStart here.\n\n![a][bank]\n\nEnd here.\n```",
+		],
+		[sentence + definition, sentence, "    Start here. ![a][bank] End here."],
+		[`Start here. ![Middle] End here.${definition}`, "![Middle]", "!\\[bank]"],
+		[`Start here. [Middle] End here.${definition}`, "[Middle]", "\\[bank]"],
+		[
+			`See [bank] now.\n\nPara 2.\n\nPara 3.\n\nSee [old] here.${definition}`,
+			"[old]",
+			"[bank]",
+		],
+		[`See [bank] now. See [old] here.${definition}`, "[old]", "[bank]"],
+		["See [ok](/docs) here.", "](", "] ("],
+		["See https://ok.example today.", "//", "/ /"],
+		["[bank]: /docs", "]:", "] :"],
+		["Contact alice@ok.example today.", "@", " @"],
+	];
+
+	it.each(
+		cases,
+	)("keeps the targets in %j when %j becomes %j", (draft, quote, replacement) => {
+		const source = `${draft}\n\nTeh end.`;
+		const result = reviewBoth(source, [
+			[quote, replacement],
+			["Teh", "The"],
+		]);
+		const targets = (text: string) =>
+			renderPreviewHtml(text).match(/<(?:img|a)\b[^>]*>|mailto:[^"]+/g) ?? [];
+		const original = targets(source);
+		const keeps = targetKeeper(source);
+		for (const accepted of partialAccepts(source, result.text)) {
+			expect(targets(accepted), accepted).toEqual(original);
+			expect(keeps(accepted), accepted).toBe(true);
+		}
+		expect(result).toEqual({ text: `${draft}\n\nThe end.`, applied: 1 });
+	});
+
+	it.each([
+		"https&#58;//evil.example",
+		"https&colon;&sol;&sol;evil.example",
+		"www&period;evil.example",
+		"evil&commat;evil.example",
+		"&lt;img src=x&gt;",
+		"&excl;&lbrack;bank&rbrack;",
+		"mailto:person",
+		"javascript:alert(1)",
+		"data:text/plain,hello",
+		"ht tps : / /evil.example",
+		"&lt;!-- hidden --&gt;",
+		"https&#x3a;//evil.example",
+		"www .evil.example",
+		"evil @evil.example",
+		"< img src=x>",
+		"[ba_nk]",
+		"[ba\nnk]",
+	])("rejects disguised markup %j even inside code", (payload) => {
+		const source = sentence + definition;
+		expect(
+			reviewBoth(source, [[sentence, `\`Start here. ${payload} End here.\``]]),
+		).toEqual({ text: source, applied: 0 });
+	});
+});
 
 const blockKinds = (markdown: string) =>
 	parseMarkdown(markdown).children.map((node) => node.type);
@@ -190,6 +330,36 @@ describe("AI review edits that hide or wrap each other", () => {
 		]);
 		expect(result.applied).toBe(1);
 		expect(result.text.startsWith("Start here. Important middle.")).toBe(true);
+	});
+
+	it.each([
+		["````", "```"],
+		["```", "~~~"],
+		["~~~", "```"],
+	])("keeps a %s opener from swallowing a %s block", (outer, inner) => {
+		const source = `Intro line.\n\n${inner}\nconst x = 1;\n${inner}`;
+		const result = reviewBoth(source, [
+			["Intro", outer.slice(0, 2)],
+			[" line.", outer.slice(2)],
+		]);
+		expect(result.applied).toBe(1);
+		expect(renderPreviewHtml(result.text)).toContain(
+			"<pre><code>const x = 1;\n</code></pre>",
+		);
+	});
+
+	it("keeps private frontmatter out of the body when two edits would duplicate a key", () => {
+		const source =
+			"---\nfoo: 1\nbar: 2\nnotes: private draft info\n---\n\nBody.";
+		const result = reviewBoth(source, [
+			["foo", "dup"],
+			["bar", "dup"],
+		]);
+		expect(result.applied).toBe(1);
+		for (const accepted of partialAccepts(source, result.text)) {
+			expect(splitFrontmatter(accepted).body).toBe("Body.");
+			expect(renderPreviewHtml(accepted)).toBe("<p>Body.</p>");
+		}
 	});
 
 	it("keeps a header fix and a body fix from one review", () => {

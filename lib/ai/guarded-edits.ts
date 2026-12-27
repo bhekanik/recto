@@ -1,12 +1,15 @@
+import { characterEntities } from "character-entities";
 import type { Nodes } from "mdast";
 import { visit } from "unist-util-visit";
 
+import { applyAcceptedHunks, groupHunks } from "../history/diff";
 import type { Edit } from "../markdown/cut-marks";
 import { splitFrontmatter } from "../markdown/frontmatter";
 import { harmlessWords, targetKeeper } from "../markdown/kept-markup";
-import { normalizeMarkdown } from "../markdown/normalize";
+import { createMarkdownNormalizer } from "../markdown/normalize";
 import { asideFromTrees, readTree } from "../markdown/parse";
 import { spliceMarkdown, surroundings } from "../markdown/splice";
+import { previewRuns } from "../review/merge";
 
 export type ResolvedEdit = {
 	from: number;
@@ -24,34 +27,57 @@ type Change = Edit & {
 
 type Header = { block: string; body: string; isOpened: boolean };
 
-const OUTLASTS_ESCAPING = [
-	/(?<![a-z\d+.-])[a-z][a-z\d+.-]*:\/\/[^\s<>()[\]"']*/gi,
-	/\bwww\.[^\s<>()[\]"']*/gi,
-	/\]\([^)\n]*\)?/g,
-	/\]:[ \t]*\S*/g,
-	/(?<![^\s@<>()[\]])[^\s@<>()[\]]+@[^\s@<>()[\]]+/g,
-];
+const ENTITY = /&(?:#(\d+)|#[xX]([\da-fA-F]+)|([a-zA-Z][a-zA-Z0-9]+));/g;
+const DISGUISE = /[\s`~*_\\]/g;
 const ADDRESSES = [
-	...OUTLASTS_ESCAPING,
+	/(?:(?<![a-z\d+.-])[a-z][a-z\d+.-]*:\/\/|www\.|mailto:|javascript:|data:)[^\s<>()[\]"']*/gi,
+	/(?<![\w.+%-])[\w.+%-]+@[\w.-]+/g,
+	/\]\s*\([^)]*\)?/g,
+	/\]\s*:\s*\S*/g,
+	/!\[|\]\s*\[[^\]]*\]?/g,
 	/<[a-z!?/][^<>\n]*>?/gi,
-	/^[ \t>]*---[ \t]*\r?$/gm,
 ];
-const DISGUISE = /[`~*\\]/g;
+const RULE = /^[ \t>]*---[ \t]*\r?$/gm;
+const MAX_PARTIAL_HUNKS = 8;
+const OPEN_DECLARATION = /^<!(?:--|\[CDATA\[)[^>]*$/;
+const ESCAPED_DECLARATION = /&#x3C;!(?:--|\[CDATA\[)/g;
+const MARKERS =
+	/:\/\/|www\.|mailto:|javascript:|data:|(?<=[\w.+%-])@(?=[\w.-])|<[a-z!?/]|\][(:[]|!\[/gi;
 const FENCE = /```|~~~/;
-const OPENS_FENCE = /^(?:```|~~~)/;
-const ENDS_WITH_FENCE = /\n[ \t>]*(?:```|~~~)[`~]*[ \t\r]*$/;
+const OPENS_FENCE = /^(?:`{3,}|~{3,})/;
+const ENDS_WITH_FENCE = /\n[ \t>]*(`{3,}|~{3,})[ \t\r]*$/;
 const MAY_OPEN_A_HEADER = /^\uFEFF?\s*([-*_])[ \t]*(?:\1[ \t]*){2,}/;
 
-function addressesIn(
-	markdown: string,
-	patterns: readonly RegExp[],
-): Map<string, number> {
-	const bare = markdown.replace(DISGUISE, "");
-	const found = new Map<string, number>();
-	for (const pattern of patterns) {
-		for (const [address] of bare.matchAll(pattern)) {
-			const key = address.trim();
-			found.set(key, (found.get(key) ?? 0) + 1);
+function decoded(text: string): string {
+	return text.replace(
+		ENTITY,
+		(written: string, decimal: string, hex: string, name: string) => {
+			if (name)
+				return Object.hasOwn(characterEntities, name)
+					? (characterEntities[name] ?? written)
+					: written;
+			const code = decimal ? Number(decimal) : Number.parseInt(hex, 16);
+			return code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code);
+		},
+	);
+}
+
+function labelKey(label: string): string {
+	return decoded(label).replace(DISGUISE, "").toLowerCase().toUpperCase();
+}
+
+function addressesIn(markdown: string, labels: ReadonlySet<string>): string[] {
+	if (!/[:@<[\]&]|w[\s`~*_\\]*w/i.test(markdown)) return [];
+	const plain = decoded(markdown);
+	const matches = (text: string) =>
+		ADDRESSES.flatMap((pattern) => text.match(pattern) ?? []);
+	const raw = matches(markdown);
+	const found = raw.concat(plain === markdown ? raw : matches(plain));
+	const collapsed = plain.replace(DISGUISE, "");
+	for (const [marker] of collapsed.matchAll(MARKERS)) found.push(marker);
+	if (labels.size > 0) {
+		for (const [reference, label = ""] of plain.matchAll(/\[([^[\]]+)\]/g)) {
+			if (labels.has(labelKey(label))) found.push(reference);
 		}
 	}
 	return found;
@@ -59,13 +85,44 @@ function addressesIn(
 
 function addressKeeper(
 	source: string,
-	patterns: readonly RegExp[] = ADDRESSES,
-): (candidate: string) => boolean {
-	const old = addressesIn(source, patterns);
-	return (candidate) =>
-		[...addressesIn(candidate, patterns)].every(
-			([address, count]) => count <= (old.get(address) ?? 0),
+	labels: ReadonlySet<string>,
+	beforeSplice = false,
+) {
+	const scan = (text: string) =>
+		addressesIn(
+			beforeSplice ? text : text.replace(ESCAPED_DECLARATION, ""),
+			labels,
 		);
+	const original = scan(source);
+	const rules = source.match(RULE)?.length ?? 0;
+	return (candidate: string) => {
+		if ((candidate.match(RULE)?.length ?? 0) > rules) return false;
+		const next = scan(candidate);
+		return (
+			original.length === next.length &&
+			original.every((value, index) => next[index] === value)
+		);
+	};
+}
+
+function keepsPartialEdits(
+	draft: string,
+	near: string,
+	labels: ReadonlySet<string>,
+): boolean {
+	const keeps = addressKeeper(draft, labels);
+	for (const unit of ["word", "line"] as const) {
+		const preview = previewRuns(draft, near, unit);
+		if (!preview) return false;
+		const { runs } = preview;
+		const hunks = groupHunks(runs).map(({ index }) => index);
+		if (hunks.length > MAX_PARTIAL_HUNKS) return false;
+		for (let mask = 1; mask < 2 ** hunks.length - 1; mask++) {
+			const accepted = hunks.filter((index) => mask & (1 << index));
+			if (!keeps(applyAcceptedHunks(runs, accepted))) return false;
+		}
+	}
+	return true;
 }
 
 function openFencesIn(markdown: string): number {
@@ -77,7 +134,9 @@ function openFencesIn(markdown: string): number {
 			(position?.start.offset ?? 0) + bom,
 			(position?.end.offset ?? 0) + bom,
 		);
-		if (OPENS_FENCE.test(written) && !ENDS_WITH_FENCE.test(written)) open++;
+		const opener = OPENS_FENCE.exec(written)?.[0];
+		const closer = ENDS_WITH_FENCE.exec(written)?.[1];
+		if (opener && !closer?.startsWith(opener)) open++;
 	});
 	return open;
 }
@@ -113,6 +172,15 @@ function placesIn(markdown: string): string[] {
 		const from = node.position?.start.offset ?? 0;
 		const to = node.position?.end.offset ?? 0;
 		places.fill(own, from + bom, to + bom);
+		if (node.type === "code") {
+			const start = markdown.slice(from + bom, to + bom).search(/\S/);
+			if (start >= 0)
+				places[from + bom + start] = JSON.stringify([
+					own,
+					node.lang,
+					node.value,
+				]);
+		}
 		if ("children" in node) for (const child of node.children) walk(child, own);
 	};
 	walk(readTree(markdown), "");
@@ -153,10 +221,15 @@ function causeOf(
 }
 
 function guardFor(source: string) {
-	const keepsAddresses = addressKeeper(source);
+	const labels = new Set<string>();
+	visit(readTree(source), "definition", ({ identifier }) => {
+		labels.add(labelKey(identifier));
+	});
+	const keepsAddresses = addressKeeper(source, labels);
 	const openFences = openFencesIn(source);
 	const header = headerOf(source);
 	const { frontmatter } = splitFrontmatter(source);
+	const normalizeMarkdown = createMarkdownNormalizer();
 	const shownSource = normalizeMarkdown(source);
 	const shownHeader = headerOf(shownSource);
 	const keepsWritten = targetKeeper(source);
@@ -166,7 +239,11 @@ function guardFor(source: string) {
 		{ from, to, replacement }: ResolvedEdit,
 		candidate: string,
 	) => {
-		if (harmlessWords(source, { from, to })(replacement)) return true;
+		if (
+			!/[:/]/.test(replacement) &&
+			harmlessWords(source, { from, to })(replacement)
+		)
+			return true;
 		readTree(source);
 		return asideFromTrees(() => {
 			const { draft, shift } = surroundings(source, { from, to }, [
@@ -179,12 +256,18 @@ function guardFor(source: string) {
 			)?.markdown;
 			if (near === undefined) {
 				return (
-					keepsWritten(candidate) && keepsShown(normalizeMarkdown(candidate))
+					keepsPartialEdits(source, candidate, labels) &&
+					keepsWritten(candidate) &&
+					keepsShown(normalizeMarkdown(candidate))
 				);
 			}
 			return (
-				targetKeeper(draft)(near) &&
-				targetKeeper(normalizeMarkdown(draft))(normalizeMarkdown(near))
+				keepsPartialEdits(draft, near, labels) &&
+				targetKeeper(draft, source)(near) &&
+				targetKeeper(
+					normalizeMarkdown(draft),
+					shownSource,
+				)(normalizeMarkdown(near))
 			);
 		});
 	};
@@ -203,7 +286,8 @@ function guardFor(source: string) {
 		const quoted = source.slice(from, to);
 		if (
 			quoted === replacement ||
-			!addressKeeper(quoted, OUTLASTS_ESCAPING)(replacement)
+			(!OPEN_DECLARATION.test(replacement) &&
+				!addressKeeper(quoted, labels, true)(replacement))
 		) {
 			return null;
 		}
@@ -249,6 +333,14 @@ function guardFor(source: string) {
 				? headerOf(written(source, headerChanges))
 				: header;
 		const now = headerOf(candidate);
+		if (header.block !== "") {
+			if (now.block === "" || expected.body !== header.body) return false;
+			const bodyChanges = changes.filter(({ isHeader }) => !isHeader);
+			const expectedBody = written(source, bodyChanges).slice(
+				frontmatter.length,
+			);
+			if (now.body !== expectedBody) return false;
+		}
 		if (now.block !== expected.block) return false;
 		if (header.block === "" && now.isOpened && !header.isOpened) return false;
 		if (openFencesIn(candidate) > openFences) return false;
@@ -284,7 +376,7 @@ function guarded(
 		changes.push(change);
 		previousFrom = change.reachesFrom;
 	}
-	const holds = (tried: Change[]) => movedBy(tried) === null && together(tried);
+	const holds = (tried: Change[]) => together(tried) && movedBy(tried) === null;
 	const adding = (kept: Change[], group: Change[]): Change[] => {
 		if (group.length === 0) return kept;
 		const tried = [...kept, ...group];

@@ -1,4 +1,4 @@
-import { type CommentAnchor, locateAnchor } from "@/lib/review/anchor";
+import { type CommentAnchor, locateAnchor } from "../review/anchor";
 import {
 	applyGuardedEdits,
 	type GuardedResult,

@@ -2284,4 +2284,3 @@ The owner accepts a suggestion branch one diff hunk at a time, and `acceptHunks`
 
 - A review cannot add a link or an email address, even a correct one. The suggestion is dropped and counted.
 - The review action runs in the Node runtime. The check parses the whole draft, and the Convex runtime has 64 MiB. A 940 KB draft needs a 448 MB heap, close to the Node limit of 512 MiB.
-||||||| 3b96509c
