@@ -228,13 +228,20 @@ struct KeyboardNavigationTests {
         let middle = word.location + word.length / 2
         window.makeFirstResponder(text)
         text.setSelectedRange(NSRange(location: middle, length: 0))
-        try await Task.sleep(for: .milliseconds(600))
+        let clip = try #require(text.enclosingScrollView?.contentView)
+        func caretIsCentred() -> Bool {
+            guard let caret = chrome.seam?.caretRect() else { return false }
+            return abs(text.convert(caret, to: clip).midY - clip.bounds.midY) < 2
+        }
+        var previousOffset: CGFloat?
+        let centred = await until {
+            let offset = clip.bounds.minY
+            defer { previousOffset = offset }
+            return caretIsCentred() && previousOffset == offset
+        }
+        try #require(centred, "the caret must reach the middle before Return, scroll offset=\(clip.bounds.minY)")
         _ = model
 
-        let clip = try #require(text.enclosingScrollView?.contentView)
-        let caret = try #require(chrome.seam?.caretRect())
-        let caretY = text.convert(caret, to: clip).midY - clip.bounds.minY
-        #expect(abs(caretY - clip.bounds.height / 2) < 60, "typewriter keeps the caret line near the middle")
         var blur = try #require(chrome.blur.current, "the engine is drawing focus blur")
         var caretLine = try #require(chrome.seam?.caretRect())
         var blurSnapshots: [String] = []
@@ -261,30 +268,33 @@ struct KeyboardNavigationTests {
 
         // Return glides to the new line unless accessibility requests no motion.
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let glideDuration = chrome.typewriter.glideDuration
-        #expect(glideDuration > 0)
+        let originalDuration = chrome.typewriter.glideDuration
+        #expect(originalDuration > 0)
+        let glideDuration = max(originalDuration, 0.5)
+        chrome.typewriter.glideDuration = glideDuration
+        defer { chrome.typewriter.glideDuration = originalDuration }
         let before = clip.bounds.origin.y
         let sampleStart = DispatchTime.now().uptimeNanoseconds
         text.insertNewline(nil)
         var positions: [CGFloat] = []
         var sampleTimes: [Double] = []
-        for _ in 0..<60 {
-            sampleTimes.append(Double(DispatchTime.now().uptimeNanoseconds - sampleStart) / 1_000_000)
+        let finished = await until {
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - sampleStart) / 1_000_000
+            sampleTimes.append(elapsed)
             positions.append(clip.bounds.origin.y)
-            try await Task.sleep(for: .milliseconds(8))
+            return elapsed >= glideDuration * 1_000 && caretIsCentred()
         }
         let after = clip.bounds.origin.y
         #expect(after > before + 10, "the page moved up a line")
         let between = Set(positions.filter { $0 > before + 0.5 && $0 < after - 0.5 })
         let diagnostics = "reduceMotion=\(reduceMotion), glideDuration=\(glideDuration), sampleMilliseconds=\(sampleTimes), positions=\(positions)"
+        #expect(finished, "the new line reached the middle: \(diagnostics)")
         if reduceMotion {
             #expect(between.isEmpty, "reduced motion centres immediately: \(diagnostics)")
         } else {
             #expect(between.count >= 2, "passed through positions in between, not a jump: \(diagnostics)")
         }
         #expect(positions == positions.sorted(), "never moved backwards")
-        let caretAfter = try #require(chrome.seam?.caretRect())
-        #expect(abs(text.convert(caretAfter, to: clip).midY - clip.bounds.minY - clip.bounds.height / 2) < 60)
 
         chrome.settings.focusBlur = false
         chrome.applySettings()
