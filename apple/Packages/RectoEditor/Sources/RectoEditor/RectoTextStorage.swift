@@ -68,11 +68,16 @@ public final class RectoTextStorage {
         onOverlap: @escaping () -> Void
     ) {
         let before = markdown
+        guard !Self.hasSameUTF16(before, text) else { return }
         markdown = text
         compositionHold?.record(.init(before: before, after: text, place: place, onOverlap: onOverlap))
     }
 
-    var editorText: String { compositionHold?.viewText ?? markdown }
+    var editorText: String {
+        let text = compositionHold?.viewText ?? markdown
+        guard let view = controller.textView, view.hasMarkedText() else { return text }
+        return view.string
+    }
 
     @ObservationIgnored
     private var onAcceptedEdit: ((String, Bool) -> Void)?

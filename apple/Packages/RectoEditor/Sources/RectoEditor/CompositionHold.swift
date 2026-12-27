@@ -52,31 +52,38 @@ final class CompositionHold {
     func resolve(_ composed: String, onto current: String) -> (text: String, caret: Int?, overlap: (() -> Void)?) {
         guard !RectoTextStorage.hasSameUTF16(composed, viewText) else { return (current, nil, nil) }
         var base = viewText
+        var lastShown = viewText
         var text = composed
         var range = replaced
         var caret: Int?
         var overlap: (() -> Void)?
-        func merge(onto target: String) -> String {
-            if RectoTextStorage.hasSameUTF16(base, target) { return text }
+        func mergeExternalChange(onto target: String) {
+            guard !RectoTextStorage.hasSameUTF16(lastShown, target) else { return }
+            if !RectoTextStorage.hasSameUTF16(text, target) {
+                text = RectoTextStorage.replaying([text], typedOver: base, onto: target)[0]
+            }
+            base = target
             range = nil
             caret = nil
-            if RectoTextStorage.hasSameUTF16(text, target) { return target }
-            return RectoTextStorage.replaying([text], typedOver: base, onto: target)[0]
         }
         for move in moves {
-            text = merge(onto: move.before)
+            mergeExternalChange(onto: move.before)
+            lastShown = move.after
+            guard overlap == nil else { continue }
             if let placed = move.place(text, range) {
                 text = placed.text
                 range = placed.range
                 caret = placed.caret
+            } else if !RectoTextStorage.hasSameUTF16(text, move.after) {
+                overlap = move.onOverlap
+                continue
             } else {
                 range = nil
                 caret = nil
-                if !RectoTextStorage.hasSameUTF16(text, move.after) { overlap = move.onOverlap }
             }
             base = move.after
         }
-        text = merge(onto: current)
+        mergeExternalChange(onto: current)
         return (text, caret, overlap)
     }
 

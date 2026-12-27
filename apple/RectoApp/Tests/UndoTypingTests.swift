@@ -515,6 +515,7 @@ struct UndoTypingTests {
     @Test("marked text follows Undo and Redo by position, or keeps the draft with a warning", arguments: [
         (["🎩.", "🎩. New"], RectoHistoryDirection.undo, 7, "e\u{301}", "🎩.e\u{301}", 5, nil),
         (["🎩.", "🎩. New"], .redo, 3, "日本", "🎩. New日本", 9, nil),
+        (["🎩", "🎓🎩"], .undo, 2, "é", "é🎩", 1, nil),
         (["A.Z", "A.NewZ"], .undo, 2, "語", "A.語Z", 3, nil),
         (["A.Z", "A.NewZ"], .undo, 2, "N", "A.NZ", 3, nil),
         (["A.Z", "A.NewZ"], .undo, 5, "語", "A.語Z", 3, nil),
@@ -608,20 +609,145 @@ struct UndoTypingTests {
         await model.close()
     }
 
+    @Test("an overlap keeps the draft intact through another Undo or an incoming edit", arguments: [
+        (["A.", "A. Two.", "A. Two. Three."], 11, nil, "A. Two. Thréee."),
+        (["A. New.", "A.", "A. Mid."], 5, nil, "A. Miéd."),
+        (["Alpha.", "Alpha. Undone1"], 10, "Alpha. Web", "Alpha. Undéone1"),
+        (["Old.\n\nAlpha.", "Old.\n\nAlpha. Undone1"], 16, "New.\n\nAlpha. Web", "Old.\n\nAlpha. Undéone1"),
+        (["Old.\nKeep.\nAlpha.", "Old.\nKeep.\nAlpha. Undone1"], 21, "New.\nKeep.\nAlpha. Web", "New.\nKeep.\nAlpha. Undéone1"),
+        (["New.\nKeep.\nAlpha.", "Old.\nKeep.\nAlpha.", "Old.\nKeep.\nAlpha. Undone1"], 21,
+         "New.\nKeep.\nAlpha. Web", "New.\nKeep.\nAlpha. Undéone1"),
+    ] as [([String], Int, String?, String)])
+    func overlapThenChange(versions: [String], at: Int, web: String?, expected: String) async throws {
+        let model = try await open(versions).model
+        let (window, view, _) = try await mount(model, .raw)
+        defer { window.close() }
+        view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0),
+                           replacementRange: NSRange(location: at, length: 0))
+        await model.undo()
+        #expect(model.state.markdown == versions[versions.count - 2])
+        if let web {
+            let base = versions[versions.count - 1]
+            let typed = (base as NSString).replacingCharacters(in: NSRange(location: at, length: 0), with: "é")
+            #expect(RectoTextStorage.replaying([typed], typedOver: base, onto: web) == [expected])
+            model.storage.markdown = web
+            #expect(model.storage.markdown == web)
+        }
+        if versions.count == 3 {
+            await model.undo()
+            #expect(model.storage.markdown == versions[0])
+        }
+        try #require(view.hasMarkedText())
+        view.insertText("é", replacementRange: view.markedRange())
+        await model.save()
+        #expect(model.state.markdown == expected)
+        #expect(view.string == expected)
+        #expect(view.selectedRange() == NSRange(location: at + 1, length: 0))
+        #expect(model.editError?.contains("Undo") == true)
+        #expect(try await Set(versions).isSubset(of: history(of: model)))
+        await model.undo()
+        #expect(model.state.markdown == versions[0])
+        await model.close()
+    }
+
+    @Test("a held key and a letter committed between two queued Undos or after both keep their places",
+          arguments: [false, true], [false, true])
+    func queuedKeyAndComposition(between: Bool, immediate: Bool) async throws {
+        let world = try await open(["Alpha", "Alpha One", "Alpha One Two"])
+        let model = world.model
+        let mirror = model.makeMirror()
+        let (window, view, _) = try await mount(model, .raw, in: mirror)
+        defer { window.close() }
+        await whileStoreIsBusy(world.store) {
+            _ = model.performHistory(.undo)
+            _ = model.performHistory(.undo)
+            view.insertText("q", replacementRange: NSRange(location: 13, length: 0))
+            if !immediate { await settle(window) }
+            #expect(view.string == "Alpha One Twoq")
+            #expect(model.storage.markdown == view.string)
+            view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0),
+                               replacementRange: NSRange(location: 14, length: 0))
+        }
+        try #require(view.hasMarkedText())
+        if between {
+            commitBeforeNextMove(in: model, view: view)
+        } else {
+            await model.save()
+            #expect(model.state.markdown == "Alphaq")
+            try #require(view.hasMarkedText())
+            view.insertText("é", replacementRange: view.markedRange())
+        }
+        await model.save()
+        #expect(!view.hasMarkedText())
+        #expect(model.state.markdown == "Alphaqé")
+        #expect(model.storage.markdown == "Alphaqé")
+        #expect(mirror.markdown == "Alphaqé")
+        #expect(view.string == "Alphaqé")
+        #expect(view.selectedRange() == NSRange(location: 7, length: 0))
+        #expect(model.editError == nil)
+        await model.close()
+    }
+
+    private func commitBeforeNextMove(in model: CloudDocumentModel, view: NSTextView) {
+        withObservationTracking { _ = model.state } onChange: {
+            MainActor.assumeIsolated {
+                if model.readyEditCount == 1 {
+                    #expect(model.state.markdown == "Alpha One")
+                    #expect(view.hasMarkedText())
+                    view.insertText("é", replacementRange: view.markedRange())
+                    #expect(view.string == "Alpha One Twoqé")
+                } else {
+                    commitBeforeNextMove(in: model, view: view)
+                }
+            }
+        }
+    }
+
+    @Test("placement after a web merge returns a valid UTF-16 caret before AppKit adjusts it")
+    func emojiPlacement() throws {
+        let placed = try #require(CloudDocumentModel.placeComposition(
+            "Web A 🎓🎩", replacing: nil, typedOver: "Web A 🎩", onto: "Web A 🎩."))
+        #expect(placed.text == "Web A 🎓🎩.")
+        #expect(placed.range == NSRange(location: 6, length: 0))
+        #expect(placed.caret == 8)
+        #expect(Range(NSRange(location: placed.caret, length: 0), in: placed.text) != nil)
+    }
+
+    @Test("a web change then Undo leaves the caret between emoji with the same high surrogate")
+    func emojiAfterWebChange() async throws {
+        let model = try await open(["Web A 🎩.", "A 🎩"]).model
+        let (window, view, _) = try await mount(model, .raw)
+        defer { window.close() }
+        view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0),
+                           replacementRange: NSRange(location: 2, length: 0))
+        model.storage.markdown = "Web A 🎩"
+        await model.undo()
+        #expect(model.storage.markdown == "Web A 🎩.")
+        try #require(view.hasMarkedText())
+        view.insertText("🎓", replacementRange: view.markedRange())
+        await model.save()
+        #expect(model.state.markdown == "Web A 🎓🎩.")
+        #expect(view.string == model.state.markdown)
+        #expect(view.selectedRange() == NSRange(location: 8, length: 0))
+        #expect(Range(view.selectedRange(), in: view.string) != nil)
+        await model.close()
+    }
+
     private func mount(
-        _ model: CloudDocumentModel, _ presentation: Presentation
+        _ model: CloudDocumentModel, _ presentation: Presentation, in pane: RectoTextStorage? = nil
     ) async throws -> (NSWindow, NSTextView, RectoVimController) {
+        let storage = pane ?? model.storage
         let vim = RectoVimController()
         vim.history = model
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: RectoEditorView(
-            storage: model.storage, styler: MarkdownStyler(presentation: presentation, theme: .twilight, undo: .external),
+            storage: storage, styler: MarkdownStyler(presentation: presentation, theme: .twilight, undo: .external),
             onAttach: { if presentation == .vim { vim.attach(to: $0) } },
-            onEdit: { model.accept($0, from: model.storage) }))
+            onEdit: { model.accept($0, from: storage) }))
         window.makeKeyAndOrderFront(nil)
         await settle(window)
-        let view = try #require(model.storage.textView.nsTextView)
+        let view = try #require(storage.textView.nsTextView)
         #expect(window.makeFirstResponder(view))
         return (window, view, vim)
     }

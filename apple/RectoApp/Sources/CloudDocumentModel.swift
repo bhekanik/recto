@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import MarkdownEngine
 import Observation
 import RectoCore
 import RectoEditor
@@ -434,20 +435,9 @@ final class CloudDocumentModel {
            let updated, let text = try? await session.markdown(at: updated.head) { moved = text }
         heldSteps = Self.adding((moved, direction), to: heldSteps)
         let typed = heldTexts(over: moved)
-        if didMove {
-            let after = typed.last ?? moved
-            for storage in allStorages where storage.hasOpenComposition {
-                let before = storage.markdown
-                guard !(before as NSString).isEqual(to: after) else { continue }
-                storage.applyHistory(after, placingComposition: {
-                    Self.placeComposition($0, replacing: $1, typedOver: before, onto: after)
-                }, onOverlap: { [weak self] in
-                    self?.actionError = Self.overlapNotice(direction)
-                })
-            }
-        }
-        putBackHeldEdits(RectoTextStorage.replaying(
-            typed, typedOver: moved, onto: edits.lastAcceptedMarkdown))
+        putBackHeldEdits(
+            RectoTextStorage.replaying(typed, typedOver: moved, onto: edits.lastAcceptedMarkdown),
+            afterHistory: typed.last ?? moved)
     }
 
     private static func adding(_ step: HeldStep, to steps: [HeldStep]) -> [HeldStep] {
@@ -455,7 +445,7 @@ final class CloudDocumentModel {
         return Array(steps[...index])
     }
 
-    private var readyEditCount: Int { heldMoves.first?.after ?? heldEdits.count }
+    var readyEditCount: Int { heldMoves.first?.after ?? heldEdits.count }
 
     private func heldTexts(over moved: String) -> [String] {
         let typed = heldEdits.map(\.edit.markdown)
@@ -482,17 +472,22 @@ final class CloudDocumentModel {
         return "You typed inside \(words), so Recto kept your text as it was."
     }
 
-    private static func placeComposition(
+    static func placeComposition(
         _ composed: String, replacing range: NSRange?, typedOver shown: String, onto moved: String
     ) -> (text: String, range: NSRange, caret: Int)? {
-        let old = JSString(shown), typed = JSString(composed)
-        var key = computePatch(old, typed)
-        if let range, range.upperBound <= old.count {
+        func patch(to text: String) -> TextPatch {
+            let diff = MarkdownTextPatch.diff(from: shown, to: text)
+            return TextPatch(from: diff.range.location, to: diff.range.upperBound, insert: diff.replacement)
+        }
+        func markedPatch() -> TextPatch? {
+            guard let range, range.upperBound <= shown.utf16.count else { return nil }
+            let old = JSString(shown), typed = JSString(composed)
             let end = range.upperBound + typed.count - old.count
             let marked = TextPatch(from: range.location, to: range.upperBound, insert: typed.slice(range.location, end))
-            if applyPatch(old, marked) == typed { key = marked }
+            return applyPatch(old, marked) == typed ? marked : nil
         }
-        var change = computePatch(shown, moved)
+        var key = markedPatch() ?? patch(to: composed)
+        var change = patch(to: moved)
         guard place(&key, through: &change), let text = applyPatch(JSString(moved), key).string else { return nil }
         return (text, NSRange(location: key.from, length: key.to - key.from), key.from + key.insert.count)
     }
@@ -577,7 +572,7 @@ final class CloudDocumentModel {
             heldEdits.map(\.edit.markdown), typedOver: heldOver ?? current, changing: known, onto: current))
     }
 
-    private func putBackHeldEdits(_ texts: [String]) {
+    private func putBackHeldEdits(_ texts: [String], afterHistory: String? = nil) {
         let typed = heldEdits.map(\.edit.markdown)
         let held = zip(heldEdits, texts).map { (edit: RectoEditorEdit(markdown: $1, structural: $0.edit.structural), origin: $0.origin) }
         let ready = readyEditCount
@@ -594,6 +589,16 @@ final class CloudDocumentModel {
         for (edit, origin) in held.prefix(ready) {
             guard !(edit.markdown as NSString).isEqual(to: edits.lastAcceptedMarkdown) else { continue }
             edits.accept(markdown: edit.markdown, structural: edit.structural, origin: origin, takenBeforeFreeze: true)
+        }
+        if let afterHistory, let move, heldEdits.isEmpty || keepsPlaces {
+            for storage in allStorages where storage.hasOpenComposition {
+                let before = storage.markdown
+                storage.applyHistory(afterHistory, placingComposition: {
+                    Self.placeComposition($0, replacing: $1, typedOver: before, onto: afterHistory)
+                }, onOverlap: { [weak self] in
+                    self?.actionError = Self.overlapNotice(move)
+                })
+            }
         }
         show(heldEdits.last?.edit.markdown ?? edits.lastAcceptedMarkdown)
         let current = edits.lastAcceptedMarkdown
