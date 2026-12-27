@@ -610,6 +610,50 @@ struct HandoffModelTests {
     }
 
     @MainActor
+    @Test("A shared link opens outside the local library and closes when the account changes")
+    func guestHandoff() async throws {
+        var components = try await makeComponents()
+        let api = ScriptedAPI()
+        components.api = api
+        await api.respond(ConvexFunction.reviewListSharedWithMe, json: "[]")
+        await api.respond(ConvexFunction.reviewDocumentShareState, json: #"{"role":"suggester"}"#)
+        await api.respond(ConvexFunction.reviewGetReviewerDocument, json:
+            #"{"title":"Shared","markdown":"Words","baseNodeId":"n1","suggestions":null}"#)
+        await api.respond(ConvexFunction.reviewListComments, json: "[]")
+        let model = RectoApplicationModel(components: components)
+        await model.start()
+        await waitForAuthStatus(.signedOut, in: model)
+        await model.receiveAuthStatus(.signedIn(userId: "first"))
+        await model.createDocument()
+        let owned = try #require(model.selectedDocumentId)
+        model.webURL = URL(string: "https://recto.example")
+        let id = "k57guest00000000"
+        let web = try #require(URL(string: "https://recto.example/?doc=\(id)"))
+        #expect(await model.openDocument(from: web))
+        for _ in 0..<100 where model.guests?.selected?.storage == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let review = try #require(model.guests?.selected)
+        #expect(review.storage?.markdown == "Words")
+        await model.refreshDocuments()
+        #expect(model.librarySelection == .guest(id))
+        #expect(model.selectedDocumentId == nil)
+        #expect(model.documents.map(\.localId) == [owned])
+        #expect(try await components.store.document(convexId: id) == nil)
+        let link = try #require(URL(string: "recto://document/\(id)?at=4"))
+        #expect(await model.openDocument(from: link))
+        for _ in 0..<100 where review.caret == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(review.caret?.at == 4)
+        review.storage?.markdown = "Unsaved"
+        review.changed()
+        await model.receiveAuthStatus(.signedIn(userId: "second"))
+        #expect(review.storage == nil)
+        #expect(model.guests?.selected == nil)
+        await review.submit()
+        #expect(await api.calls(to: ConvexFunction.reviewReviewerAppend).isEmpty)
+    }
+
+    @MainActor
     @Test("an unknown document link surfaces a note instead of crashing")
     func unknownLinkReports() async throws {
         let (model, _) = try await startedModel()

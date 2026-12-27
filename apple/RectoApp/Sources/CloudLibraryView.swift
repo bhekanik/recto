@@ -30,7 +30,10 @@ struct CloudLibraryView: View {
         @Bindable var model = model
         NavigationSplitView(columnVisibility: $columnVisibility) {
             let groups = LibraryGroups.groups(model.documents, matching: searchQuery)
-            List(selection: $model.selectedDocumentId) {
+            let shared = (model.guests?.documents ?? []).filter {
+                searchQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(searchQuery)
+            }
+            List(selection: $model.librarySelection) {
                 ForEach(groups, id: \.title) { group in
                     Section {
                         ForEach(group.documents, id: \.localId) { document in
@@ -42,11 +45,31 @@ struct CloudLibraryView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if !shared.isEmpty || model.guests?.failed == true {
+                    Section("Shared with you") {
+                        ForEach(shared) { document in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(document.title).lineLimit(1)
+                                Text(document.role.access).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .tag(LibrarySelection.guest(document.id))
+                            .listRowBackground(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(Color(nsColor: theme.accent.withAlphaComponent(
+                                        model.guests?.selected?.documentId == document.id ? 0.2 : 0)))
+                                    .padding(.horizontal, 8)
+                            )
+                        }
+                        if model.guests?.failed == true {
+                            Button("Retry shared documents") { model.guests?.follow() }
+                        }
+                    }
+                }
             }
             .overlay {
-                if groups.isEmpty, !searchQuery.isEmpty {
+                if groups.isEmpty, shared.isEmpty, model.guests?.failed != true, !searchQuery.isEmpty {
                     ContentUnavailableView.search(text: searchQuery)
-                } else if groups.isEmpty {
+                } else if groups.isEmpty, shared.isEmpty, model.guests?.failed != true {
                     ContentUnavailableView {
                         Text("No documents on this Mac yet")
                     } actions: {
@@ -58,8 +81,11 @@ struct CloudLibraryView: View {
             .searchFocused($searchFocused)
             // Return in the search field opens the first match for writing.
             .onSubmit(of: .search) {
-                guard let first = groups.first?.documents.first else { return }
-                model.selectedDocumentId = first.localId
+                if let first = groups.first?.documents.first {
+                    model.librarySelection = .owned(first.localId)
+                } else if let first = shared.first {
+                    model.librarySelection = .guest(first.id)
+                }
                 model.request(.focusEditor)
             }
             .scrollContentBackground(.hidden)
@@ -78,6 +104,15 @@ struct CloudLibraryView: View {
                         Task { await model.createDocument() }
                     }
                     .help(CommandRegistry.help("New document", command: "new-document"))
+                    Button("Open copied link", systemImage: "link") {
+                        Task {
+                            if let text = NSPasteboard.general.string(forType: .string),
+                               let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                               await model.openDocument(from: url) { return }
+                            model.errorMessage = "Copy a Recto document link, then try again."
+                        }
+                    }
+                    .help("Open a copied Recto document link")
                     Menu("Account", systemImage: "person.crop.circle") {
                         Button("Delete account…", role: .destructive) { model.present(.deleteAccount) }
                         Button("Sign out…") { model.isConfirmingSignOut = true }
@@ -86,8 +121,14 @@ struct CloudLibraryView: View {
                 }
             }
         } detail: {
-            PaneTreeView(node: layout.root) { pane in
-                paneView(pane)
+            Group {
+                if let review = model.guests?.selected {
+                    GuestReviewView(review: review).id(ObjectIdentifier(review))
+                } else {
+                    PaneTreeView(node: layout.root) { pane in
+                        paneView(pane)
+                    }
+                }
             }
             // No title-bar fill: the document's backdrop runs up under it, so
             // the window is one surface rather than a grey band over the page.
@@ -183,7 +224,7 @@ extension CloudLibraryView {
             .help("Open beside")
             .disabled(layout.panes.count >= PaneLayout.maxPanes)
         }
-            .tag(document.localId)
+            .tag(LibrarySelection.owned(document.localId))
             .contextMenu {
                 Button("Rename document…") { model.present(.rename(document)) }
                 Button("Delete document…", role: .destructive) { model.present(.remove(document)) }
