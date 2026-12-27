@@ -50,6 +50,26 @@ describe("AI error data", () => {
 		expect(errorMessage(errorWith({ code: "x", message: "" }))).toBe("");
 	});
 
+	it("uses the values that it checked when they change on each read", () => {
+		const changing = (first: string, later: number) => {
+			let reads = 0;
+			return () => (reads++ === 0 ? first : later);
+		};
+		const errorThatChanges = () => {
+			const data = Object.defineProperties(
+				{},
+				{
+					code: { get: changing("ai_rate_limited", 123) },
+					message: { get: changing("Wait.", 777) },
+				},
+			);
+			return errorWith(data);
+		};
+
+		expect(errorCode(errorThatChanges())).toBe("ai_rate_limited");
+		expect(errorMessage(errorThatChanges())).toBe("Wait.");
+	});
+
 	it.each([
 		["is missing", undefined],
 		["is null", null],

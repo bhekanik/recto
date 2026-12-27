@@ -1,8 +1,10 @@
 "use client";
 
+import { useState } from "react";
+
 import { SidePanelClose, SidePanelFrame } from "@/components/side-panel-frame";
 import { EditorLoading } from "@/components/workspace/editor-loading";
-import { useHeldKeys } from "@/lib/loading/use-held-keys";
+import { usePendingSurface } from "@/lib/loading/use-pending-surface";
 import { studioPanels } from "@/lib/studio/load";
 
 type SidePanelOpeningProps = {
@@ -16,20 +18,27 @@ export function SidePanelOpening({
 	takesFocus,
 	onClose,
 }: SidePanelOpeningProps) {
+	const [attempt, setAttempt] = useState(1);
 	return (
 		<SidePanelFrame isTask={isTask} onClose={onClose}>
 			<div className="flex h-10 shrink-0 items-center border-b border-[var(--color-line)] px-[var(--space-2)]">
 				<SidePanelClose onClose={onClose} />
 			</div>
-			<EditorLoading load={studioPanels.load} />
-			{takesFocus && <HeldKeys onCancel={onClose} />}
+			<EditorLoading
+				load={studioPanels.load}
+				onRetry={() => setAttempt((last) => last + 1)}
+			/>
+			{takesFocus && <HeldFocus key={attempt} onCancel={onClose} />}
 		</SidePanelFrame>
 	);
 }
 
-function HeldKeys({ onCancel }: { onCancel: () => void }) {
-	useHeldKeys(studioPanels.load, (reason) => {
-		if (reason === "escape") onCancel();
+function HeldFocus({ onCancel }: { onCancel: () => void }) {
+	const ref = usePendingSurface({
+		load: studioPanels.load,
+		onEnd: (reason) => {
+			if (reason === "escape") onCancel();
+		},
 	});
-	return null;
+	return <div ref={ref} role="status" tabIndex={-1} className="outline-none" />;
 }

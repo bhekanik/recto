@@ -1,9 +1,9 @@
 "use client";
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useState } from "react";
 
 import { type LazyModule, useLazyModule } from "@/lib/loading/lazy-module";
-import { useHeldKeys } from "@/lib/loading/use-held-keys";
+import { usePendingSurface } from "@/lib/loading/use-pending-surface";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 
@@ -13,6 +13,7 @@ type LazyDialogProps<T> = {
 	module: LazyModule<T>;
 	open: boolean;
 	onClose: () => void;
+	onFailed?: () => void;
 	children: (loaded: T) => ReactNode;
 };
 
@@ -20,38 +21,55 @@ export function LazyDialog<T>({
 	module,
 	open,
 	onClose,
+	onFailed,
 	children,
 }: LazyDialogProps<T>) {
 	const loaded = useLazyModule(module);
 	if (loaded) return children(loaded);
-	return open ? <PendingDialog load={module.load} onClose={onClose} /> : null;
+	if (!open) return null;
+	return (
+		<PendingDialog load={module.load} onClose={onClose} onFailed={onFailed} />
+	);
 }
 
 export function PendingDialog({
 	load,
 	onClose,
+	onFailed = onClose,
+	menuTrigger,
 }: {
 	load: () => Promise<unknown>;
 	onClose: () => void;
+	onFailed?: () => void;
+	menuTrigger?: RefObject<HTMLElement | null>;
 }) {
 	const [isSlow, setIsSlow] = useState(false);
 	useEffect(() => {
 		const timer = setTimeout(() => setIsSlow(true), NOTICE_DELAY_MS);
 		return () => clearTimeout(timer);
 	}, []);
-	useHeldKeys(load, (reason) => {
-		if (reason === "failed") {
+	const ref = usePendingSurface({
+		load,
+		menuTrigger,
+		onEnd: (reason) => {
+			if (reason !== "failed") {
+				onClose();
+				return;
+			}
 			toast(
 				"That did not open. Check your connection, then try again.",
 				"error",
 			);
-		}
-		onClose();
+			onFailed();
+		},
 	});
 	return (
 		<div
+			ref={ref}
 			role="status"
+			tabIndex={-1}
 			className={cn(
+				"outline-none",
 				isSlow && "recto-scrim fixed inset-0 z-[120] grid place-items-center",
 			)}
 		>

@@ -35,16 +35,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isAiErrorData(value: unknown): value is AiErrorData {
-	return (
-		isRecord(value) &&
-		typeof value.code === "string" &&
-		(value.message === undefined || typeof value.message === "string")
-	);
-}
-
 function errorData(error: unknown): AiErrorData | null {
-	return isRecord(error) && isAiErrorData(error.data) ? error.data : null;
+	const data = isRecord(error) ? error.data : null;
+	if (!isRecord(data)) return null;
+	const { code, message } = data;
+	if (typeof code !== "string") return null;
+	if (message !== undefined && typeof message !== "string") return null;
+	return { code, message };
 }
 
 export function errorCode(error: Error): string {

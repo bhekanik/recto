@@ -5,6 +5,7 @@ import {
 	cloneElement,
 	type ReactElement,
 	type ReactNode,
+	useRef,
 	useState,
 } from "react";
 
@@ -28,6 +29,7 @@ export function LazyPopover({
 	children,
 }: LazyPopoverProps) {
 	const menus = useLazyModule(studioMenus);
+	const triggerRef = useRef<HTMLButtonElement>(null);
 	const [hasOpened, setHasOpened] = useState(false);
 	if (menus && open && !hasOpened) setHasOpened(true);
 
@@ -42,13 +44,15 @@ export function LazyPopover({
 	return (
 		<>
 			{cloneElement(trigger, {
+				ref: triggerRef,
 				"aria-expanded": open,
 				"aria-haspopup": "dialog",
-				onClick: () => onOpenChange(true),
+				onClick: () => onOpenChange(!open),
 			})}
 			{open && (
 				<PendingDialog
 					load={studioMenus.load}
+					menuTrigger={triggerRef}
 					onClose={() => onOpenChange(false)}
 				/>
 			)}

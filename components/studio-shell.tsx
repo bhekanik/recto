@@ -22,6 +22,7 @@ import { AccountMenu } from "@/components/account-menu";
 import { AskHost } from "@/components/ask-host";
 import type { Unavailable } from "@/components/command-palette";
 import { EmptyState } from "@/components/empty-state";
+import { FlagNote } from "@/components/flags/flag-note";
 import { MacAppNudge } from "@/components/handoff/mac-app-nudge";
 import type { HistoryView } from "@/components/history/history-panel";
 import { LazyDialog } from "@/components/lazy-dialog";
@@ -1712,25 +1713,7 @@ function StudioWorkspace() {
 					)}
 				</LazyDialog>
 
-				<LazyDialog
-					module={studioDialogs}
-					open={flagState.draft !== null}
-					onClose={() => {
-						if (flagState.draft) flagState.closeDraft(flagState.draft.id);
-					}}
-				>
-					{({ FlagNoteField }) =>
-						flagState.draft && (
-							<FlagNoteField
-								key={flagState.draft.id}
-								draft={flagState.draft}
-								onWrite={flagState.writeNote}
-								onSave={flagState.saveNote}
-								onClose={flagState.closeDraft}
-							/>
-						)
-					}
-				</LazyDialog>
+				<FlagNote flags={flagState} />
 
 				{activeDocId && activeDocIsOwned && (
 					<LazyDialog
