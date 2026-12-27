@@ -88,3 +88,77 @@ it("ignores a popover that does not have the focus", () => {
 
 	expect(document.activeElement).toBe(field);
 });
+
+it("stops waiting when the focus goes back to the draft, even if the draft loses it before the dialog has gone", async () => {
+	const { dialog, input } = openDialog();
+	input.focus();
+	takeFocusWhenFree(field);
+	await settle();
+	draft.focus();
+	dialog.setAttribute("data-closed", "");
+	await settle();
+	draft.blur();
+	await settle();
+	dialog.remove();
+	await settle();
+
+	expect(document.activeElement).toBe(document.body);
+});
+
+it("takes the focus as soon as the dialog starts to close, not after a click during its exit", async () => {
+	const { dialog, input } = openDialog();
+	input.focus();
+	takeFocusWhenFree(field);
+	await settle();
+	dialog.setAttribute("data-closed", "");
+	await settle();
+	expect(document.activeElement).toBe(field);
+
+	field.blur();
+	dialog.remove();
+	await settle();
+
+	expect(document.activeElement).toBe(document.body);
+});
+
+it("does not wait for a popover that did not block it", async () => {
+	const { dialog, input } = openDialog();
+	const { dialog: popover } = openDialog();
+	popover.dataset.slot = "popover-content";
+	input.focus();
+	takeFocusWhenFree(field);
+	await settle();
+	dialog.remove();
+	await settle();
+
+	expect(document.activeElement).toBe(field);
+});
+
+it("waits for the dialog that opens after the first one", async () => {
+	const first = openDialog();
+	first.input.focus();
+	takeFocusWhenFree(field);
+	await settle();
+	const second = openDialog("alertdialog");
+	first.dialog.remove();
+	await settle();
+	expect(document.activeElement).toBe(document.body);
+
+	second.dialog.remove();
+	await settle();
+
+	expect(document.activeElement).toBe(field);
+});
+
+it("does not wait again after the draft had the focus while the dialog was open", async () => {
+	const { dialog, input } = openDialog();
+	input.focus();
+	takeFocusWhenFree(field);
+	await settle();
+	draft.focus();
+	draft.blur();
+	dialog.remove();
+	await settle();
+
+	expect(document.activeElement).toBe(document.body);
+});

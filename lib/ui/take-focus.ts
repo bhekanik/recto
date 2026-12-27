@@ -1,36 +1,72 @@
 export const DIALOG = "[role='dialog'], [role='alertdialog']";
 const POPOVER = "[data-slot='popover-content']";
 
-function isDialogInUse(): boolean {
-	return [...document.querySelectorAll(DIALOG)].some(
+function isOpen(dialog: Element): boolean {
+	return dialog.isConnected && !dialog.hasAttribute("data-closed");
+}
+
+function dialogsInUse(): Element[] {
+	return [...document.querySelectorAll(DIALOG)].filter(
 		(dialog) =>
-			!dialog.hasAttribute("data-closed") &&
+			isOpen(dialog) &&
 			(!dialog.matches(POPOVER) || dialog.contains(document.activeElement)),
 	);
 }
 
+function hasFocusNowhere(): boolean {
+	const focused = document.activeElement;
+	return (
+		!focused || focused === document.body || focused.closest(DIALOG) !== null
+	);
+}
+
 export function takeFocusWhenFree(element: HTMLElement): () => void {
-	if (!isDialogInUse()) {
+	if (dialogsInUse().length === 0) {
 		element.focus();
 		return () => {};
 	}
-	let isStopped = false;
-	const afterDialog = new MutationObserver(() => {
-		if (document.querySelector(DIALOG)) return;
-		afterDialog.disconnect();
-		if (document.activeElement === document.body) element.focus();
+	let blocking: Element[] = [];
+	let hasWaited = false;
+	const waiting = new AbortController();
+	const { signal } = waiting;
+	const observer = new MutationObserver(() => {
+		if (!blocking.some(isOpen)) checkWhenFocusSettles();
 	});
-	const settle = () => {
-		if (isStopped) return;
-		if (isDialogInUse()) {
-			afterDialog.observe(document.body, { childList: true, subtree: true });
-		} else {
-			element.focus();
+	const stop = () => {
+		waiting.abort();
+		observer.disconnect();
+	};
+	const stopIfFocusLeaves = ({ target }: FocusEvent) => {
+		const isInDialog = blocking.some(
+			(dialog) => target instanceof Node && dialog.contains(target),
+		);
+		if (!isInDialog) stop();
+	};
+	const wait = () => {
+		hasWaited = true;
+		observer.observe(document.body, {
+			attributeFilter: ["data-closed"],
+			childList: true,
+			subtree: true,
+		});
+		window.addEventListener("focusin", stopIfFocusLeaves, {
+			capture: true,
+			signal,
+		});
+	};
+	const check = () => {
+		if (signal.aborted) return;
+		blocking = dialogsInUse();
+		if (blocking.length > 0) {
+			if (!hasWaited) wait();
+			return;
 		}
+		stop();
+		if (!hasWaited || hasFocusNowhere()) element.focus();
 	};
-	queueMicrotask(() => queueMicrotask(settle));
-	return () => {
-		isStopped = true;
-		afterDialog.disconnect();
+	const checkWhenFocusSettles = () => {
+		queueMicrotask(() => queueMicrotask(check));
 	};
+	checkWhenFocusSettles();
+	return stop;
 }
