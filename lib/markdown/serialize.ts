@@ -39,7 +39,7 @@ const INLINE = new Set([
 	"text",
 ]);
 
-let blocks = new Map<Nodes, Block>();
+let blocks = new WeakMap<Nodes, Block>();
 const written = new WeakMap<Root, WrittenBlocks>();
 
 function noteBlocks(state: Parameters<Handle>[2]): void {
@@ -86,7 +86,7 @@ const serializer = unified()
 
 /** Serialize remark MDAST to canonical Markdown bytes. */
 export function stringifyMdast(mdast: Root): string {
-	blocks = new Map();
+	blocks = new WeakMap();
 	const markdown = serializer.stringify(mdast);
 	const known = blocks;
 	let lines: number[] | undefined;

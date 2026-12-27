@@ -14,6 +14,7 @@ const modules: Record<string, () => Promise<unknown>> = {
 	"../../convex/versions.ts": () => import("@/convex/versions"),
 	"../../convex/history.ts": () => import("@/convex/history"),
 	"../../convex/review.ts": () => import("@/convex/review"),
+	"../../convex/ai/review.ts": () => import("@/convex/ai/review"),
 	"../../convex/_generated/api.js": () => import("@/convex/_generated/api"),
 	"../../convex/_generated/server.js": () =>
 		import("@/convex/_generated/server"),
@@ -300,8 +301,16 @@ describe("review — per-edit AI suggestions are independently acceptable (Phase
 		const hunks = groupHunks(runs);
 		expect(hunks.length).toBe(2);
 
-		// Owner accepts only the FIRST AI edit; the second is rejected.
-		const res = await owner.mutation(api.review.acceptHunks, {
+		await expect(
+			owner.mutation(api.review.acceptHunks, {
+				documentId,
+				branchId: branchId as Id<"reviewBranches">,
+				granularity: "word",
+				acceptedHunks: [0],
+			}),
+		).rejects.toMatchObject({ data: { code: "review_validation_required" } });
+
+		const res = await owner.action(api.ai.review.acceptHunks, {
 			documentId,
 			branchId: branchId as Id<"reviewBranches">,
 			granularity: "word",

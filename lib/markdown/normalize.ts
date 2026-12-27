@@ -9,8 +9,6 @@ import { addsHeader, hasHeader } from "./frontmatter";
 import { readTree } from "./parse";
 import { stringifyMdast, writeBeforeNext } from "./serialize";
 
-let normal: KnownText | null = null;
-
 function writeChange(
 	known: KnownText,
 	markdown: string,
@@ -31,17 +29,22 @@ function writeChange(
 	return null;
 }
 
-/** Round-trip through the canonical pipeline. */
-export function normalizeMarkdown(markdown: string): string {
-	const root = readTree(markdown);
-	if (normal?.markdown === markdown) return markdown;
-	const starts = blockStarts(root);
-	const written =
-		(normal && writeChange(normal, markdown, root, starts)) ??
-		stringifyMdast(root);
-	if (written === markdown) normal = { markdown, starts };
-	return written;
+export function createMarkdownNormalizer() {
+	let normal: KnownText | null = null;
+	return (markdown: string): string => {
+		const root = readTree(markdown);
+		if (normal?.markdown === markdown) return markdown;
+		const starts = blockStarts(root);
+		const written =
+			(normal && writeChange(normal, markdown, root, starts)) ??
+			stringifyMdast(root);
+		if (written === markdown) normal = { markdown, starts };
+		return written;
+	};
 }
+
+/** Round-trip through the canonical pipeline. */
+export const normalizeMarkdown = createMarkdownNormalizer();
 
 export function startsHeader(old: string, written: string): boolean {
 	if (/^\p{L}/u.test(written)) return false;

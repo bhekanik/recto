@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation } from "convex/react";
+import { useAction, useMutation } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Check, GitBranch, X } from "lucide-react";
 import {
@@ -22,6 +22,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { AI_REVIEWER_AUTHOR_ID } from "@/lib/ai/review";
 import { timeFmt } from "@/lib/format";
 import { groupHunks, withoutUnchangedFrontmatter } from "@/lib/history/diff";
 import { useLiveQuery } from "@/lib/live-query/use-live-query";
@@ -85,6 +86,8 @@ export function ReviewSurface({
 	const { data: branches } = branchList;
 	const acceptBranch = useMutation(api.review.acceptBranch);
 	const acceptHunks = useMutation(api.review.acceptHunks);
+	const acceptAiBranch = useAction(api.ai.review.acceptBranch);
+	const acceptAiHunks = useAction(api.ai.review.acceptHunks);
 	const rejectBranch = useMutation(api.review.rejectBranch);
 
 	const {
@@ -259,7 +262,9 @@ export function ReviewSurface({
 											pending={pending}
 											onAccept={(reviewed) =>
 												void resolve(() =>
-													acceptBranch({
+													(branch.reviewerUserId === AI_REVIEWER_AUTHOR_ID
+														? acceptAiBranch
+														: acceptBranch)({
 														documentId,
 														branchId: branch._id,
 														reviewed,
@@ -269,7 +274,9 @@ export function ReviewSurface({
 											onReject={() => void handleReject(branch._id)}
 											onAcceptHunks={(reviewed, selection) =>
 												void resolve(() =>
-													acceptHunks({
+													(branch.reviewerUserId === AI_REVIEWER_AUTHOR_ID
+														? acceptAiHunks
+														: acceptHunks)({
 														documentId,
 														branchId: branch._id,
 														reviewed,
