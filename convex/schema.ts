@@ -76,7 +76,11 @@ export default defineSchema({
 	})
 		.index("by_user", ["userId"])
 		.index("by_user_updated", ["userId", "updatedAt"])
-		.index("by_user_uuid", ["userId", "documentUuid"]),
+		.index("by_user_uuid", ["userId", "documentUuid"])
+		.searchIndex("search_body", {
+			searchField: "markdown",
+			filterFields: ["userId"],
+		}),
 
 	documentSummaries: defineTable({
 		documentId: v.id("documents"),

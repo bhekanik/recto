@@ -37,6 +37,13 @@ export async function storedDocumentOwner(
 	return (await findOwner(ctx, documentId))?.userId ?? null;
 }
 
+export async function storedDocumentTitle(
+	ctx: QueryCtx,
+	documentId: Id<"documents">,
+): Promise<string | null> {
+	return (await findSummary(ctx, documentId))?.title ?? null;
+}
+
 export async function syncDocumentSummary(
 	ctx: MutationCtx,
 	doc: Doc<"documents">,

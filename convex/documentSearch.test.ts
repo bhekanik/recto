@@ -196,3 +196,64 @@ it("refuses shared documents while the owner is deleting their account, while ke
 		}),
 	).toEqual({ ids: [suggesterOwn.documentId], checked: 2 });
 });
+
+it("short-circuits documentMatcher on title matches without scanning the body", () => {
+	const match = documentMatcher("  CAFÉ\tdraft ");
+	let readBody = false;
+	const doc = {
+		title: "Draft Cafe\u0301",
+		get markdown() {
+			readBody = true;
+			return "unused";
+		},
+	};
+	expect(match(doc.title)).toBe(true);
+	expect(readBody).toBe(false);
+	expect(match("Draft", "Cafe\u0301 noir")).toBe(true);
+	expect(match("Draft", "plain")).toBe(false);
+});
+
+it("searches owned documents via the body search index and isolates users", async () => {
+	const t = limitedBackend();
+	const matchBody = await createDraft(t, "Cafe\u0301 xylophone_needle", OWNER);
+	const matchTitle = await createDraft(t, "unrelated text", OWNER);
+	const miss = await createDraft(t, "nothing here", OWNER);
+	await createDraft(t, "xylophone_needle secret", STRANGER);
+
+	const owner = t.withIdentity(OWNER);
+	const stranger = t.withIdentity(STRANGER);
+	await owner.mutation(api.documents.rename, {
+		documentId: matchTitle.documentId,
+		title: "Xylophone Notes",
+	});
+
+	const byBody = await owner.query(api.review.searchOwnedDocuments, {
+		text: "xylophone_needle",
+	});
+	expect(byBody).toEqual({ ids: [matchBody.documentId], complete: true });
+
+	const acrossTitleAndBody = await owner.query(
+		api.review.searchOwnedDocuments,
+		{ text: "  CAFÉ\tDraF " },
+	);
+	expect(acrossTitleAndBody).toEqual({
+		ids: [matchBody.documentId],
+		complete: true,
+	});
+
+	const byTitleOnly = await owner.query(api.review.searchOwnedDocuments, {
+		text: "xylophone notes",
+	});
+	expect(byTitleOnly).toEqual({ ids: [matchTitle.documentId], complete: true });
+
+	const strangerHits = await stranger.query(api.review.searchOwnedDocuments, {
+		text: "xylophone_needle",
+	});
+	expect(strangerHits.ids).not.toContain(matchBody.documentId);
+	expect(strangerHits.ids).not.toContain(miss.documentId);
+	expect(strangerHits.ids).toHaveLength(1);
+
+	await expect(
+		owner.query(api.review.searchOwnedDocuments, { text: "\u0301" }),
+	).rejects.toThrow("Invalid document search");
+});

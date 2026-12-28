@@ -138,14 +138,18 @@ function useDocumentSearch(
 		const words = searchWords(text);
 		const matches = documentMatcher(text);
 		const hits = new Set<Id<"documents">>();
-		const pending: Id<"documents">[] = [];
+		const pendingOwned = new Set<Id<"documents">>();
+		const pendingShared: Id<"documents">[] = [];
 		if (words.length > 0) {
 			for (const { row, local } of candidates) {
 				if (matches(row.label, local)) hits.add(row.id);
-				else if (local === undefined) pending.push(row.id);
+				else if (local === undefined) {
+					if (row.owned) pendingOwned.add(row.id);
+					else pendingShared.push(row.id);
+				}
 			}
 		}
-		return { hits, pending, text, attempt };
+		return { hits, pendingOwned, pendingShared, text, attempt };
 	}, [candidates, text, attempt]);
 	const [result, setResult] = useState<{
 		search: typeof search;
@@ -153,15 +157,27 @@ function useDocumentSearch(
 		failed: boolean;
 	}>();
 	useEffect(() => {
-		if (!search.pending.length) return;
+		if (!search.pendingOwned.size && !search.pendingShared.length) return;
 		let cancelled = false;
 		const timer = setTimeout(async () => {
 			const ids = new Set(search.hits);
 			try {
-				for (let start = 0; start < search.pending.length; ) {
+				if (search.pendingOwned.size > 0) {
+					const owned = await client.query(api.review.searchOwnedDocuments, {
+						text: search.text,
+					});
+					if (cancelled) return;
+					for (const id of owned.ids) {
+						if (search.pendingOwned.has(id)) ids.add(id);
+					}
+				}
+				for (let start = 0; start < search.pendingShared.length; ) {
 					const batch = await client.query(api.review.searchDocuments, {
 						text: search.text,
-						documentIds: search.pending.slice(start, start + SEARCH_BATCH_SIZE),
+						documentIds: search.pendingShared.slice(
+							start,
+							start + SEARCH_BATCH_SIZE,
+						),
 					});
 					if (cancelled) return;
 					for (const id of batch.ids) ids.add(id);
@@ -178,7 +194,9 @@ function useDocumentSearch(
 		};
 	}, [client, search]);
 	const current = result?.search === search ? result : null;
-	const searching = search.pending.length > 0 && !current;
+	const searching =
+		(search.pendingOwned.size > 0 || search.pendingShared.length > 0) &&
+		!current;
 	const ids = current?.ids ?? search.hits;
 	const rows = useMemo(() => {
 		if (!text) return library;

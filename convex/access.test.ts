@@ -94,6 +94,7 @@ review.reportComment              refused    refused    writes     writes     st
 review.reviewerAppend             refused    refused    refused    writes     writes
 review.revokeShare                refused    refused    refused    refused    writes
 review.searchDocuments            refused    ok         ok         ok         ok
+review.searchOwnedDocuments       refused    ok         ok         ok         ok
 review.setCommentResolved         refused    refused    refused    refused    writes
 settings.get                      refused    empty      empty      empty      reads
 settings.save                     refused    ok         ok         ok         writes
@@ -278,6 +279,9 @@ const ARGUMENTS: Record<string, (world: World) => Arguments> = {
 	"review.revokeShare": ({ shareId }) => ({ shareId }),
 	"review.searchDocuments": ({ documentId }) => ({
 		documentIds: [documentId],
+		text: SECRET,
+	}),
+	"review.searchOwnedDocuments": () => ({
 		text: SECRET,
 	}),
 	"review.setCommentResolved": (world) => ({ ...note(world), resolved: true }),
