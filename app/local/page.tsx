@@ -5,6 +5,7 @@ import { AskHost } from "@/components/ask-host";
 import { Segmented } from "@/components/segmented";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { LoadFailed } from "@/components/workspace/editor-loading";
 import type { CodeMirrorEditorHandle } from "@/lib/editor/codemirror/editor";
 import { FORMAT_EVENT, type FormatEventDetail } from "@/lib/editor/format";
 import {
@@ -25,6 +26,9 @@ import {
 	saveLocalFile,
 } from "@/lib/local/file";
 import { MODE_RING, type Mode, modeToLabel } from "@/lib/modes/types";
+
+const LOAD_ERROR =
+	"Could not load the editor. Check your connection and try again.";
 
 type Picker = (options: {
 	types: { description: string; accept: Record<string, string[]> }[];
@@ -50,28 +54,34 @@ export default function LocalPage() {
 	const saved = useRef(0);
 	const original = useRef("");
 	const [generation, setGeneration] = useState(0);
+	const [loadFailed, setLoadFailed] = useState(false);
+	const [loadAttempt, setLoadAttempt] = useState(0);
 	const codeModule = useLazyModule(codeEditor);
 	const richModule = useLazyModule(richEditor);
 	const previewModule = useLazyModule(previewPane);
 
 	useEffect(() => {
-		if (!file) return;
+		if (!file || loadAttempt < 0) return;
 		let active = true;
+		setLoadFailed(false);
+		setMessage((current) => (current === LOAD_ERROR ? "" : current));
 		void editorForMode(mode)
 			.load()
 			.then(() => {
-				if (active) void loadEditors();
+				if (!active) return;
+				setLoadFailed(false);
+				setMessage((current) => (current === LOAD_ERROR ? "" : current));
+				void loadEditors();
 			})
 			.catch(() => {
-				if (active)
-					setMessage(
-						"Could not load the editor. Check your connection and try again.",
-					);
+				if (!active) return;
+				setLoadFailed(true);
+				setMessage(LOAD_ERROR);
 			});
 		return () => {
 			active = false;
 		};
-	}, [file, mode]);
+	}, [file, mode, loadAttempt]);
 
 	useLayoutEffect(() => {
 		if (mode === "rich" && file && richModule)
@@ -317,6 +327,11 @@ export default function LocalPage() {
 								markdown={file.text}
 								className="recto-preview mx-auto max-w-3xl p-6"
 							/>
+						) : loadFailed ? (
+							<LoadFailed
+								title="This view did not load"
+								onRetry={() => setLoadAttempt((value) => value + 1)}
+							/>
 						) : (
 							<div className="p-6 text-sm text-muted-foreground">
 								Loading preview…
@@ -329,6 +344,11 @@ export default function LocalPage() {
 								className="milkdown"
 								localHistory
 								onChange={edit}
+							/>
+						) : loadFailed ? (
+							<LoadFailed
+								title="This view did not load"
+								onRetry={() => setLoadAttempt((value) => value + 1)}
 							/>
 						) : (
 							<div className="p-6 text-sm text-muted-foreground">
@@ -343,6 +363,11 @@ export default function LocalPage() {
 							spellcheck={false}
 							className="codemirror h-full font-mono"
 							onChange={edit}
+						/>
+					) : loadFailed ? (
+						<LoadFailed
+							title="This view did not load"
+							onRetry={() => setLoadAttempt((value) => value + 1)}
 						/>
 					) : (
 						<div className="p-6 text-sm text-muted-foreground">

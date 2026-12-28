@@ -184,6 +184,7 @@ export function locateAnchor(
 	if (!quote) return null;
 
 	if (
+		Number.isInteger(offsetHint) &&
 		prefix.length <= CONTEXT_LEN &&
 		suffix.length <= CONTEXT_LEN &&
 		offsetHint >= prefix.length &&
