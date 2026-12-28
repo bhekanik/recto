@@ -309,4 +309,68 @@ struct GuestReviewTests {
         try await waitFor { reopened.storage != nil }
         #expect(reopened.storage?.markdown == "Flushed edit")
     }
+
+    @Test("Reverting to savedMarkdown clears the backup after debounce and on flush without synchronous comparison on MainActor")
+    func revertClearsBackupAfterDebounceAndOnFlush() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "guest-revert-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func backupFiles() -> [String] {
+            (try? FileManager.default.subpathsOfDirectory(atPath: dir.path))?.filter { path in
+                var isDir: ObjCBool = false
+                let full = dir.appending(path: path).path
+                return FileManager.default.fileExists(atPath: full, isDirectory: &isDir) && !isDir.boolValue
+            } ?? []
+        }
+
+        let api = await prepare("suggester")
+        let review = GuestReview(documentId: "doc-revert", userId: "one", api: api, directory: dir)
+        review.open()
+        defer { review.stop() }
+        try await waitFor { review.storage != nil }
+
+        review.storage?.markdown = "Temporary edit"
+        review.changed()
+        try await waitFor { backupFiles().count == 1 }
+
+        review.storage?.markdown = "Merged suggestion"
+        review.changed()
+        #expect(backupFiles().count == 1)
+        try await waitFor { backupFiles().isEmpty }
+        #expect(review.backupError == nil)
+
+        review.storage?.markdown = "Another edit"
+        review.changed()
+        try await waitFor { backupFiles().count == 1 }
+
+        review.storage?.markdown = "Merged suggestion"
+        review.changed()
+        review.flushBackup()
+        #expect(backupFiles().isEmpty)
+        #expect(review.backupError == nil)
+
+        let largeBody = String(repeating: "a", count: 500_000)
+        let largeSeed = #"""
+        {"title":"Large","markdown":"Owner","baseNodeId":"owner","suggestions":{
+            "markdown":"\#(largeBody)","baseNodeId":"rebased","baseMarkdown":"Owner"}}
+        """#
+        let largeAPI = ScriptedAPI()
+        await largeAPI.respond(ConvexFunction.reviewDocumentShareState, json: #"{"role":"suggester"}"#)
+        await largeAPI.respond(ConvexFunction.reviewGetReviewerDocument, json: largeSeed)
+        await largeAPI.respond(ConvexFunction.reviewListComments, json: "[]")
+        let largeReview = GuestReview(documentId: "doc-large", userId: "one", api: largeAPI, directory: dir)
+        largeReview.open()
+        defer { largeReview.stop() }
+        try await waitFor { largeReview.storage != nil }
+        largeReview.storage?.markdown = String(repeating: "a", count: 499_999) + "b"
+
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            for _ in 0..<25 {
+                largeReview.changed()
+            }
+        }
+        #expect(elapsed < .milliseconds(250))
+        #expect(backupFiles().isEmpty)
+    }
 }

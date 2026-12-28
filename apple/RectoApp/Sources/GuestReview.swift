@@ -105,6 +105,10 @@ final class GuestReview {
         }
     }
 
+    nonisolated private static func sameUTF8(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.utf8.count == rhs.utf8.count && lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
     nonisolated private static func writeBackup(_ backup: Backup, to url: URL) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
@@ -143,7 +147,7 @@ final class GuestReview {
         backupTask = nil
         guard role == .suggester, conflictingDraft == nil, let storage else { return }
         let text = storage.markdown
-        guard sending || !text.utf8.elementsEqual(savedMarkdown.utf8) else {
+        guard sending || !Self.sameUTF8(text, savedMarkdown) else {
             removeBackup()
             return
         }
@@ -159,12 +163,7 @@ final class GuestReview {
     }
 
     private func scheduleBackup() {
-        guard role == .suggester, conflictingDraft == nil, let storage else { return }
-        let text = storage.markdown
-        guard sending || !text.utf8.elementsEqual(savedMarkdown.utf8) else {
-            removeBackup()
-            return
-        }
+        guard role == .suggester, conflictingDraft == nil, storage != nil else { return }
         backupTask?.cancel()
         backupGeneration &+= 1
         let expectedGeneration = backupGeneration
@@ -176,25 +175,28 @@ final class GuestReview {
                   let liveStorage = self.storage else { return }
             let latestText = liveStorage.markdown
             let latestOriginal = self.savedMarkdown
-            guard self.sending || !latestText.utf8.elementsEqual(latestOriginal.utf8) else {
-                self.removeBackup()
-                return
-            }
-            let backup = Backup(original: latestOriginal, text: latestText)
-            let wrote: Bool = await withCheckedContinuation { continuation in
+            let isSending = self.sending
+            let errorMessage: String? = await withCheckedContinuation { continuation in
                 self.backupQueue.async {
-                    do {
-                        try Self.writeBackup(backup, to: url)
-                        continuation.resume(returning: true)
-                    } catch {
-                        continuation.resume(returning: false)
+                    if !isSending && Self.sameUTF8(latestText, latestOriginal) {
+                        do {
+                            try Self.deleteBackup(at: url)
+                            continuation.resume(returning: nil)
+                        } catch {
+                            continuation.resume(returning: "Recto couldn’t clear the local copy of your suggestions.")
+                        }
+                    } else {
+                        do {
+                            try Self.writeBackup(Backup(original: latestOriginal, text: latestText), to: url)
+                            continuation.resume(returning: nil)
+                        } catch {
+                            continuation.resume(returning: "Recto couldn’t save these suggestions on this Mac. Send them before closing.")
+                        }
                     }
                 }
             }
             guard !Task.isCancelled, self.backupGeneration == expectedGeneration else { return }
-            self.backupError = wrote
-                ? nil
-                : "Recto couldn’t save these suggestions on this Mac. Send them before closing."
+            self.backupError = errorMessage
         }
     }
 
@@ -203,9 +205,9 @@ final class GuestReview {
         do {
             let data = try backupQueue.sync { try Data(contentsOf: url) }
             let backup = try JSONDecoder().decode(Backup.self, from: data)
-            if backup.text.utf8.elementsEqual(savedMarkdown.utf8) {
+            if Self.sameUTF8(backup.text, savedMarkdown) {
                 removeBackup()
-            } else if backup.original.utf8.elementsEqual(savedMarkdown.utf8) {
+            } else if Self.sameUTF8(backup.original, savedMarkdown) {
                 return backup.text
             } else {
                 conflictingDraft = backup.text
@@ -229,7 +231,7 @@ final class GuestReview {
 
     var hasChanges: Bool {
         guard role == .suggester, let storage else { return false }
-        return retryNode != nil || !storage.markdown.utf8.elementsEqual(savedMarkdown.utf8)
+        return retryNode != nil || !Self.sameUTF8(storage.markdown, savedMarkdown)
     }
 
     func open() {
@@ -311,7 +313,7 @@ final class GuestReview {
         sending = true
         saveError = nil
         let text = storage.markdown
-        let nodeId = retryNode.flatMap { $0.text.utf8.elementsEqual(text.utf8) ? $0.id : nil } ?? UUID().uuidString
+        let nodeId = retryNode.flatMap { Self.sameUTF8($0.text, text) ? $0.id : nil } ?? UUID().uuidString
         retryNode = (text, nodeId)
         let patch = computePatch(baseMarkdown, text).encoded
         let snapshot = nodesSinceSnapshot + 1 >= snapshotEveryN && patch.utf8.count + text.utf8.count <= 950_000
@@ -334,7 +336,7 @@ final class GuestReview {
             guard self.storage === storage else { return }
             sending = false
             if let refusal = error as? RemoteCallError, refusal.code != nil { retryNode = nil }
-            if !storage.markdown.utf8.elementsEqual(text.utf8) { changed() }
+            if !Self.sameUTF8(storage.markdown, text) { changed() }
             saveError = refusalMessage(error, otherwise: "Recto couldn’t send your suggestions. Try again.")
         }
     }
