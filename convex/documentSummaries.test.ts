@@ -95,26 +95,38 @@ it("lists every document while the backfill runs and after it ends", async () =>
 it("repairs everything an older backend changed, and lists the documents meanwhile", async () => {
 	const t = convexTest(schema, modules);
 	const owner = t.withIdentity(OWNER);
-	const { documentId: deleted } = await owner.mutation(
-		api.documents.create,
-		{},
-	);
-	const { documentId: renamed } = await owner.mutation(
-		api.documents.create,
-		{},
-	);
+	const { documentId: deleted } = await owner.mutation(api.documents.create, {
+		title: "Café Deleted",
+	});
+	const { documentId: renamed } = await owner.mutation(api.documents.create, {
+		title: "Café Renamed",
+	});
 	for (let index = 0; index < 70; index += 1) await legacyDocument(t, index);
 	await resume(t);
 	await finish(t);
 	await t.run(async (ctx) => {
 		await ctx.db.delete(deleted);
-		await ctx.db.patch(renamed, { title: "Saved by old code" });
-		for (const table of ["documentSummaries", "documentOwners"] as const) {
+		await ctx.db.patch(renamed, { title: "Café saved by old code" });
+		for (const table of [
+			"documentSummaries",
+			"documentAccentedIndex",
+			"documentOwners",
+		] as const) {
 			const row = await ctx.db
 				.query(table)
 				.withIndex("by_document", (q) => q.eq("documentId", renamed))
 				.unique();
 			if (row) await ctx.db.patch(row._id, { userId: REVIEWER.subject });
+		}
+		const summary = await ctx.db
+			.query("documentSummaries")
+			.withIndex("by_document", (q) => q.eq("documentId", renamed))
+			.unique();
+		if (summary) {
+			await ctx.db.patch(summary._id, {
+				accentedTokens: "legacy",
+				accentedIndexed: undefined,
+			});
 		}
 	});
 	await legacyDocument(t, 70);
@@ -136,8 +148,20 @@ it("repairs everything an older backend changed, and lists the documents meanwhi
 		await t.run(async (ctx) => [
 			(await ctx.db.query("documentSummaries").collect()).length,
 			(await ctx.db.query("documentOwners").collect()).length,
+			(await ctx.db.query("documentAccentedIndex").collect()).map((row) => ({
+				documentId: row.documentId,
+				userId: row.userId,
+			})),
 		]),
-	).toEqual([72, 72]);
+	).toEqual([72, 72, [{ documentId: renamed, userId: OWNER.subject }]]);
+	const repairedSummary = await t.run((ctx) =>
+		ctx.db
+			.query("documentSummaries")
+			.withIndex("by_document", (q) => q.eq("documentId", renamed))
+			.unique(),
+	);
+	expect(repairedSummary?.accentedTokens).toBeUndefined();
+	expect(repairedSummary?.accentedIndexed).toBe(true);
 });
 
 it("always starts a new chain on restart, and stops the older one", async () => {
@@ -232,8 +256,22 @@ it("matches the documents after every kind of write", async () => {
 	});
 	expect(await check()).toMatchObject({ wordCount: 0 });
 
-	await owner.mutation(api.documents.rename, { documentId, title: "Named" });
-	expect(await check()).toMatchObject({ title: "Named", titleMode: "manual" });
+	await owner.mutation(api.documents.rename, {
+		documentId,
+		title: "Named Café",
+	});
+	expect(await check()).toMatchObject({
+		title: "Named Café",
+		titleMode: "manual",
+	});
+	expect(
+		await t.run((ctx) =>
+			ctx.db
+				.query("documentAccentedIndex")
+				.withIndex("by_document", (q) => q.eq("documentId", documentId))
+				.unique(),
+		),
+	).not.toBeNull();
 
 	await owner.mutation(api.review.addShare, {
 		documentId,
@@ -263,4 +301,7 @@ it("matches the documents after every kind of write", async () => {
 			),
 		),
 	).toEqual([other.documentId]);
+	expect(
+		await t.run((ctx) => ctx.db.query("documentAccentedIndex").collect()),
+	).toEqual([]);
 });

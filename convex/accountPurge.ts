@@ -369,6 +369,7 @@ export const purgeData = internalMutation({
 				.withIndex("by_user_updated", (q) => q.eq("userId", userId)),
 		);
 		for (const table of [
+			"documentAccentedIndex",
 			"documentOwners",
 			"writingStats",
 			"legacyUploadGrants",

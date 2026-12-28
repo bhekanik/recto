@@ -547,11 +547,13 @@ export const migrateUserOwnership = internalMutation({
 	args: {
 		fromUserId: v.string(),
 		toUserId: v.string(),
+		toEmail: v.optional(v.string()),
 		limit: v.optional(v.number()),
 	},
 	handler: async (ctx, args) => {
 		const fromUserId = args.fromUserId.trim();
 		const toUserId = args.toUserId.trim();
+		const normalizedToEmail = args.toEmail?.trim().toLowerCase() || undefined;
 		if (!fromUserId || !toUserId) {
 			throw new Error("Both fromUserId and toUserId are required");
 		}
@@ -597,6 +599,19 @@ export const migrateUserOwnership = internalMutation({
 				await ctx.db
 					.query("documentSummaries")
 					.withIndex("by_user_updated", (q) => q.eq("userId", fromUserId))
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.patch(row._id, { userId: toUserId });
+				migrated += 1;
+			}
+		}
+
+		if (remaining > 0) {
+			const rows = take(
+				await ctx.db
+					.query("documentAccentedIndex")
+					.withIndex("by_user", (q) => q.eq("userId", fromUserId))
 					.take(remaining),
 			);
 			for (const row of rows) {
@@ -981,7 +996,13 @@ export const migrateUserOwnership = internalMutation({
 					.take(remaining),
 			);
 			for (const row of rows) {
-				if (row.granteeUserId === toUserId) {
+				const isSelfShare =
+					row.granteeUserId === toUserId ||
+					(normalizedToEmail !== undefined &&
+						row.granteeEmail === normalizedToEmail &&
+						(row.granteeUserId === undefined ||
+							row.granteeUserId === toUserId));
+				if (isSelfShare) {
 					await ctx.db.delete(row._id);
 					deletedDuplicates += 1;
 					continue;
@@ -1008,6 +1029,30 @@ export const migrateUserOwnership = internalMutation({
 				}
 				await ctx.db.patch(row._id, { granteeUserId: toUserId });
 				migrated += 1;
+			}
+		}
+
+		if (remaining > 0 && normalizedToEmail !== undefined) {
+			const rows = take(
+				await ctx.db
+					.query("documentShares")
+					.withIndex("by_grantee_email", (q) =>
+						q.eq("granteeEmail", normalizedToEmail),
+					)
+					.filter((q) =>
+						q.and(
+							q.eq(q.field("ownerUserId"), toUserId),
+							q.or(
+								q.eq(q.field("granteeUserId"), undefined),
+								q.eq(q.field("granteeUserId"), toUserId),
+							),
+						),
+					)
+					.take(remaining),
+			);
+			for (const row of rows) {
+				await ctx.db.delete(row._id);
+				deletedDuplicates += 1;
 			}
 		}
 

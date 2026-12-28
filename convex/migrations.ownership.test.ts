@@ -26,7 +26,7 @@ it("migrates every user-owned table across bounded passes and preserves reads", 
 	const oldClient = t.withIdentity(OLD_OWNER);
 	const { documentId, rootNodeId } = await oldClient.mutation(
 		api.documents.create,
-		{ title: "Draft" },
+		{ title: "Café Draft" },
 	);
 	await oldClient.mutation(api.settings.save, {
 		json: JSON.stringify({ theme: "paper" }),
@@ -267,6 +267,14 @@ it("migrates every user-owned table across bounded passes and preserves reads", 
 				q.eq("granteeUserId", NEW_OWNER.subject),
 			)
 			.collect(),
+		oldAccented: await ctx.db
+			.query("documentAccentedIndex")
+			.withIndex("by_user", (q) => q.eq("userId", OLD_OWNER.subject))
+			.collect(),
+		newAccented: await ctx.db
+			.query("documentAccentedIndex")
+			.withIndex("by_user", (q) => q.eq("userId", NEW_OWNER.subject))
+			.collect(),
 	}));
 	expect(state.node?.authorUserId).toBe(NEW_OWNER.subject);
 	expect(state.node?.origin).toBe(`review:${NEW_OWNER.subject}`);
@@ -275,6 +283,8 @@ it("migrates every user-owned table across bounded passes and preserves reads", 
 	expect(state.stats.map((row) => row.words)).toEqual([420]);
 	expect(state.sharesAsOwner).toHaveLength(1);
 	expect(state.sharesAsGrantee).toHaveLength(1);
+	expect(state.oldAccented).toHaveLength(0);
+	expect(state.newAccented.map((row) => row.documentId)).toEqual([documentId]);
 
 	const second = await t.mutation(internal.migrations.migrateUserOwnership, {
 		fromUserId: OLD_OWNER.subject,
@@ -353,4 +363,86 @@ it("refuses to migrate when either user has an active deletion tombstone", async
 			toUserId: NEW_OWNER.subject,
 		}),
 	).rejects.toThrow("account deletion is active");
+});
+
+it("removes unresolved email-only self-shares when toEmail is provided while keeping third-party shares", async () => {
+	const t = convexTest(schema, modules);
+	const oldClient = t.withIdentity(OLD_OWNER);
+	const { documentId: selfOnlyDoc } = await oldClient.mutation(
+		api.documents.create,
+		{ title: "Self invite" },
+	);
+	const { documentId: mixedDoc } = await oldClient.mutation(
+		api.documents.create,
+		{ title: "Mixed invites" },
+	);
+	await oldClient.mutation(api.review.addShare, {
+		documentId: selfOnlyDoc,
+		email: NEW_OWNER.email,
+		role: "commenter",
+	});
+	await oldClient.mutation(api.review.addShare, {
+		documentId: mixedDoc,
+		email: OTHER.email,
+		role: "suggester",
+	});
+	await t.run(async (ctx) => {
+		await ctx.db.insert("documentShares", {
+			documentId: mixedDoc,
+			ownerUserId: OLD_OWNER.subject,
+			granteeEmail: NEW_OWNER.email,
+			granteeUserId: OTHER.subject,
+			role: "commenter",
+			createdAt: 10,
+		});
+		await ctx.db.insert("documentShares", {
+			documentId: selfOnlyDoc,
+			ownerUserId: NEW_OWNER.subject,
+			granteeEmail: NEW_OWNER.email,
+			role: "commenter",
+			createdAt: 11,
+		});
+	});
+
+	let done = false;
+	for (let pass = 0; pass < 10 && !done; pass += 1) {
+		const step = await t.mutation(internal.migrations.migrateUserOwnership, {
+			fromUserId: OLD_OWNER.subject,
+			toUserId: NEW_OWNER.subject,
+			toEmail: "  NEW@Example.COM ",
+		});
+		done = step.done;
+	}
+	expect(done).toBe(true);
+
+	const newClient = t.withIdentity(NEW_OWNER);
+	expect(
+		await newClient.query(api.review.documentShareState, {
+			documentId: selfOnlyDoc,
+		}),
+	).toEqual({ role: "owner", shareCount: 0, shared: false });
+	const remainingShares = await t.run((ctx) =>
+		ctx.db.query("documentShares").collect(),
+	);
+	expect(
+		remainingShares.map((row) => ({
+			documentId: row.documentId,
+			ownerUserId: row.ownerUserId,
+			granteeEmail: row.granteeEmail,
+			granteeUserId: row.granteeUserId,
+		})),
+	).toEqual([
+		{
+			documentId: mixedDoc,
+			ownerUserId: NEW_OWNER.subject,
+			granteeEmail: OTHER.email,
+			granteeUserId: undefined,
+		},
+		{
+			documentId: mixedDoc,
+			ownerUserId: NEW_OWNER.subject,
+			granteeEmail: NEW_OWNER.email,
+			granteeUserId: OTHER.subject,
+		},
+	]);
 });

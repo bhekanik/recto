@@ -91,11 +91,20 @@ export default defineSchema({
 		updatedAt: v.number(),
 		documentUuid: v.optional(v.string()),
 		accentedTokens: v.optional(v.string()),
+		accentedIndexed: v.optional(v.boolean()),
 		accentedOverflow: v.optional(v.boolean()),
 		staleMarkdown: v.optional(v.boolean()),
 	})
 		.index("by_document", ["documentId"])
-		.index("by_user_updated", ["userId", "updatedAt"])
+		.index("by_user_updated", ["userId", "updatedAt"]),
+
+	documentAccentedIndex: defineTable({
+		documentId: v.id("documents"),
+		userId: v.string(),
+		accentedTokens: v.string(),
+	})
+		.index("by_document", ["documentId"])
+		.index("by_user", ["userId"])
 		.searchIndex("search_accented", {
 			searchField: "accentedTokens",
 			filterFields: ["userId"],
