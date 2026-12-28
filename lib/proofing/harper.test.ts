@@ -2,7 +2,11 @@
 import { slimBinaryInlined } from "harper.js/slimBinaryInlined";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { createProofreader, type Proofreader } from "./harper";
+import {
+	createProofreader,
+	isTechnicalToken,
+	type Proofreader,
+} from "./harper";
 import type { CheckOptions } from "./types";
 
 const OPTIONS: CheckOptions = {
@@ -153,5 +157,23 @@ describe("spelling and grammar", () => {
 			OPTIONS,
 		);
 		expect(result).toEqual({ state: "not-english", issues: [] });
+	});
+
+	it.each([
+		["CodeMirror", "CodeMirror", true],
+		["v2", "v2", true],
+		["Open x.vercel.app now", "vercel", true],
+		["Run Next.js today", "Next.", true],
+		["Ping @alice today", "alice", true],
+		["Check #release now", "release", true],
+		["See foo_bar here", "bar", true],
+		["Read a/b\\c now", "b", true],
+		["The quuxblarg\u00a0foo.bar", "quuxblarg", false],
+		["The quuxblarg wrote prose", "quuxblarg", false],
+	])("classifies technical tokens accurately for %j (%j)", (markdown, token, expected) => {
+		const from = markdown.indexOf(token);
+		expect(isTechnicalToken(markdown, from, from + token.length)).toBe(
+			expected,
+		);
 	});
 });

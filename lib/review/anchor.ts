@@ -180,8 +180,19 @@ export function locateAnchor(
 	markdown: string,
 	anchor: CommentAnchor,
 ): AnchorRange | null {
-	const { quote } = anchor;
+	const { quote, prefix, suffix, offsetHint } = anchor;
 	if (!quote) return null;
+
+	if (
+		prefix.length <= CONTEXT_LEN &&
+		suffix.length <= CONTEXT_LEN &&
+		offsetHint >= prefix.length &&
+		markdown.startsWith(quote, offsetHint) &&
+		markdown.startsWith(prefix, offsetHint - prefix.length) &&
+		markdown.startsWith(suffix, offsetHint + quote.length)
+	) {
+		return { from: offsetHint, to: offsetHint + quote.length };
+	}
 
 	const occurrences = allOccurrences(markdown, quote);
 
