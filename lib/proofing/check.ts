@@ -19,7 +19,7 @@ export async function runStyle(
 	isWanted: () => Promise<boolean> = async () => true,
 ): Promise<StyleResult> {
 	const { stats, issues } = measureReadability(markdown, options.audience);
-	if (!options.style) return { stats, issues: [] };
+	if (!options.style || options.isOtherLanguage) return { stats, issues: [] };
 	return {
 		stats,
 		issues: [
@@ -124,8 +124,8 @@ export function toResult(
 	style: StyleResult,
 	engine: CorrectnessEngine,
 ): CheckResult {
-	if (engine.state === "not-english")
-		return { issues: [], stats: style.stats, engine: engine.state };
+	if (options.isOtherLanguage || engine.state === "not-english")
+		return { issues: [], stats: style.stats, engine: "not-english" };
 	return {
 		issues: combineIssues(
 			markdown,

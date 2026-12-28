@@ -16,6 +16,7 @@ import {
 import {
 	documentMatcher,
 	SEARCH_BATCH_SIZE,
+	searchWords,
 } from "../lib/studio/document-search";
 import {
 	decodeWritingState,
@@ -85,6 +86,7 @@ const ACCEPTED_ORIGIN = "review-accept";
 const MAX_CONVEX_DOCUMENT_BYTES = 1_048_576;
 const MAX_REOPEN_EDIT_LENGTH = 250;
 const LIST_READ_RESERVE = 2 * 1024 * 1024;
+const SEARCH_READ_BUDGET = 4 * 1024 * 1024;
 const REPLY_REMOVAL_BATCH = 256;
 const MAX_EMAIL_LENGTH = 320;
 const MAX_USER_ID_LENGTH = 256;
@@ -294,15 +296,21 @@ export const searchDocuments = query({
 		await requireUserId(ctx);
 		if (
 			documentIds.length > SEARCH_BATCH_SIZE ||
-			!text.trim() ||
+			searchWords(text).length === 0 ||
 			text.length > 512
 		)
 			throw new Error("Invalid document search");
 		const matches = documentMatcher(text);
 		const ids: Id<"documents">[] = [];
 		let checked = 0;
+		let readableBytes = 0;
 		for (const id of documentIds) {
-			if (checked && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) break;
+			if (
+				checked &&
+				(readableBytes >= SEARCH_READ_BUDGET ||
+					!(await hasReadRoom(ctx, LIST_READ_RESERVE)))
+			)
+				break;
 			const access = await findDocumentAccess(ctx, id, "commenter");
 			if (access) {
 				const { doc } = access;
@@ -312,6 +320,7 @@ export const searchDocuments = query({
 					const path = await HistoryPath.open(ctx, id);
 					markdown = (await path.text(doc.currentNodeId)) ?? doc.markdown;
 				}
+				readableBytes += utf8Length(doc.title) + utf8Length(markdown);
 				if (matches(doc.title, markdown)) ids.push(id);
 			}
 			checked++;

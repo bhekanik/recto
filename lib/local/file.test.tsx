@@ -1,8 +1,14 @@
 import { redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
+import { redo as pmRedo, undo as pmUndo } from "@milkdown/prose/history";
+import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import LocalPage from "@/app/local/page";
+import {
+	MilkdownEditor,
+	type MilkdownEditorHandle,
+} from "@/lib/editor/milkdown";
 import { fileContents, readLocalFile, saveLocalFile } from "./file";
 
 afterEach(() => {
@@ -154,4 +160,198 @@ it("keeps edits made during a save dirty until the next save", async ({
 	button("Save").click();
 	await vi.waitFor(() => expect(guarded()).toBe(false));
 	expect(disk).toBe("abc");
+});
+
+it("supports local undo and redo in Rich mode only when localHistory is enabled", async ({
+	onTestFinished,
+}) => {
+	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+	const localRef = createRef<MilkdownEditorHandle>();
+	const cloudRef = createRef<MilkdownEditorHandle>();
+	const root = createRoot(
+		document.body.appendChild(document.createElement("div")),
+	);
+	onTestFinished(() => act(() => root.unmount()));
+
+	await act(async () => {
+		root.render(
+			<>
+				<MilkdownEditor ref={localRef} localHistory />
+				<MilkdownEditor ref={cloudRef} />
+			</>,
+		);
+	});
+
+	const localView = await vi.waitFor(
+		() => {
+			const mounted = localRef.current?.getPmView();
+			if (!mounted) throw new Error("not mounted");
+			return mounted;
+		},
+		{ timeout: 10_000 },
+	);
+	const cloudView = await vi.waitFor(
+		() => {
+			const mounted = cloudRef.current?.getPmView();
+			if (!mounted) throw new Error("not mounted");
+			return mounted;
+		},
+		{ timeout: 10_000 },
+	);
+
+	localRef.current?.seed("Hello world.\n", { programmatic: true });
+	cloudRef.current?.seed("Hello world.\n", { programmatic: true });
+
+	localView.dispatch(localView.state.tr.delete(1, 7));
+	expect(localView.state.doc.textContent).toBe("world.");
+
+	expect(pmUndo(localView.state, localView.dispatch)).toBe(true);
+	expect(localView.state.doc.textContent).toBe("Hello world.");
+	expect(pmRedo(localView.state, localView.dispatch)).toBe(true);
+	expect(localView.state.doc.textContent).toBe("world.");
+
+	const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+	localView.dom.dispatchEvent(
+		new KeyboardEvent("keydown", {
+			key: "z",
+			metaKey: mac,
+			ctrlKey: !mac,
+			bubbles: true,
+			cancelable: true,
+		}),
+	);
+	expect(localView.state.doc.textContent).toBe("Hello world.");
+
+	localView.dom.dispatchEvent(
+		new KeyboardEvent("keydown", {
+			key: "z",
+			metaKey: mac,
+			ctrlKey: !mac,
+			shiftKey: true,
+			bubbles: true,
+			cancelable: true,
+		}),
+	);
+	expect(localView.state.doc.textContent).toBe("world.");
+
+	cloudView.dispatch(cloudView.state.tr.delete(1, 7));
+	expect(pmUndo(cloudView.state, cloudView.dispatch)).toBe(false);
+	expect(cloudView.state.doc.textContent).toBe("world.");
+});
+
+it("applies SelectionToolbar Bold and Link on /local Rich mode and marks the file dirty", async ({
+	onTestFinished,
+}) => {
+	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+	const root = createRoot(
+		document.body.appendChild(document.createElement("div")),
+	);
+	onTestFinished(() => act(() => root.unmount()));
+
+	await act(async () => {
+		root.render(<LocalPage />);
+	});
+	const input = document.querySelector("input");
+	if (!input) throw new Error("Missing picker");
+	Object.defineProperty(input, "files", {
+		configurable: true,
+		value: [new File(["Hello world.\n"], "draft.md")],
+	});
+	await act(async () => {
+		input.dispatchEvent(new Event("change", { bubbles: true }));
+	});
+	await vi.waitFor(() =>
+		expect(view().state.doc.toString()).toBe("Hello world.\n"),
+	);
+
+	await act(async () => {
+		button("Rich text").click();
+	});
+	await vi.waitFor(
+		() => {
+			if (
+				!document
+					.querySelector(".ProseMirror")
+					?.textContent?.includes("Hello world.")
+			)
+				throw new Error("Rich not ready");
+		},
+		{ timeout: 10_000 },
+	);
+
+	const boldBtn = await vi.waitFor(() => {
+		const el = document.querySelector<HTMLButtonElement>(
+			'.recto-selection-toolbar button[aria-label="Bold"]',
+		);
+		if (!el) throw new Error("No Bold button");
+		return el;
+	});
+
+	const selectFirstWord = () => {
+		const editorEl = document.querySelector<HTMLElement>(".ProseMirror");
+		editorEl?.focus();
+		const textNode = document.querySelector(".ProseMirror p")?.firstChild;
+		if (!textNode) throw new Error("No text node");
+		const range = document.createRange();
+		range.setStart(textNode, 0);
+		range.setEnd(textNode, 5);
+		const selection = window.getSelection();
+		selection?.removeAllRanges();
+		selection?.addRange(range);
+		document.dispatchEvent(new Event("selectionchange"));
+	};
+
+	await act(async () => {
+		selectFirstWord();
+	});
+	await act(async () => {
+		boldBtn.click();
+	});
+	await vi.waitFor(() =>
+		expect(document.querySelector(".ProseMirror strong")?.textContent).toBe(
+			"Hello",
+		),
+	);
+	expect(guarded()).toBe(true);
+	expect(document.querySelector('[role="status"]')?.textContent).toContain(
+		"Unsaved changes",
+	);
+
+	const linkBtn = document.querySelector<HTMLButtonElement>(
+		'.recto-selection-toolbar button[aria-label="Link"]',
+	);
+	if (!linkBtn) throw new Error("No Link button");
+	await act(async () => {
+		linkBtn.click();
+	});
+	const urlInput = await vi.waitFor(
+		() => {
+			const el = document.querySelector<HTMLInputElement>(
+				'[role="dialog"] input',
+			);
+			if (!el) throw new Error("AskHost dialog not open");
+			return el;
+		},
+		{ timeout: 10_000 },
+	);
+	const setter = Object.getOwnPropertyDescriptor(
+		HTMLInputElement.prototype,
+		"value",
+	)?.set;
+	await act(async () => {
+		setter?.call(urlInput, "https://example.com");
+		urlInput.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+	const submit = document.querySelector<HTMLButtonElement>(
+		'[role="dialog"] button[type="submit"]',
+	);
+	if (!submit) throw new Error("No submit button");
+	await act(async () => {
+		submit.click();
+	});
+	await vi.waitFor(() =>
+		expect(document.querySelector(".ProseMirror a")?.getAttribute("href")).toBe(
+			"https://example.com",
+		),
+	);
 });

@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
+import { documentMatcher } from "../lib/studio/document-search";
 import { api } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import {
 	COMMENTER,
 	createDraft,
@@ -45,4 +47,42 @@ it("matches every word across title and body and returns only authorised IDs", a
 	expect((await reader.query(api.review.searchDocuments, args)).ids).toEqual(
 		[],
 	);
+});
+
+it("matches nothing and rejects combining-mark-only queries", async () => {
+	const match = documentMatcher("\u0301");
+	expect(match("Draft", "Alpha one")).toBe(false);
+	expect(match("Café", "Cafe\u0301")).toBe(false);
+
+	const t = limitedBackend();
+	const { documentId } = await createDraft(t, "Alpha one");
+	const owner = t.withIdentity(OWNER);
+	await expect(
+		owner.query(api.review.searchDocuments, {
+			documentIds: [documentId],
+			text: "\u0301",
+		}),
+	).rejects.toThrow("Invalid document search");
+});
+
+it("keeps checked count independent of an unauthorised document's size", async () => {
+	const t = limitedBackend({ bytesRead: 16 * 1024 * 1024 });
+	const small = await createDraft(t, "small", OWNER);
+	const big = await createDraft(t, "x".repeat(400_000), OWNER);
+	const mine: Id<"documents">[] = [];
+	for (let i = 0; i < 40; i++) {
+		mine.push((await createDraft(t, "y".repeat(400_000), STRANGER)).documentId);
+	}
+	const stranger = t.withIdentity(STRANGER);
+	const withSmall = await stranger.query(api.review.searchDocuments, {
+		documentIds: [small.documentId, ...mine],
+		text: "zzz",
+	});
+	const withBig = await stranger.query(api.review.searchDocuments, {
+		documentIds: [big.documentId, ...mine],
+		text: "zzz",
+	});
+	expect(withSmall).toEqual(withBig);
+	expect(withSmall.ids).toEqual([]);
+	expect(withSmall.checked).toBeGreaterThan(1);
 });

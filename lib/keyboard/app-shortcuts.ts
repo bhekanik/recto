@@ -247,34 +247,31 @@ function isFormatKey(
 export function createAppShortcutHandler(
 	onAction: (action: AppShortcutAction) => void,
 	getActiveMode: () => Mode = () => "rich",
+	mac = isMac,
 ): (event: KeyboardEvent) => void {
 	return (event: KeyboardEvent) => {
-		// History — model-level undo tree (engine bypass). Stay native in overlays.
 		if (isCheckpointKey(event)) {
 			event.preventDefault();
 			event.stopPropagation();
 			onAction({ type: "checkpoint" });
 			return;
 		}
-		// Find & replace — only in editable lenses (rich/raw/vim) and only when the
-		// editor body (not the panel's own inputs or a dialog) has focus, so
-		// re-pressing ⌘F inside the panel stays native. In the read-only preview
-		// lens we don't intercept at all, so the browser's native page find runs.
-		if (shouldInterceptFind(event, getActiveMode()) && !inOverlayOrInput()) {
+		const activeMode = getActiveMode();
+		if (shouldInterceptFind(event, activeMode) && !inOverlayOrInput()) {
 			event.preventDefault();
 			event.stopPropagation();
 			onAction({ type: "find-replace" });
 			return;
 		}
 		if (!inOverlayOrInput()) {
-			if (getActiveMode() !== "preview") {
-				if (isFormatKey(event, "i")) {
+			if (activeMode !== "preview" && (mac || activeMode !== "vim")) {
+				if (isFormatKey(event, "i", mac)) {
 					event.preventDefault();
 					event.stopPropagation();
 					onAction({ type: "format-italic" });
 					return;
 				}
-				if (isFormatKey(event, "b")) {
+				if (isFormatKey(event, "b", mac)) {
 					event.preventDefault();
 					event.stopPropagation();
 					onAction({ type: "format-bold" });

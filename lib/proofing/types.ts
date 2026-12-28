@@ -49,6 +49,7 @@ export type CheckOptions = {
 	correctness: boolean;
 	style: LintOptions | null;
 	variety: EnglishVariety;
+	isOtherLanguage?: boolean;
 	audience: ReadingAudience;
 	dictionary: readonly string[];
 	checksOff: readonly string[];

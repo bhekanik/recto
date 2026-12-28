@@ -214,3 +214,65 @@ describe("flag chords", () => {
 		expect(isAiAlternativesKey(key("g", { ctrlKey: true }), true)).toBe(false);
 	});
 });
+
+describe("format shortcuts and Vim Ctrl motions", () => {
+	const key = (k: string, init: KeyboardEventInit) =>
+		new KeyboardEvent("keydown", { key: k, cancelable: true, ...init });
+
+	it("does not intercept Ctrl+B or Ctrl+I in Vim mode on non-Mac", () => {
+		const actions: AppShortcutAction[] = [];
+		const handle = createAppShortcutHandler(
+			(action) => actions.push(action),
+			() => "vim",
+			false,
+		);
+		const bold = key("b", { ctrlKey: true });
+		const italic = key("i", { ctrlKey: true });
+		handle(bold);
+		handle(italic);
+		expect(actions).toEqual([]);
+		expect(bold.defaultPrevented).toBe(false);
+		expect(italic.defaultPrevented).toBe(false);
+	});
+
+	it("fires Cmd+B and Cmd+I in Vim mode on macOS", () => {
+		const actions: AppShortcutAction[] = [];
+		const handle = createAppShortcutHandler(
+			(action) => actions.push(action),
+			() => "vim",
+			true,
+		);
+		const bold = key("b", { metaKey: true });
+		const italic = key("i", { metaKey: true });
+		handle(bold);
+		handle(italic);
+		expect(actions).toEqual([
+			{ type: "format-bold" },
+			{ type: "format-italic" },
+		]);
+		expect(bold.defaultPrevented).toBe(true);
+		expect(italic.defaultPrevented).toBe(true);
+	});
+
+	it.each<Mode>([
+		"rich",
+		"raw",
+	])("fires Ctrl+B and Ctrl+I in %s mode on non-Mac", (mode) => {
+		const actions: AppShortcutAction[] = [];
+		const handle = createAppShortcutHandler(
+			(action) => actions.push(action),
+			() => mode,
+			false,
+		);
+		const bold = key("b", { ctrlKey: true });
+		const italic = key("i", { ctrlKey: true });
+		handle(bold);
+		handle(italic);
+		expect(actions).toEqual([
+			{ type: "format-bold" },
+			{ type: "format-italic" },
+		]);
+		expect(bold.defaultPrevented).toBe(true);
+		expect(italic.defaultPrevented).toBe(true);
+	});
+});

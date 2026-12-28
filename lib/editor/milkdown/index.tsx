@@ -28,6 +28,8 @@ import {
 	wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
 import { toggleStrikethroughCommand } from "@milkdown/preset-gfm";
+import { history, redo, undo } from "@milkdown/prose/history";
+import { keymap } from "@milkdown/prose/keymap";
 import type { Node as PMNode } from "@milkdown/prose/model";
 import {
 	Plugin,
@@ -378,6 +380,7 @@ type InnerProps = {
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
 	/** Show the text, but take no change except a seed (ADR-44). */
 	readOnly?: boolean;
+	localHistory?: boolean;
 };
 
 const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
@@ -393,6 +396,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			smartPaste = true,
 			onUploadImage,
 			readOnly = false,
+			localHistory = false,
 		},
 		ref,
 	) {
@@ -405,6 +409,10 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		const unreportedEditRef = useRef<EditorChange | null>(null);
 		const reportTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 		const parserRef = useRef<Parser | null>(null);
+		const localHistoryRef = useRef(localHistory);
+		const pendingCommentMarksRef = useRef<CommentMark[] | null>(null);
+		const pendingWritingMarksRef = useRef<WritingMark[] | null>(null);
+		const pendingLabMarksRef = useRef<WritingMark[] | null>(null);
 		// Milkdown renders BODY only. The document it was seeded with is held here,
 		// with the header fields, so the handle still speaks the whole document and
 		// can answer for it before the editor exists.
@@ -836,11 +844,47 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					),
 				);
 
+			if (localHistoryRef.current) {
+				editor.use($prose(() => history())).use(
+					$prose(() =>
+						keymap({
+							"Mod-z": undo,
+							"Shift-Mod-z": redo,
+							"Mod-y": redo,
+						}),
+					),
+				);
+			}
+
 			editor.create().then((created) => {
 				editorRef.current = created;
 				parserRef.current = created.ctx.get(parserCtx);
 				keepSourceOfEditedDocuments(created.ctx);
 				showSeedRef.current(true);
+				try {
+					const view = created.ctx.get(editorViewCtx);
+					if (pendingCommentMarksRef.current) {
+						view.dispatch(
+							view.state.tr.setMeta(
+								setCommentMeta,
+								pendingCommentMarksRef.current,
+							),
+						);
+					}
+					if (pendingWritingMarksRef.current) {
+						view.dispatch(
+							view.state.tr.setMeta(
+								setWritingMeta,
+								pendingWritingMarksRef.current,
+							),
+						);
+					}
+					if (pendingLabMarksRef.current) {
+						view.dispatch(
+							view.state.tr.setMeta(setLabMeta, pendingLabMarksRef.current),
+						);
+					}
+				} catch {}
 			});
 
 			return editor;
@@ -1289,34 +1333,31 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				}
 			},
 			setWritingMarks(marks: WritingMark[]) {
+				pendingWritingMarksRef.current = marks;
 				const editor = editorRef.current;
 				if (!editor) return;
 				try {
 					const view = editor.ctx.get(editorViewCtx);
 					view.dispatch(view.state.tr.setMeta(setWritingMeta, marks));
-				} catch {
-					// editor still mounting — next push will land once the view exists
-				}
+				} catch {}
 			},
 			setLabMarks(marks: WritingMark[]) {
+				pendingLabMarksRef.current = marks;
 				const editor = editorRef.current;
 				if (!editor) return;
 				try {
 					const view = editor.ctx.get(editorViewCtx);
 					view.dispatch(view.state.tr.setMeta(setLabMeta, marks));
-				} catch {
-					// editor still mounting — next push will land once the view exists
-				}
+				} catch {}
 			},
 			setCommentHighlights(marks: CommentMark[]) {
+				pendingCommentMarksRef.current = marks;
 				const editor = editorRef.current;
 				if (!editor) return;
 				try {
 					const view = editor.ctx.get(editorViewCtx);
 					view.dispatch(view.state.tr.setMeta(setCommentMeta, marks));
-				} catch {
-					// editor still mounting — next push will land once the view exists
-				}
+				} catch {}
 			},
 		}));
 
@@ -1340,6 +1381,7 @@ type MilkdownEditorProps = {
 	onUploadImage?: (file: File | Blob) => Promise<{ url: string; alt: string }>;
 	/** Show the text, but take no change except a seed (ADR-44). */
 	readOnly?: boolean;
+	localHistory?: boolean;
 };
 
 export const MilkdownEditor = forwardRef<
@@ -1358,6 +1400,7 @@ export const MilkdownEditor = forwardRef<
 		smartPaste,
 		onUploadImage,
 		readOnly,
+		localHistory,
 	},
 	ref,
 ) {
@@ -1376,6 +1419,7 @@ export const MilkdownEditor = forwardRef<
 					smartPaste={smartPaste}
 					onUploadImage={onUploadImage}
 					readOnly={readOnly}
+					localHistory={localHistory}
 				/>
 			</div>
 		</MilkdownProvider>

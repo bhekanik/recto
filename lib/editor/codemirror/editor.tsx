@@ -278,42 +278,197 @@ function mapVimMode(mode: string): VimSubMode {
 const HEADING_PREFIX = /^((?:\s|>|[-*+]\s|\d+\.\s)*)#{1,6}(?:\s+|$)/;
 const BLOCK_PREFIX = /^(\s*)(#{1,6} +|> +|[-*+] +|\d+\. +)?/;
 
+function countRunBefore(
+	doc: EditorView["state"]["doc"],
+	pos: number,
+	ch: string,
+): number {
+	let count = 0;
+	let at = pos;
+	while (at > 0 && doc.sliceString(at - 1, at) === ch) {
+		count++;
+		at--;
+	}
+	return count;
+}
+
+function countRunAfter(
+	doc: EditorView["state"]["doc"],
+	pos: number,
+	ch: string,
+): number {
+	let count = 0;
+	let at = pos;
+	while (at < doc.length && doc.sliceString(at, at + 1) === ch) {
+		count++;
+		at++;
+	}
+	return count;
+}
+
+function countLeadingChar(text: string, ch: string): number {
+	let count = 0;
+	while (count < text.length && text[count] === ch) count++;
+	return count;
+}
+
+function countTrailingChar(text: string, ch: string): number {
+	let count = 0;
+	while (count < text.length && text[text.length - 1 - count] === ch) count++;
+	return count;
+}
+
+function isEscapedAt(text: string, index: number): boolean {
+	let slashes = 0;
+	for (let i = index - 1; i >= 0 && text[i] === "\\"; i--) slashes++;
+	return slashes % 2 === 1;
+}
+
+function hasUnmatchedClosingDelimiter(
+	interior: string,
+	candidate: string,
+): boolean {
+	if (candidate === "*" || candidate === "_") {
+		let depth = 0;
+		for (let i = 0; i < interior.length; ) {
+			if (interior[i] !== candidate || isEscapedAt(interior, i)) {
+				i++;
+				continue;
+			}
+			let end = i + 1;
+			while (end < interior.length && interior[end] === candidate) end++;
+			const run = end - i;
+			if (run % 2 === 1) {
+				const prev = i > 0 ? (interior[i - 1] ?? "") : "";
+				const next = end < interior.length ? (interior[end] ?? "") : "";
+				const prevNonSpace = prev !== "" && !/\s/.test(prev);
+				const nextNonSpace = next !== "" && !/\s/.test(next);
+				const prevWord = /[\p{L}\p{N}]/u.test(prev);
+				const nextWord = /[\p{L}\p{N}]/u.test(next);
+				const canClose =
+					candidate === "_"
+						? prevNonSpace && (!nextNonSpace || !(prevWord && nextWord))
+						: prevNonSpace;
+				const canOpen =
+					candidate === "_"
+						? nextNonSpace && (!prevNonSpace || !(prevWord && nextWord))
+						: nextNonSpace;
+				if (canClose && (!canOpen || depth === 0)) {
+					if (depth === 0) return true;
+					depth--;
+				} else if (canOpen) {
+					depth++;
+				}
+			}
+			i = end;
+		}
+		return false;
+	}
+	if (candidate === "**" || candidate === "__") {
+		const ch = candidate[0];
+		let depth = 0;
+		for (let i = 0; i < interior.length; ) {
+			if (interior[i] !== ch || isEscapedAt(interior, i)) {
+				i++;
+				continue;
+			}
+			let end = i + 1;
+			while (end < interior.length && interior[end] === ch) end++;
+			const run = end - i;
+			if (run >= 2) {
+				const prev = i > 0 ? (interior[i - 1] ?? "") : "";
+				const next = end < interior.length ? (interior[end] ?? "") : "";
+				const canClose = prev !== "" && !/\s/.test(prev);
+				const canOpen = next !== "" && !/\s/.test(next);
+				if (canClose && !canOpen) {
+					if (depth === 0) return true;
+					depth--;
+				} else if (canOpen && !canClose) {
+					depth++;
+				}
+			}
+			i = end;
+		}
+		return false;
+	}
+	return interior.includes(candidate);
+}
+
 function wrapInline(
 	view: EditorView,
 	marker: string,
 	alternates: readonly string[] = [],
 ): void {
 	const { from, to } = view.state.selection.main;
+	const doc = view.state.doc;
 	const selected = view.state.sliceDoc(from, to);
 	const markers = [marker, ...alternates];
 	for (const candidate of markers) {
 		const size = candidate.length;
+		if (candidate === "*" || candidate === "_") {
+			const lead = countLeadingChar(selected, candidate);
+			const trail = countTrailingChar(selected, candidate);
+			const before = countRunBefore(doc, from, candidate);
+			const after = countRunAfter(doc, to, candidate);
+			const totalLeft = before + lead;
+			const totalRight = after + trail;
+			const hasInnerContent = lead + trail < selected.length;
+			if (totalLeft % 2 === 1 && totalRight % 2 === 1) {
+				const interior = hasInnerContent
+					? selected.slice(lead, selected.length - trail)
+					: "";
+				if (!hasUnmatchedClosingDelimiter(interior, candidate)) {
+					if (
+						lead >= 1 &&
+						trail >= 1 &&
+						hasInnerContent &&
+						before % 2 === 0 &&
+						after % 2 === 0
+					) {
+						const inner = selected.slice(1, -1);
+						view.dispatch({
+							changes: { from, to, insert: inner },
+							selection: { anchor: from, head: from + inner.length },
+						});
+						view.focus();
+						return;
+					}
+					if (before >= 1 && after >= 1) {
+						view.dispatch({
+							changes: [
+								{ from: from - 1, to: from, insert: "" },
+								{ from: to, to: to + 1, insert: "" },
+							],
+							selection: { anchor: from - 1, head: to - 1 },
+						});
+						view.focus();
+						return;
+					}
+				}
+			}
+			continue;
+		}
 		if (
 			selected.length >= size * 2 &&
 			selected.startsWith(candidate) &&
-			selected.endsWith(candidate) &&
-			(candidate !== "*" || !selected.startsWith("**"))
+			selected.endsWith(candidate)
 		) {
 			const inner = selected.slice(size, -size);
-			view.dispatch({
-				changes: { from, to, insert: inner },
-				selection: { anchor: from, head: from + inner.length },
-			});
-			view.focus();
-			return;
+			if (!hasUnmatchedClosingDelimiter(inner, candidate)) {
+				view.dispatch({
+					changes: { from, to, insert: inner },
+					selection: { anchor: from, head: from + inner.length },
+				});
+				view.focus();
+				return;
+			}
 		}
 		if (
 			from >= size &&
-			to + size <= view.state.doc.length &&
+			to + size <= doc.length &&
 			view.state.sliceDoc(from - size, from) === candidate &&
 			view.state.sliceDoc(to, to + size) === candidate &&
-			(candidate !== "*" ||
-				!(
-					from >= 2 &&
-					to + 2 <= view.state.doc.length &&
-					view.state.sliceDoc(from - 2, from) === "**" &&
-					view.state.sliceDoc(to, to + 2) === "**"
-				))
+			!hasUnmatchedClosingDelimiter(selected, candidate)
 		) {
 			view.dispatch({
 				changes: [

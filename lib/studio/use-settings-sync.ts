@@ -99,7 +99,7 @@ export function useSettingsSync(
 	const { userId } = useAuth();
 	const { data: remote } = useLiveQuery(
 		api.settings.get,
-		isAuthenticated ? {} : "skip",
+		isAuthenticated && userId ? { expectedUserId: userId } : "skip",
 	);
 	const save = useMutation(api.settings.save);
 
@@ -202,9 +202,8 @@ export function useSettingsSync(
 			const stamp = serverStampRef.current;
 			const result = await save({
 				json,
-				// Undefined only before this device has ever seen a row, where there
-				// is nothing to be stale against.
 				expectedUpdatedAt: stamp ?? undefined,
+				expectedUserId: accountRef.current ?? undefined,
 			});
 
 			if (result.saved) {
