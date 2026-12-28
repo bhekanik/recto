@@ -23,6 +23,7 @@ struct CloudLibraryView: View {
     @State private var editorWantsKeyboard = true
     @State private var searchQuery = ""
     @State private var search = LibrarySearchModel()
+    @State private var submitTask: Task<Void, Never>?
     @FocusState private var searchFocused: Bool
 
     private var theme: RectoEditorTheme { StudioSettings.shared.theme }
@@ -84,21 +85,33 @@ struct CloudLibraryView: View {
             .searchable(text: $searchQuery, placement: .sidebar, prompt: "Search")
             .searchFocused($searchFocused)
             .onChange(of: searchQuery) { _, query in
+                submitTask?.cancel()
+                submitTask = nil
                 search.clearIfEmpty(query, documents: model.documents)
+            }
+            .onDisappear {
+                submitTask?.cancel()
+                submitTask = nil
             }
             .task(id: LibrarySearchModel.key(documents: model.documents, query: searchQuery)) {
                 await search.run(documents: model.documents, query: searchQuery)
             }
             // Return in the search field opens the first match for writing.
             .onSubmit(of: .search) {
+                submitTask?.cancel()
+                submitTask = nil
                 if search.isAwaitingResults(for: searchQuery) {
                     let query = searchQuery
-                    Task {
+                    submitTask = Task {
                         await search.run(documents: model.documents, query: query, debounce: .zero)
+                        guard !Task.isCancelled, searchQuery == query else { return }
                         let current = search.displayedGroups(documents: model.documents, query: query)
+                        let currentShared = (model.guests?.documents ?? []).filter {
+                            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+                        }
                         if let first = current.first?.documents.first {
                             model.librarySelection = .owned(first.localId)
-                        } else if let first = shared.first {
+                        } else if let first = currentShared.first {
                             model.librarySelection = .guest(first.id)
                         }
                         model.request(.focusEditor)

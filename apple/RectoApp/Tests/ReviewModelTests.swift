@@ -100,6 +100,40 @@ struct ReviewModelTests {
         #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 3)
     }
 
+    @Test("post and reply double-submit guards clear on mutation error so retry succeeds")
+    func doubleSubmitGuardRecoversAfterFailure() async throws {
+        let api = ScriptedAPI()
+        await api.respond(ConvexFunction.reviewListComments, json: commentsJSON)
+        let comments = CommentsModel()
+        comments.follow(CloudDocumentContext(api: api, convexId: "doc1"))
+        try await waitUntil { !comments.comments.isEmpty }
+
+        await api.fail(ConvexFunction.reviewAddComment, RemoteCallError(code: "transient", message: "Try again"))
+        comments.startDraft(markdown: "The second line.", selection: NSRange(location: 4, length: 6))
+        comments.draft?.body = "Retry me"
+        await comments.post()
+        #expect(!comments.isPosting)
+        #expect(comments.draft != nil)
+        #expect(comments.errorMessage == "Try again")
+
+        await api.clearFailure(ConvexFunction.reviewAddComment)
+        await comments.post()
+        #expect(!comments.isPosting)
+        #expect(comments.draft == nil)
+        #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 2)
+
+        let root = try #require(comments.comments.first)
+        await api.fail(ConvexFunction.reviewAddComment, RemoteCallError(code: "transient", message: "Reply failed"))
+        #expect(!(await comments.reply(to: root, body: "Retry reply")))
+        #expect(!comments.replyingIds.contains(root.id))
+        #expect(comments.errorMessage == "Reply failed")
+
+        await api.clearFailure(ConvexFunction.reviewAddComment)
+        #expect(await comments.reply(to: root, body: "Retry reply"))
+        #expect(!comments.replyingIds.contains(root.id))
+        #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 4)
+    }
+
     @Test("an empty selection on whitespace asks for a selection instead of anchoring nothing")
     func emptySelection() {
         let comments = CommentsModel()

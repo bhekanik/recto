@@ -1,5 +1,6 @@
 import AppKit
 import ObjectiveC
+import UniformTypeIdentifiers
 
 @MainActor
 public protocol RectoImageTransferHandler: AnyObject {
@@ -18,14 +19,22 @@ enum RectoImageTransferBridge {
 
     private static var hookedClasses: Set<ObjectIdentifier> = []
     private static let handlers = NSMapTable<NSTextView, WeakBox>.weakToStrongObjects()
+    private static let draggedImageTypes: [NSPasteboard.PasteboardType] = [
+        .fileURL,
+        .png,
+        NSPasteboard.PasteboardType(UTType.jpeg.identifier),
+        NSPasteboard.PasteboardType(UTType.webP.identifier),
+        NSPasteboard.PasteboardType(UTType.gif.identifier),
+        NSPasteboard.PasteboardType(UTType.heic.identifier),
+        .tiff,
+    ]
 
     static func install(_ handler: (any RectoImageTransferHandler)?, on textView: NSTextView) {
         if let handler {
             hookIfNeeded(textView)
             handlers.setObject(WeakBox(handler), forKey: textView)
             let existing = textView.registeredDraggedTypes
-            let needed: [NSPasteboard.PasteboardType] = [.fileURL, .png, .tiff]
-            let missing = needed.filter { !existing.contains($0) }
+            let missing = draggedImageTypes.filter { !existing.contains($0) }
             if !missing.isEmpty {
                 textView.registerForDraggedTypes(existing + missing)
             }
@@ -44,7 +53,8 @@ enum RectoImageTransferBridge {
     }
 
     private static func hookIfNeeded(_ textView: NSTextView) {
-        guard let cls = object_getClass(textView), cls != NSTextView.self else { return }
+        let cls: AnyClass = type(of: textView)
+        guard cls != NSTextView.self else { return }
         let id = ObjectIdentifier(cls)
         guard hookedClasses.insert(id).inserted else { return }
         hookPaste(cls)

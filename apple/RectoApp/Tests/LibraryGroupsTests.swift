@@ -86,4 +86,86 @@ struct LibraryGroupsTests {
         #expect(!model.isAwaitingResults(for: ""))
         #expect(model.displayedGroups(documents: documents, query: "").flatMap(\.documents).map(\.localId) == ["a", "b", "c"])
     }
+
+    @Test("document signature invalidates empty and active search caches on convexId, syncState, and same-length draft changes")
+    @MainActor
+    func signatureTracksSyncAndDraftMetadata() async {
+        let initial = document("a", "Draft", daysAgo: 0, text: "alpha")
+        let model = LibrarySearchModel()
+        model.clearIfEmpty("", documents: [initial])
+
+        let initialKey = LibrarySearchModel.key(documents: [initial], query: "alpha")
+        #expect(model.displayedGroups(documents: [initial], query: "").flatMap(\.documents).first?.convexId == nil)
+        #expect(model.displayedGroups(documents: [initial], query: "").flatMap(\.documents).first?.syncState == .pending)
+
+        var synced = initial
+        synced.convexId = "cx-1"
+        synced.syncState = .failed
+        #expect(LibrarySearchModel.key(documents: [synced], query: "alpha") != initialKey)
+        let refreshed = model.displayedGroups(documents: [synced], query: "").flatMap(\.documents)
+        #expect(refreshed.first?.convexId == "cx-1")
+        #expect(refreshed.first?.syncState == .failed)
+
+        model.clearIfEmpty("", documents: [synced])
+        var syncedClear = synced
+        syncedClear.syncState = .synced
+        #expect(model.displayedGroups(documents: [syncedClear], query: "").flatMap(\.documents).first?.syncState == .synced)
+
+        var edited = syncedClear
+        edited.draftMarkdown = "bravo"
+        edited.draftRevision = syncedClear.draftRevision + 1
+        #expect(edited.draftMarkdown?.utf8.count == edited.markdown.utf8.count)
+        #expect(edited.updatedAt == syncedClear.updatedAt)
+        #expect(LibrarySearchModel.key(documents: [edited], query: "bravo") != LibrarySearchModel.key(documents: [syncedClear], query: "bravo"))
+
+        await model.run(documents: [syncedClear], query: "bravo", debounce: .zero, now: now, calendar: calendar)
+        #expect(model.displayedGroups(documents: [syncedClear], query: "bravo").isEmpty)
+        await model.run(documents: [edited], query: "bravo", debounce: .zero, now: now, calendar: calendar)
+        #expect(model.displayedGroups(documents: [edited], query: "bravo").flatMap(\.documents).map(\.localId) == ["a"])
+    }
+
+    @Test("stale search runs cannot overwrite newer or cleared queries and cancellation exits cleanly")
+    @MainActor
+    func generationGuardAndCancellation() async {
+        let documents = [
+            document("a", "Alpha notes", daysAgo: 0, text: "First body"),
+            document("b", "Beta notes", daysAgo: 0, text: "Second body"),
+        ]
+        let model = LibrarySearchModel()
+
+        let slow = Task {
+            await model.run(documents: documents, query: "alpha", debounce: .milliseconds(120), now: now, calendar: calendar)
+        }
+        try? await Task.sleep(for: .milliseconds(15))
+        await model.run(documents: documents, query: "beta", debounce: .zero, now: now, calendar: calendar)
+        await slow.value
+        #expect(model.resolvedQuery == "beta")
+        #expect(model.displayedGroups(documents: documents, query: "beta").flatMap(\.documents).map(\.localId) == ["b"])
+
+        let slowBeforeClear = Task {
+            await model.run(documents: documents, query: "alpha", debounce: .milliseconds(120), now: now, calendar: calendar)
+        }
+        try? await Task.sleep(for: .milliseconds(15))
+        model.clearIfEmpty("", documents: documents)
+        await slowBeforeClear.value
+        #expect(model.resolvedQuery == "")
+        #expect(model.displayedGroups(documents: documents, query: "").flatMap(\.documents).map(\.localId) == ["a", "b"])
+
+        let bulk = (0..<250).map { index in
+            document("d\(index)", "Item \(index)", daysAgo: 0, text: String(repeating: "needle ", count: 200))
+        }
+        let cancelled = Task {
+            await model.run(documents: bulk, query: "needle", debounce: .zero, now: now, calendar: calendar)
+        }
+        cancelled.cancel()
+        await cancelled.value
+        #expect(model.resolvedQuery == "")
+
+        let scan = Task.detached {
+            try? await Task.sleep(for: .milliseconds(50))
+            return LibraryGroups.groups(bulk, matching: "needle", now: now, calendar: calendar)
+        }
+        scan.cancel()
+        #expect(await scan.value.isEmpty)
+    }
 }

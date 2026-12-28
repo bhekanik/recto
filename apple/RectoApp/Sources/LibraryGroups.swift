@@ -18,11 +18,24 @@ enum LibraryGroups {
         calendar: Calendar = .current
     ) -> [Group] {
         let words = query.split(whereSeparator: \.isWhitespace)
-        let matching = (words.isEmpty ? documents : documents.filter { matches($0, words: words) })
-            .sorted { $0.updatedAt > $1.updatedAt }
+        let matching: [DocumentRecord]
+        if words.isEmpty {
+            matching = documents.sorted { $0.updatedAt > $1.updatedAt }
+        } else {
+            var filtered: [DocumentRecord] = []
+            for document in documents {
+                if Task.isCancelled { return [] }
+                if matches(document, words: words) {
+                    filtered.append(document)
+                }
+            }
+            if Task.isCancelled { return [] }
+            matching = filtered.sorted { $0.updatedAt > $1.updatedAt }
+        }
         var order: [String] = []
         var buckets: [String: [DocumentRecord]] = [:]
         for document in matching {
+            if Task.isCancelled { return [] }
             let title = bucket(for: Date(timeIntervalSince1970: document.updatedAt / 1000), now: now, calendar: calendar)
             if buckets[title] == nil { order.append(title) }
             buckets[title, default: []].append(document)
@@ -70,19 +83,29 @@ enum LibraryGroups {
 final class LibrarySearchModel {
     struct DocumentSignature: Equatable, Sendable {
         let localId: String
+        let convexId: String?
         let title: String
+        let titleMode: TitleMode
+        let syncState: SyncState
         let updatedAt: Double
         let wordCount: Int
         let head: String
+        let draftRevision: Int
+        let deletedAt: Double?
         let markdownLength: Int
         let draftLength: Int
 
         init(_ document: DocumentRecord) {
             localId = document.localId
+            convexId = document.convexId
             title = document.title
+            titleMode = document.titleMode
+            syncState = document.syncState
             updatedAt = document.updatedAt
             wordCount = document.wordCount
             head = document.localHeadNodeId
+            draftRevision = document.draftRevision
+            deletedAt = document.deletedAt
             markdownLength = document.markdown.utf8.count
             draftLength = document.draftMarkdown?.utf8.count ?? -1
         }
@@ -95,6 +118,7 @@ final class LibrarySearchModel {
 
     private(set) var groups: [LibraryGroups.Group] = []
     private(set) var resolvedQuery = ""
+    @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var unfilteredSignatures: [DocumentSignature] = []
     @ObservationIgnored private var unfilteredGroups: [LibraryGroups.Group] = []
 
@@ -123,6 +147,7 @@ final class LibrarySearchModel {
     func clearIfEmpty(_ query: String, documents: [DocumentRecord]) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.isEmpty else { return }
+        generation &+= 1
         let signatures = documents.map(DocumentSignature.init)
         let computed = LibraryGroups.groups(documents, matching: "")
         unfilteredSignatures = signatures
@@ -143,15 +168,22 @@ final class LibrarySearchModel {
             clearIfEmpty(query, documents: documents)
             return
         }
+        generation &+= 1
+        let ticket = generation
         if debounce > .zero {
             do { try await Task.sleep(for: debounce) }
             catch { return }
         }
-        guard !Task.isCancelled else { return }
-        let computed = await Task.detached(priority: .userInitiated) {
+        guard !Task.isCancelled, generation == ticket else { return }
+        let worker = Task.detached(priority: .userInitiated) {
             LibraryGroups.groups(documents, matching: trimmed, now: now, calendar: calendar)
-        }.value
-        guard !Task.isCancelled else { return }
+        }
+        let computed = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled, generation == ticket else { return }
         groups = computed
         resolvedQuery = trimmed
     }

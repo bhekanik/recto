@@ -34,6 +34,7 @@ public enum WordExport {
             }
             guard let value = result?.forProperty("data"), value.isString,
                   let data = Data(base64Encoded: value.toString()), !data.isEmpty else {
+                self.context = nil
                 throw Failure(message: "Recto could not finish creating the Word document.")
             }
             return data

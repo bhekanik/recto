@@ -194,6 +194,11 @@ private struct GuestSuggesterEditor: View {
         .onChange(of: presentation) { _, _ in
             chrome.applySettings()
         }
+        .onChange(of: settings.focusDim) { chrome.applySettings() }
+        .onChange(of: settings.focusDimScope) { chrome.applySettings() }
+        .onChange(of: settings.theme) { chrome.applySettings() }
+        .onChange(of: settings.typewriter) { chrome.applySettings() }
+        .onChange(of: settings.focusBlur) { chrome.applySettings() }
     }
 
     private func wire() {
