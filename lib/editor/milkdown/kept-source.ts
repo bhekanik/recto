@@ -125,11 +125,20 @@ function placesOf(
 	return isTextLost || known.length < places.length ? null : known;
 }
 
+const serializers = new WeakMap<Ctx, (doc: Node) => SerializedDocument>();
+
+export function changeSerializerFor(
+	ctx: Ctx,
+): ((doc: Node) => SerializedDocument) | undefined {
+	return serializers.get(ctx);
+}
+
 export function keepSourceOfEditedDocuments(ctx: Ctx): void {
 	const schema = ctx.get(schemaCtx);
 	const remark = ctx.get(remarkCtx);
 	const known = ctx.get<KnownSources, "parsedSources">("parsedSources");
 	const write = createChangeSerializer(schema, remark);
+	serializers.set(ctx, write);
 	const read = createChangeParser(schema, remark, ctx.get(parserCtx));
 	const loaded = new WeakMap<MarkdownSource, SerializedDocument>();
 	const results = new WeakMap<Node, Written>();

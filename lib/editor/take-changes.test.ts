@@ -2,6 +2,7 @@ import { act, createElement, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { normalizeMarkdown } from "@/lib/markdown";
 import {
 	CodeMirrorEditor,
 	type CodeMirrorEditorHandle,
@@ -121,6 +122,104 @@ describe("Rich shows only text that the other device's version holds", () => {
 		act(() => handle.seed("", { programmatic: true }));
 		act(() => handle.seed(incoming, { programmatic: true }));
 		expect(shown?.toString()).toBe(handle.getPmView()?.state.doc.toString());
+	});
+});
+
+describe("Incremental remote join preserves untouched blocks and ADR-43 source", () => {
+	const SENTENCES = [
+		"The quiet river carried small boats past the old stone mill.",
+		"A **steady** pace matters more than a sudden burst of *inspiration*.",
+		"See [the notes](https://example.com/notes) for the longer argument.",
+		"Readers notice rhythm long before they notice vocabulary.",
+	];
+
+	function largeDraft(size: number, nonCanonical = false): string {
+		let text = nonCanonical
+			? "* one\n\n* two\n\nPlain *old* words.\n\n"
+			: "## Section 1\n\n";
+		for (let i = 0; text.length < size; i++) {
+			text += `${SENTENCES.map((_, j) => SENTENCES[(i + j) % 4]).join(" ")}\n\n`;
+		}
+		return `${text.trimEnd()}\n`;
+	}
+
+	it("reuses untouched ProseMirror blocks and keeps ADR-43 formatting on a remote append", async () => {
+		const saved = largeDraft(20_000, true);
+		const { handle, type } = await openRich();
+		act(() => handle.seed(saved, { programmatic: true }));
+		const view = handle.getPmView();
+		if (!view) throw new Error("missing pm view");
+		const beforeUntouched = view.state.doc.child(0);
+		const beforeMiddle = view.state.doc.child(5);
+
+		handle.importMarkdownCaret?.(saved, saved.indexOf("Plain") + 5);
+		type(" localwords");
+		const local = handle.getCanonicalMarkdown();
+		const joined = `${local}\nremotewords from the other window\n`;
+
+		act(() => handle.takeChanges?.(joined));
+
+		const afterDoc = view.state.doc;
+		expect(afterDoc.child(0)).toBe(beforeUntouched);
+		expect(afterDoc.child(5)).toBe(beforeMiddle);
+		expect(handle.getCanonicalMarkdown()).toBe(joined);
+		expect(handle.getCanonicalMarkdown()).toContain("* one\n\n* two");
+		expect(handle.getCanonicalMarkdown()).toContain("localwords");
+		expect(handle.getCanonicalMarkdown()).toContain(
+			"remotewords from the other window",
+		);
+		type(" more");
+		expect(handle.getCanonicalMarkdown()).toContain("localwords more");
+		expect(handle.getCanonicalMarkdown()).toContain("* one\n\n* two");
+	});
+
+	it("handles concurrent edits in the same paragraph incrementally", async () => {
+		const saved = largeDraft(20_000, false);
+		const { handle, type } = await openRich();
+		act(() => handle.seed(saved, { programmatic: true }));
+		const view = handle.getPmView();
+		if (!view) throw new Error("missing pm view");
+		const lastBlockBefore = view.state.doc.child(view.state.doc.childCount - 1);
+
+		const target = "old stone mill.";
+		handle.importMarkdownCaret?.(saved, saved.indexOf(target) + target.length);
+		type(" localwords");
+		const local = handle.getCanonicalMarkdown();
+		const joined = local.replace("The quiet river", "The calm quiet river");
+
+		act(() => handle.takeChanges?.(joined));
+
+		expect(view.state.doc.child(view.state.doc.childCount - 1)).toBe(
+			lastBlockBefore,
+		);
+		expect(handle.getCanonicalMarkdown()).toBe(joined);
+		type(" after");
+		expect(handle.getCanonicalMarkdown()).toContain("localwords after");
+		expect(handle.getCanonicalMarkdown()).toContain("The calm quiet river");
+	});
+
+	it("applies a 100 KB Raw remote join incrementally with caret intact", async () => {
+		const saved = normalizeMarkdown(largeDraft(100_000, false));
+		const { handle, view } = await openRaw(saved);
+		const localPos =
+			saved.indexOf("old stone mill.") + "old stone mill.".length;
+		view.dispatch({
+			changes: { from: localPos, insert: " localwords" },
+			selection: { anchor: localPos + " localwords".length },
+		});
+		const local = handle.getCanonicalMarkdown();
+		const joined = `${local}\nremotewords from the other window\n`;
+
+		const t0 = performance.now();
+		act(() => handle.takeChanges?.(joined));
+		const ms = performance.now() - t0;
+
+		expect(ms).toBeLessThan(200);
+		expect(view.state.doc.toString()).toBe(joined);
+		expect(handle.getCanonicalMarkdown()).toBe(joined);
+		expect(view.state.selection.main.head).toBe(
+			localPos + " localwords".length,
+		);
 	});
 });
 

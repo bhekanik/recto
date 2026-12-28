@@ -67,6 +67,11 @@ export function readPieces(markdown: string): Piece[] {
 function write(piece: Piece): string {
 	const text = written.get(piece) ?? writeBeforeNext(piece.root.children);
 	written.set(piece, text);
+	if (known && text !== piece.source && !known.has(text)) {
+		const canonicalPiece = { source: text, root: piece.root };
+		written.set(canonicalPiece, text);
+		known.set(text, canonicalPiece);
+	}
 	return text;
 }
 
