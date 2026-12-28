@@ -20,6 +20,7 @@ struct CloudDocumentView: View {
     /// another pane already shows the document.
     @State private var storage: RectoTextStorage?
     @State private var openingError: String?
+    @State private var openAttempt = 0
     @State private var chrome: EditorHostController
     @State private var vim = VimHostState(isAccountText: true)
     @State private var zen = ZenMode()
@@ -72,11 +73,13 @@ struct CloudDocumentView: View {
             if let model {
                 editor(model)
             } else if let openingError {
-                ContentUnavailableView(
-                    "Could not open document",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(openingError)
-                )
+                ContentUnavailableView {
+                    Label("Could not open document", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(openingError)
+                } actions: {
+                    Button("Try again") { openAttempt += 1 }
+                }
             } else {
                 ProgressView("Opening…")
             }
@@ -87,7 +90,7 @@ struct CloudDocumentView: View {
                 if panes?.state?.mode == nil { panes?.update { $0.mode = chosenPresentation } }
             }
         }
-        .task(id: localId) {
+        .task(id: "\(localId):\(openAttempt)") {
             await open()
         }
         .onDisappear {
@@ -657,7 +660,7 @@ struct CloudDocumentView: View {
         } catch is CancellationError {
         } catch {
             openingError = writerMessage(
-                error, otherwise: "Recto couldn’t read this document on this Mac. Close Recto, then open it again.")
+                error, otherwise: "Recto couldn’t read this document on this Mac. Try again.")
         }
     }
 
@@ -681,7 +684,7 @@ struct CloudDocumentView: View {
         } catch is CancellationError {
         } catch {
             openingError = writerMessage(
-                error, otherwise: "Recto couldn’t read this document on this Mac. Close Recto, then open it again.")
+                error, otherwise: "Recto couldn’t read this document on this Mac. Try again.")
         }
     }
 

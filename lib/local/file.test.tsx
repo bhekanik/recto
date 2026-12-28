@@ -5,6 +5,7 @@ import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import LocalPage from "@/app/local/page";
+import { codeEditor } from "@/lib/editor/load";
 import {
 	MilkdownEditor,
 	type MilkdownEditorHandle,
@@ -353,5 +354,64 @@ it("applies SelectionToolbar Bold and Link on /local Rich mode and marks the fil
 		expect(document.querySelector(".ProseMirror a")?.getAttribute("href")).toBe(
 			"https://example.com",
 		),
+	);
+});
+
+it("lets the user retry when an editor chunk fails to load and clears the error", async ({
+	onTestFinished,
+}) => {
+	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+	const realModule = await codeEditor.load();
+	let loaded: typeof realModule | null = null;
+	const listeners = new Set<() => void>();
+	let attempts = 0;
+	vi.spyOn(codeEditor, "get").mockImplementation(() => loaded);
+	vi.spyOn(codeEditor, "subscribe").mockImplementation((listener) => {
+		listeners.add(listener);
+		return () => listeners.delete(listener);
+	});
+	vi.spyOn(codeEditor, "load").mockImplementation(async () => {
+		if (loaded) return loaded;
+		attempts += 1;
+		if (attempts === 1) throw new Error("ChunkLoadError");
+		loaded = realModule;
+		for (const listener of listeners) listener();
+		return realModule;
+	});
+
+	const root = createRoot(
+		document.body.appendChild(document.createElement("div")),
+	);
+	onTestFinished(() => act(() => root.unmount()));
+
+	await act(async () => {
+		root.render(<LocalPage />);
+	});
+	const input = document.querySelector("input");
+	if (!input) throw new Error("Missing picker");
+	Object.defineProperty(input, "files", {
+		configurable: true,
+		value: [new File(["Hello local\n"], "note.md")],
+	});
+	await act(async () => {
+		input.dispatchEvent(new Event("change", { bubbles: true }));
+	});
+
+	await vi.waitFor(() => expect(button("Try again")).toBeTruthy());
+	expect(attempts).toBe(1);
+	expect(document.querySelector('[role="status"]')?.textContent).toContain(
+		"Could not load the editor.",
+	);
+
+	await act(async () => {
+		button("Try again").click();
+	});
+
+	await vi.waitFor(() =>
+		expect(view().state.doc.toString()).toBe("Hello local\n"),
+	);
+	expect(attempts).toBe(2);
+	expect(document.querySelector('[role="status"]')?.textContent).not.toContain(
+		"Could not load the editor.",
 	);
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { textEdits } from "@/lib/review/merge";
 import { replaceShown } from "./own-words";
 
 function isGone(start: string, typed: string, next: string): boolean {
@@ -72,5 +73,152 @@ describe("replaceShown", () => {
 
 	it("says nothing when only punctuation left", () => {
 		expect(isGone("Start\n", "Start, now!\n", "Start now\n")).toBe(false);
+	});
+
+	it("reports lost own words when a line prefix is inserted or a newline splits a word", () => {
+		expect(
+			replaceShown(
+				{ text: "abc\ndef", own: [{ from: 4, to: 7 }] },
+				"abc\ndef",
+				"abc\nXdef",
+			).isOwnTextGone,
+		).toBe(true);
+		expect(
+			replaceShown(
+				{ text: "alpha\nbeta\ngamma\n", own: [] },
+				"alpha\nbeta\ngamm\na\n",
+				"alpha\nbeta\nganew mm\na\n",
+			).isOwnTextGone,
+		).toBe(true);
+	});
+
+	it("matches full-text word counting across 500 random 3-step edits", () => {
+		const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+		const layout =
+			/&#x20;|^(?:[ \t>]*(?:[-+*]|\d+[.)])(?=\s|$))+|^[ \t>]*=+[ \t]*$/gm;
+		const noWord = /^[\s\p{P}`|~<>]*$/u;
+		const fullWords = (
+			text: string,
+			parts?: { from: number; to: number }[],
+		) => {
+			const plain = text.replace(layout, (m) => " ".repeat(m.length));
+			const out: { from: number; to: number; word: string }[] = [];
+			let next = 0;
+			for (const { segment, index: from } of segmenter.segment(plain)) {
+				const to = from + segment.length;
+				if (parts) {
+					while ((parts[next]?.to ?? Infinity) <= from) next++;
+					const part = parts[next];
+					if (!part) break;
+					if (part.from >= to) continue;
+				}
+				if (noWord.test(segment)) continue;
+				out.push({ from, to, word: segment.replace(/^_+|_+$/g, "") });
+			}
+			return out;
+		};
+		const missingFull = (
+			text: string,
+			parts: { from: number; to: number }[],
+			other: string,
+		) => {
+			if (parts.length === 0) return [];
+			const counts = new Map<string, number>();
+			for (const { word } of fullWords(text)) {
+				counts.set(word, (counts.get(word) ?? 0) + 1);
+			}
+			for (const { word } of fullWords(other)) {
+				counts.set(word, (counts.get(word) ?? 0) - 1);
+			}
+			return fullWords(text, parts).filter(
+				({ word }) => (counts.get(word) ?? 0) > 0,
+			);
+		};
+		const pieces = [
+			"alpha",
+			"beta",
+			"gamma",
+			"delta",
+			"\n",
+			" ",
+			"X",
+			"new",
+			"- ",
+		];
+		let state = 1337;
+		const rand = () => {
+			state = (state * 48271) % 2147483647;
+			return state / 2147483647;
+		};
+		const mutate = (text: string) => {
+			let out = text;
+			const steps = 1 + Math.floor(rand() * 3);
+			for (let s = 0; s < steps; s++) {
+				const at = Math.floor(rand() * (out.length + 1));
+				const del = Math.min(out.length - at, Math.floor(rand() * 5));
+				const ins = pieces[Math.floor(rand() * pieces.length)] ?? "";
+				out = out.slice(0, at) + ins + out.slice(at + del);
+			}
+			return out;
+		};
+		const overlapRange = (
+			a: { from: number; to: number },
+			b: { from: number; to: number },
+		) => {
+			const from = Math.max(a.from, b.from);
+			const to = Math.min(a.to, b.to);
+			return from < to ? [{ from, to }] : [];
+		};
+		const followFull = (
+			before: { text: string; own: { from: number; to: number }[] },
+			after: string,
+		) => {
+			const own: { from: number; to: number }[] = [];
+			const removed: { from: number; to: number }[] = [];
+			const added: { from: number; to: number }[] = [];
+			let at = 0;
+			let shift = 0;
+			const keep = (part: { from: number; to: number }) => {
+				for (const range of before.own) {
+					for (const { from, to } of overlapRange(range, part)) {
+						own.push({ from: from + shift, to: to + shift });
+					}
+				}
+			};
+			for (const { from, to, insert } of textEdits(before.text, after)) {
+				keep({ from: at, to: from });
+				for (const range of before.own) {
+					removed.push(...overlapRange(range, { from, to }));
+				}
+				if (insert !== "") {
+					added.push({ from: from + shift, to: from + shift + insert.length });
+				}
+				at = to;
+				shift += insert.length - (to - from);
+			}
+			keep({ from: at, to: before.text.length });
+			return { own, removed, added };
+		};
+		for (let i = 0; i < 500; i++) {
+			const base = Array.from(
+				{ length: 4 + Math.floor(rand() * 6) },
+				() => pieces[Math.floor(rand() * pieces.length)] ?? "",
+			).join("");
+			const shown = mutate(base);
+			const next = mutate(shown);
+			const actual = replaceShown({ text: base, own: [] }, shown, next);
+			const typed = followFull({ text: base, own: [] }, shown);
+			const own = [
+				...typed.own,
+				...missingFull(shown, typed.added, base).map(({ from, to }) => ({
+					from,
+					to,
+				})),
+			].sort((a, b) => a.from - b.from);
+			const { own: left, removed } = followFull({ text: shown, own }, next);
+			const expectedGone = missingFull(shown, removed, next).length > 0;
+			expect(actual.isOwnTextGone, `seed ${i}`).toBe(expectedGone);
+			expect(actual.words.own, `seed ${i}`).toEqual(left);
+		}
 	});
 });

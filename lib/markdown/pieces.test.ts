@@ -113,4 +113,16 @@ describe("pieces read as the whole text does", () => {
 		const [alone] = readPieces("One.\n");
 		expect(readPieces("One.\n")[0]).not.toBe(alone);
 	});
+
+	it("keeps piece boundaries identical after normalizing a longer fence inside sharingPieces", () => {
+		const nonCanon = "~~~~\nhello\n~~~~\n\nSecond paragraph.\n";
+		const canon = normalizePieces(nonCanon);
+		let inside = 0;
+		sharingPieces(() => {
+			normalizePieces(nonCanon);
+			inside = readPieces(canon).length;
+		});
+		expect(inside).toBe(readPieces(canon).length);
+		expect(inside).toBe(2);
+	});
 });

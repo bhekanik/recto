@@ -22,6 +22,8 @@ struct CloudLibraryView: View {
     /// list keeps the keyboard while the writer browses.
     @State private var editorWantsKeyboard = true
     @State private var searchQuery = ""
+    @State private var search = LibrarySearchModel()
+    @State private var submitTask: Task<Void, Never>?
     @FocusState private var searchFocused: Bool
 
     private var theme: RectoEditorTheme { StudioSettings.shared.theme }
@@ -29,7 +31,7 @@ struct CloudLibraryView: View {
     var body: some View {
         @Bindable var model = model
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            let groups = LibraryGroups.groups(model.documents, matching: searchQuery)
+            let groups = search.displayedGroups(documents: model.documents, query: searchQuery)
             let shared = (model.guests?.documents ?? []).filter {
                 searchQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(searchQuery)
             }
@@ -61,15 +63,24 @@ struct CloudLibraryView: View {
                             )
                         }
                         if model.guests?.failed == true {
-                            Button("Retry shared documents") { model.guests?.follow() }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Shared documents didn’t load.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Button("Try again") { model.guests?.follow() }
+                                    .controlSize(.small)
+                            }
                         }
                     }
                 }
             }
             .overlay {
-                if groups.isEmpty, shared.isEmpty, model.guests?.failed != true, !searchQuery.isEmpty {
+                if groups.isEmpty, shared.isEmpty, model.guests?.failed != true,
+                   !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !search.isAwaitingResults(for: searchQuery) {
                     ContentUnavailableView.search(text: searchQuery)
-                } else if groups.isEmpty, shared.isEmpty, model.guests?.failed != true {
+                } else if groups.isEmpty, shared.isEmpty, model.guests?.failed != true,
+                          searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ContentUnavailableView {
                         Text("No documents on this Mac yet")
                     } actions: {
@@ -79,8 +90,39 @@ struct CloudLibraryView: View {
             }
             .searchable(text: $searchQuery, placement: .sidebar, prompt: "Search")
             .searchFocused($searchFocused)
+            .onChange(of: searchQuery) { _, query in
+                submitTask?.cancel()
+                submitTask = nil
+                search.clearIfEmpty(query, documents: model.documents)
+            }
+            .onDisappear {
+                submitTask?.cancel()
+                submitTask = nil
+            }
+            .task(id: LibrarySearchModel.key(documents: model.documents, query: searchQuery)) {
+                await search.run(documents: model.documents, query: searchQuery)
+            }
             // Return in the search field opens the first match for writing.
             .onSubmit(of: .search) {
+                submitTask?.cancel()
+                submitTask = nil
+                if search.isAwaitingResults(for: searchQuery) {
+                    let query = searchQuery
+                    submitTask = Task {
+                        guard let current = await search.run(documents: model.documents, query: query, debounce: .zero),
+                              !Task.isCancelled, searchQuery == query else { return }
+                        let currentShared = (model.guests?.documents ?? []).filter {
+                            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+                        }
+                        if let first = current.first?.documents.first {
+                            model.librarySelection = .owned(first.localId)
+                        } else if let first = currentShared.first {
+                            model.librarySelection = .guest(first.id)
+                        }
+                        model.request(.focusEditor)
+                    }
+                    return
+                }
                 if let first = groups.first?.documents.first {
                     model.librarySelection = .owned(first.localId)
                 } else if let first = shared.first {
@@ -224,7 +266,11 @@ extension CloudLibraryView {
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
-            .help("Open beside")
+            .help(
+                layout.panes.count >= PaneLayout.maxPanes
+                    ? "Close a pane to open another beside it (up to \(PaneLayout.maxPanes))"
+                    : "Open beside"
+            )
             .disabled(layout.panes.count >= PaneLayout.maxPanes)
         }
             .tag(LibrarySelection.owned(document.localId))
@@ -317,13 +363,17 @@ extension CloudLibraryView {
                         tookKeyboard: { editorWantsKeyboard = false }))
                     .id("\(pane.id)-\(localId)")
             } else {
-                ContentUnavailableView(
-                    "No document selected",
-                    systemImage: "doc.text",
-                    description: Text(multiple
+                ContentUnavailableView {
+                    Label("No document selected", systemImage: "doc.text")
+                } description: {
+                    Text(multiple
                         ? "Choose a document in the list to show it here."
                         : "Press ⌘N to start a document. ⌘K finds every command.")
-                )
+                } actions: {
+                    if !multiple {
+                        Button("New document") { Task { await model.createDocument() } }
+                    }
+                }
                 .contentShape(Rectangle())
                 .onTapGesture { layout.activate(pane.id) }
             }
@@ -440,10 +490,14 @@ private struct LibraryActionSheet: View {
         }
     }
 
+    private func liveDocument(_ document: DocumentRecord) -> DocumentRecord {
+        model.documents.first { $0.localId == document.localId } ?? document
+    }
+
     private var ready: Bool {
         switch prompt.action {
         case .rename: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .remove(let document): model.isOnline && document.convexId != nil
+        case .remove(let document): model.isOnline && liveDocument(document).convexId != nil
         case .deleteAccount: model.isOnline && RectoAuth.Deletion.account(confirmation: text).confirmed
         }
     }
@@ -457,9 +511,10 @@ private struct LibraryActionSheet: View {
                     .onAppear { text = document.title }
                     .onSubmit { if ready { submit() } }
             case .remove(let document):
-                Text("Delete “\(document.title)”?").font(.headline)
+                let current = liveDocument(document)
+                Text("Delete “\(current.title)”?").font(.headline)
                 Text("This permanently deletes the document, its edit history and versions from your account on every device. Export a copy first if you want to keep it.")
-                if document.convexId == nil { Text("Wait for this document to sync, then reopen this dialog.") }
+                if current.convexId == nil { Text("Waiting for this document to finish syncing…") }
             case .deleteAccount:
                 Text("Delete account").font(.headline)
                 Text("This permanently deletes all your documents, edit history, versions, comments, suggestions, uploaded images, writing stats, settings, saved layouts and sign-in. You cannot undo this. Export anything you want to keep first.")

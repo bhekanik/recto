@@ -76,7 +76,11 @@ export default defineSchema({
 	})
 		.index("by_user", ["userId"])
 		.index("by_user_updated", ["userId", "updatedAt"])
-		.index("by_user_uuid", ["userId", "documentUuid"]),
+		.index("by_user_uuid", ["userId", "documentUuid"])
+		.searchIndex("search_body", {
+			searchField: "markdown",
+			filterFields: ["userId"],
+		}),
 
 	documentSummaries: defineTable({
 		documentId: v.id("documents"),
@@ -86,9 +90,16 @@ export default defineSchema({
 		wordCount: v.number(),
 		updatedAt: v.number(),
 		documentUuid: v.optional(v.string()),
+		accentedTokens: v.optional(v.string()),
+		accentedOverflow: v.optional(v.boolean()),
+		staleMarkdown: v.optional(v.boolean()),
 	})
 		.index("by_document", ["documentId"])
-		.index("by_user_updated", ["userId", "updatedAt"]),
+		.index("by_user_updated", ["userId", "updatedAt"])
+		.searchIndex("search_accented", {
+			searchField: "accentedTokens",
+			filterFields: ["userId"],
+		}),
 
 	documentOwners: defineTable({
 		documentId: v.id("documents"),

@@ -148,7 +148,12 @@ it("refreshes the highlights when the focused pane changes modes", async () => {
 	await show(text, "left", "raw");
 	await render(text, "left", "rich");
 	expect(pushed).toHaveLength(3);
-	expect(pushed[2]).toEqual(pushed[1]);
+	expect(pushed[1]?.cm).toMatchObject([{ commentId: "One", from: 0, to: 3 }]);
+	expect(pushed[1]?.pm).toEqual([]);
+	expect(pushed[2]?.cm).toEqual(pushed[1]?.cm);
+	expect(pushed[2]?.pm).toMatchObject([
+		{ commentId: "One", quote: "One", occurrence: 0, matchCount: 1 },
+	]);
 });
 
 it("highlights the current passage in Rich after an edit inside the quote", async () => {

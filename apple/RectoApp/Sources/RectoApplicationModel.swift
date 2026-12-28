@@ -293,7 +293,8 @@ final class RectoApplicationModel {
                 guard isOnline, let deployment else { return "Connect to the internet to delete." }
                 let target: RectoAuth.Deletion
                 if case .remove(let document) = prompt.action {
-                    guard let id = document.convexId else { return "Wait for this document to sync." }
+                    let liveConvexId = documents.first { $0.localId == document.localId }?.convexId ?? document.convexId
+                    guard let id = liveConvexId else { return "Wait for this document to sync." }
                     target = .document(localId: document.localId, convexId: id)
                 } else {
                     target = .account(confirmation: text)

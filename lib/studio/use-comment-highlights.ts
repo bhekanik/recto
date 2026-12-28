@@ -53,13 +53,131 @@ export type UseCommentHighlightsResult = {
 	summonAddComment: () => void;
 };
 
-/**
- * Comments (plan 010 Phase B). Owns the comment panel/draft/focused-comment state,
- * the comment query → anchor relocation → `dispatchSetComments` highlight pipeline
- * (debounced off the typing hot path), the selection→draft capture, and the
- * editor→panel open-comment wiring. Reads comments only — never rebinds the
- * editor's document value.
- */
+type Place = { from: number; to: number };
+
+type VisibleIndex = {
+	compact: string;
+	nonSpaceBefore: Int32Array;
+};
+
+function isSpace(text: string, index: number): boolean {
+	const code = text.charCodeAt(index);
+	if (code === 32 || (code >= 9 && code <= 13)) return true;
+	if (code < 128) return false;
+	return /\s/.test(text[index] ?? "");
+}
+
+function indexVisibleText(text: string): VisibleIndex {
+	const len = text.length;
+	const nonSpaceBefore = new Int32Array(len + 1);
+	const parts: string[] = [];
+	let count = 0;
+	let chunkStart = -1;
+	for (let i = 0; i < len; i += 1) {
+		nonSpaceBefore[i] = count;
+		if (isSpace(text, i)) {
+			if (chunkStart >= 0) {
+				parts.push(text.slice(chunkStart, i));
+				chunkStart = -1;
+			}
+		} else {
+			if (chunkStart < 0) chunkStart = i;
+			count += 1;
+		}
+	}
+	nonSpaceBefore[len] = count;
+	if (chunkStart >= 0) parts.push(text.slice(chunkStart, len));
+	return { compact: parts.join(""), nonSpaceBefore };
+}
+
+function firstPlaceEndingAfter(
+	places: readonly Place[],
+	offset: number,
+): number {
+	let lo = 0;
+	let hi = places.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if ((places[mid]?.to ?? 0) > offset) hi = mid;
+		else lo = mid + 1;
+	}
+	return lo < places.length ? lo : -1;
+}
+
+function lastPlaceStartingBefore(
+	places: readonly Place[],
+	offset: number,
+): number {
+	let lo = 0;
+	let hi = places.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if ((places[mid]?.from ?? 0) < offset) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo - 1;
+}
+
+export type HighlightableComment = {
+	_id: string;
+	threadParentId?: string;
+	anchor: CommentAnchor;
+	resolved: boolean;
+};
+
+export function computeCommentHighlights(
+	markdown: string,
+	comments: readonly HighlightableComment[],
+	includePm: boolean,
+): { cm: CommentHighlight[]; pm: CommentMark[] } {
+	const cm: CommentHighlight[] = [];
+	const pm: CommentMark[] = [];
+	let shown: ReturnType<typeof readVisible> | undefined;
+	let visibleIndex: VisibleIndex | undefined;
+	let occurrencesByQuote: Map<string, number[]> | undefined;
+	for (const c of comments) {
+		if (c.threadParentId) continue;
+		const range = locateAnchor(markdown, c.anchor);
+		if (!range) continue;
+		cm.push({
+			commentId: c._id,
+			from: range.from,
+			to: range.to,
+			resolved: c.resolved,
+		});
+		if (!includePm) continue;
+		shown ??= readVisible(
+			markdown,
+			markdown,
+			bodyOf(readTree(markdown), markdown),
+		);
+		visibleIndex ??= indexVisibleText(shown.text);
+		occurrencesByQuote ??= new Map();
+		const start = firstPlaceEndingAfter(shown.places, range.from);
+		const end = lastPlaceStartingBefore(shown.places, range.to) + 1;
+		if (start < 0 || end <= start) continue;
+		const quote = shown.text.slice(start, end).trim();
+		const compactQuote = quote.replace(/\s/g, "");
+		if (!compactQuote) continue;
+		let matches = occurrencesByQuote.get(compactQuote);
+		if (!matches) {
+			matches = allOccurrences(visibleIndex.compact, compactQuote);
+			occurrencesByQuote.set(compactQuote, matches);
+		}
+		const offset = visibleIndex.nonSpaceBefore[start] ?? -1;
+		const occurrence = matches.indexOf(offset);
+		if (occurrence < 0) continue;
+		pm.push({
+			commentId: c._id,
+			quote,
+			occurrence,
+			matchCount: matches.length,
+			resolved: c.resolved,
+		});
+	}
+	return { cm, pm };
+}
+
 export function useCommentHighlights({
 	activeDocId,
 	workspace,
@@ -71,13 +189,8 @@ export function useCommentHighlights({
 	openComments,
 }: UseCommentHighlightsArgs): UseCommentHighlightsResult {
 	const [commentDraft, setCommentDraft] = useState<CommentDraft | null>(null);
-	// A comment to scroll into view + flash in the panel, set when its editor
-	// highlight is clicked (editor→panel). The panel clears it after the flash.
 	const [focusedCommentId, setFocusedCommentId] = useState<string | null>(null);
 
-	// Read comments for the active doc (reader only — never rebinds the editor's
-	// document value). Keep the out-of-tree selection toolbar's "comment" button in
-	// sync with whether commenting is available on the active doc.
 	useEffect(() => {
 		commentingFlag.set(canComment);
 	}, [canComment]);
@@ -94,10 +207,6 @@ export function useCommentHighlights({
 	const clearedSurfaceRef = useRef<string | null>(null);
 	const previousSurfaceRef = useRef(activeSurface);
 
-	// Locate each comment's anchor in the live canonical markdown and push the
-	// resulting highlights to the active pane's editors. Orphaned comments (anchor
-	// lost → locateAnchor returns null) carry no highlight but still render in the
-	// panel. Debounced off the typing hot path; re-derived from the live editor text.
 	const pushCommentHighlights = useCallback(() => {
 		const comments = activeCommentsRef.current;
 		if (!comments?.length) {
@@ -108,46 +217,10 @@ export function useCommentHighlights({
 		}
 		clearedSurfaceRef.current = null;
 		const markdown = getActiveMarkdown();
-		const cm: CommentHighlight[] = [];
-		const pm: CommentMark[] = [];
-		let shown: ReturnType<typeof readVisible> | undefined;
-		let visibleText: string | undefined;
-		for (const c of comments) {
-			// Only top-level comments carry a highlight (replies share the thread).
-			if (c.threadParentId) continue;
-			const anchor = c.anchor;
-			const range = locateAnchor(markdown, anchor);
-			if (!range) continue; // orphaned — no highlight
-			cm.push({
-				commentId: c._id,
-				from: range.from,
-				to: range.to,
-				resolved: c.resolved,
-			});
-			shown ??= readVisible(
-				markdown,
-				markdown,
-				bodyOf(readTree(markdown), markdown),
-			);
-			visibleText ??= shown.text.replace(/\s/g, "");
-			const start = shown.places.findIndex(({ to }) => to > range.from);
-			const end = shown.places.findLastIndex(({ from }) => from < range.to) + 1;
-			if (start < 0 || end <= start) continue;
-			const quote = shown.text.slice(start, end).trim();
-			const matches = allOccurrences(visibleText, quote.replace(/\s/g, ""));
-			const offset = shown.text.slice(0, start).replace(/\s/g, "").length;
-			const occurrence = matches.indexOf(offset);
-			if (occurrence < 0) continue;
-			pm.push({
-				commentId: c._id,
-				quote,
-				occurrence,
-				matchCount: matches.length,
-				resolved: c.resolved,
-			});
-		}
-		dispatchSetComments({ cm, pm });
-	}, [activeSurface, getActiveMarkdown]);
+		dispatchSetComments(
+			computeCommentHighlights(markdown, comments, activeMode === "rich"),
+		);
+	}, [activeMode, activeSurface, getActiveMarkdown]);
 
 	const pushWhenSettled = () => {
 		const handle =

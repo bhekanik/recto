@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import Observation
@@ -61,11 +62,15 @@ final class GuestReview {
     private var permissionTask: Task<Void, Never>?
     private var documentTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
+    private var backupTask: Task<Void, Never>?
+    private let backupQueue = DispatchQueue(label: "recto.guest-review.backup", qos: .utility)
+    private var backupGeneration: UInt64 = 0
+    private var terminateObserver: NSObjectProtocol?
     private var nodesSinceSnapshot = 0
     var onSaved: (() -> Void)?
     private var retryNode: (text: String, id: String)?
 
-    private struct Backup: Codable {
+    private struct Backup: Codable, Sendable {
         let original: String
         let text: String
     }
@@ -91,13 +96,37 @@ final class GuestReview {
         self.documentId = documentId
         self.userId = userId
         self.api = api
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flushBackup() }
+        }
+    }
+
+    nonisolated private static func writeBackup(_ backup: Backup, to url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let data = try JSONEncoder().encode(backup)
+        try data.write(to: url, options: .atomic)
+    }
+
+    nonisolated private static func deleteBackup(at url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {}
     }
 
     private func removeBackup() {
+        backupTask?.cancel()
+        backupTask = nil
+        backupGeneration &+= 1
+        let url = backupURL
         do {
-            try FileManager.default.removeItem(at: backupURL)
-            backupError = nil
-        } catch CocoaError.fileNoSuchFile {
+            try backupQueue.sync { try Self.deleteBackup(at: url) }
             backupError = nil
         } catch {
             backupError = "Recto couldn’t clear the local copy of your suggestions."
@@ -109,27 +138,71 @@ final class GuestReview {
         removeBackup()
     }
 
-    private func backUp() {
-        guard conflictingDraft == nil, let storage else { return }
+    func flushBackup() {
+        backupTask?.cancel()
+        backupTask = nil
+        guard role == .suggester, conflictingDraft == nil, let storage else { return }
         let text = storage.markdown
         guard sending || !text.utf8.elementsEqual(savedMarkdown.utf8) else {
             removeBackup()
             return
         }
+        backupGeneration &+= 1
+        let backup = Backup(original: savedMarkdown, text: text)
+        let url = backupURL
         do {
-            try FileManager.default.createDirectory(at: backupURL.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(Backup(original: savedMarkdown, text: text))
-            try data.write(to: backupURL, options: .atomic)
+            try backupQueue.sync { try Self.writeBackup(backup, to: url) }
             backupError = nil
         } catch {
             backupError = "Recto couldn’t save these suggestions on this Mac. Send them before closing."
         }
     }
 
+    private func scheduleBackup() {
+        guard role == .suggester, conflictingDraft == nil, let storage else { return }
+        let text = storage.markdown
+        guard sending || !text.utf8.elementsEqual(savedMarkdown.utf8) else {
+            removeBackup()
+            return
+        }
+        backupTask?.cancel()
+        backupGeneration &+= 1
+        let expectedGeneration = backupGeneration
+        let url = backupURL
+        backupTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard let self, !Task.isCancelled, self.backupGeneration == expectedGeneration,
+                  self.role == .suggester, self.conflictingDraft == nil,
+                  let liveStorage = self.storage else { return }
+            let latestText = liveStorage.markdown
+            let latestOriginal = self.savedMarkdown
+            guard self.sending || !latestText.utf8.elementsEqual(latestOriginal.utf8) else {
+                self.removeBackup()
+                return
+            }
+            let backup = Backup(original: latestOriginal, text: latestText)
+            let wrote: Bool = await withCheckedContinuation { continuation in
+                self.backupQueue.async {
+                    do {
+                        try Self.writeBackup(backup, to: url)
+                        continuation.resume(returning: true)
+                    } catch {
+                        continuation.resume(returning: false)
+                    }
+                }
+            }
+            guard !Task.isCancelled, self.backupGeneration == expectedGeneration else { return }
+            self.backupError = wrote
+                ? nil
+                : "Recto couldn’t save these suggestions on this Mac. Send them before closing."
+        }
+    }
+
     private func recover() -> String {
+        let url = backupURL
         do {
-            let backup = try JSONDecoder().decode(Backup.self, from: Data(contentsOf: backupURL))
+            let data = try backupQueue.sync { try Data(contentsOf: url) }
+            let backup = try JSONDecoder().decode(Backup.self, from: data)
             if backup.text.utf8.elementsEqual(savedMarkdown.utf8) {
                 removeBackup()
             } else if backup.original.utf8.elementsEqual(savedMarkdown.utf8) {
@@ -149,6 +222,8 @@ final class GuestReview {
         permissionTask?.cancel()
         documentTask?.cancel()
         saveTask?.cancel()
+        backupTask?.cancel()
+        if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
         comments.stop()
     }
 
@@ -213,11 +288,12 @@ final class GuestReview {
         let text = role == .suggester ? recover() : savedMarkdown
         storage = RectoTextStorage(documentId: UUID().uuidString, markdown: text)
         comments.follow(CloudDocumentContext(api: api, convexId: documentId), guestId: userId)
+        if hasChanges { changed() }
     }
 
     func changed() {
         guard role == .suggester, conflictingDraft == nil else { return }
-        backUp()
+        scheduleBackup()
         guard !sending else { return }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
@@ -264,6 +340,11 @@ final class GuestReview {
     }
 
     func stop() {
+        flushBackup()
+        stopWithoutFlush()
+    }
+
+    private func stopWithoutFlush() {
         permissionTask?.cancel()
         permissionTask = nil
         clearDocument()
@@ -272,6 +353,9 @@ final class GuestReview {
     private func clearDocument() {
         documentTask?.cancel()
         saveTask?.cancel()
+        backupTask?.cancel()
+        backupTask = nil
+        backupGeneration &+= 1
         comments.follow(nil)
         comments = CommentsModel()
         role = nil
@@ -289,7 +373,7 @@ final class GuestReview {
 
     private func revoke() {
         removeBackup()
-        stop()
+        stopWithoutFlush()
         unavailable = "This document is no longer shared with you."
     }
 

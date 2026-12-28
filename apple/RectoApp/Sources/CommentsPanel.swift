@@ -10,8 +10,6 @@ struct CommentsPanel: View {
     let close: () -> Void
     @State private var replies: [String: String] = [:]
     @State private var deletion: (comment: RemoteComment, replyCount: Int)?
-    @State private var postingDraft = false
-    @State private var postingReplyId: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,7 +32,15 @@ struct CommentsPanel: View {
                         ForEach(comments.threads) { thread in
                             threadView(thread).id(thread.id)
                         }
-                        if !comments.hasLoaded, comments.threads.isEmpty, comments.draft == nil {
+                        if comments.loadFailed, comments.threads.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Recto couldn’t load the comments.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(nsColor: theme.ink3))
+                                Button("Try again") { comments.retry() }
+                                    .controlSize(.small)
+                            }
+                        } else if !comments.hasLoaded, comments.threads.isEmpty, comments.draft == nil {
                             Text("Loading…")
                                 .font(.system(size: 12))
                                 .foregroundStyle(Color(nsColor: theme.ink3))
@@ -100,18 +106,13 @@ struct CommentsPanel: View {
                 HStack {
                     Spacer()
                     Button("Cancel") { comments.draft = nil }
-                        .disabled(postingDraft)
-                    Button(postingDraft ? "Posting…" : "Comment") {
-                        guard !postingDraft else { return }
-                        postingDraft = true
-                        Task {
-                            await comments.post()
-                            postingDraft = false
-                        }
+                        .disabled(comments.isPosting)
+                    Button(comments.isPosting ? "Posting…" : "Comment") {
+                        Task { await comments.post() }
                     }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(
-                        postingDraft ||
+                        comments.isPosting ||
                             (comments.draft?.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
                 }
@@ -140,16 +141,17 @@ struct CommentsPanel: View {
             ForEach(thread.replies) { reply in
                 commentBody(reply, isRoot: false, replyCount: 0).padding(.leading, 12)
             }
+            let isReplying = comments.replyingIds.contains(root.id)
             HStack(spacing: 6) {
                 TextField("Reply…", text: Binding(get: { replies[root.id] ?? "" }, set: { replies[root.id] = $0 }))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
-                    .disabled(postingReplyId == root.id)
+                    .disabled(isReplying)
                     .onSubmit { sendReply(root) }
-                Button(postingReplyId == root.id ? "Posting…" : "Reply") { sendReply(root) }
+                Button(isReplying ? "Posting…" : "Reply") { sendReply(root) }
                     .controlSize(.small)
                     .disabled(
-                        postingReplyId == root.id ||
+                        isReplying ||
                             (replies[root.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
             }
@@ -161,13 +163,9 @@ struct CommentsPanel: View {
     }
 
     private func sendReply(_ root: RemoteComment) {
-        guard postingReplyId != root.id, let text = replies[root.id],
+        guard !comments.replyingIds.contains(root.id), let text = replies[root.id],
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        postingReplyId = root.id
-        Task {
-            defer { postingReplyId = nil }
-            if await comments.reply(to: root, body: text) { replies[root.id] = "" }
-        }
+        Task { if await comments.reply(to: root, body: text) { replies[root.id] = "" } }
     }
 
     private func commentBody(_ comment: RemoteComment, isRoot: Bool, replyCount: Int) -> some View {

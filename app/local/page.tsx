@@ -5,17 +5,19 @@ import { AskHost } from "@/components/ask-host";
 import { Segmented } from "@/components/segmented";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-	CodeMirrorEditor,
-	type CodeMirrorEditorHandle,
-} from "@/lib/editor/codemirror/editor";
+import { LoadFailed } from "@/components/workspace/editor-loading";
+import type { CodeMirrorEditorHandle } from "@/lib/editor/codemirror/editor";
 import { FORMAT_EVENT, type FormatEventDetail } from "@/lib/editor/format";
 import {
-	MilkdownEditor,
-	type MilkdownEditorHandle,
-} from "@/lib/editor/milkdown";
-import { ArticlePreview } from "@/lib/editor/preview";
+	codeEditor,
+	editorForMode,
+	loadEditors,
+	previewPane,
+	richEditor,
+} from "@/lib/editor/load";
+import type { MilkdownEditorHandle } from "@/lib/editor/milkdown";
 import { triggerDownload } from "@/lib/export/file";
+import { useLazyModule } from "@/lib/loading/lazy-module";
 import {
 	extensions,
 	fileContents,
@@ -24,6 +26,9 @@ import {
 	saveLocalFile,
 } from "@/lib/local/file";
 import { MODE_RING, type Mode, modeToLabel } from "@/lib/modes/types";
+
+const LOAD_ERROR =
+	"Could not load the editor. Check your connection and try again.";
 
 type Picker = (options: {
 	types: { description: string; accept: Record<string, string[]> }[];
@@ -49,11 +54,39 @@ export default function LocalPage() {
 	const saved = useRef(0);
 	const original = useRef("");
 	const [generation, setGeneration] = useState(0);
+	const [loadFailed, setLoadFailed] = useState(false);
+	const [loadAttempt, setLoadAttempt] = useState(0);
+	const codeModule = useLazyModule(codeEditor);
+	const richModule = useLazyModule(richEditor);
+	const previewModule = useLazyModule(previewPane);
+
+	useEffect(() => {
+		if (!file || loadAttempt < 0) return;
+		let active = true;
+		setLoadFailed(false);
+		setMessage((current) => (current === LOAD_ERROR ? "" : current));
+		void editorForMode(mode)
+			.load()
+			.then(() => {
+				if (!active) return;
+				setLoadFailed(false);
+				setMessage((current) => (current === LOAD_ERROR ? "" : current));
+				void loadEditors();
+			})
+			.catch(() => {
+				if (!active) return;
+				setLoadFailed(true);
+				setMessage(LOAD_ERROR);
+			});
+		return () => {
+			active = false;
+		};
+	}, [file, mode, loadAttempt]);
 
 	useLayoutEffect(() => {
-		if (mode === "rich" && file)
+		if (mode === "rich" && file && richModule)
 			rich.current?.seed(file.text, { programmatic: true });
-	}, [mode, file]);
+	}, [mode, file, richModule]);
 
 	function edit() {
 		changed.current = true;
@@ -289,19 +322,41 @@ export default function LocalPage() {
 					spellCheck={false}
 				>
 					{mode === "preview" ? (
-						<ArticlePreview
-							markdown={file.text}
-							className="recto-preview mx-auto max-w-3xl p-6"
-						/>
+						previewModule ? (
+							<previewModule.ArticlePreview
+								markdown={file.text}
+								className="recto-preview mx-auto max-w-3xl p-6"
+							/>
+						) : loadFailed ? (
+							<LoadFailed
+								title="This view did not load"
+								onRetry={() => setLoadAttempt((value) => value + 1)}
+							/>
+						) : (
+							<div className="p-6 text-sm text-muted-foreground">
+								Loading preview…
+							</div>
+						)
 					) : mode === "rich" ? (
-						<MilkdownEditor
-							ref={rich}
-							className="milkdown"
-							localHistory
-							onChange={edit}
-						/>
-					) : (
-						<CodeMirrorEditor
+						richModule ? (
+							<richModule.MilkdownEditor
+								ref={rich}
+								className="milkdown"
+								localHistory
+								onChange={edit}
+							/>
+						) : loadFailed ? (
+							<LoadFailed
+								title="This view did not load"
+								onRetry={() => setLoadAttempt((value) => value + 1)}
+							/>
+						) : (
+							<div className="p-6 text-sm text-muted-foreground">
+								Loading editor…
+							</div>
+						)
+					) : codeModule ? (
+						<codeModule.CodeMirrorEditor
 							ref={code}
 							localText={file.text}
 							vimEnabled={mode === "vim"}
@@ -309,6 +364,15 @@ export default function LocalPage() {
 							className="codemirror h-full font-mono"
 							onChange={edit}
 						/>
+					) : loadFailed ? (
+						<LoadFailed
+							title="This view did not load"
+							onRetry={() => setLoadAttempt((value) => value + 1)}
+						/>
+					) : (
+						<div className="p-6 text-sm text-muted-foreground">
+							Loading editor…
+						</div>
 					)}
 				</div>
 			)}

@@ -320,27 +320,30 @@ final class DocumentUndoHistory: ObservableObject, RectoEditorHistory {
     private let writeDocument: (String) -> Void
     private var currentMarkdown: String
 
-    init(document: Binding<RectoDocument>, storage: RectoTextStorage) {
+    convenience init(document: Binding<RectoDocument>, storage: RectoTextStorage) {
+        self.init(
+            storage: storage,
+            initialMarkdown: document.wrappedValue.markdown,
+            onChange: { markdown in
+                guard !(document.wrappedValue.markdown as NSString).isEqual(to: markdown) else { return }
+                var updated = document.wrappedValue
+                updated.markdown = markdown
+                document.wrappedValue = updated
+            }
+        )
+    }
+
+    init(storage: RectoTextStorage, initialMarkdown: String? = nil, onChange: @escaping (String) -> Void = { _ in }) {
         self.storage = storage
         undoManager.levelsOfUndo = Self.snapshotLimit
-        currentMarkdown = document.wrappedValue.markdown
-        writeDocument = { markdown in
-            guard !(document.wrappedValue.markdown as NSString).isEqual(to: markdown) else { return }
-            var updated = document.wrappedValue
-            updated.markdown = markdown
-            document.wrappedValue = updated
-        }
+        currentMarkdown = initialMarkdown ?? storage.markdown
+        writeDocument = onChange
         storage.controller.undoManager = undoManager
         undoManager.willNavigate = { [unowned self] in
-            // Menu Undo/Redo closes vim's group from outside; vim keeps its own
-            // flag describing that group, so tell it the session is over before
-            // the navigation's change lands.
             if openCommandGroup != nil { onExternalHistoryNavigation?() }
             endCommandGroup()
         }
         undoManager.didNavigate = { [unowned self] in
-            // The popped group's closures run one didChange each; only now can
-            // vim stop treating the storage churn as navigation aftermath.
             onExternalHistoryNavigationEnded?()
         }
     }

@@ -64,6 +64,76 @@ struct ReviewModelTests {
         #expect(await api.calls(to: ConvexFunction.reviewSetCommentResolved).first?.args["resolved"] == true)
     }
 
+    @Test("concurrent post and reply calls send only one mutation while in flight")
+    func doubleSubmitGuard() async throws {
+        let api = ScriptedAPI()
+        await api.respond(ConvexFunction.reviewListComments, json: commentsJSON)
+        await api.hold(ConvexFunction.reviewAddComment)
+        let comments = CommentsModel()
+        comments.follow(CloudDocumentContext(api: api, convexId: "doc1"))
+        try await waitUntil { !comments.comments.isEmpty }
+
+        comments.startDraft(markdown: "The second line.", selection: NSRange(location: 4, length: 6))
+        comments.draft?.body = "Once"
+        let firstPost = Task { await comments.post() }
+        try await waitUntil { comments.isPosting }
+        let secondPost = Task { await comments.post() }
+        await secondPost.value
+        await api.release(ConvexFunction.reviewAddComment)
+        await firstPost.value
+        #expect(comments.draft == nil)
+        #expect(!comments.isPosting)
+        #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 1)
+
+        let root = try #require(comments.comments.first)
+        await api.hold(ConvexFunction.reviewAddComment)
+        let firstReply = Task { await comments.reply(to: root, body: "One reply") }
+        try await waitUntil { comments.replyingIds.contains(root.id) }
+        let duplicateAccepted = await comments.reply(to: root, body: "One reply")
+        #expect(!duplicateAccepted)
+        await api.release(ConvexFunction.reviewAddComment)
+        #expect(await firstReply.value)
+        #expect(!comments.replyingIds.contains(root.id))
+        #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 2)
+
+        #expect(await comments.reply(to: root, body: "Follow-up"))
+        #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 3)
+    }
+
+    @Test("post and reply double-submit guards clear on mutation error so retry succeeds")
+    func doubleSubmitGuardRecoversAfterFailure() async throws {
+        let api = ScriptedAPI()
+        await api.respond(ConvexFunction.reviewListComments, json: commentsJSON)
+        let comments = CommentsModel()
+        comments.follow(CloudDocumentContext(api: api, convexId: "doc1"))
+        try await waitUntil { !comments.comments.isEmpty }
+
+        await api.fail(ConvexFunction.reviewAddComment, RemoteCallError(code: "transient", message: "Try again"))
+        comments.startDraft(markdown: "The second line.", selection: NSRange(location: 4, length: 6))
+        comments.draft?.body = "Retry me"
+        await comments.post()
+        #expect(!comments.isPosting)
+        #expect(comments.draft != nil)
+        #expect(comments.errorMessage == "Try again")
+
+        await api.clearFailure(ConvexFunction.reviewAddComment)
+        await comments.post()
+        #expect(!comments.isPosting)
+        #expect(comments.draft == nil)
+        #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 2)
+
+        let root = try #require(comments.comments.first)
+        await api.fail(ConvexFunction.reviewAddComment, RemoteCallError(code: "transient", message: "Reply failed"))
+        #expect(!(await comments.reply(to: root, body: "Retry reply")))
+        #expect(!comments.replyingIds.contains(root.id))
+        #expect(comments.errorMessage == "Reply failed")
+
+        await api.clearFailure(ConvexFunction.reviewAddComment)
+        #expect(await comments.reply(to: root, body: "Retry reply"))
+        #expect(!comments.replyingIds.contains(root.id))
+        #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 4)
+    }
+
     @Test("an empty selection on whitespace asks for a selection instead of anchoring nothing")
     func emptySelection() {
         let comments = CommentsModel()
@@ -255,5 +325,21 @@ struct ReviewModelTests {
         try await waitUntil { review.hasLoaded && !review.branches.isEmpty }
         #expect(!review.loadFailed)
         #expect(review.branches.map(\.id) == ["b1"])
+    }
+
+    @Test("retry reloads comments after a load failure")
+    func retryReloadsComments() async throws {
+        let api = ScriptedAPI()
+        await api.fail(ConvexFunction.reviewListComments, RemoteCallError(code: "offline", message: "Offline"))
+        let comments = CommentsModel()
+        comments.follow(CloudDocumentContext(api: api, convexId: "doc1"))
+        try await waitUntil { comments.loadFailed }
+        #expect(comments.loadFailed)
+
+        await api.respond(ConvexFunction.reviewListComments, json: commentsJSON)
+        comments.retry()
+        try await waitUntil { comments.hasLoaded && !comments.comments.isEmpty }
+        #expect(!comments.loadFailed)
+        #expect(comments.comments.count == 4)
     }
 }

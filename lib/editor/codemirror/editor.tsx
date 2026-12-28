@@ -961,6 +961,48 @@ export const CodeMirrorEditor = forwardRef<
 		});
 	};
 
+	const minimalTextRange = (
+		current: string,
+		next: string,
+	): { from: number; to: number; insert: string } => {
+		const limit = Math.min(current.length, next.length);
+		let prefix = 0;
+		while (
+			prefix < limit &&
+			current.charCodeAt(prefix) === next.charCodeAt(prefix)
+		) {
+			prefix++;
+		}
+		if (
+			prefix > 0 &&
+			current.charCodeAt(prefix - 1) >= 0xd800 &&
+			current.charCodeAt(prefix - 1) <= 0xdbff
+		) {
+			prefix--;
+		}
+		const remaining = limit - prefix;
+		let suffix = 0;
+		while (
+			suffix < remaining &&
+			current.charCodeAt(current.length - 1 - suffix) ===
+				next.charCodeAt(next.length - 1 - suffix)
+		) {
+			suffix++;
+		}
+		if (
+			suffix > 0 &&
+			current.charCodeAt(current.length - suffix) >= 0xdc00 &&
+			current.charCodeAt(current.length - suffix) <= 0xdfff
+		) {
+			suffix--;
+		}
+		return {
+			from: prefix,
+			to: current.length - suffix,
+			insert: next.slice(prefix, next.length - suffix),
+		};
+	};
+
 	useImperativeHandle(ref, () => ({
 		seed(markdownText: string, opts?: { programmatic?: boolean }) {
 			const view = viewRef.current;
@@ -968,21 +1010,28 @@ export const CodeMirrorEditor = forwardRef<
 			bridgeSessionRef.current?.setMarkdown(markdownText);
 			isEditedRef.current = false;
 			const normalized = normalizeMarkdown(markdownText);
+			if (normalized !== markdownText) normalizeMarkdown(normalized);
 			const current = view.state.doc.toString();
-			if (current === normalized) return;
+			if (current === normalized) {
+				snapshotRef.current = {
+					doc: view.state.doc,
+					text: new TextSnapshot(normalized),
+				};
+				return;
+			}
 
 			placesRef.current.releaseAll();
 			programmaticRef.current = true;
 			view.dispatch({
-				changes: {
-					from: 0,
-					to: view.state.doc.length,
-					insert: normalized,
-				},
+				changes: minimalTextRange(current, normalized),
 				annotations: opts?.programmatic
 					? [bridgeOrigin.of(1), Transaction.addToHistory.of(false)]
 					: [bridgeOrigin.of(1)],
 			});
+			snapshotRef.current = {
+				doc: view.state.doc,
+				text: new TextSnapshot(normalized),
+			};
 			programmaticRef.current = false;
 		},
 		takeChanges(this: EditorHandle, markdownText: string) {
@@ -997,12 +1046,12 @@ export const CodeMirrorEditor = forwardRef<
 			}
 			const ended = typed.endsWith("\n") ? typed : `${typed}\n`;
 			const edits = carryEdits(ended, before, markdownText);
-			const caret = this.getMarkdownCaret?.() ?? before.length;
 			const carried = applyEdits(ended, edits);
 			if (
-				normalizeMarkdown(carried) !== markdownText ||
-				/\s&#x20;|&#x20;[^\S\n]/.test(carried)
+				/\s&#x20;|&#x20;[^\S\n]/.test(carried) ||
+				normalizeMarkdown(carried) !== markdownText
 			) {
+				const caret = this.getMarkdownCaret?.() ?? before.length;
 				this.seed(markdownText, { programmatic: true });
 				this.importMarkdownCaret?.(
 					markdownText,
@@ -1012,13 +1061,26 @@ export const CodeMirrorEditor = forwardRef<
 			}
 			bridgeSessionRef.current?.setMarkdown(markdownText);
 			isEditedRef.current = false;
-			view.dispatch({
-				changes: ChangeSet.of(
-					{ from: doc.length, insert: ended.slice(typed.length) },
-					doc.length,
-				).compose(ChangeSet.of(edits, ended.length)),
-				annotations: [bridgeOrigin.of(1), Transaction.addToHistory.of(false)],
-			});
+			const changes = ChangeSet.of(
+				{ from: doc.length, insert: ended.slice(typed.length) },
+				doc.length,
+			).compose(ChangeSet.of(edits, ended.length));
+			if (!changes.empty) {
+				view.dispatch({
+					changes,
+					annotations: [bridgeOrigin.of(1), Transaction.addToHistory.of(false)],
+				});
+			}
+			const nextTyped = view.state.doc.toString();
+			const nextSnapshot =
+				nextTyped === markdownText
+					? new TextSnapshot(markdownText)
+					: new TextSnapshot(nextTyped, () => markdownText);
+			nextSnapshot.toCanonical();
+			snapshotRef.current = {
+				doc: view.state.doc,
+				text: nextSnapshot,
+			};
 		},
 		getCanonicalMarkdown() {
 			return takeSnapshot().toCanonical();

@@ -24,11 +24,14 @@ final class CommentsModel {
 
     private(set) var comments: [RemoteComment] = []
     private(set) var hasLoaded = false
+    private(set) var loadFailed = false
     /// Where each comment's anchor is in the current text; absent when lost.
     private(set) var located: [String: NSRange] = [:]
     var draft: Draft?
     var focusedId: String?
     var errorMessage: String?
+    private(set) var isPosting = false
+    private(set) var replyingIds: Set<String> = []
 
     @ObservationIgnored private var cloud: CloudDocumentContext?
     @ObservationIgnored private var subscription: Task<Void, Never>?
@@ -51,6 +54,7 @@ final class CommentsModel {
         self.cloud = cloud
         subscription?.cancel()
         hasLoaded = false
+        loadFailed = false
         guard let cloud, let convexId = cloud.convexId else {
             comments = []
             hasLoaded = true
@@ -64,12 +68,17 @@ final class CommentsModel {
                     guard !Task.isCancelled else { return }
                     self?.comments = list
                     self?.hasLoaded = true
+                    self?.loadFailed = false
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.errorMessage = "Recto couldn’t load the comments. Open the document again to retry."
+                self?.loadFailed = true
             }
         }
+    }
+
+    func retry() {
+        follow(cloud, guestId: guestId)
     }
 
     func stop() {
@@ -105,13 +114,22 @@ final class CommentsModel {
     }
 
     func post() async {
-        guard let draft, !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if await add(anchor: draft.anchor, body: draft.body, parent: nil) { self.draft = nil }
+        guard !isPosting, let draft, !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let targetDocument = cloud?.convexId
+        isPosting = true
+        defer { isPosting = false }
+        if await add(anchor: draft.anchor, body: draft.body, parent: nil),
+           cloud?.convexId == targetDocument {
+            self.draft = nil
+        }
     }
 
     @discardableResult
     func reply(to root: RemoteComment, body: String) async -> Bool {
-        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard !replyingIds.contains(root.id),
+              !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        replyingIds.insert(root.id)
+        defer { replyingIds.remove(root.id) }
         return await add(anchor: root.anchor, body: body, parent: root.id)
     }
 
