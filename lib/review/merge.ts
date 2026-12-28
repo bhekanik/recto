@@ -184,6 +184,10 @@ function diffSingleLine(
 	}
 }
 
+function isBlankLine(line: string): boolean {
+	return line.trim().length === 0;
+}
+
 function alignedLineEdits(
 	beforeSlice: string,
 	afterSlice: string,
@@ -197,8 +201,24 @@ function alignedLineEdits(
 	let ib = 0;
 	let offset = startOffset;
 	let consecutiveMismatches = 0;
+	let totalMismatches = 0;
 	const LOOKAHEAD = 16;
-	const MAX_CONSECUTIVE_MISMATCHES = 16;
+	const MAX_CONSECUTIVE_MISMATCHES = 8;
+	const MAX_TOTAL_MISMATCHES = 16;
+
+	const nextNonBlankMatches = (ai: number, bi: number): boolean => {
+		let i = ai;
+		let j = bi;
+		while (i < a.length && j < b.length) {
+			const x = a[i] as string;
+			const y = b[j] as string;
+			if (x !== y) return false;
+			if (!isBlankLine(x)) return true;
+			i++;
+			j++;
+		}
+		return i >= a.length && j >= b.length;
+	};
 
 	while (ia < a.length && ib < b.length) {
 		const la = a[ia] as string;
@@ -207,17 +227,18 @@ function alignedLineEdits(
 			offset += la.length;
 			ia++;
 			ib++;
-			consecutiveMismatches = 0;
+			if (!isBlankLine(la)) consecutiveMismatches = 0;
 			continue;
 		}
 		let matched = false;
+		const laNonBlank = !isBlankLine(la);
+		const lbNonBlank = !isBlankLine(lb);
 		for (let k = 1; k <= LOOKAHEAD; k++) {
 			if (
+				laNonBlank &&
 				ib + k < b.length &&
 				la === b[ib + k] &&
-				(ia + 1 >= a.length ||
-					ib + k + 1 >= b.length ||
-					a[ia + 1] === b[ib + k + 1])
+				nextNonBlankMatches(ia + 1, ib + k + 1)
 			) {
 				let insert = "";
 				for (let j = 0; j < k; j++) insert += b[ib + j] as string;
@@ -228,11 +249,10 @@ function alignedLineEdits(
 				break;
 			}
 			if (
+				lbNonBlank &&
 				ia + k < a.length &&
 				a[ia + k] === lb &&
-				(ia + k + 1 >= a.length ||
-					ib + 1 >= b.length ||
-					a[ia + k + 1] === b[ib + 1])
+				nextNonBlankMatches(ia + k + 1, ib + 1)
 			) {
 				let removed = 0;
 				for (let j = 0; j < k; j++) removed += (a[ia + j] as string).length;
@@ -247,13 +267,19 @@ function alignedLineEdits(
 		if (matched) continue;
 		const remainingMatch = a.length - ia === b.length - ib;
 		const nextMatches =
-			ia + 1 < a.length && ib + 1 < b.length && a[ia + 1] === b[ib + 1];
+			ia + 1 < a.length &&
+			ib + 1 < b.length &&
+			nextNonBlankMatches(ia + 1, ib + 1);
 		if (!remainingMatch && !nextMatches) return null;
-		if (nextMatches) {
-			consecutiveMismatches = 0;
-		} else {
-			consecutiveMismatches++;
-			if (consecutiveMismatches > MAX_CONSECUTIVE_MISMATCHES) return null;
+		if (laNonBlank || lbNonBlank) {
+			totalMismatches++;
+			if (totalMismatches > MAX_TOTAL_MISMATCHES) return null;
+			if (nextMatches) {
+				consecutiveMismatches = 0;
+			} else {
+				consecutiveMismatches++;
+				if (consecutiveMismatches > MAX_CONSECUTIVE_MISMATCHES) return null;
+			}
 		}
 		diffSingleLine(edits, la, lb, offset, maxEditLength);
 		offset += la.length;

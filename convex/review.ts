@@ -431,6 +431,7 @@ export const searchOwnedDocuments = query({
 			}
 			if (
 				summary.staleMarkdown === true ||
+				summary.accentedOverflow === true ||
 				summary.accentedTokens === undefined
 			) {
 				unindexedIds.push(summary.documentId);

@@ -91,6 +91,7 @@ export default defineSchema({
 		updatedAt: v.number(),
 		documentUuid: v.optional(v.string()),
 		accentedTokens: v.optional(v.string()),
+		accentedOverflow: v.optional(v.boolean()),
 		staleMarkdown: v.optional(v.boolean()),
 	})
 		.index("by_document", ["documentId"])

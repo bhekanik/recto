@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { applyAcceptedHunks, diffRuns, groupHunks } from "@/lib/history/diff";
+import { joinTyped } from "@/lib/history/join-typed";
+import { normalizeMarkdown } from "@/lib/markdown";
 import {
 	type BranchMerge,
 	conflictHunks,
@@ -213,5 +215,69 @@ describe("mergeBranch", () => {
 		expect(edits.length).toBeLessThan(10);
 		expect(merged.conflicts).toEqual([]);
 		expect(merged.markdown).toContain("ALPHA_EDITED_300");
+	});
+
+	it("keeps untouched canonical Markdown paragraphs intact when 10 paragraphs move", () => {
+		const paras = Array.from(
+			{ length: 600 },
+			(_, i) =>
+				`Paragraph number ${i} containing distinct words alpha${i} beta${i}.`,
+		);
+		const base = normalizeMarkdown(paras.join("\n\n"));
+		const moved = [...paras];
+		const block = moved.splice(10, 10);
+		moved.splice(400, 0, ...block);
+		const theirs = normalizeMarkdown(moved.join("\n\n"));
+		const mine = normalizeMarkdown(
+			paras
+				.map((p, i) =>
+					i === 150 ? p.replace("alpha150", "ALPHAEDITED150") : p,
+				)
+				.join("\n\n"),
+		);
+
+		const merged = mergeBranch(base, theirs, mine);
+		expect(merged.conflicts).toEqual([]);
+		const joined = joinTyped(base, theirs, mine);
+		const joinedParas = joined.markdown.split("\n\n");
+		expect(
+			joinedParas.find((p) => p.includes("Paragraph number 150")),
+		).toContain("ALPHAEDITED150");
+		expect(
+			joinedParas.find((p) => p.includes("Paragraph number 160")),
+		).toContain("alpha160");
+	});
+
+	it("keeps untouched canonical Markdown paragraphs intact when 10 paragraphs are pasted with a later edit", () => {
+		const paras = Array.from(
+			{ length: 600 },
+			(_, i) =>
+				`Paragraph number ${i} containing distinct words alpha${i} beta${i}.`,
+		);
+		const base = normalizeMarkdown(paras.join("\n\n"));
+		const pasted = Array.from(
+			{ length: 10 },
+			(_, i) => `New pasted paragraph ${i}.`,
+		);
+		const pasteArr = [...paras.slice(0, 10), ...pasted, ...paras.slice(10)];
+		pasteArr[560] = pasteArr[560]?.replace("alpha550", "alpha550fixed") ?? "";
+		const theirs = normalizeMarkdown(pasteArr.join("\n\n"));
+		const mine = normalizeMarkdown(
+			paras
+				.map((p, i) =>
+					i === 150 ? p.replace("alpha150", "ALPHAEDITED150") : p,
+				)
+				.join("\n\n"),
+		);
+
+		expect(textEdits(base, theirs).length).toBeLessThan(10);
+		const joined = joinTyped(base, theirs, mine);
+		const joinedParas = joined.markdown.split("\n\n");
+		expect(
+			joinedParas.find((p) => p.includes("Paragraph number 150")),
+		).toContain("ALPHAEDITED150");
+		expect(
+			joinedParas.find((p) => p.includes("Paragraph number 140")),
+		).toContain("alpha140");
 	});
 });

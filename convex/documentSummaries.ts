@@ -63,6 +63,7 @@ export async function syncDocumentSummary(
 		doc.rootNodeId !== undefined &&
 		doc.currentNodeId === doc.rootNodeId &&
 		doc.markdown === "";
+	const accented = extractAccentedTokens(doc.title, doc.markdown);
 	const next = {
 		documentId: doc._id,
 		userId: doc.userId,
@@ -71,7 +72,8 @@ export async function syncDocumentSummary(
 		wordCount: doc.wordCount,
 		updatedAt: doc.updatedAt,
 		documentUuid: doc.documentUuid,
-		accentedTokens: extractAccentedTokens(doc.title, doc.markdown),
+		accentedTokens: accented.tokens,
+		accentedOverflow: accented.overflow ? true : undefined,
 		staleMarkdown:
 			!isFreshRoot && doc.markdownHeadNodeId !== doc.currentNodeId
 				? true
@@ -90,6 +92,7 @@ export async function syncDocumentSummary(
 		existing.updatedAt === next.updatedAt &&
 		existing.documentUuid === next.documentUuid &&
 		existing.accentedTokens === next.accentedTokens &&
+		existing.accentedOverflow === next.accentedOverflow &&
 		existing.staleMarkdown === next.staleMarkdown
 	) {
 		return;

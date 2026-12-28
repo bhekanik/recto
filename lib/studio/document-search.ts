@@ -19,8 +19,10 @@ export function extractAccentedTokens(
 	title: string,
 	markdown: string,
 	maxChars = ACCENTED_TOKEN_LIMIT,
-): string | undefined {
-	if (isAscii(title) && isAscii(markdown)) return "";
+): { tokens: string; overflow: boolean } {
+	if (isAscii(title) && isAscii(markdown)) {
+		return { tokens: "", overflow: false };
+	}
 	const tokens = new Set<string>();
 	let length = 0;
 	for (const source of [title, markdown]) {
@@ -33,12 +35,14 @@ export function extractAccentedTokens(
 				continue;
 			}
 			const added = length === 0 ? folded.length : folded.length + 1;
-			if (length + added > maxChars) return undefined;
+			if (length + added > maxChars) {
+				return { tokens: "", overflow: true };
+			}
 			tokens.add(folded);
 			length += added;
 		}
 	}
-	return [...tokens].join(" ");
+	return { tokens: [...tokens].join(" "), overflow: false };
 }
 
 export function searchWords(query: string): string[] {

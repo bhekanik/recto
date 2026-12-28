@@ -325,3 +325,37 @@ it("matches NFC diacritics, stale heads, and reports incomplete past the query s
 	});
 	expect(manySubsets.complete).toBe(false);
 });
+
+it("handles accented token overflow cleanly without throwing and still matches", async () => {
+	const t = limitedBackend();
+	await t.run(async (ctx) => {
+		await ctx.db.insert("migrationProgress", {
+			name: SUMMARY_BACKFILL,
+			cursor: 0,
+			done: true,
+			updatedAt: 1,
+		});
+	});
+	const manyAccented = Array.from(
+		{ length: 6_500 },
+		(_, i) => `café_${i}_über`,
+	).join(" ");
+	const body = `${manyAccented} final_crème_needle`;
+	const overflowDoc = await createDraft(t, body, OWNER);
+	const summary = await t.run((ctx) =>
+		ctx.db
+			.query("documentSummaries")
+			.withIndex("by_document", (q) =>
+				q.eq("documentId", overflowDoc.documentId),
+			)
+			.unique(),
+	);
+	expect(summary?.accentedTokens).toBe("");
+	expect(summary?.accentedOverflow).toBe(true);
+
+	const owner = t.withIdentity(OWNER);
+	const result = await owner.query(api.review.searchOwnedDocuments, {
+		text: "final_creme_needle",
+	});
+	expect(result).toEqual({ ids: [overflowDoc.documentId], complete: true });
+});
