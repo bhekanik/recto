@@ -20,6 +20,7 @@ actor ScriptedAPI: RectoAPI {
 
     /// `json` is the function's return value, e.g. `"null"` or `#"{"versionId":"v1"}"#`.
     func respond(_ name: String, json: String) {
+        failures.removeValue(forKey: name)
         responses[name] = json
     }
 

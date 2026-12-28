@@ -92,7 +92,12 @@ extension EditorStatusBar {
                 .buttonStyle(.plain)
                 .help("Writing check (⇧⌘;)")
                 .accessibilityLabel("Writing check")
-                .accessibilityValue("\(lint.count) issues")
+                .accessibilityValue(
+                    !(settings.spellcheck || settings.lint) ? "Off"
+                    : lint.failed ? "Failed"
+                    : lint.busy ? "Checking"
+                    : lint.count == 1 ? "1 issue" : "\(lint.count) issues"
+                )
             }
             if density == .full {
                 WritingProgress(
@@ -202,13 +207,20 @@ private struct StudioControls: View {
             .buttonStyle(.plain)
             .focusable(false)
             .help("Body font: \(settings.readingFont == .serif ? "Serif" : "Sans") — click to switch")
-            .accessibilityLabel("Serif typeface")
+            .accessibilityLabel(
+                settings.readingFont == .serif
+                    ? "Serif, switch to sans-serif"
+                    : "Sans, switch to serif"
+            )
 
             StatusDivider(theme: theme)
 
             HStack(spacing: 2) {
-                iconButton("minus", help: CommandRegistry.help("Smaller text", command: "zoom-out"),
-                           accessibility: "Make text smaller", action: settings.zoomOut)
+                iconButton("minus",
+                           help: settings.canZoomOut
+                               ? CommandRegistry.help("Smaller text", command: "zoom-out")
+                               : "Minimum text size",
+                           accessibility: "Decrease text size", action: settings.zoomOut)
                     .disabled(!settings.canZoomOut)
                 Button(action: settings.zoomReset) {
                     Text(verbatim: "\(settings.zoomPercent)%")
@@ -222,9 +234,12 @@ private struct StudioControls: View {
                 .buttonStyle(.plain)
                 .focusable(false)
                 .help(CommandRegistry.help("Reset text size", command: "zoom-reset"))
-                .accessibilityLabel("Reset text size")
-                iconButton("plus", help: CommandRegistry.help("Bigger text", command: "zoom-in"),
-                           accessibility: "Make text larger", action: settings.zoomIn)
+                .accessibilityLabel("\(settings.zoomPercent)%, reset text size")
+                iconButton("plus",
+                           help: settings.canZoomIn
+                               ? CommandRegistry.help("Bigger text", command: "zoom-in")
+                               : "Maximum text size",
+                           accessibility: "Increase text size", action: settings.zoomIn)
                     .disabled(!settings.canZoomIn)
             }
 

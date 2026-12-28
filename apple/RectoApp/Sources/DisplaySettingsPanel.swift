@@ -60,21 +60,30 @@ struct DisplaySettingsPanel: View {
                     Button("Smaller", systemImage: "minus", action: settings.zoomOut)
                         .labelStyle(.iconOnly)
                         .disabled(!settings.canZoomOut)
-                        .help(CommandRegistry.help("Smaller text", command: "zoom-out"))
+                        .help(
+                            settings.canZoomOut
+                                ? CommandRegistry.help("Smaller text", command: "zoom-out")
+                                : "Minimum text size"
+                        )
                     Button("\(settings.zoomPercent)%", action: settings.zoomReset)
                         .monospacedDigit()
                         .frame(minWidth: 48)
                         .help(CommandRegistry.help("Reset text size", command: "zoom-reset"))
+                        .accessibilityLabel("\(settings.zoomPercent)%, reset text size")
                     Button("Bigger", systemImage: "plus", action: settings.zoomIn)
                         .labelStyle(.iconOnly)
                         .disabled(!settings.canZoomIn)
-                        .help(CommandRegistry.help("Bigger text", command: "zoom-in"))
+                        .help(
+                            settings.canZoomIn
+                                ? CommandRegistry.help("Bigger text", command: "zoom-in")
+                                : "Maximum text size"
+                        )
                 }
                 .buttonStyle(.borderless)
             }
             section("Writing aids") {
-                toggle("Spelling check", isOn: $settings.spellcheck, command: "toggle-spellcheck")
-                toggle("Style check", isOn: $settings.lint, command: "toggle-lint")
+                toggle("Spelling and grammar", isOn: $settings.spellcheck, command: "toggle-spellcheck")
+                toggle("Style", isOn: $settings.lint, command: "toggle-lint")
                 if let lint {
                     Button("Writing check") { lint.isOpen.toggle() }
                         .help(CommandRegistry.help("Writing check", command: "writing-check"))

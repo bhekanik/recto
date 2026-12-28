@@ -9,7 +9,7 @@ struct CommentsPanel: View {
     let jump: (NSRange) -> Void
     let close: () -> Void
     @State private var replies: [String: String] = [:]
-    @State private var deletion: RemoteComment?
+    @State private var deletion: (comment: RemoteComment, replyCount: Int)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,7 +32,19 @@ struct CommentsPanel: View {
                         ForEach(comments.threads) { thread in
                             threadView(thread).id(thread.id)
                         }
-                        if comments.hasLoaded, comments.threads.isEmpty, comments.draft == nil {
+                        if comments.loadFailed, comments.threads.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Recto couldn’t load the comments.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(nsColor: theme.ink3))
+                                Button("Try again") { comments.retry() }
+                                    .controlSize(.small)
+                            }
+                        } else if !comments.hasLoaded, comments.threads.isEmpty, comments.draft == nil {
+                            Text("Loading…")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Color(nsColor: theme.ink3))
+                        } else if comments.hasLoaded, comments.threads.isEmpty, comments.draft == nil {
                             Text("No comments yet. Select text and add a comment.")
                                 .font(.system(size: 12))
                                 .foregroundStyle(Color(nsColor: theme.ink3))
@@ -58,12 +70,16 @@ struct CommentsPanel: View {
             isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
             titleVisibility: .visible,
             presenting: deletion
-        ) { comment in
-            Button("Delete", role: .destructive) { Task { await comments.remove(comment) } }
-        } message: { comment in
-            Text(comment.threadParentId == nil
-                ? "Its replies are deleted too. You can’t undo this."
-                : "You can’t undo this.")
+        ) { item in
+            Button("Delete", role: .destructive) { Task { await comments.remove(item.comment) } }
+        } message: { item in
+            Text(
+                item.replyCount == 0
+                    ? "You can’t undo this."
+                    : item.replyCount == 1
+                        ? "Its reply is deleted too. You can’t undo this."
+                        : "Its \(item.replyCount) replies are deleted too. You can’t undo this."
+            )
         }
     }
 
@@ -90,9 +106,15 @@ struct CommentsPanel: View {
                 HStack {
                     Spacer()
                     Button("Cancel") { comments.draft = nil }
-                    Button("Comment") { Task { await comments.post() } }
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(comments.isPosting || (comments.draft?.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(comments.isPosting)
+                    Button(comments.isPosting ? "Posting…" : "Comment") {
+                        Task { await comments.post() }
+                    }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(
+                        comments.isPosting ||
+                            (comments.draft?.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
                 }
                 .controlSize(.small)
             }
@@ -115,15 +137,23 @@ struct CommentsPanel: View {
                     Text("No longer in the text").font(.system(size: 10)).foregroundStyle(Color(nsColor: theme.ink3))
                 }
             }
-            commentBody(root, isRoot: true)
+            commentBody(root, isRoot: true, replyCount: thread.replies.count)
             ForEach(thread.replies) { reply in
-                commentBody(reply, isRoot: false).padding(.leading, 12)
+                commentBody(reply, isRoot: false, replyCount: 0).padding(.leading, 12)
             }
-            HStack {
+            let isReplying = comments.replyingIds.contains(root.id)
+            HStack(spacing: 6) {
                 TextField("Reply…", text: Binding(get: { replies[root.id] ?? "" }, set: { replies[root.id] = $0 }))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
+                    .disabled(isReplying)
                     .onSubmit { sendReply(root) }
+                Button(isReplying ? "Posting…" : "Reply") { sendReply(root) }
+                    .controlSize(.small)
+                    .disabled(
+                        isReplying ||
+                            (replies[root.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
             }
         }
         .padding(8)
@@ -133,11 +163,12 @@ struct CommentsPanel: View {
     }
 
     private func sendReply(_ root: RemoteComment) {
-        guard !comments.replyingIds.contains(root.id), let text = replies[root.id] else { return }
+        guard !comments.replyingIds.contains(root.id), let text = replies[root.id],
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         Task { if await comments.reply(to: root, body: text) { replies[root.id] = "" } }
     }
 
-    private func commentBody(_ comment: RemoteComment, isRoot: Bool) -> some View {
+    private func commentBody(_ comment: RemoteComment, isRoot: Bool, replyCount: Int) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(comment.authorName).font(.system(size: 11, weight: .medium)).foregroundStyle(Color(nsColor: theme.ink2))
@@ -151,11 +182,11 @@ struct CommentsPanel: View {
                         Image(systemName: comment.resolved ? "arrow.uturn.backward" : "checkmark")
                     }
                     .buttonStyle(.plain)
-                    .help(comment.resolved ? "Unresolve" : "Resolve")
-                    .accessibilityLabel(comment.resolved ? "Unresolve" : "Resolve")
+                    .help(comment.resolved ? "Reopen" : "Resolve")
+                    .accessibilityLabel(comment.resolved ? "Reopen" : "Resolve")
                 }
                 if comments.canManage(comment) {
-                    Button { deletion = comment } label: { Image(systemName: "trash") }
+                    Button { deletion = (comment, replyCount) } label: { Image(systemName: "trash") }
                         .buttonStyle(.plain)
                         .help("Delete")
                         .accessibilityLabel("Delete comment")

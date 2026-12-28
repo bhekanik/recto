@@ -360,7 +360,7 @@ final class AIController {
 
     private func canUseLab() -> Bool {
         guard chrome.currentPresentation().isEditable else {
-            errorMessage = "Switch to rich text, Markdown or Vim to use the Lab."
+            errorMessage = "Switch to rich text, Markdown or Vim to use Assist."
             return false
         }
         return true
@@ -732,7 +732,7 @@ final class AIController {
             }
             rewriteVersion = version
             if (try? await client.acknowledge(requestId)) != true, transformRun == run {
-                errorMessage = "The rewrite was saved, but Recto couldn’t close the request. Check recovery before rewriting again."
+                errorMessage = "The rewrite was saved, but Recto couldn’t close the request. Choose “Check for a rewrite” in Assist before rewriting again."
             }
             guard transformRun == run else { return }
             let pending = settings.aiTransformMode == .pending

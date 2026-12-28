@@ -308,4 +308,38 @@ struct ReviewModelTests {
             #expect(!row.contains("One.") && !row.contains("Three.") && !row.hasSuffix("\r\n"), "\(row.debugDescription)")
         }
     }
+
+    @Test("retry reloads open review branches after a load failure")
+    func retryReloadsBranches() async throws {
+        let api = ScriptedAPI()
+        await api.fail(ConvexFunction.reviewListOpenBranches, RemoteCallError(code: "offline", message: "Offline"))
+        let review = ReviewSurfaceModel()
+        review.follow(CloudDocumentContext(api: api, convexId: "doc1"))
+        try await waitUntil { review.loadFailed }
+        #expect(review.loadFailed)
+
+        await api.respond(
+            ConvexFunction.reviewListOpenBranches,
+            json: #"[{"_id":"b1","reviewerUserId":"u1","reviewerName":"Ada","nodeCount":1,"updatedAt":5}]"#)
+        review.retry()
+        try await waitUntil { review.hasLoaded && !review.branches.isEmpty }
+        #expect(!review.loadFailed)
+        #expect(review.branches.map(\.id) == ["b1"])
+    }
+
+    @Test("retry reloads comments after a load failure")
+    func retryReloadsComments() async throws {
+        let api = ScriptedAPI()
+        await api.fail(ConvexFunction.reviewListComments, RemoteCallError(code: "offline", message: "Offline"))
+        let comments = CommentsModel()
+        comments.follow(CloudDocumentContext(api: api, convexId: "doc1"))
+        try await waitUntil { comments.loadFailed }
+        #expect(comments.loadFailed)
+
+        await api.respond(ConvexFunction.reviewListComments, json: commentsJSON)
+        comments.retry()
+        try await waitUntil { comments.hasLoaded && !comments.comments.isEmpty }
+        #expect(!comments.loadFailed)
+        #expect(comments.comments.count == 4)
+    }
 }

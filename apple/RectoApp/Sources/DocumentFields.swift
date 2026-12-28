@@ -34,11 +34,11 @@ private struct DocumentFieldsSheet: View {
                     TextField("Subtitle", text: fields.subtitle)
                     TextField("Email subject", text: fields.subject)
                     TextField("Preview text", text: fields.preview)
-                    Picker("Language", selection: Binding(
+                    Picker("This piece", selection: Binding(
                         get: { WritingPreferences.Variety.normalizedPieceTag(fields.lang.wrappedValue) },
                         set: { fields.lang.wrappedValue = $0 }
                     )) {
-                        Text("Default").tag("")
+                        Text("Default language").tag("")
                         ForEach(WritingPreferences.Variety.explicit, id: \.self) { variety in
                             Text(variety.displayLabel).tag(variety.langTag)
                         }
@@ -54,7 +54,13 @@ private struct DocumentFieldsSheet: View {
                 ProgressView()
             }
             if let error {
-                Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    if fields == nil {
+                        Button("Try again") { Task { await loadFields() } }
+                            .controlSize(.small)
+                    }
+                }
             }
             HStack {
                 Spacer()
@@ -71,16 +77,19 @@ private struct DocumentFieldsSheet: View {
         .padding(20)
         .frame(width: 460)
         .interactiveDismissDisabled(saving)
-        .task {
-            guard let source = editor.markdown else {
-                error = "Open the document again to edit its fields."
-                return
-            }
-            do {
-                fields = try await SharedRectoCore.core().documentFields(source)
-            } catch {
-                self.error = "Couldn’t read the document fields. You can still edit them in Markdown."
-            }
+        .task { await loadFields() }
+    }
+
+    private func loadFields() async {
+        error = nil
+        guard let source = editor.markdown else {
+            error = "The document is not ready yet. Try again once it opens."
+            return
+        }
+        do {
+            fields = try await SharedRectoCore.core().documentFields(source)
+        } catch {
+            self.error = "Couldn’t read the document fields. Try again, or edit them in Markdown."
         }
     }
 

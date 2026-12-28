@@ -24,6 +24,7 @@ final class CommentsModel {
 
     private(set) var comments: [RemoteComment] = []
     private(set) var hasLoaded = false
+    private(set) var loadFailed = false
     /// Where each comment's anchor is in the current text; absent when lost.
     private(set) var located: [String: NSRange] = [:]
     var draft: Draft?
@@ -53,6 +54,7 @@ final class CommentsModel {
         self.cloud = cloud
         subscription?.cancel()
         hasLoaded = false
+        loadFailed = false
         guard let cloud, let convexId = cloud.convexId else {
             comments = []
             hasLoaded = true
@@ -66,12 +68,17 @@ final class CommentsModel {
                     guard !Task.isCancelled else { return }
                     self?.comments = list
                     self?.hasLoaded = true
+                    self?.loadFailed = false
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.errorMessage = "Recto couldn’t load the comments. Open the document again to retry."
+                self?.loadFailed = true
             }
         }
+    }
+
+    func retry() {
+        follow(cloud, guestId: guestId)
     }
 
     func stop() {

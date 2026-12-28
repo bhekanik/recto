@@ -174,4 +174,11 @@ struct ProseLintingTests {
             "```\nthe file is written by the build and is really very slow\n```\n\nThe cat sat.")
         #expect(issues.isEmpty)
     }
+
+    @Test("disabled check rule identifiers format into human-readable labels")
+    func ruleLabelFormatsIdentifiers() {
+        #expect(WritingCheckSettings.ruleLabel(for: "AnA") == "An a")
+        #expect(WritingCheckSettings.ruleLabel(for: "passive-voice") == "Passive voice")
+        #expect(WritingCheckSettings.ruleLabel(for: "repeated_words") == "Repeated words")
+    }
 }

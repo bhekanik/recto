@@ -39,13 +39,32 @@ struct WritingCheckSettings: View {
             DisclosureGroup("Checks turned off") {
                 ForEach(settings.checksOff, id: \.self) { rule in
                     HStack {
-                        Text(rule)
+                        Text(Self.ruleLabel(for: rule))
                         Spacer()
                         Button("Turn on") { settings.checksOff.removeAll { $0 == rule } }
                     }
                 }
             }
         }
+    }
+
+    static func ruleLabel(for rule: String) -> String {
+        let hyphenReplaced = rule.replacingOccurrences(of: "-", with: " ")
+            .replacingOccurrences(of: "_", with: " ")
+        var words = ""
+        var previous: Character?
+        for character in hyphenReplaced {
+            if let prev = previous,
+               (prev.isLowercase || prev.isNumber),
+               character.isUppercase {
+                words.append(" ")
+            }
+            words.append(character)
+            previous = character
+        }
+        let lowered = words.lowercased()
+        guard let first = lowered.first else { return lowered }
+        return first.uppercased() + lowered.dropFirst()
     }
 
     private func add() {
@@ -71,11 +90,17 @@ struct WritingCheckPanel: View {
                 Text("Writing check").font(.headline)
                 Spacer()
                 Button { check.step(-1) } label: { Image(systemName: "chevron.up") }
-                    .help("Previous issue").disabled(check.count == 0)
+                    .help("Previous issue")
+                    .accessibilityLabel("Previous issue")
+                    .disabled(check.count == 0)
                 Button { check.step(1) } label: { Image(systemName: "chevron.down") }
-                    .help("Next issue (⌥⌘;)").disabled(check.count == 0)
+                    .help("Next issue (⌥⌘;)")
+                    .accessibilityLabel("Next issue")
+                    .disabled(check.count == 0)
                 Button { close() } label: { Image(systemName: "xmark") }
-                    .help("Close").keyboardShortcut(.cancelAction)
+                    .help("Close")
+                    .accessibilityLabel("Close writing check")
+                    .keyboardShortcut(.cancelAction)
             }
             HStack {
                 Toggle("Spelling and grammar", isOn: $settings.spellcheck)
@@ -179,7 +204,7 @@ struct WritingCheckPanel: View {
         } else if check.report?.engine == "not-english" {
             Text("Recto checks English. For other languages, turn on spelling to use the Mac dictionary.")
         } else if check.report != nil {
-            Text(check.count == 0 ? "No issues found" : check.count == 1 ? "1 issue" : "\(check.count) issues").font(.headline)
+            Text(check.count == 0 ? "Nothing to fix." : check.count == 1 ? "1 issue" : "\(check.count) issues").font(.headline)
         }
         if let stats = check.report?.stats {
             VStack(alignment: .leading) {

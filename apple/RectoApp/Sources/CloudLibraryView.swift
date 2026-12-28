@@ -63,7 +63,13 @@ struct CloudLibraryView: View {
                             )
                         }
                         if model.guests?.failed == true {
-                            Button("Retry shared documents") { model.guests?.follow() }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Shared documents didn’t load.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Button("Try again") { model.guests?.follow() }
+                                    .controlSize(.small)
+                            }
                         }
                     }
                 }
@@ -260,7 +266,11 @@ extension CloudLibraryView {
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
-            .help("Open beside")
+            .help(
+                layout.panes.count >= PaneLayout.maxPanes
+                    ? "Close a pane to open another beside it (up to \(PaneLayout.maxPanes))"
+                    : "Open beside"
+            )
             .disabled(layout.panes.count >= PaneLayout.maxPanes)
         }
             .tag(LibrarySelection.owned(document.localId))
@@ -353,13 +363,17 @@ extension CloudLibraryView {
                         tookKeyboard: { editorWantsKeyboard = false }))
                     .id("\(pane.id)-\(localId)")
             } else {
-                ContentUnavailableView(
-                    "No document selected",
-                    systemImage: "doc.text",
-                    description: Text(multiple
+                ContentUnavailableView {
+                    Label("No document selected", systemImage: "doc.text")
+                } description: {
+                    Text(multiple
                         ? "Choose a document in the list to show it here."
                         : "Press ⌘N to start a document. ⌘K finds every command.")
-                )
+                } actions: {
+                    if !multiple {
+                        Button("New document") { Task { await model.createDocument() } }
+                    }
+                }
                 .contentShape(Rectangle())
                 .onTapGesture { layout.activate(pane.id) }
             }
@@ -476,10 +490,14 @@ private struct LibraryActionSheet: View {
         }
     }
 
+    private func liveDocument(_ document: DocumentRecord) -> DocumentRecord {
+        model.documents.first { $0.localId == document.localId } ?? document
+    }
+
     private var ready: Bool {
         switch prompt.action {
         case .rename: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .remove(let document): model.isOnline && document.convexId != nil
+        case .remove(let document): model.isOnline && liveDocument(document).convexId != nil
         case .deleteAccount: model.isOnline && RectoAuth.Deletion.account(confirmation: text).confirmed
         }
     }
@@ -493,9 +511,10 @@ private struct LibraryActionSheet: View {
                     .onAppear { text = document.title }
                     .onSubmit { if ready { submit() } }
             case .remove(let document):
-                Text("Delete “\(document.title)”?").font(.headline)
+                let current = liveDocument(document)
+                Text("Delete “\(current.title)”?").font(.headline)
                 Text("This permanently deletes the document, its edit history and versions from your account on every device. Export a copy first if you want to keep it.")
-                if document.convexId == nil { Text("Wait for this document to sync, then reopen this dialog.") }
+                if current.convexId == nil { Text("Waiting for this document to finish syncing…") }
             case .deleteAccount:
                 Text("Delete account").font(.headline)
                 Text("This permanently deletes all your documents, edit history, versions, comments, suggestions, uploaded images, writing stats, settings, saved layouts and sign-in. You cannot undo this. Export anything you want to keep first.")
