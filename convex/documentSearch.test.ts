@@ -8,6 +8,7 @@ import {
 	limitedBackend,
 	OWNER,
 	STRANGER,
+	SUGGESTER,
 } from "./backend.testing";
 
 it("matches every word across title and body and returns only authorised IDs", async () => {
@@ -138,4 +139,60 @@ it("keeps checked count independent of an unauthorised document's size", async (
 			text: "zzz",
 		}),
 	).toEqual({ ids: [], checked: 64 });
+});
+
+it("refuses shared documents while the owner is deleting their account, while keeping the reviewer's own hits", async () => {
+	const t = limitedBackend();
+	const shared = await createDraft(t, "zebrafinch secret", OWNER);
+	const commenterOwn = await createDraft(t, "zebrafinch own", COMMENTER);
+	const suggesterOwn = await createDraft(t, "zebrafinch own", SUGGESTER);
+	const owner = t.withIdentity(OWNER);
+	await owner.mutation(api.review.addShare, {
+		documentId: shared.documentId,
+		email: COMMENTER.email,
+		role: "commenter",
+	});
+	await owner.mutation(api.review.addShare, {
+		documentId: shared.documentId,
+		email: SUGGESTER.email,
+		role: "suggester",
+	});
+
+	await t.run(async (ctx) => {
+		await ctx.db.insert("accountDeletions", {
+			userId: OWNER.subject,
+			startedAt: 1,
+			updatedAt: 1,
+			phase: "rows",
+		});
+	});
+
+	const commenter = t.withIdentity(COMMENTER);
+	const suggester = t.withIdentity(SUGGESTER);
+
+	expect(
+		await commenter.query(api.review.searchDocuments, {
+			documentIds: [shared.documentId],
+			text: "zebrafinch",
+		}),
+	).toEqual({ ids: [], checked: 1 });
+	expect(
+		await commenter.query(api.review.searchDocuments, {
+			documentIds: [shared.documentId, commenterOwn.documentId],
+			text: "zebrafinch",
+		}),
+	).toEqual({ ids: [commenterOwn.documentId], checked: 2 });
+
+	expect(
+		await suggester.query(api.review.searchDocuments, {
+			documentIds: [shared.documentId],
+			text: "zebrafinch",
+		}),
+	).toEqual({ ids: [], checked: 1 });
+	expect(
+		await suggester.query(api.review.searchDocuments, {
+			documentIds: [shared.documentId, suggesterOwn.documentId],
+			text: "zebrafinch",
+		}),
+	).toEqual({ ids: [suggesterOwn.documentId], checked: 2 });
 });

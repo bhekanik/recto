@@ -307,6 +307,7 @@ async function findSearchableDocument(
 			const doc = await ctx.db.get(documentId);
 			return doc && doc.userId === userId ? doc : null;
 		}
+		if (await findTombstone(ctx, owner)) return null;
 		const share = await findShare(ctx, documentId, identity);
 		if (!share) return null;
 		if (await usersAreBlocked(ctx, userId, owner)) return null;
@@ -317,6 +318,7 @@ async function findSearchableDocument(
 	if (ownersComplete) return null;
 	const share = await findShare(ctx, documentId, identity);
 	if (share) {
+		if (await findTombstone(ctx, share.ownerUserId)) return null;
 		if (await usersAreBlocked(ctx, userId, share.ownerUserId)) return null;
 		if (ROLE_RANK[share.role] < ROLE_RANK.commenter) return null;
 		const doc = await ctx.db.get(documentId);
