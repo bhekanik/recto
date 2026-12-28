@@ -1,6 +1,6 @@
 # Mac and web feature coverage
 
-At `5648a501`, the two command registries shared 92 IDs, including 13 formatting actions. Web had 106 commands and Mac had 102. The combined changes bring the shared count to 106, with 109 on web and 117 on Mac.
+At `5648a501`, the two command registries shared 92 IDs, including 13 formatting actions. Web had 106 commands and Mac had 102. By `67005ad2` (after the parity pass in PR #216 and language controls in PR #220), [the inventory](commands.json) tracks 118 shared commands, 3 web-only commands (121 total), 11 Mac-only commands (129 total), and 25 synced account preferences.
 
 [The inventory](commands.json) lists each command once and tracks all 25 account preferences. [Vitest](../../lib/keyboard/parity.test.ts) checks the web registry. [The Mac tests](../../apple/RectoApp/Tests/CommandPaletteTests.swift) check the native registry and the keys that Mac sends. When adding a command, implement it on both platforms or explain the platform difference here.
 

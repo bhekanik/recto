@@ -2,11 +2,21 @@
 
 Writing studio — canonical Markdown, four lenses, branching undo.
 
-**Live:** [recto-dusky.vercel.app](https://recto-dusky.vercel.app)
+**Live:** [writer.bhekani.com](https://writer.bhekani.com)
 
 **Mac app:** [download the latest release](https://github.com/bhekanik/recto/releases/latest/download/Recto.dmg) (macOS 26.2 or later, Apple silicon). If your copy predates 0.1.17, install the download once. Recto checks for updates automatically. Choose **Recto → Check for Updates…** to check now, or turn on **Install updates automatically** in **Settings → General** to install updates when you quit.
 
-To publish a Mac release, set `SPARKLE_BIN` to the absolute path of the [Sparkle 2.11.1 tools](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.1) bin directory and run `apple/scripts/release-mac.sh VERSION`. The signing Mac needs the existing `com.bhekani.recto` Sparkle key in Keychain. Keep a secure backup of that key. Publish the signed `appcast.xml` and `Recto.dmg` together on every release. The app reads the feed from GitHub’s latest release.
+Publish a Mac release from a clean checkout of `main`:
+
+```bash
+export SPARKLE_BIN=/absolute/path/to/sparkle-2.11.1/bin
+export RECTO_CONVEX_URL=https://careful-capybara-416.convex.cloud
+export RECTO_CLERK_PUBLISHABLE_KEY=pk_live_...
+export RECTO_WEB_URL=https://writer.bhekani.com
+apple/scripts/release-mac.sh 0.1.21
+```
+
+The signing Mac needs the Developer ID Application certificate for team `WAVMJLFY95`, the `recto-notary` Keychain profile, and the `com.bhekani.recto` Sparkle key in Keychain. Keep a secure backup of the Sparkle key. Publish the signed `appcast.xml` and `Recto.dmg` together on every release, because the app reads the feed from GitHub's latest release. On macOS 27, if `hdiutil create` fails with `No child processes`, package the stapled app directory with `diskutil image create from --volumeName Recto --format UDZO <stage> <dmg>` before signing and notarizing the disk image.
 
 On the web, [edit a local Markdown file](docs/how-to/edit-a-local-markdown-file.md), [check spelling, grammar and style](docs/how-to/check-spelling-grammar-and-style.md), [compare wordings](docs/how-to/compare-wordings-with-alternatives.md) or [review metaphors](docs/how-to/trim-a-draft-in-the-lab.md#judge-the-metaphors).
 
@@ -84,10 +94,10 @@ project env. These must be set there via `bunx convex env set <NAME> <value> --p
 - `AI_CREDENTIAL_KEY` — encrypts the OpenRouter keys that writers save
   (`convex/ai/crypto.ts`). It is 32 random bytes in base64. Without it, nobody can
   save a key. If it changes, writers must add their keys again
-- `CLERK_JWT_ISSUER_DOMAIN` — Convex-side JWT verification (`convex/auth.config.ts`)
+- `CLERK_JWT_ISSUER_DOMAIN`: Convex-side JWT verification (`convex/auth.config.ts`). Production uses `https://clerk.writer.bhekani.com`.
+- `CLERK_SECRET_KEY`: backend Clerk API verification.
 
-Check presence with `bunx convex env list --prod` (on 2026-07-05,
-`OPENROUTER_API_KEY` and `CLERK_JWT_ISSUER_DOMAIN` were set).
+Check presence with `bunx convex env list --prod` (verified on 2026-12-27 after the production Clerk cutover to `writer.bhekani.com`).
 The `staleCount` in the `embeddingHealthState` table shows if the sweep ever
 degrades. Read it in the Convex dashboard: no public function returns it.
 
