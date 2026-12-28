@@ -9,7 +9,11 @@ import type { Edit } from "../markdown/cut-marks";
 import { bodyOf, splitFrontmatter } from "../markdown/frontmatter";
 import { headerOf as rawHeaderOf } from "../markdown/header";
 import { harmlessWords } from "../markdown/kept-markup";
-import { createMarkdownNormalizer, startsHeader } from "../markdown/normalize";
+import {
+	CANNOT_START_HEADER,
+	createMarkdownNormalizer,
+	startsHeader,
+} from "../markdown/normalize";
 import { asideFromTrees, parseMarkdown, readTree } from "../markdown/parse";
 import { spliceMarkdown, surroundings } from "../markdown/splice";
 import { textEdits } from "../review/merge";
@@ -42,7 +46,6 @@ type TargetSummary = {
 
 const FENCE = /```|~~~/;
 const MAY_OPEN_A_HEADER = /^\uFEFF?\s*([-*_])[ \t]*(?:\1[ \t]*){2,}/;
-const STARTS_WITH_LETTER = /^\p{L}/u;
 
 type FenceMarkedNode = Nodes & { data?: { fenceCount?: number } };
 
@@ -729,7 +732,12 @@ function guardFor(source: string) {
 
 	const keepsHeaderAlone = (candidate: string) => {
 		if (header.block !== "" && candidate.startsWith(frontmatter)) return true;
-		if (header.block === "" && STARTS_WITH_LETTER.test(candidate)) return true;
+		if (
+			header.block === "" &&
+			shownHeader.block === "" &&
+			CANNOT_START_HEADER.test(candidate)
+		)
+			return true;
 		return asideFromTrees(
 			() =>
 				addsNoHeader(header, headerOf(candidate)) &&

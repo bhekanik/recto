@@ -147,4 +147,15 @@ describe("locateAnchor — fuzzy fallback + orphan (plan 010 Phase B)", () => {
 		};
 		expect(locateAnchor("anything", anchor)).toBeNull();
 	});
+
+	it("ignores a non-integer offsetHint in the fast path", () => {
+		const md = "HelloWorld";
+		const anchor: CommentAnchor = {
+			quote: "Hello",
+			prefix: "",
+			suffix: "World",
+			offsetHint: 0.5,
+		};
+		expect(locateAnchor(md, anchor)).toEqual({ from: 0, to: 5 });
+	});
 });

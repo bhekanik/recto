@@ -62,6 +62,11 @@ function needsOtherText(before: string, after: string, whole: string): boolean {
 	return after.includes("[") && whole.includes("]:");
 }
 
+export function differsSharply(a: number, b: number): boolean {
+	const delta = Math.abs(a - b);
+	return delta > 4096 && delta > Math.min(a, b) >>> 1;
+}
+
 export function* changedPassages(
 	{ markdown: old, starts }: KnownText,
 	markdown: string,
@@ -70,6 +75,7 @@ export function* changedPassages(
 	const same = sharedStart(old, markdown);
 	const shorter = Math.min(old.length, markdown.length);
 	const sameEnd = sharedEnd(old, markdown, shorter - same);
+	if (same === 0 && sameEnd === 0) return;
 	const before = Math.max(
 		0,
 		starts.findLastIndex((at) => at + 2 <= same && isBoundary(old, at)),
@@ -88,6 +94,7 @@ export function* changedPassages(
 				isBoundary(markdown, at + shift),
 		);
 		const isLast = next < 0;
+		if (from === 0 && isLast) return;
 		after = isLast ? starts.length : next;
 		const oldTo = isLast ? old.length : (starts[after] ?? 0);
 		const to = isLast ? markdown.length : oldTo + shift;

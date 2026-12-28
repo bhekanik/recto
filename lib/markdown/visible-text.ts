@@ -116,10 +116,10 @@ export function readVisible(
 ): VisibleText {
 	const places: Place[] = [];
 	const marks: string[] = [];
-	let text = "";
+	const chunks: string[] = [];
 	const add = (shown: string, from: number, to: number, mark: string) => {
 		if (from >= passage.length) return;
-		text += shown;
+		chunks.push(shown);
 		places.push({ from, to });
 		marks.push(mark);
 	};
@@ -129,13 +129,36 @@ export function readVisible(
 		const mark = outer + markOf(node);
 		const source = "value" in node ? passage.slice(start, end) : "";
 		if (start !== undefined && end !== undefined) {
-			if (
+			if (node.type === "text" && source === node.value) {
+				if (source.length > 0) {
+					chunks.push(source);
+					for (let i = 0; i < source.length; ) {
+						const code = source.charCodeAt(i);
+						const step =
+							code >= 0xd800 &&
+							code <= 0xdbff &&
+							i + 1 < source.length &&
+							source.charCodeAt(i + 1) >= 0xdc00 &&
+							source.charCodeAt(i + 1) <= 0xdfff
+								? 2
+								: 1;
+						const from = start + i;
+						const to = from + step;
+						for (let k = 0; k < step; k += 1) {
+							places.push({ from, to });
+							marks.push(mark);
+						}
+						i += step;
+					}
+				}
+			} else if (
 				node.type === "text" ||
 				node.type === "inlineCode" ||
 				node.type === "code"
-			)
+			) {
 				for (const unit of unitsOf(node, source, isInBareLink))
 					add(unit.text, start + unit.from, start + unit.to, mark);
+			}
 			if (node.type === "break") add(" ", start, end, mark);
 		}
 		if ("children" in node) {
@@ -146,7 +169,7 @@ export function readVisible(
 			add(" ", end, end + 1, mark);
 	};
 	walk(root, "", false);
-	return { text, places, marks };
+	return { text: chunks.join(""), places, marks };
 }
 
 export function visibleText(markdown: string, from: number, to: number) {
