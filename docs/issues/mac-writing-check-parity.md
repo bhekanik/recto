@@ -1,6 +1,6 @@
 # Mac uses the web writing checker offline
 
-Status: implemented for local checks. Verify settings sync and Lab passes in the combined Mac build.
+Status: resolved in PR #216 (Mac 0.1.18, `2f973a6d`). Local checks, synced preferences (`englishVariety`, `readingAudience`, `dictionary`, `checksOff`), and all Lab editorial passes shipped and passed verification.
 
 [Writing check on Mac](../how-to/check-spelling-grammar-and-style.md) uses the same Harper binary, rules, readability scores and Markdown corrections as the web. The app runs the bundled JavaScript and WebAssembly in a nonpersistent WebKit view. The checker receives text as data and can only fetch data URLs.
 

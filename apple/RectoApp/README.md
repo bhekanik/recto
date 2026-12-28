@@ -45,9 +45,11 @@ The `AppIcon` asset catalog packages the folded-leg R. Its default artwork and
 the three reserved appearance variants live under `Brand/AppIcon`; see that
 directory's README for provenance and hashes.
 
-Run the unsigned local gates from the repository root:
+Run the JS bundle copy step and the unsigned local gates from the repository root:
 
 ```sh
+bash apple/scripts/copy-js-bundles.sh
+
 xcodebuild -project apple/RectoApp/Recto.xcodeproj -scheme Recto \
   -configuration Debug -destination 'platform=macOS' \
   -derivedDataPath /tmp/recto-derived-data CODE_SIGNING_ALLOWED=NO build
@@ -76,18 +78,20 @@ apple/RectoApp/scripts/validate-archive-config.sh /tmp/Recto-unsigned.xcarchive
 ```
 
 Inject the three public client values at build or archive time; do not put them in
-source control:
+source control. Production releases use the `pk_live_` Clerk key for `https://writer.bhekani.com`:
 
 ```sh
 xcodebuild -project apple/RectoApp/Recto.xcodeproj -scheme Recto \
   -configuration Release -destination 'generic/platform=macOS' \
   -archivePath /tmp/Recto.xcarchive archive \
-  RECTO_CONVEX_URL='https://example.convex.cloud' \
-  RECTO_CLERK_PUBLISHABLE_KEY='pk_test_bW9jay5jbGVyay5hY2NvdW50cy5kZXYk' \
-  RECTO_WEB_URL='https://example.test'
+  RECTO_CONVEX_URL='https://careful-capybara-416.convex.cloud' \
+  RECTO_CLERK_PUBLISHABLE_KEY='pk_live_...' \
+  RECTO_WEB_URL='https://writer.bhekani.com'
 
 apple/RectoApp/scripts/validate-archive-config.sh /tmp/Recto.xcarchive
 ```
+
+In-app updates use Sparkle 2.11.1 (`SUFeedURL` points to `releases/latest/download/appcast.xml` and `SUPublicEDKey` must match the `com.bhekani.recto` key in Keychain). Verify the signed feed and disk image after publishing with `$SPARKLE_BIN/sign_update --account com.bhekani.recto --verify`.
 
 Xcode build settings must trail the `archive` action. Shell environment
 variables with these names are not imported automatically by the generated
