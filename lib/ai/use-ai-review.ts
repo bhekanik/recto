@@ -3,7 +3,6 @@
 import { useAction, useConvex, useMutation } from "convex/react";
 import { ConvexError } from "convex/values";
 import { useCallback, useEffect, useRef, useState } from "react";
-import * as z from "zod/v4-mini";
 
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
@@ -28,15 +27,36 @@ export type AiReviewSummary = {
 	branchId: string | null;
 };
 
-const reviewSummarySchema = z.object({
-	commentsPlaced: z.number(),
-	commentsTotal: z.number(),
-	commentsDropped: z.number(),
-	editsPlaced: z.number(),
-	editsTotal: z.number(),
-	editsDropped: z.number(),
-	branchId: z.nullable(z.string()),
-});
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+function parseReviewSummary(value: unknown): AiReviewSummary | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return null;
+	}
+	const row = value as Record<string, unknown>;
+	if (
+		!isFiniteNumber(row.commentsPlaced) ||
+		!isFiniteNumber(row.commentsTotal) ||
+		!isFiniteNumber(row.commentsDropped) ||
+		!isFiniteNumber(row.editsPlaced) ||
+		!isFiniteNumber(row.editsTotal) ||
+		!isFiniteNumber(row.editsDropped) ||
+		(row.branchId !== null && typeof row.branchId !== "string")
+	) {
+		return null;
+	}
+	return {
+		commentsPlaced: row.commentsPlaced,
+		commentsTotal: row.commentsTotal,
+		commentsDropped: row.commentsDropped,
+		editsPlaced: row.editsPlaced,
+		editsTotal: row.editsTotal,
+		editsDropped: row.editsDropped,
+		branchId: row.branchId,
+	};
+}
 
 type ReviewRun = {
 	status:
@@ -71,9 +91,9 @@ export function resolveReviewRun(run: ReviewRun): ReviewRunResolution {
 		return { status: "unresolved" };
 	}
 	try {
-		const parsed = reviewSummarySchema.safeParse(JSON.parse(run.output));
-		if (!parsed.success) return { status: "unresolved" };
-		return { status: "succeeded", summary: parsed.data };
+		const summary = parseReviewSummary(JSON.parse(run.output));
+		if (!summary) return { status: "unresolved" };
+		return { status: "succeeded", summary };
 	} catch {
 		return { status: "unresolved" };
 	}
@@ -212,6 +232,7 @@ export function useAiReview(args: {
 	}
 	documentRef.current = documentId;
 	const [state, setState] = useState<AiReviewState>("idle");
+	const [ready, setReady] = useState(documentId === null);
 	const [summary, setSummary] = useState<AiReviewSummary | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
@@ -234,7 +255,9 @@ export function useAiReview(args: {
 
 	useEffect(() => {
 		let current = true;
-		recoveryReadyRef.current = documentId === null;
+		const isEmpty = documentId === null;
+		recoveryReadyRef.current = isEmpty;
+		setReady(isEmpty);
 		if (!documentId) return;
 		setState("loading");
 		void convex
@@ -263,7 +286,10 @@ export function useAiReview(args: {
 				}
 			})
 			.finally(() => {
-				if (current) recoveryReadyRef.current = true;
+				if (current) {
+					recoveryReadyRef.current = true;
+					setReady(true);
+				}
 			});
 		return () => {
 			current = false;
@@ -536,5 +562,5 @@ export function useAiReview(args: {
 		setError(UNKNOWN_REVIEW);
 	}, [acknowledgeRun, cancelRun, convex]);
 
-	return { state, summary, error, run, reset, reconcile };
+	return { state, ready, summary, error, run, reset, reconcile };
 }

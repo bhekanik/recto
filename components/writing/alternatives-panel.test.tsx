@@ -29,6 +29,7 @@ const state: WritingState = {
 function controller(): AlternativesController {
 	return {
 		targets: { ranges: { word: { from: 12, to: 19 } }, initial: "word" },
+		revision: 0,
 		previewGroupId: null,
 		previewShownId: null,
 		writing: () => state,

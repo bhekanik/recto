@@ -92,6 +92,21 @@ function readChange(known: Tree, markdown: string): Root | null {
 	return null;
 }
 
+function changedSpan(a: string, b: string): number {
+	const min = Math.min(a.length, b.length);
+	let start = 0;
+	while (start < min && a.charCodeAt(start) === b.charCodeAt(start)) start += 1;
+	const remaining = min - start;
+	let end = 0;
+	while (
+		end < remaining &&
+		a.charCodeAt(a.length - 1 - end) === b.charCodeAt(b.length - 1 - end)
+	) {
+		end += 1;
+	}
+	return Math.max(a.length, b.length) - start - end;
+}
+
 let latest: Tree[] = [];
 
 export function knownTree(markdown: string): Readonly<Root> | undefined {
@@ -99,13 +114,27 @@ export function knownTree(markdown: string): Readonly<Root> | undefined {
 }
 
 export function readTree(markdown: string): Readonly<Root> {
-	const [last] = latest;
-	const root =
-		knownTree(markdown) ??
-		(last && readChange(last, markdown)) ??
-		parseMarkdown(markdown);
+	let root = knownTree(markdown);
+	if (!root && latest.length > 0) {
+		const ordered =
+			latest.length === 1
+				? latest
+				: [...latest].sort(
+						(a, b) =>
+							changedSpan(a.markdown, markdown) -
+							changedSpan(b.markdown, markdown),
+					);
+		for (const tree of ordered) {
+			const changed = readChange(tree, markdown);
+			if (changed) {
+				root = changed;
+				break;
+			}
+		}
+	}
+	root ??= parseMarkdown(markdown);
 	const others = latest.filter((tree) => tree.markdown !== markdown);
-	latest = [{ markdown, root }, ...others].slice(0, 2);
+	latest = [{ markdown, root }, ...others].slice(0, 5);
 	return root;
 }
 

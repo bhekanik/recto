@@ -14,6 +14,7 @@ import {
 	OpeningNotice,
 } from "@/components/workspace/editor-loading";
 import { EmptyPaneBound } from "@/components/workspace/empty-pane";
+import { InitialRichProse } from "@/components/workspace/initial-rich-prose";
 import { PaneShell } from "@/components/workspace/pane-shell";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
@@ -169,6 +170,9 @@ export function PaneEditor({
 	const previewRef = useRef<HTMLDivElement>(null);
 	const [vimSubMode, setVimSubMode] = useState<VimSubMode>("normal");
 	const [editorReady, setEditorReady] = useState(false);
+	const [richReadyDocId, setRichReadyDocId] = useState<Id<"documents"> | null>(
+		null,
+	);
 	const CodeMirrorEditor = useLazyModule(codeEditor)?.CodeMirrorEditor;
 	const MilkdownEditor = useLazyModule(richEditor)?.MilkdownEditor;
 	const PreviewPane = useLazyModule(previewPane)?.PreviewPane;
@@ -284,6 +288,10 @@ export function PaneEditor({
 		sync?.markdown === null && leaf.mode !== "preview"
 			? sync.openingMarkdown
 			: null;
+	const initialRichMarkdown =
+		leaf.mode === "rich"
+			? (paneMarkdown ?? sync?.markdown ?? sync?.openingMarkdown ?? null)
+			: null;
 	const isOpening = openingMarkdown !== null;
 	// `markdown === null` means the history hook has not decided what this
 	// document shows yet (ADR-19 V2). An editor that takes typing would then hold
@@ -300,15 +308,20 @@ export function PaneEditor({
 
 	const settledProjectionRef = useRef("");
 	const editor = editorForMode(leaf.mode);
+	useEffect(() => {
+		if (!documentId) return;
+		void editor.load().catch(() => {});
+	}, [documentId, editor]);
+	const handleRichReady = useCallback(() => {
+		setRichReadyDocId(documentId);
+	}, [documentId]);
 	const filledEditorRef = useRef<typeof editor | null>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: another document, or an editor that goes or comes, starts a new opening
 	useEffect(() => {
 		paneSeededRef.current = false;
 		settledProjectionRef.current = "";
 		filledEditorRef.current = null;
-		// The pane outlives the document it was showing, so anything captured
-		// from the previous one has to go: a snapshot of A's text seeded into B
-		// gets flushed under B's head, and A's caret offsets mean nothing here.
+		if (loading) setRichReadyDocId(null);
 		setPaneSnapshot(null);
 		setLeftCaret(null);
 	}, [documentId, loading]);
@@ -1059,6 +1072,10 @@ export function PaneEditor({
 		isPreview ||
 		(shownPreviewRef.current.markdown !== "" &&
 			shownPreviewRef.current.documentId === documentId);
+	const isRichOverlayShown =
+		leaf.mode === "rich" &&
+		Boolean(initialRichMarkdown) &&
+		richReadyDocId !== documentId;
 
 	return (
 		<PaneShell
@@ -1095,7 +1112,14 @@ export function PaneEditor({
 					onRetry={sync.retryOpen}
 				/>
 			) : loading ? (
-				<EditorSkeleton />
+				initialRichMarkdown ? (
+					<div className="relative h-full min-h-[30vh]">
+						<InitialRichProse markdown={initialRichMarkdown} lang={langTag} />
+						<OpeningNotice isActive={isActive} onRetry={null} />
+					</div>
+				) : (
+					<EditorSkeleton />
+				)
 			) : (
 				// biome-ignore lint/a11y/noStaticElementInteractions: only listens for focus leaving the editor
 				<div
@@ -1110,12 +1134,12 @@ export function PaneEditor({
 						{MilkdownEditor ? (
 							<div
 								lang={langTag}
-								className="recto-editor-body recto-rich-pane h-full min-h-0 overflow-auto bg-[var(--color-bg-surface)]"
+								className="recto-editor-body recto-rich-pane relative h-full min-h-0 overflow-auto bg-[var(--color-bg-surface)]"
 							>
 								<DocumentHeader
 									meta={headerMeta}
 									onChange={handleMetaChange}
-									readOnly={isOpening}
+									readOnly={isOpening || isRichOverlayShown}
 									onEnterBody={() => richRef.current?.focus()}
 								/>
 								<div className="contents" spellCheck={needsBrowserSpelling}>
@@ -1129,6 +1153,7 @@ export function PaneEditor({
 											leaf.mode === "rich" ? handleRichChange : undefined
 										}
 										onMeta={handleEditorMeta}
+										onReady={handleRichReady}
 										typewriter={typewriterEffective}
 										focusDim={focusDim}
 										focusDimScope={focusDimScope}
@@ -1139,9 +1164,34 @@ export function PaneEditor({
 										className="milkdown"
 									/>
 								</div>
+								{isRichOverlayShown && initialRichMarkdown && (
+									<InitialRichProse
+										markdown={initialRichMarkdown}
+										lang={langTag}
+										decorative
+										className="pointer-events-auto absolute inset-0 z-10"
+									/>
+								)}
 							</div>
 						) : (
-							leaf.mode === "rich" && <EditorLoading load={richEditor.load} />
+							leaf.mode === "rich" && (
+								<EditorLoading
+									load={richEditor.load}
+									fallback={
+										initialRichMarkdown ? (
+											<div className="relative h-full min-h-[30vh]">
+												<InitialRichProse
+													markdown={initialRichMarkdown}
+													lang={langTag}
+												/>
+												{!isOpening && (
+													<OpeningNotice isActive={isActive} onRetry={null} />
+												)}
+											</div>
+										) : undefined
+									}
+								/>
+							)
 						)}
 					</div>
 					<div className={paneClass(isCode)} inert={!isCode}>
@@ -1184,8 +1234,11 @@ export function PaneEditor({
 							<EditorLoading load={previewPane.load} />
 						)}
 					</div>
-					{isOpening && (
-						<OpeningNotice isActive={isActive} onRetry={sync.retryOpen} />
+					{(isOpening || (Boolean(MilkdownEditor) && isRichOverlayShown)) && (
+						<OpeningNotice
+							isActive={isActive}
+							onRetry={isOpening ? sync.retryOpen : null}
+						/>
 					)}
 				</div>
 			)}

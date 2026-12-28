@@ -28,7 +28,6 @@ import {
 	wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
 import { toggleStrikethroughCommand } from "@milkdown/preset-gfm";
-import { history, redo, undo } from "@milkdown/prose/history";
 import { keymap } from "@milkdown/prose/keymap";
 import type { Node as PMNode } from "@milkdown/prose/model";
 import {
@@ -43,7 +42,13 @@ import { dropPoint } from "@milkdown/prose/transform";
 import { Decoration, DecorationSet } from "@milkdown/prose/view";
 import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react";
 import type { Parser } from "@milkdown/transformer";
-import { $prose, callCommand, getMarkdown, setMarkdown } from "@milkdown/utils";
+import {
+	$prose,
+	$proseAsync,
+	callCommand,
+	getMarkdown,
+	setMarkdown,
+} from "@milkdown/utils";
 import type { EditorView as PMEditorView } from "prosemirror-view";
 import {
 	forwardRef,
@@ -71,6 +76,7 @@ import {
 } from "@/lib/editor/markdown-caret";
 import { scrollerOf } from "@/lib/editor/scroller";
 import { glideCaretToCentre } from "@/lib/editor/typewriter-glide";
+import { whenIdle } from "@/lib/loading/when-idle";
 import {
 	CANONICAL_STRINGIFY,
 	composeFrontmatter,
@@ -382,6 +388,7 @@ type InnerProps = {
 	/** Show the text, but take no change except a seed (ADR-44). */
 	readOnly?: boolean;
 	localHistory?: boolean;
+	onReady?: () => void;
 };
 
 const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
@@ -398,6 +405,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			onUploadImage,
 			readOnly = false,
 			localHistory = false,
+			onReady,
 		},
 		ref,
 	) {
@@ -405,10 +413,14 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		const placesRef = useRef(new HeldPlaces());
 		const rootRef = useRef<HTMLElement | null>(null);
 		const onChangeRef = useRef(onChange);
+		const onReadyRef = useRef(onReady);
+		const hasSeededRef = useRef(false);
+		const notifiedReadyRef = useRef(false);
 		const bridgeSessionRef = useRef(bridgeSession);
 		const programmaticRef = useRef(false);
 		const unreportedEditRef = useRef<EditorChange | null>(null);
 		const reportTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+		const cancelWarmCanonicalRef = useRef<(() => void) | null>(null);
 		const parserRef = useRef<Parser | null>(null);
 		const localHistoryRef = useRef(localHistory);
 		const pendingCommentMarksRef = useRef<CommentMark[] | null>(null);
@@ -465,6 +477,10 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 							},
 						).mode !== "none"
 					) {
+						if (hasSeededRef.current && !notifiedReadyRef.current) {
+							notifiedReadyRef.current = true;
+							onReadyRef.current?.();
+						}
 						return;
 					}
 				}
@@ -476,6 +492,10 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 					}),
 				);
 				if (!shown) throw new Error("Rich mode could not read this document.");
+				if (hasSeededRef.current && !notifiedReadyRef.current) {
+					notifiedReadyRef.current = true;
+					onReadyRef.current?.();
+				}
 			} finally {
 				programmaticRef.current = false;
 			}
@@ -551,6 +571,7 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 		});
 
 		onChangeRef.current = onChange;
+		onReadyRef.current = onReady;
 		bridgeSessionRef.current = bridgeSession;
 		onMetaRef.current = onMeta;
 		typewriterRef.current = typewriter;
@@ -863,47 +884,62 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				);
 
 			if (localHistoryRef.current) {
-				editor.use($prose(() => history())).use(
-					$prose(() =>
-						keymap({
-							"Mod-z": undo,
-							"Shift-Mod-z": redo,
-							"Mod-y": redo,
-						}),
-					),
+				const historyModule = import("@milkdown/prose/history").catch(
+					() => null,
 				);
+				editor
+					.use(
+						$proseAsync(async () => {
+							const mod = await historyModule;
+							return mod ? mod.history() : new Plugin({});
+						}),
+					)
+					.use(
+						$proseAsync(async () => {
+							const mod = await historyModule;
+							if (!mod) return new Plugin({});
+							return keymap({
+								"Mod-z": mod.undo,
+								"Shift-Mod-z": mod.redo,
+								"Mod-y": mod.redo,
+							});
+						}),
+					);
 			}
 
-			editor.create().then((created) => {
-				editorRef.current = created;
-				parserRef.current = created.ctx.get(parserCtx);
-				keepSourceOfEditedDocuments(created.ctx);
-				showSeedRef.current(true);
-				try {
-					const view = created.ctx.get(editorViewCtx);
-					if (pendingCommentMarksRef.current) {
-						view.dispatch(
-							view.state.tr.setMeta(
-								setCommentMeta,
-								pendingCommentMarksRef.current,
-							),
-						);
-					}
-					if (pendingWritingMarksRef.current) {
-						view.dispatch(
-							view.state.tr.setMeta(
-								setWritingMeta,
-								pendingWritingMarksRef.current,
-							),
-						);
-					}
-					if (pendingLabMarksRef.current) {
-						view.dispatch(
-							view.state.tr.setMeta(setLabMeta, pendingLabMarksRef.current),
-						);
-					}
-				} catch {}
-			});
+			editor
+				.create()
+				.then((created) => {
+					editorRef.current = created;
+					parserRef.current = created.ctx.get(parserCtx);
+					keepSourceOfEditedDocuments(created.ctx);
+					showSeedRef.current(true);
+					try {
+						const view = created.ctx.get(editorViewCtx);
+						if (pendingCommentMarksRef.current) {
+							view.dispatch(
+								view.state.tr.setMeta(
+									setCommentMeta,
+									pendingCommentMarksRef.current,
+								),
+							);
+						}
+						if (pendingWritingMarksRef.current) {
+							view.dispatch(
+								view.state.tr.setMeta(
+									setWritingMeta,
+									pendingWritingMarksRef.current,
+								),
+							);
+						}
+						if (pendingLabMarksRef.current) {
+							view.dispatch(
+								view.state.tr.setMeta(setLabMeta, pendingLabMarksRef.current),
+							);
+						}
+					} catch {}
+				})
+				.catch(() => {});
 
 			return editor;
 		}, []);
@@ -933,6 +969,8 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			window.addEventListener("pagehide", reportLastEdit);
 			return () => {
 				window.removeEventListener("pagehide", reportLastEdit);
+				cancelWarmCanonicalRef.current?.();
+				cancelWarmCanonicalRef.current = null;
 				reportLastEdit();
 				placesRef.current.releaseAll();
 			};
@@ -1029,11 +1067,21 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				// Peel off frontmatter: ProseMirror only renders the body; the header
 				// inputs reflect title/subtitle via onMeta.
 				const { meta, frontmatter, body } = splitFrontmatter(markdown);
+				hasSeededRef.current = true;
 				metaRef.current = meta;
+				const normalized = normalizeMarkdown(markdown);
+				const isCanonical = normalized === markdown;
+				cancelWarmCanonicalRef.current?.();
+				cancelWarmCanonicalRef.current = isCanonical
+					? null
+					: whenIdle(() => {
+							cancelWarmCanonicalRef.current = null;
+							readTree(normalized);
+						});
 				seededRef.current = {
 					frontmatter,
 					body,
-					canonical: normalizeMarkdown(markdown) === markdown,
+					canonical: isCanonical,
 				};
 				lastReadRef.current = {
 					seeded: seededRef.current,
@@ -1444,6 +1492,7 @@ type MilkdownEditorProps = {
 	/** Show the text, but take no change except a seed (ADR-44). */
 	readOnly?: boolean;
 	localHistory?: boolean;
+	onReady?: () => void;
 };
 
 export const MilkdownEditor = forwardRef<
@@ -1463,6 +1512,7 @@ export const MilkdownEditor = forwardRef<
 		onUploadImage,
 		readOnly,
 		localHistory,
+		onReady,
 	},
 	ref,
 ) {
@@ -1482,6 +1532,7 @@ export const MilkdownEditor = forwardRef<
 					onUploadImage={onUploadImage}
 					readOnly={readOnly}
 					localHistory={localHistory}
+					onReady={onReady}
 				/>
 			</div>
 		</MilkdownProvider>

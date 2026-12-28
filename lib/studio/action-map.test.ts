@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BLOCK_ACTIONS, INLINE_ACTIONS } from "@/components/format-actions";
 import { FORMAT_EVENT } from "@/lib/editor/format";
 import { SWITCH_MODE_EVENT } from "@/lib/events";
+import { exportDocx, exportFile } from "@/lib/export/load";
 import { ACTIONS, type ActionId } from "@/lib/keyboard/actions";
 import { type ActionMapDeps, createActionMap } from "./action-map";
 
@@ -517,5 +518,89 @@ describe("createActionMap", () => {
 			a.toggle ? [a.label, a.toggle.whenOn, a.toggle.whenOff] : [a.label],
 		);
 		expect(labels.filter((label) => internal.test(label))).toEqual([]);
+	});
+
+	it("invokes clipboard copy synchronously inside the user gesture for copy-markdown and copy-rich", async () => {
+		let wroteTextSync = false;
+		let wroteItemSync = false;
+		const writeText = vi.fn(async () => {
+			wroteTextSync = true;
+		});
+		const write = vi.fn(async () => {
+			wroteItemSync = true;
+		});
+		const prevClipboard = Object.getOwnPropertyDescriptor(
+			navigator,
+			"clipboard",
+		);
+		const prevClipboardItem = Object.getOwnPropertyDescriptor(
+			globalThis,
+			"ClipboardItem",
+		);
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: { writeText, write },
+		});
+		class FakeClipboardItem {
+			items: Record<string, Blob | Promise<Blob>>;
+			constructor(items: Record<string, Blob | Promise<Blob>>) {
+				this.items = items;
+			}
+		}
+		Object.defineProperty(globalThis, "ClipboardItem", {
+			configurable: true,
+			value: FakeClipboardItem,
+		});
+		try {
+			const map = createActionMap(makeDeps());
+			map["copy-markdown"]();
+			expect(writeText).toHaveBeenCalledTimes(1);
+			expect(wroteTextSync).toBe(true);
+
+			map["copy-rich"]();
+			expect(write).toHaveBeenCalledTimes(1);
+			expect(wroteItemSync).toBe(true);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		} finally {
+			if (prevClipboard) {
+				Object.defineProperty(navigator, "clipboard", prevClipboard);
+			}
+			if (prevClipboardItem) {
+				Object.defineProperty(globalThis, "ClipboardItem", prevClipboardItem);
+			} else {
+				delete (globalThis as { ClipboardItem?: unknown }).ClipboardItem;
+			}
+		}
+	});
+
+	it("shows a toast instead of throwing an unhandled rejection when lazy export fails", async () => {
+		const toasts: Array<{ message: string; kind?: string }> = [];
+		const onToast = (event: Event) => {
+			toasts.push(
+				(event as CustomEvent<{ message: string; kind?: string }>).detail,
+			);
+		};
+		window.addEventListener("recto:toast", onToast);
+		const fileSpy = vi
+			.spyOn(exportFile, "load")
+			.mockRejectedValue(new Error("network failed"));
+		const docxSpy = vi
+			.spyOn(exportDocx, "load")
+			.mockRejectedValue(new Error("network failed"));
+		try {
+			const map = createActionMap(makeDeps());
+			map["export-md"]();
+			map["export-html"]();
+			map["export-docx"]();
+			await vi.waitFor(() => expect(toasts.length).toBe(3));
+			for (const entry of toasts) {
+				expect(entry.kind).toBe("error");
+				expect(entry.message).toContain("Export did not load");
+			}
+		} finally {
+			window.removeEventListener("recto:toast", onToast);
+			fileSpy.mockRestore();
+			docxSpy.mockRestore();
+		}
 	});
 });

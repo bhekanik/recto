@@ -44,6 +44,7 @@ import { HISTORY_REDO_EVENT, HISTORY_UNDO_EVENT } from "@/lib/events";
 import { normalizeMarkdown } from "@/lib/markdown";
 import { flagPlaceIn } from "@/lib/markdown/flag-place";
 import { markdownFromHtml } from "@/lib/markdown/from-html";
+import { readTree } from "@/lib/markdown/parse";
 import { rangeFinder } from "@/lib/markdown/same-range";
 import {
 	clampOffset,
@@ -374,6 +375,69 @@ function hasUnmatchedClosingDelimiter(
 	return interior.includes(candidate);
 }
 
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+function isIntrawordRun(
+	doc: EditorView["state"]["doc"],
+	runFrom: number,
+	runTo: number,
+): boolean {
+	if (runFrom <= 0 || runTo >= doc.length) return false;
+	return (
+		WORD_CHAR.test(doc.sliceString(runFrom - 1, runFrom)) &&
+		WORD_CHAR.test(doc.sliceString(runTo, runTo + 1))
+	);
+}
+
+function stripStrikethroughPairs(text: string): string {
+	const toStrip: number[] = [];
+	let openAt: number | null = null;
+	for (let i = 0; i < text.length; ) {
+		if (
+			text[i] === "\n" &&
+			(text[i + 1] === "\n" || (text[i + 1] === "\r" && text[i + 2] === "\n"))
+		) {
+			openAt = null;
+			i++;
+			continue;
+		}
+		if (
+			i < text.length - 1 &&
+			text[i] === "~" &&
+			text[i + 1] === "~" &&
+			!isEscapedAt(text, i)
+		) {
+			let end = i + 2;
+			while (end < text.length && text[end] === "~") end++;
+			if (end - i === 2) {
+				const prev = i > 0 ? (text[i - 1] ?? "") : "";
+				const next = end < text.length ? (text[end] ?? "") : "";
+				const canClose = prev !== "" && !/\s/.test(prev);
+				const canOpen = next !== "" && !/\s/.test(next);
+				if (openAt !== null && canClose) {
+					toStrip.push(openAt, i);
+					openAt = null;
+				} else if (openAt === null && canOpen) {
+					openAt = i;
+				}
+			}
+			i = end;
+			continue;
+		}
+		i++;
+	}
+	if (toStrip.length === 0) return text;
+	toStrip.sort((a, b) => a - b);
+	let out = "";
+	let cursor = 0;
+	for (const at of toStrip) {
+		out += text.slice(cursor, at);
+		cursor = at + 2;
+	}
+	out += text.slice(cursor);
+	return out;
+}
+
 function wrapInline(
 	view: EditorView,
 	marker: string,
@@ -390,13 +454,21 @@ function wrapInline(
 			const trail = countTrailingChar(selected, candidate);
 			const before = countRunBefore(doc, from, candidate);
 			const after = countRunAfter(doc, to, candidate);
+			if (
+				candidate === "_" &&
+				((before + lead > 0 &&
+					isIntrawordRun(doc, from - before, from + lead)) ||
+					(after + trail > 0 && isIntrawordRun(doc, to - trail, to + after)))
+			) {
+				continue;
+			}
 			const totalLeft = before + lead;
 			const totalRight = after + trail;
 			const hasInnerContent = lead + trail < selected.length;
+			const interior = hasInnerContent
+				? selected.slice(lead, selected.length - trail)
+				: "";
 			if (totalLeft % 2 === 1 && totalRight % 2 === 1) {
-				const interior = hasInnerContent
-					? selected.slice(lead, selected.length - trail)
-					: "";
 				if (!hasUnmatchedClosingDelimiter(interior, candidate)) {
 					if (
 						lead >= 1 &&
@@ -425,6 +497,42 @@ function wrapInline(
 						return;
 					}
 				}
+			} else if (
+				before % 2 === 1 &&
+				after % 2 === 1 &&
+				lead >= 1 &&
+				trail >= 1 &&
+				hasInnerContent &&
+				hasUnmatchedClosingDelimiter(interior, candidate) &&
+				!hasUnmatchedClosingDelimiter(selected, candidate)
+			) {
+				view.dispatch({
+					changes: [
+						{ from: from - 1, to: from, insert: "" },
+						{ from: to, to: to + 1, insert: "" },
+					],
+					selection: { anchor: from - 1, head: to - 1 },
+				});
+				view.focus();
+				return;
+			} else if (
+				before % 2 === 0 &&
+				after % 2 === 0 &&
+				lead >= 2 &&
+				trail >= 2 &&
+				lead % 2 === 0 &&
+				trail % 2 === 0 &&
+				hasInnerContent &&
+				hasUnmatchedClosingDelimiter(interior, candidate) &&
+				!hasUnmatchedClosingDelimiter(selected.slice(1, -1), candidate)
+			) {
+				const inner = selected.slice(1, -1);
+				view.dispatch({
+					changes: { from, to, insert: inner },
+					selection: { anchor: from, head: from + inner.length },
+				});
+				view.focus();
+				return;
 			}
 			continue;
 		}
@@ -434,7 +542,14 @@ function wrapInline(
 			selected.endsWith(candidate)
 		) {
 			const inner = selected.slice(size, -size);
-			if (!hasUnmatchedClosingDelimiter(inner, candidate)) {
+			if (
+				!(
+					candidate === "__" &&
+					(isIntrawordRun(doc, from, from + size) ||
+						isIntrawordRun(doc, to - size, to))
+				) &&
+				!hasUnmatchedClosingDelimiter(inner, candidate)
+			) {
 				view.dispatch({
 					changes: { from, to, insert: inner },
 					selection: { anchor: from, head: from + inner.length },
@@ -448,6 +563,11 @@ function wrapInline(
 			to + size <= doc.length &&
 			view.state.sliceDoc(from - size, from) === candidate &&
 			view.state.sliceDoc(to, to + size) === candidate &&
+			!(
+				candidate === "__" &&
+				(isIntrawordRun(doc, from - size, from) ||
+					isIntrawordRun(doc, to, to + size))
+			) &&
 			!hasUnmatchedClosingDelimiter(selected, candidate)
 		) {
 			view.dispatch({
@@ -461,10 +581,14 @@ function wrapInline(
 			return;
 		}
 	}
+	const body = marker === "~~" ? stripStrikethroughPairs(selected) : selected;
 	view.dispatch({
-		changes: { from, to, insert: `${marker}${selected}${marker}` },
-		selection: selected
-			? { anchor: from + marker.length, head: to + marker.length }
+		changes: { from, to, insert: `${marker}${body}${marker}` },
+		selection: body
+			? {
+					anchor: from + marker.length,
+					head: from + marker.length + body.length,
+				}
 			: { anchor: from + marker.length },
 	});
 	view.focus();
@@ -1010,7 +1134,10 @@ export const CodeMirrorEditor = forwardRef<
 			bridgeSessionRef.current?.setMarkdown(markdownText);
 			isEditedRef.current = false;
 			const normalized = normalizeMarkdown(markdownText);
-			if (normalized !== markdownText) normalizeMarkdown(normalized);
+			if (normalized !== markdownText) {
+				readTree(normalized);
+				normalizeMarkdown(normalized);
+			}
 			const current = view.state.doc.toString();
 			if (current === normalized) {
 				snapshotRef.current = {

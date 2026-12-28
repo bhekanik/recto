@@ -21,9 +21,8 @@ import { sentinelsFor } from "@/lib/editor/markdown-caret";
 import { normalizeMarkdown } from "@/lib/markdown";
 import { changedPassages, NEXT_BLOCK } from "@/lib/markdown/changed-passage";
 import { readTree } from "@/lib/markdown/parse";
-import { normalizePieces, sharingPieces } from "@/lib/markdown/pieces";
 import { childrenOf, createChangeSerializer } from "./changed-document";
-import { changeSerializerFor } from "./kept-source";
+import { cachedBlocksFor, changeSerializerFor } from "./kept-source";
 
 type ParsedSourcesLike = {
 	record: (source: MarkdownSource) => void;
@@ -104,6 +103,7 @@ function nodesMatchIgnoringHeadingId(a: PMNode, b: PMNode): boolean {
 }
 
 function alignBlocks(
+	editor: Editor,
 	oldDoc: PMNode,
 	oldBody: string,
 	currentSource: MarkdownSource | null,
@@ -133,6 +133,33 @@ function alignBlocks(
 				exactSource: true,
 			};
 		}
+	}
+
+	const kept = cachedBlocksFor(editor.ctx, oldDoc, oldBody);
+	if (kept && kept.length > 0) {
+		const trailingEmpty =
+			oldDoc.childCount === kept.length + 1 && isEmptyLine(oldDoc.lastChild);
+		if (
+			(preserveCaretBlock || !trailingEmpty) &&
+			(oldDoc.childCount === kept.length || trailingEmpty)
+		) {
+			return {
+				starts: kept.map((block) => block.from),
+				blocks: kept,
+				trailingEmpty,
+				exactSource: true,
+			};
+		}
+	}
+
+	const canonical = canonicalSerializerFor(editor)(oldDoc);
+	if (canonical.full === oldBody) {
+		const fromSegments = alignFromSegments(
+			oldDoc,
+			canonical,
+			preserveCaretBlock,
+		);
+		if (fromSegments) return fromSegments;
 	}
 
 	const root = readTree(oldBody);
@@ -206,7 +233,7 @@ type ApplyBodyOutcome = {
 };
 
 function isBodyCanonical(body: string): boolean {
-	return sharingPieces(() => normalizePieces(body) === body);
+	return normalizeMarkdown(body) === body;
 }
 
 function isSliceCanonical(
@@ -589,6 +616,7 @@ export function applyIncrementalBody(
 
 	if (oldDoc.childCount <= 8 || unchangedRatio(oldBody, nextBody) >= 0.5) {
 		const aligned = alignBlocks(
+			editor,
 			oldDoc,
 			oldBody,
 			currentSource,

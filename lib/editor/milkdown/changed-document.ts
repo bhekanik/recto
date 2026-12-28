@@ -13,6 +13,7 @@ import { changedPassages, NEXT_BLOCK } from "@/lib/markdown/changed-passage";
 type ReadDocument = {
 	markdown: string;
 	starts: readonly number[];
+	ends: readonly number[];
 	nodes: readonly Node[];
 };
 
@@ -38,6 +39,7 @@ export function documentOf(source: MarkdownSource): ReadDocument | null {
 	return {
 		markdown,
 		starts: blocks.map((block) => block?.from ?? 0),
+		ends: blocks.map((block) => block?.to ?? 0),
 		nodes: blocks.length === 0 ? [] : childrenOf(doc),
 	};
 }
@@ -69,7 +71,7 @@ export function createChangeParser(
 			const source = markdown.slice(from, to);
 			const read = readWhole(isLast ? source : source + NEXT_BLOCK);
 			if (!read) return null;
-			const { starts, nodes } = read;
+			const { starts, ends, nodes } = read;
 			if (!isLast && starts.at(-1) !== source.length) continue;
 			const size = isLast ? nodes.length : nodes.length - 1;
 			return {
@@ -78,6 +80,11 @@ export function createChangeParser(
 					...known.starts.slice(0, before),
 					...starts.slice(0, size).map((at) => at + from),
 					...known.starts.slice(after).map((at) => at + shift),
+				],
+				ends: [
+					...known.ends.slice(0, before),
+					...ends.slice(0, size).map((at) => at + from),
+					...known.ends.slice(after).map((at) => at + shift),
 				],
 				nodes: [
 					...known.nodes.slice(0, before),

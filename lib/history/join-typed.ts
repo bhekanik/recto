@@ -1,14 +1,8 @@
 import type { RootContent } from "mdast";
-import { splitFrontmatter } from "@/lib/markdown";
-import {
-	normalizePieces,
-	type Piece,
-	readPieces,
-	sharingPieces,
-} from "@/lib/markdown/pieces";
+import { normalizeMarkdown, splitFrontmatter } from "@/lib/markdown";
+import { knownTree, parseMarkdown, readTree } from "@/lib/markdown/parse";
 import { mergeBranch, type Range } from "@/lib/review/merge";
 
-/** One mark for `&#x20;`, the space Markdown writes at the edge of a paragraph. */
 const EDGE_SPACE = "\ufdd0";
 const SPACED =
 	"(?![\\p{scx=Han}\\p{scx=Hira}\\p{scx=Kana}\\p{scx=Thai}\\p{scx=Lao}\\p{scx=Khmr}\\p{scx=Mymr}])[\\p{L}\\p{N}]";
@@ -24,22 +18,28 @@ const toLine = (block: RootContent, isTextHidden = false) =>
 		return isTextHidden && value?.type === "text" ? "text" : value;
 	})}\n`;
 
-const lines = new WeakMap<Piece, string>();
-const linesWithoutText = new WeakMap<Piece, string>();
+const blockLines = new WeakMap<RootContent, string>();
+const blockLinesWithoutText = new WeakMap<RootContent, string>();
 
-function linesOf(piece: Piece, isTextHidden: boolean): string {
-	const known = isTextHidden ? linesWithoutText : lines;
-	const text =
-		known.get(piece) ??
-		piece.root.children.map((block) => toLine(block, isTextHidden)).join("");
-	known.set(piece, text);
+function blockLineOf(block: RootContent, isTextHidden: boolean): string {
+	const known = isTextHidden ? blockLinesWithoutText : blockLines;
+	const text = known.get(block) ?? toLine(block, isTextHidden);
+	known.set(block, text);
 	return text;
 }
 
-const blocksOf = (text: string, isTextHidden = false) =>
-	readPieces(asWritten(text))
-		.map((piece) => linesOf(piece, isTextHidden))
+const SMALL_FRAGMENT_LIMIT = 1024;
+
+const blocksOf = (text: string, isTextHidden = false) => {
+	const written = asWritten(text);
+	const root =
+		written.length < SMALL_FRAGMENT_LIMIT
+			? parseMarkdown(written)
+			: readTree(written);
+	return root.children
+		.map((block) => blockLineOf(block, isTextHidden))
 		.join("");
+};
 
 /** Whether each part is whole blocks, the same alone as together. */
 const isWhole = (...parts: string[]) =>
@@ -147,8 +147,12 @@ function keepBoth(base: string, place: Range, theirs: string, typed: string) {
 
 function join(base: string | null, theirs: string, typed: string) {
 	const texts = [base ?? "", theirs, typed].map((text) =>
-		normalizePieces(text),
+		normalizeMarkdown(text),
 	);
+	const [normBase = "", , normTyped = ""] = texts;
+	if (normTyped !== typed && normBase && knownTree(normBase)) {
+		readTree(normTyped);
+	}
 	const [before = "", there = "", here = ""] = texts.map((text) =>
 		text.replaceAll("&#x20;", EDGE_SPACE),
 	);
@@ -163,12 +167,11 @@ function join(base: string | null, theirs: string, typed: string) {
 	const [had, theyHave, typedHas] = texts.map(hasFrontmatter);
 	return base !== null &&
 		!texts.some(spellsEdgeSpace) &&
-		normalizePieces(markdown) === markdown &&
+		normalizeMarkdown(markdown) === markdown &&
 		hasFrontmatter(markdown) === (theyHave === had ? typedHas : theyHave)
 		? { markdown, isTheirTextReplaced: conflicts.length > 0 }
 		: { markdown: typed, isTheirTextReplaced: typed !== theirs };
 }
 
-/** The text of two windows that both typed after `base`. Where both cannot stay whole, `typed` does. */
 export const joinTyped = (base: string | null, theirs: string, typed: string) =>
-	sharingPieces(() => join(base, theirs, typed));
+	join(base, theirs, typed);

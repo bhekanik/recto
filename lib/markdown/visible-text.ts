@@ -27,6 +27,13 @@ export type MarkedShown = Shown & { marks: string };
 
 export type VisibleText = { text: string; places: Place[]; marks: string[] };
 
+export type VisibleOffsets = {
+	text: string;
+	froms: Int32Array;
+	tos: Int32Array;
+	length: number;
+};
+
 export function lettersOf(text: string): string {
 	return text.replace(NOT_LETTERS, "");
 }
@@ -170,6 +177,100 @@ export function readVisible(
 	};
 	walk(root, "", false);
 	return { text: chunks.join(""), places, marks };
+}
+
+export function readVisibleOffsets(
+	passage: string,
+	markdown: string,
+	root: Nodes = parsePassage(passage, markdown),
+): VisibleOffsets {
+	let capacity = Math.max(256, passage.length + 64);
+	let froms = new Int32Array(capacity);
+	let tos = new Int32Array(capacity);
+	let length = 0;
+	const chunks: string[] = [];
+
+	const ensure = (extra: number) => {
+		const needed = length + extra;
+		if (needed <= capacity) return;
+		while (capacity < needed) capacity *= 2;
+		const nextFroms = new Int32Array(capacity);
+		const nextTos = new Int32Array(capacity);
+		nextFroms.set(froms.subarray(0, length));
+		nextTos.set(tos.subarray(0, length));
+		froms = nextFroms;
+		tos = nextTos;
+	};
+
+	const add = (shown: string, from: number, to: number) => {
+		if (from >= passage.length) return;
+		chunks.push(shown);
+		ensure(1);
+		froms[length] = from;
+		tos[length] = to;
+		length += 1;
+	};
+
+	const walk = (node: Nodes, isInBareLink: boolean) => {
+		const start = node.position?.start.offset;
+		const end = node.position?.end.offset;
+		const source = "value" in node ? passage.slice(start, end) : "";
+		if (start !== undefined && end !== undefined) {
+			if (node.type === "text" && source === node.value) {
+				if (source.length > 0) {
+					chunks.push(source);
+					ensure(source.length);
+					for (let i = 0; i < source.length; ) {
+						const code = source.charCodeAt(i);
+						if (
+							code >= 0xd800 &&
+							code <= 0xdbff &&
+							i + 1 < source.length &&
+							source.charCodeAt(i + 1) >= 0xdc00 &&
+							source.charCodeAt(i + 1) <= 0xdfff
+						) {
+							const from = start + i;
+							const to = from + 2;
+							froms[length] = from;
+							tos[length] = to;
+							length += 1;
+							froms[length] = from;
+							tos[length] = to;
+							length += 1;
+							i += 2;
+						} else {
+							const from = start + i;
+							froms[length] = from;
+							tos[length] = from + 1;
+							length += 1;
+							i += 1;
+						}
+					}
+				}
+			} else if (
+				node.type === "text" ||
+				node.type === "inlineCode" ||
+				node.type === "code"
+			) {
+				for (const unit of unitsOf(node, source, isInBareLink))
+					add(unit.text, start + unit.from, start + unit.to);
+			}
+			if (node.type === "break") add(" ", start, end);
+		}
+		if ("children" in node) {
+			const isBare = isBareLink(node, passage.slice(start, (start ?? 0) + 1));
+			for (const child of node.children) walk(child, isBare);
+		}
+		if (end !== undefined && TEXT_BLOCKS.has(node.type)) add(" ", end, end + 1);
+	};
+
+	walk(root, false);
+	return {
+		text: chunks.join(""),
+		froms: froms.subarray(0, length),
+		tos: tos.subarray(0, length),
+		length,
+	};
 }
 
 export function visibleText(markdown: string, from: number, to: number) {

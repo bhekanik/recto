@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -38,9 +38,11 @@ export function LoadFailed({
 export function EditorLoading({
 	load,
 	onRetry,
+	fallback,
 }: {
 	load: () => Promise<unknown>;
 	onRetry?: () => void;
+	fallback?: ReactNode;
 }) {
 	const [hasFailed, setHasFailed] = useState(false);
 	const start = useCallback(() => {
@@ -49,7 +51,7 @@ export function EditorLoading({
 	}, [load]);
 	useEffect(start, [start]);
 
-	if (!hasFailed) return <EditorSkeleton />;
+	if (!hasFailed) return fallback ?? <EditorSkeleton />;
 	const retry = () => {
 		start();
 		onRetry?.();

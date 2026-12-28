@@ -98,44 +98,37 @@ export function allOccurrences(haystack: string, needle: string): number[] {
 	return hits;
 }
 
-/** Length of the common suffix of `a` and `b` (for prefix-context matching). */
-function commonSuffixLen(a: string, b: string): number {
-	let n = 0;
-	while (
-		n < a.length &&
-		n < b.length &&
-		a[a.length - 1 - n] === b[b.length - 1 - n]
-	) {
-		n++;
-	}
-	return n;
-}
-
-/** Length of the common prefix of `a` and `b` (for suffix-context matching). */
-function commonPrefixLen(a: string, b: string): number {
-	let n = 0;
-	while (n < a.length && n < b.length && a[n] === b[n]) n++;
-	return n;
-}
-
-/**
- * Score how well the context around a candidate occurrence (at `start`, of length
- * `len`) matches the stored prefix/suffix. Returns a count of matching context
- * chars (the more surrounding text lines up, the higher) — used to disambiguate
- * repeated quotes.
- */
 function contextScore(
 	markdown: string,
 	start: number,
 	len: number,
 	anchor: CommentAnchor,
 ): number {
-	const before = markdown.slice(Math.max(0, start - CONTEXT_LEN), start);
-	const after = markdown.slice(start + len, start + len + CONTEXT_LEN);
-	return (
-		commonSuffixLen(before, anchor.prefix) +
-		commonPrefixLen(after, anchor.suffix)
+	const { prefix, suffix } = anchor;
+	let beforeMatch = 0;
+	const maxBefore = Math.min(start, CONTEXT_LEN, prefix.length);
+	while (
+		beforeMatch < maxBefore &&
+		markdown.charCodeAt(start - 1 - beforeMatch) ===
+			prefix.charCodeAt(prefix.length - 1 - beforeMatch)
+	) {
+		beforeMatch++;
+	}
+	const afterStart = start + len;
+	let afterMatch = 0;
+	const maxAfter = Math.min(
+		markdown.length - afterStart,
+		CONTEXT_LEN,
+		suffix.length,
 	);
+	while (
+		afterMatch < maxAfter &&
+		markdown.charCodeAt(afterStart + afterMatch) ===
+			suffix.charCodeAt(afterMatch)
+	) {
+		afterMatch++;
+	}
+	return beforeMatch + afterMatch;
 }
 
 /** Normalize for fuzzy comparison: collapse whitespace, lowercase. */
@@ -179,6 +172,7 @@ function diceCoefficient(a: string, b: string): number {
 export function locateAnchor(
 	markdown: string,
 	anchor: CommentAnchor,
+	occurrencesCache?: Map<string, number[]>,
 ): AnchorRange | null {
 	const { quote, prefix, suffix, offsetHint } = anchor;
 	if (!quote) return null;
@@ -195,7 +189,11 @@ export function locateAnchor(
 		return { from: offsetHint, to: offsetHint + quote.length };
 	}
 
-	const occurrences = allOccurrences(markdown, quote);
+	let occurrences = occurrencesCache?.get(quote);
+	if (!occurrences) {
+		occurrences = allOccurrences(markdown, quote);
+		occurrencesCache?.set(quote, occurrences);
+	}
 
 	if (occurrences.length === 1) {
 		const start = occurrences[0] as number;

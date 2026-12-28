@@ -127,10 +127,28 @@ function placesOf(
 
 const serializers = new WeakMap<Ctx, (doc: Node) => SerializedDocument>();
 
+type CachedBlocks = {
+	doc: Node;
+	body: string;
+	blocks: SourceBlock[];
+};
+
+const cachedBlocks = new WeakMap<Ctx, CachedBlocks>();
+
 export function changeSerializerFor(
 	ctx: Ctx,
 ): ((doc: Node) => SerializedDocument) | undefined {
 	return serializers.get(ctx);
+}
+
+export function cachedBlocksFor(
+	ctx: Ctx,
+	doc: Node,
+	body: string,
+): SourceBlock[] | null {
+	const entry = cachedBlocks.get(ctx);
+	if (!entry || entry.doc !== doc || entry.body !== body) return null;
+	return entry.blocks;
 }
 
 export function keepSourceOfEditedDocuments(ctx: Ctx): void {
@@ -239,7 +257,26 @@ export function keepSourceOfEditedDocuments(ctx: Ctx): void {
 		for (const { source, base, shared } of ranked) {
 			if (!base || shared === 0) continue;
 			const kept = keepBlocks(source, base, current.segments);
-			if (kept !== null) return kept;
+			if (kept !== null) {
+				const read = lastKept?.read;
+				if (
+					read &&
+					read.markdown === kept &&
+					read.starts.length === read.ends.length &&
+					read.starts.length === current.nodes.length
+				) {
+					cachedBlocks.set(ctx, {
+						doc,
+						body: kept,
+						blocks: read.starts.map((from, index) => ({
+							from,
+							to: read.ends[index] ?? from,
+							requires: [],
+						})),
+					});
+				}
+				return kept;
+			}
 		}
 		return written.full;
 	};
