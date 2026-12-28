@@ -67,7 +67,7 @@ struct GeneralSettingsTab: View {
                     } label: {
                         SettingLabel(
                             title: "Assist",
-                            caption: "Turn it on from a synced document: press ⌘K, then choose “Turn on Assist”. Recto asks for consent first.",
+                            caption: "Turn Assist on from any synced document: open Assist in the toolbar, or press ⌘K and choose “Turn on Assist”. Recto asks for consent first.",
                             symbol: "text.badge.checkmark", tint: .purple)
                     }
                 }

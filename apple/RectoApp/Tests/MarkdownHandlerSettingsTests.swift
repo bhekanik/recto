@@ -156,7 +156,7 @@ struct SettingsAccessibilityTests {
 
         for tab in [SettingsTab.writing, .general, .writing, .general] {
             defaults.set(tab.rawValue, forKey: "settings.tab")
-            let expected = tab == .writing ? "Spelling check" : "Recto is the default"
+            let expected = tab == .writing ? "Spelling and grammar" : "Recto is the default"
             host.layoutSubtreeIfNeeded()
             #expect(accessibleText(host).contains(expected))
         }

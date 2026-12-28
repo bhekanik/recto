@@ -56,6 +56,7 @@ struct DiffRunsToggle: View {
     let settings: StudioSettings
     let theme: RectoEditorTheme
     var wordsUnavailable = false
+    var showsLayout = true
 
     var body: some View {
         HStack(spacing: 8) {
@@ -66,9 +67,12 @@ struct DiffRunsToggle: View {
                 Text("Line").tag(DiffGranularity.line)
             }
             .disabled(wordsUnavailable)
-            Picker("Layout", selection: Binding(get: { settings.diffLayout }, set: { settings.diffLayout = $0 })) {
-                Text("Inline").tag(StudioSettings.DiffLayout.inline)
-                Text("Side by side").tag(StudioSettings.DiffLayout.sideBySide)
+            .help(wordsUnavailable ? "Too many changes to compare word by word" : "")
+            if showsLayout {
+                Picker("Layout", selection: Binding(get: { settings.diffLayout }, set: { settings.diffLayout = $0 })) {
+                    Text("Inline").tag(StudioSettings.DiffLayout.inline)
+                    Text("Side by side").tag(StudioSettings.DiffLayout.sideBySide)
+                }
             }
         }
         .pickerStyle(.segmented)

@@ -19,8 +19,12 @@ struct ReviewSurface: View {
                 Button("Done", action: dismiss).keyboardShortcut(.cancelAction)
             }
             if review.loadFailed {
-                Text("Recto couldn’t load the suggestions. Close this window, then open it again.")
-                    .font(.callout).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Recto couldn’t load the suggestions.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button("Try again") { review.retry() }
+                        .controlSize(.small)
+                }
             } else if !review.hasLoaded {
                 Text("Loading…").font(.callout).foregroundStyle(.secondary)
             } else if review.branches.isEmpty {
@@ -70,8 +74,12 @@ struct ReviewSurface: View {
             Divider()
             if preview.diff.mergeable {
                 HStack {
-                    DiffRunsToggle(settings: settings, theme: theme, wordsUnavailable: preview.wordsUnavailable)
-                        .disabled(review.perHunk)
+                    DiffRunsToggle(
+                        settings: settings,
+                        theme: theme,
+                        wordsUnavailable: preview.wordsUnavailable,
+                        showsLayout: !review.perHunk
+                    )
                     Spacer()
                     if preview.hunks.count > 1 || preview.needsChoices || review.perHunk {
                         Toggle(review.perHunk ? "Reviewing each change" : "Review each change", isOn: Binding(
@@ -97,6 +105,11 @@ struct ReviewSurface: View {
                 .frame(maxHeight: 360)
             }
             HStack {
+                if review.perHunk && review.accepted.isEmpty && !preview.hunks.isEmpty {
+                    Text("Select at least one change, or choose Reject.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("Reject…", role: .destructive) { confirmingReject = true }
                     .disabled(review.isPending)

@@ -114,6 +114,10 @@ final class ReviewSurfaceModel {
         }
     }
 
+    func retry() {
+        follow(cloud)
+    }
+
     func stop() {
         subscription?.cancel()
         subscription = nil

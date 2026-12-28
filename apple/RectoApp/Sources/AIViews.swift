@@ -195,8 +195,13 @@ struct RelatedPanel: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if let passages = ai.passages {
                         if passages.isEmpty {
-                            Text("No related passages found. Try “Re-index this draft for search” on your other drafts first.")
-                                .font(.system(size: 12)).foregroundStyle(Color(nsColor: theme.ink3))
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("No related passages found. Refresh related passages on your other drafts first.")
+                                    .font(.system(size: 12)).foregroundStyle(Color(nsColor: theme.ink3))
+                                Button("Refresh related passages", action: ai.reindex)
+                                    .controlSize(.small)
+                                    .disabled(ai.isBusy)
+                            }
                         }
                         ForEach(passages) { passage in
                             Button { open(passage) } label: {
@@ -248,6 +253,14 @@ struct AssistPanel: View {
                     Button("Close", systemImage: "xmark", action: ai.toggleAssist).labelStyle(.iconOnly)
                 }
                 if settings.aiEnabled {
+                    if ai.isBusy || ai.labState != .idle || ai.checkingRecovery {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(ai.checkingRecovery ? "Checking for an interrupted request…" : "Assist is working…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(AIController.ReviewPass.allCases, id: \.self) { pass in
                             Button(pass.label) { ai.review(pass) }
@@ -257,7 +270,8 @@ struct AssistPanel: View {
                         HStack {
                             ForEach(AIController.trimPresets, id: \.target) { preset in
                                 Button("\(preset.target)%") { ai.trim(target: preset.target) }
-                                    .accessibilityLabel(preset.label)
+                                    .help(preset.label)
+                                    .accessibilityLabel("\(preset.target)%, \(preset.label.lowercased())")
                             }
                         }
                         Divider()
