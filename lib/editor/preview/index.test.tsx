@@ -42,5 +42,21 @@ it("sets the normalized lang attribute from frontmatter on ArticlePreview", asyn
 	});
 	expect(container.querySelector("article")?.getAttribute("lang")).toBeNull();
 
+	for (const invalid of [
+		"not a valid tag!!!",
+		'fr" onload="alert(1)',
+		"12345",
+		"x",
+	]) {
+		await act(async () => {
+			root.render(
+				createElement(ArticlePreview, {
+					markdown: `---\ntitle: Notes\nlang: ${JSON.stringify(invalid)}\n---\n\nBody.\n`,
+				}),
+			);
+		});
+		expect(container.querySelector("article")?.getAttribute("lang")).toBeNull();
+	}
+
 	await act(async () => root.unmount());
 });

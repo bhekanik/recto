@@ -85,4 +85,57 @@ it("keeps checked count independent of an unauthorised document's size", async (
 	expect(withSmall).toEqual(withBig);
 	expect(withSmall.ids).toEqual([]);
 	expect(withSmall.checked).toBeGreaterThan(1);
+
+	const sockpuppet = {
+		subject: "sockpuppet-user",
+		email: "sockpuppet@example.com",
+	};
+	const sockDocs: Id<"documents">[] = [];
+	for (let i = 0; i < 40; i++) {
+		sockDocs.push(
+			(await createDraft(t, "s".repeat(400_000), sockpuppet)).documentId,
+		);
+	}
+	const sockSmall = await stranger.query(api.review.searchDocuments, {
+		documentIds: [small.documentId, ...sockDocs],
+		text: "zzz",
+	});
+	const sockBig = await stranger.query(api.review.searchDocuments, {
+		documentIds: [big.documentId, ...sockDocs],
+		text: "zzz",
+	});
+	expect(sockSmall).toEqual({ ids: [], checked: 41 });
+	expect(sockBig).toEqual({ ids: [], checked: 41 });
+
+	const manySmall: Id<"documents">[] = [];
+	const manyBig: Id<"documents">[] = [];
+	for (let i = 0; i < 63; i++) {
+		manySmall.push((await createDraft(t, "small", OWNER)).documentId);
+		manyBig.push((await createDraft(t, "b".repeat(400_000), OWNER)).documentId);
+	}
+	expect(
+		await stranger.query(api.review.searchDocuments, {
+			documentIds: manySmall,
+			text: "zzz",
+		}),
+	).toEqual({ ids: [], checked: 63 });
+	expect(
+		await stranger.query(api.review.searchDocuments, {
+			documentIds: manyBig,
+			text: "zzz",
+		}),
+	).toEqual({ ids: [], checked: 63 });
+
+	expect(
+		await stranger.query(api.review.searchDocuments, {
+			documentIds: Array(64).fill(small.documentId),
+			text: "zzz",
+		}),
+	).toEqual({ ids: [], checked: 64 });
+	expect(
+		await stranger.query(api.review.searchDocuments, {
+			documentIds: Array(64).fill(big.documentId),
+			text: "zzz",
+		}),
+	).toEqual({ ids: [], checked: 64 });
 });

@@ -328,44 +328,14 @@ function hasUnmatchedClosingDelimiter(
 	interior: string,
 	candidate: string,
 ): boolean {
-	if (candidate === "*" || candidate === "_") {
-		let depth = 0;
-		for (let i = 0; i < interior.length; ) {
-			if (interior[i] !== candidate || isEscapedAt(interior, i)) {
-				i++;
-				continue;
-			}
-			let end = i + 1;
-			while (end < interior.length && interior[end] === candidate) end++;
-			const run = end - i;
-			if (run % 2 === 1) {
-				const prev = i > 0 ? (interior[i - 1] ?? "") : "";
-				const next = end < interior.length ? (interior[end] ?? "") : "";
-				const prevNonSpace = prev !== "" && !/\s/.test(prev);
-				const nextNonSpace = next !== "" && !/\s/.test(next);
-				const prevWord = /[\p{L}\p{N}]/u.test(prev);
-				const nextWord = /[\p{L}\p{N}]/u.test(next);
-				const canClose =
-					candidate === "_"
-						? prevNonSpace && (!nextNonSpace || !(prevWord && nextWord))
-						: prevNonSpace;
-				const canOpen =
-					candidate === "_"
-						? nextNonSpace && (!prevNonSpace || !(prevWord && nextWord))
-						: nextNonSpace;
-				if (canClose && (!canOpen || depth === 0)) {
-					if (depth === 0) return true;
-					depth--;
-				} else if (canOpen) {
-					depth++;
-				}
-			}
-			i = end;
-		}
-		return false;
-	}
-	if (candidate === "**" || candidate === "__") {
-		const ch = candidate[0];
+	if (
+		candidate === "*" ||
+		candidate === "_" ||
+		candidate === "**" ||
+		candidate === "__"
+	) {
+		const ch = candidate[0] ?? "";
+		const isDouble = candidate.length === 2;
 		let depth = 0;
 		for (let i = 0; i < interior.length; ) {
 			if (interior[i] !== ch || isEscapedAt(interior, i)) {
@@ -375,15 +345,25 @@ function hasUnmatchedClosingDelimiter(
 			let end = i + 1;
 			while (end < interior.length && interior[end] === ch) end++;
 			const run = end - i;
-			if (run >= 2) {
+			if (isDouble ? run >= 2 : run % 2 === 1) {
 				const prev = i > 0 ? (interior[i - 1] ?? "") : "";
 				const next = end < interior.length ? (interior[end] ?? "") : "";
-				const canClose = prev !== "" && !/\s/.test(prev);
-				const canOpen = next !== "" && !/\s/.test(next);
-				if (canClose && !canOpen) {
+				const prevNonSpace = prev !== "" && !/\s/.test(prev);
+				const nextNonSpace = next !== "" && !/\s/.test(next);
+				const prevWord = /[\p{L}\p{N}]/u.test(prev);
+				const nextWord = /[\p{L}\p{N}]/u.test(next);
+				const canClose =
+					ch === "_"
+						? prevNonSpace && (!nextNonSpace || !(prevWord && nextWord))
+						: prevNonSpace;
+				const canOpen =
+					ch === "_"
+						? nextNonSpace && (!prevNonSpace || !(prevWord && nextWord))
+						: nextNonSpace;
+				if (canClose && (!canOpen || depth === 0)) {
 					if (depth === 0) return true;
 					depth--;
-				} else if (canOpen && !canClose) {
+				} else if (canOpen) {
 					depth++;
 				}
 			}

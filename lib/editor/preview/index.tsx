@@ -43,7 +43,7 @@ export function ArticlePreview({ markdown, className }: PreviewPaneProps) {
 	return (
 		<article
 			aria-label="Preview"
-			lang={meta.lang ? normalizeLangTag(meta.lang) : undefined}
+			lang={normalizeLangTag(meta.lang, "") || undefined}
 			// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs keyboard focus
 			tabIndex={0}
 			className={cn("focus-visible:-outline-offset-2", className)}

@@ -143,5 +143,34 @@ it("toggles italic cleanly on bold-italic, underscore-bold, and multi-span itali
 	ref.current?.runFormat("italic");
 	expect(view.state.doc.toString()).toBe("*_a_ and _b_*");
 
+	for (const sample of [
+		"**cats**, **dogs**",
+		"**a**—**b**",
+		"**a**; **b**",
+		"__a__, __b__",
+	]) {
+		view.dispatch({
+			changes: {
+				from: 0,
+				to: view.state.doc.length,
+				insert: sample,
+			},
+			selection: { anchor: 0, head: sample.length },
+		});
+		ref.current?.runFormat("bold");
+		expect(view.state.doc.toString()).toBe(`**${sample}**`);
+	}
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "__foo__bar__",
+		},
+		selection: { anchor: 0, head: 12 },
+	});
+	ref.current?.runFormat("bold");
+	expect(view.state.doc.toString()).toBe("foo__bar");
+
 	root.unmount();
 });
