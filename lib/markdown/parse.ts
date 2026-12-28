@@ -4,10 +4,15 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-import { blockStarts, changedPassages, NEXT_BLOCK } from "./changed-passage";
+import {
+	blockStarts,
+	changedPassages,
+	differsSharply,
+	NEXT_BLOCK,
+} from "./changed-passage";
 import { hasOpenHeader } from "./header";
 
-type Tree = { markdown: string; root: Root };
+type Tree = { markdown: string; root: Root; starts?: readonly number[] };
 type Shift = { lines: number; offset: number };
 
 const bodyParser = unified().use(remarkParse).use(remarkGfm).freeze();
@@ -48,8 +53,10 @@ function lineOf(node: Nodes | undefined): number {
 }
 
 function readChange(known: Tree, markdown: string): Root | null {
+	if (differsSharply(known.markdown.length, markdown.length)) return null;
 	const { children, position } = known.root;
-	const text = { markdown: known.markdown, starts: blockStarts(known.root) };
+	known.starts ??= blockStarts(known.root);
+	const text = { markdown: known.markdown, starts: known.starts };
 	for (const { from, to, before, after, isLast } of changedPassages(
 		text,
 		markdown,

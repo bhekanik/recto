@@ -65,6 +65,13 @@ function linkTargets(markdown: string): [number, number][] {
 	return targets;
 }
 
+function isWhitespaceChar(text: string, index: number): boolean {
+	const code = text.charCodeAt(index);
+	if (code === 32 || (code >= 9 && code <= 13)) return true;
+	if (code < 128) return false;
+	return /\s/.test(text[index] ?? "");
+}
+
 export function isTechnicalToken(
 	markdown: string,
 	from: number,
@@ -72,9 +79,12 @@ export function isTechnicalToken(
 ): boolean {
 	const word = markdown.slice(from, to);
 	if (/\p{Ll}\p{Lu}/u.test(word) || /\p{N}/u.test(word)) return true;
-	const start = markdown.slice(0, from).search(/\S+$/);
-	const head = start < 0 ? "" : markdown.slice(start, from);
-	const tail = /^\S*/.exec(markdown.slice(to))?.[0] ?? "";
+	let start = from;
+	while (start > 0 && !isWhitespaceChar(markdown, start - 1)) start -= 1;
+	const head = start < from ? markdown.slice(start, from) : "";
+	let end = to;
+	while (end < markdown.length && !isWhitespaceChar(markdown, end)) end += 1;
+	const tail = end > to ? markdown.slice(to, end) : "";
 	return (
 		/[\p{L}\p{N}][./@_\\]+$/u.test(head) ||
 		/^[./@_\\]+[\p{L}\p{N}]/u.test(tail) ||

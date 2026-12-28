@@ -23,20 +23,72 @@ type SlidingEdit = TextPatch & { slideFrom: number; slideTo: number };
 
 const MAX_EDIT_LENGTH = 1000;
 const MAX_PREVIEW_EDIT_LENGTH = 1500;
+const TRIM_THRESHOLD = 4096;
+const LINE_SPLIT_THRESHOLD = 32_768;
 
-export function textEdits(
+function commonPrefixLength(a: string, b: string): number {
+	const limit = Math.min(a.length, b.length);
+	let i = 0;
+	while (i < limit && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+	return i;
+}
+
+function commonSuffixLength(a: string, b: string, limit: number): number {
+	let i = 0;
+	while (
+		i < limit &&
+		a.charCodeAt(a.length - 1 - i) === b.charCodeAt(b.length - 1 - i)
+	) {
+		i++;
+	}
+	return i;
+}
+
+function trimCommonLines(
 	before: string,
 	after: string,
-	maxEditLength = MAX_EDIT_LENGTH,
-): TextPatch[] {
-	if (before === after) return [];
-	const options = { maxEditLength };
-	const changes =
-		diffWordsWithSpace(before, after, options) ??
-		diffLines(before, after, options);
-	if (!changes) return [{ from: 0, to: before.length, insert: after }];
-	const edits: TextPatch[] = [];
-	let offset = 0;
+): { prefix: number; beforeEnd: number; afterEnd: number } {
+	if (before.length < TRIM_THRESHOLD && after.length < TRIM_THRESHOLD) {
+		return { prefix: 0, beforeEnd: before.length, afterEnd: after.length };
+	}
+	let prefix = commonPrefixLength(before, after);
+	while (prefix > 0) {
+		if (
+			before.charCodeAt(prefix - 1) === 10 &&
+			prefix < before.length &&
+			prefix < after.length &&
+			before.charCodeAt(prefix) > 32 &&
+			after.charCodeAt(prefix) > 32
+		) {
+			break;
+		}
+		prefix--;
+	}
+	const remaining = Math.min(before.length, after.length) - prefix;
+	const rawSuffix = commonSuffixLength(before, after, remaining);
+	let beforeEnd = before.length - rawSuffix;
+	let afterEnd = after.length - rawSuffix;
+	while (beforeEnd < before.length && afterEnd < after.length) {
+		if (
+			beforeEnd > prefix &&
+			afterEnd > prefix &&
+			before.charCodeAt(beforeEnd - 1) === 10 &&
+			before.charCodeAt(beforeEnd) > 32
+		) {
+			break;
+		}
+		beforeEnd++;
+		afterEnd++;
+	}
+	return { prefix, beforeEnd, afterEnd };
+}
+
+function appendChanges(
+	edits: TextPatch[],
+	changes: readonly { added?: boolean; removed?: boolean; value: string }[],
+	startOffset: number,
+): void {
+	let offset = startOffset;
 	let open: TextPatch | null = null;
 	for (const change of changes) {
 		if (!change.added && !change.removed) {
@@ -45,8 +97,13 @@ export function textEdits(
 			continue;
 		}
 		if (!open) {
-			open = { from: offset, to: offset, insert: "" };
-			edits.push(open);
+			const prev = edits.at(-1);
+			if (prev && prev.to === offset) {
+				open = prev;
+			} else {
+				open = { from: offset, to: offset, insert: "" };
+				edits.push(open);
+			}
 		}
 		if (change.added) {
 			open.insert += change.value;
@@ -55,6 +112,284 @@ export function textEdits(
 			open.to = offset;
 		}
 	}
+}
+
+function splitKeepNewlines(text: string): string[] {
+	const lines: string[] = [];
+	let start = 0;
+	for (let i = 0; i < text.length; i++) {
+		if (text.charCodeAt(i) === 10) {
+			lines.push(text.slice(start, i + 1));
+			start = i + 1;
+		}
+	}
+	if (start < text.length) lines.push(text.slice(start));
+	return lines;
+}
+
+function pushEdit(
+	edits: TextPatch[],
+	from: number,
+	to: number,
+	insert: string,
+): void {
+	const prev = edits.at(-1);
+	if (prev && prev.to === from) {
+		prev.to = to;
+		prev.insert += insert;
+	} else {
+		edits.push({ from, to, insert });
+	}
+}
+
+function isNonSpace(text: string, index: number): boolean {
+	return index >= 0 && index < text.length && text.charCodeAt(index) > 32;
+}
+
+function diffSingleLine(
+	edits: TextPatch[],
+	a: string,
+	b: string,
+	lineOffset: number,
+	maxEditLength: number,
+): void {
+	const limit = Math.min(a.length, b.length);
+	let prefix = commonPrefixLength(a, b);
+	while (
+		prefix > 0 &&
+		isNonSpace(a, prefix - 1) &&
+		(isNonSpace(a, prefix) || isNonSpace(b, prefix))
+	) {
+		prefix--;
+	}
+	const rawSuffix = commonSuffixLength(a, b, limit - prefix);
+	let endA = a.length - rawSuffix;
+	let endB = b.length - rawSuffix;
+	while (
+		endA < a.length &&
+		endB < b.length &&
+		(isNonSpace(a, endA - 1) || isNonSpace(b, endB - 1)) &&
+		(isNonSpace(a, endA) || isNonSpace(b, endB))
+	) {
+		endA++;
+		endB++;
+	}
+	const aMid = a.slice(prefix, endA);
+	const bMid = b.slice(prefix, endB);
+	const changes = diffWordsWithSpace(aMid, bMid, { maxEditLength });
+	if (changes) {
+		appendChanges(edits, changes, lineOffset + prefix);
+	} else {
+		pushEdit(edits, lineOffset + prefix, lineOffset + endA, bMid);
+	}
+}
+
+function isBlankLine(line: string): boolean {
+	return line.trim().length === 0;
+}
+
+function alignedLineEdits(
+	beforeSlice: string,
+	afterSlice: string,
+	startOffset: number,
+	maxEditLength: number,
+): TextPatch[] | null {
+	const a = splitKeepNewlines(beforeSlice);
+	const b = splitKeepNewlines(afterSlice);
+	const edits: TextPatch[] = [];
+	let ia = 0;
+	let ib = 0;
+	let offset = startOffset;
+	let consecutiveMismatches = 0;
+	let totalMismatches = 0;
+	const LOOKAHEAD = 16;
+	const MAX_CONSECUTIVE_MISMATCHES = 8;
+	const MAX_TOTAL_MISMATCHES = 16;
+
+	const nextNonBlankMatches = (ai: number, bi: number): boolean => {
+		let i = ai;
+		let j = bi;
+		while (i < a.length && j < b.length) {
+			const x = a[i] as string;
+			const y = b[j] as string;
+			if (x !== y) return false;
+			if (!isBlankLine(x)) return true;
+			i++;
+			j++;
+		}
+		return i >= a.length && j >= b.length;
+	};
+
+	while (ia < a.length && ib < b.length) {
+		const la = a[ia] as string;
+		const lb = b[ib] as string;
+		if (la === lb) {
+			offset += la.length;
+			ia++;
+			ib++;
+			if (!isBlankLine(la)) consecutiveMismatches = 0;
+			continue;
+		}
+		let matched = false;
+		const laNonBlank = !isBlankLine(la);
+		const lbNonBlank = !isBlankLine(lb);
+		for (let k = 1; k <= LOOKAHEAD; k++) {
+			if (
+				laNonBlank &&
+				ib + k < b.length &&
+				la === b[ib + k] &&
+				nextNonBlankMatches(ia + 1, ib + k + 1)
+			) {
+				let insert = "";
+				for (let j = 0; j < k; j++) insert += b[ib + j] as string;
+				pushEdit(edits, offset, offset, insert);
+				ib += k;
+				consecutiveMismatches = 0;
+				matched = true;
+				break;
+			}
+			if (
+				lbNonBlank &&
+				ia + k < a.length &&
+				a[ia + k] === lb &&
+				nextNonBlankMatches(ia + k + 1, ib + 1)
+			) {
+				let removed = 0;
+				for (let j = 0; j < k; j++) removed += (a[ia + j] as string).length;
+				pushEdit(edits, offset, offset + removed, "");
+				offset += removed;
+				ia += k;
+				consecutiveMismatches = 0;
+				matched = true;
+				break;
+			}
+		}
+		if (matched) continue;
+		const remainingMatch = a.length - ia === b.length - ib;
+		const nextMatches =
+			ia + 1 < a.length &&
+			ib + 1 < b.length &&
+			nextNonBlankMatches(ia + 1, ib + 1);
+		if (!remainingMatch && !nextMatches) return null;
+		if (laNonBlank || lbNonBlank) {
+			totalMismatches++;
+			if (totalMismatches > MAX_TOTAL_MISMATCHES) return null;
+			if (nextMatches) {
+				consecutiveMismatches = 0;
+			} else {
+				consecutiveMismatches++;
+				if (consecutiveMismatches > MAX_CONSECUTIVE_MISMATCHES) return null;
+			}
+		}
+		diffSingleLine(edits, la, lb, offset, maxEditLength);
+		offset += la.length;
+		ia++;
+		ib++;
+	}
+
+	if (ia < a.length) {
+		let removed = 0;
+		for (; ia < a.length; ia++) removed += (a[ia] as string).length;
+		pushEdit(edits, offset, offset + removed, "");
+	}
+	if (ib < b.length) {
+		let insert = "";
+		for (; ib < b.length; ib++) insert += b[ib] as string;
+		pushEdit(edits, offset, offset, insert);
+	}
+	return edits;
+}
+
+export function textEdits(
+	before: string,
+	after: string,
+	maxEditLength = MAX_EDIT_LENGTH,
+): TextPatch[] {
+	if (before === after) return [];
+	const { prefix, beforeEnd, afterEnd } = trimCommonLines(before, after);
+	const beforeSlice =
+		prefix === 0 && beforeEnd === before.length
+			? before
+			: before.slice(prefix, beforeEnd);
+	const afterSlice =
+		prefix === 0 && afterEnd === after.length
+			? after
+			: after.slice(prefix, afterEnd);
+	const options = { maxEditLength };
+
+	if (beforeSlice.length + afterSlice.length >= LINE_SPLIT_THRESHOLD) {
+		const aligned = alignedLineEdits(
+			beforeSlice,
+			afterSlice,
+			prefix,
+			maxEditLength,
+		);
+		if (aligned) return aligned;
+		const lineChanges = diffLines(beforeSlice, afterSlice, options);
+		if (!lineChanges) {
+			return [{ from: prefix, to: beforeEnd, insert: afterSlice }];
+		}
+		const edits: TextPatch[] = [];
+		let offset = prefix;
+		let pendingRemoved = "";
+		let pendingAdded = "";
+		let blockStart = offset;
+		const flushBlock = () => {
+			if (!pendingRemoved && !pendingAdded) return;
+			if (!pendingRemoved || !pendingAdded) {
+				pushEdit(
+					edits,
+					blockStart,
+					blockStart + pendingRemoved.length,
+					pendingAdded,
+				);
+			} else {
+				const wordChanges = diffWordsWithSpace(
+					pendingRemoved,
+					pendingAdded,
+					options,
+				);
+				if (wordChanges) {
+					appendChanges(edits, wordChanges, blockStart);
+				} else {
+					pushEdit(
+						edits,
+						blockStart,
+						blockStart + pendingRemoved.length,
+						pendingAdded,
+					);
+				}
+			}
+			pendingRemoved = "";
+			pendingAdded = "";
+		};
+		for (const change of lineChanges) {
+			if (!change.added && !change.removed) {
+				flushBlock();
+				offset += change.value.length;
+				blockStart = offset;
+				continue;
+			}
+			if (!pendingRemoved && !pendingAdded) blockStart = offset;
+			if (change.removed) {
+				pendingRemoved += change.value;
+				offset += change.value.length;
+			} else if (change.added) {
+				pendingAdded += change.value;
+			}
+		}
+		flushBlock();
+		return edits;
+	}
+
+	const changes =
+		diffWordsWithSpace(beforeSlice, afterSlice, options) ??
+		diffLines(beforeSlice, afterSlice, options);
+	if (!changes) {
+		return [{ from: prefix, to: beforeEnd, insert: afterSlice }];
+	}
+	const edits: TextPatch[] = [];
+	appendChanges(edits, changes, prefix);
 	return edits;
 }
 

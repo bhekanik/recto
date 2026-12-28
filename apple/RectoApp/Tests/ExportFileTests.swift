@@ -1,4 +1,5 @@
 import Foundation
+import RectoCoreJS
 import Testing
 
 @testable import Recto
@@ -89,5 +90,42 @@ struct ExportFileTests {
         let a = try await SharedRectoCore.core()
         let b = try await SharedRectoCore.core()
         #expect(a === b)
+    }
+
+    @Test("repeated Word exports reuse the runtime without leaking content across documents")
+    func repeatedWordExportsStayIsolated() async throws {
+        func readPart(_ archive: Data, _ entry: String) throws -> String {
+            let file = FileManager.default.temporaryDirectory.appending(path: "word-test-\(UUID().uuidString).docx")
+            try archive.write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+            process.arguments = ["-p", file.path, entry]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            try process.run()
+            process.waitUntilExit()
+            return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+
+        let first = try await WordExport.render(
+            markdown: "# First\n\nAlpha body[^1]\n\n[^1]: First note",
+            title: "First"
+        )
+        let second = try await WordExport.render(
+            markdown: "# Second\n\nBeta body",
+            title: "Second"
+        )
+        #expect(first.starts(with: [0x50, 0x4b, 0x03, 0x04]))
+        #expect(second.starts(with: [0x50, 0x4b, 0x03, 0x04]))
+        let firstDoc = try readPart(first, "word/document.xml")
+        let firstNotes = try readPart(first, "word/footnotes.xml")
+        let secondDoc = try readPart(second, "word/document.xml")
+        let secondNotes = try readPart(second, "word/footnotes.xml")
+        #expect(firstDoc.contains("Alpha body"))
+        #expect(firstNotes.contains("First note"))
+        #expect(secondDoc.contains("Beta body"))
+        #expect(!secondDoc.contains("Alpha body"))
+        #expect(!secondNotes.contains("First note"))
     }
 }

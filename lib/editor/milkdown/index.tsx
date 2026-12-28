@@ -99,6 +99,7 @@ import {
 } from "@/lib/review/comment-decorations-pm";
 import { askLink } from "@/lib/ui/ask";
 import type { WritingMark } from "@/lib/writing/marks";
+import * as applyChange from "./apply-change";
 import { caretSectionRange } from "./caret-section";
 import { checksPlugin, milkdownChecks } from "./checks";
 import { canonicalCommonmark } from "./commonmark";
@@ -450,6 +451,23 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			if (!editor) return;
 			programmaticRef.current = programmatic;
 			try {
+				if (programmatic) {
+					const oldBody = readBodyRef.current();
+					if (
+						applyChange.applyIncrementalBody(
+							editor,
+							oldBody,
+							seededRef.current.body,
+							{
+								programmatic: true,
+								preserveCaretBlock: false,
+								canonical: false,
+							},
+						).mode !== "none"
+					) {
+						return;
+					}
+				}
 				const shown = editor.action(
 					setMarkdown(seededRef.current.body, {
 						addToHistory: !programmatic,
@@ -1029,6 +1047,48 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 			},
 			takeChanges(this: EditorHandle, markdown: string) {
 				reportLastEdit();
+				const editor = editorRef.current;
+				const { meta, frontmatter, body } = splitFrontmatter(markdown);
+				if (editor && frontmatter === seededRef.current.frontmatter) {
+					const oldBody = splitFrontmatter(readDocumentRef.current()).body;
+					const wasCanonical = seededRef.current.canonical;
+					programmaticRef.current = true;
+					let applied: applyChange.IncrementalApplyResult = {
+						mode: "none",
+						canonical: false,
+					};
+					try {
+						applied = applyChange.applyIncrementalBody(editor, oldBody, body, {
+							programmatic: true,
+							preserveCaretBlock: true,
+							canonical: wasCanonical,
+						});
+					} finally {
+						programmaticRef.current = false;
+					}
+					if (applied.mode !== "none") {
+						metaRef.current = meta;
+						const nextCanonical =
+							applied.canonical &&
+							(wasCanonical ||
+								frontmatter === "" ||
+								normalizeMarkdown(`${frontmatter}x\n`) === `${frontmatter}x\n`);
+						seededRef.current = {
+							frontmatter,
+							body,
+							canonical: nextCanonical,
+						};
+						lastReadRef.current = {
+							seeded: seededRef.current,
+							meta,
+							body,
+							markdown,
+						};
+						bridgeSessionRef.current?.setMarkdown(markdown);
+						onMetaRef.current?.(meta);
+						return;
+					}
+				}
 				const before = readDocumentRef.current();
 				const [sentinel] = sentinelsFor(before + markdown) ?? [];
 				const marked = sentinel ? markCaretRef.current(sentinel) : null;
@@ -1037,9 +1097,11 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				if (!splitFrontmatter(before).body.trim()) return;
 
 				const edits = carryEdits(marked, before, markdown);
-				const { body } = splitFrontmatter(applyEdits(marked, edits));
+				const { body: markedBody } = splitFrontmatter(
+					applyEdits(marked, edits),
+				);
 				if (
-					showMarkedRef.current(body, sentinel) &&
+					showMarkedRef.current(markedBody, sentinel) &&
 					isCarriedAs(
 						readDocumentRef.current(),
 						markdown,

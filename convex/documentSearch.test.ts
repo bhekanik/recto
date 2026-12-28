@@ -10,6 +10,7 @@ import {
 	STRANGER,
 	SUGGESTER,
 } from "./backend.testing";
+import { SUMMARY_BACKFILL, syncDocumentSummary } from "./documentSummaries";
 
 it("matches every word across title and body and returns only authorised IDs", async () => {
 	const t = limitedBackend();
@@ -195,4 +196,166 @@ it("refuses shared documents while the owner is deleting their account, while ke
 			text: "zebrafinch",
 		}),
 	).toEqual({ ids: [suggesterOwn.documentId], checked: 2 });
+});
+
+it("short-circuits documentMatcher on title matches without scanning the body", () => {
+	const match = documentMatcher("  CAFÉ\tdraft ");
+	let readBody = false;
+	const doc = {
+		title: "Draft Cafe\u0301",
+		get markdown() {
+			readBody = true;
+			return "unused";
+		},
+	};
+	expect(match(doc.title)).toBe(true);
+	expect(readBody).toBe(false);
+	expect(match("Draft", "Cafe\u0301 noir")).toBe(true);
+	expect(match("Draft", "plain")).toBe(false);
+});
+
+it("searches owned documents via the body search index and isolates users", async () => {
+	const t = limitedBackend();
+	const matchBody = await createDraft(t, "Cafe\u0301 xylophone_needle", OWNER);
+	const matchTitle = await createDraft(t, "unrelated text", OWNER);
+	const miss = await createDraft(t, "nothing here", OWNER);
+	await createDraft(t, "xylophone_needle secret", STRANGER);
+
+	const owner = t.withIdentity(OWNER);
+	const stranger = t.withIdentity(STRANGER);
+	await owner.mutation(api.documents.rename, {
+		documentId: matchTitle.documentId,
+		title: "Xylophone Notes",
+	});
+
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, {
+			text: "xylophone_needle",
+		}),
+	).toEqual({ ids: [], complete: false });
+
+	await t.run(async (ctx) => {
+		await ctx.db.insert("migrationProgress", {
+			name: SUMMARY_BACKFILL,
+			cursor: 0,
+			done: true,
+			updatedAt: 1,
+		});
+	});
+
+	const byBody = await owner.query(api.review.searchOwnedDocuments, {
+		text: "xylophone_needle",
+	});
+	expect(byBody).toEqual({ ids: [matchBody.documentId], complete: true });
+
+	const acrossTitleAndBody = await owner.query(
+		api.review.searchOwnedDocuments,
+		{ text: "  CAFÉ\tDraF " },
+	);
+	expect(acrossTitleAndBody).toEqual({
+		ids: [matchBody.documentId],
+		complete: true,
+	});
+
+	const byTitleOnly = await owner.query(api.review.searchOwnedDocuments, {
+		text: "xylophone notes",
+	});
+	expect(byTitleOnly).toEqual({ ids: [matchTitle.documentId], complete: true });
+
+	const strangerHits = await stranger.query(api.review.searchOwnedDocuments, {
+		text: "xylophone_needle",
+	});
+	expect(strangerHits.ids).not.toContain(matchBody.documentId);
+	expect(strangerHits.ids).not.toContain(miss.documentId);
+	expect(strangerHits.ids).toHaveLength(1);
+
+	await expect(
+		owner.query(api.review.searchOwnedDocuments, { text: "\u0301" }),
+	).rejects.toThrow("Invalid document search");
+});
+
+it("matches NFC diacritics, stale heads, and reports incomplete past the query subset cap", async () => {
+	const t = limitedBackend();
+	await t.run(async (ctx) => {
+		await ctx.db.insert("migrationProgress", {
+			name: SUMMARY_BACKFILL,
+			cursor: 0,
+			done: true,
+			updatedAt: 1,
+		});
+	});
+	const accented = await createDraft(t, "Café über notes", OWNER);
+	const stale = await createDraft(t, "secret_in_node_only", OWNER);
+	await t.run(async (ctx) => {
+		await ctx.db.patch(stale.documentId, {
+			markdown: "stale old body",
+			markdownHeadNodeId: "older-node",
+		});
+		const doc = await ctx.db.get(stale.documentId);
+		if (doc) await syncDocumentSummary(ctx, doc);
+	});
+
+	const owner = t.withIdentity(OWNER);
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, { text: "cafe" }),
+	).toEqual({ ids: [accented.documentId], complete: true });
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, { text: "uber" }),
+	).toEqual({ ids: [accented.documentId], complete: true });
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, {
+			text: "cafe\u0301",
+		}),
+	).toEqual({ ids: [accented.documentId], complete: true });
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, {
+			text: "secret_in_node_only",
+		}),
+	).toEqual({ ids: [stale.documentId], complete: true });
+
+	for (let i = 0; i < 9; i++) {
+		const d = await createDraft(t, "body text", OWNER);
+		await owner.mutation(api.documents.rename, {
+			documentId: d.documentId,
+			title: `tag${i}`,
+		});
+	}
+	const manySubsets = await owner.query(api.review.searchOwnedDocuments, {
+		text: "tag0 tag1 tag2 tag3 tag4 tag5 tag6 tag7 tag8",
+	});
+	expect(manySubsets.complete).toBe(false);
+});
+
+it("handles accented token overflow cleanly without throwing and still matches", async () => {
+	const t = limitedBackend();
+	await t.run(async (ctx) => {
+		await ctx.db.insert("migrationProgress", {
+			name: SUMMARY_BACKFILL,
+			cursor: 0,
+			done: true,
+			updatedAt: 1,
+		});
+	});
+	const manyAccented = Array.from(
+		{ length: 6_500 },
+		(_, i) => `café_${i}_über`,
+	).join(" ");
+	const body = `${manyAccented} final_crème_needle`;
+	const overflowDoc = await createDraft(t, body, OWNER);
+	const summary = await t.run((ctx) =>
+		ctx.db
+			.query("documentSummaries")
+			.withIndex("by_document", (q) =>
+				q.eq("documentId", overflowDoc.documentId),
+			)
+			.unique(),
+	);
+	expect(summary?.accentedTokens).toBe("");
+	expect(summary?.accentedOverflow).toBe(true);
+
+	const owner = t.withIdentity(OWNER);
+	const result = await owner.query(api.review.searchOwnedDocuments, {
+		text: "final_creme_needle",
+	});
+	expect(result).toEqual({ ids: [overflowDoc.documentId], complete: true });
 });

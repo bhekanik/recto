@@ -70,11 +70,11 @@ function edgeWords(text: string) {
 
 const isBlank = (text: string) => asSeen(text).trim() === "";
 
-/** Whether code holds a literal `&#x20;`, which the mark must not replace. */
-const spellsEdgeSpace = (text: string) => blocksOf(text).includes("&#x20;");
+const spellsEdgeSpace = (text: string) =>
+	text.includes("&#x20;") && blocksOf(text).includes("&#x20;");
 
 const hasFrontmatter = (text: string) =>
-	splitFrontmatter(readPieces(text)[0]?.source ?? "").frontmatter.trim() !== "";
+	splitFrontmatter(text).frontmatter.trim() !== "";
 
 /** Both insertions at one place, or null unless each can stay whole. */
 function keepBoth(base: string, place: Range, theirs: string, typed: string) {
