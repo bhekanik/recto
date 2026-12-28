@@ -376,6 +376,9 @@ async function countAll(t: ReturnType<typeof convexTest>) {
 		documents: (await ctx.db.query("documents").collect()).length,
 		documentSummaries: (await ctx.db.query("documentSummaries").collect())
 			.length,
+		documentAccentedIndex: (
+			await ctx.db.query("documentAccentedIndex").collect()
+		).length,
 		documentOwners: (await ctx.db.query("documentOwners").collect()).length,
 		docNodes: (await ctx.db.query("docNodes").collect()).length,
 		versions: (await ctx.db.query("versions").collect()).length,
@@ -430,11 +433,28 @@ async function purgeToCompletion(
 describe("accountPurge.purgeData", () => {
 	it("removes every row keyed to the user and nothing keyed to anyone else", async () => {
 		const t = convexTest(schema, modules);
-		const { otherDocumentId } = await seed(t);
+		const { documentId, otherDocumentId } = await seed(t);
 		await t.run(async (ctx) => {
+			await ctx.db.patch(documentId, { markdown: "café hello" });
+			await ctx.db.patch(otherDocumentId, { markdown: "not yours café" });
 			for (const doc of await ctx.db.query("documents").collect()) {
 				await syncDocumentSummary(ctx, doc);
 			}
+			const orphanId = await ctx.db.insert("documents", {
+				userId: OWNER.subject,
+				title: "Orphan",
+				markdown: "",
+				wordCount: 0,
+				currentNodeId: "root",
+				createdAt: 1,
+				updatedAt: 1,
+			});
+			await ctx.db.delete(orphanId);
+			await ctx.db.insert("documentAccentedIndex", {
+				documentId: orphanId,
+				userId: OWNER.subject,
+				accentedTokens: "orphan",
+			});
 		});
 
 		await purgeToCompletion(t, OWNER.subject, OWNER.email);
@@ -442,6 +462,7 @@ describe("accountPurge.purgeData", () => {
 		const counts = await countAll(t);
 		expect(counts.documents).toBe(2); // the other user's two
 		expect(counts.documentSummaries).toBe(2);
+		expect(counts.documentAccentedIndex).toBe(1);
 		expect(counts.documentOwners).toBe(2);
 		expect(counts.versions).toBe(0);
 		expect(counts.documentShares).toBe(0);
@@ -455,7 +476,7 @@ describe("accountPurge.purgeData", () => {
 		expect(counts.writingStats).toBe(1); // the other user's
 
 		const survivor = await t.run((ctx) => ctx.db.get(otherDocumentId));
-		expect(survivor?.markdown).toBe("not yours");
+		expect(survivor?.markdown).toBe("not yours café");
 		const aiSurvivors = await t.run(async (ctx) => ({
 			consents: await ctx.db.query("aiConsents").collect(),
 			credentials: await ctx.db.query("aiCredentials").collect(),

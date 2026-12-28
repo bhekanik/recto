@@ -14,6 +14,16 @@ function findSummary(ctx: QueryCtx | MutationCtx, documentId: Id<"documents">) {
 		.unique();
 }
 
+function findAccentedIndex(
+	ctx: QueryCtx | MutationCtx,
+	documentId: Id<"documents">,
+) {
+	return ctx.db
+		.query("documentAccentedIndex")
+		.withIndex("by_document", (q) => q.eq("documentId", documentId))
+		.unique();
+}
+
 export async function storedDocumentFacts(
 	ctx: QueryCtx,
 	documentId: Id<"documents">,
@@ -64,6 +74,26 @@ export async function syncDocumentSummary(
 		doc.currentNodeId === doc.rootNodeId &&
 		doc.markdown === "";
 	const accented = extractAccentedTokens(doc.title, doc.markdown);
+	const existingAccented = await findAccentedIndex(ctx, doc._id);
+	if (accented.tokens.length > 0) {
+		if (!existingAccented) {
+			await ctx.db.insert("documentAccentedIndex", {
+				documentId: doc._id,
+				userId: doc.userId,
+				accentedTokens: accented.tokens,
+			});
+		} else if (
+			existingAccented.userId !== doc.userId ||
+			existingAccented.accentedTokens !== accented.tokens
+		) {
+			await ctx.db.patch(existingAccented._id, {
+				userId: doc.userId,
+				accentedTokens: accented.tokens,
+			});
+		}
+	} else if (existingAccented) {
+		await ctx.db.delete(existingAccented._id);
+	}
 	const next = {
 		documentId: doc._id,
 		userId: doc.userId,
@@ -72,7 +102,8 @@ export async function syncDocumentSummary(
 		wordCount: doc.wordCount,
 		updatedAt: doc.updatedAt,
 		documentUuid: doc.documentUuid,
-		accentedTokens: accented.tokens,
+		accentedTokens: undefined,
+		accentedIndexed: true,
 		accentedOverflow: accented.overflow ? true : undefined,
 		staleMarkdown:
 			!isFreshRoot && doc.markdownHeadNodeId !== doc.currentNodeId
@@ -91,7 +122,8 @@ export async function syncDocumentSummary(
 		existing.wordCount === next.wordCount &&
 		existing.updatedAt === next.updatedAt &&
 		existing.documentUuid === next.documentUuid &&
-		existing.accentedTokens === next.accentedTokens &&
+		existing.accentedTokens === undefined &&
+		existing.accentedIndexed === next.accentedIndexed &&
 		existing.accentedOverflow === next.accentedOverflow &&
 		existing.staleMarkdown === next.staleMarkdown
 	) {
@@ -115,6 +147,8 @@ export async function removeDocumentSummary(
 ): Promise<void> {
 	const summary = await findSummary(ctx, documentId);
 	if (summary) await ctx.db.delete(summary._id);
+	const accented = await findAccentedIndex(ctx, documentId);
+	if (accented) await ctx.db.delete(accented._id);
 	const owner = await findOwner(ctx, documentId);
 	if (owner) await ctx.db.delete(owner._id);
 }

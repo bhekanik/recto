@@ -350,12 +350,231 @@ it("handles accented token overflow cleanly without throwing and still matches",
 			)
 			.unique(),
 	);
-	expect(summary?.accentedTokens).toBe("");
+	const accentedRow = await t.run((ctx) =>
+		ctx.db
+			.query("documentAccentedIndex")
+			.withIndex("by_document", (q) =>
+				q.eq("documentId", overflowDoc.documentId),
+			)
+			.unique(),
+	);
+	expect(summary?.accentedTokens).toBeUndefined();
+	expect(summary?.accentedIndexed).toBe(true);
 	expect(summary?.accentedOverflow).toBe(true);
+	expect(accentedRow).toBeNull();
 
 	const owner = t.withIdentity(OWNER);
 	const result = await owner.query(api.review.searchOwnedDocuments, {
 		text: "final_creme_needle",
 	});
 	expect(result).toEqual({ ids: [overflowDoc.documentId], complete: true });
+});
+
+it("stores accented tokens only in documentAccentedIndex and cleans up legacy summaries", async () => {
+	const t = limitedBackend();
+	await t.run(async (ctx) => {
+		await ctx.db.insert("migrationProgress", {
+			name: SUMMARY_BACKFILL,
+			cursor: 0,
+			done: true,
+			updatedAt: 1,
+		});
+	});
+	const accented = await createDraft(t, "Café résumé", OWNER);
+	const ascii = await createDraft(t, "plain ascii draft", OWNER);
+
+	const initial = await t.run(async (ctx) => ({
+		accentedSummary: await ctx.db
+			.query("documentSummaries")
+			.withIndex("by_document", (q) => q.eq("documentId", accented.documentId))
+			.unique(),
+		accentedIndex: await ctx.db
+			.query("documentAccentedIndex")
+			.withIndex("by_document", (q) => q.eq("documentId", accented.documentId))
+			.unique(),
+		asciiSummary: await ctx.db
+			.query("documentSummaries")
+			.withIndex("by_document", (q) => q.eq("documentId", ascii.documentId))
+			.unique(),
+		asciiIndex: await ctx.db
+			.query("documentAccentedIndex")
+			.withIndex("by_document", (q) => q.eq("documentId", ascii.documentId))
+			.unique(),
+	}));
+	expect(initial.accentedSummary?.accentedTokens).toBeUndefined();
+	expect(initial.accentedSummary?.accentedIndexed).toBe(true);
+	expect(initial.accentedIndex?.accentedTokens).toContain("cafe");
+	expect(initial.asciiSummary?.accentedTokens).toBeUndefined();
+	expect(initial.asciiSummary?.accentedIndexed).toBe(true);
+	expect(initial.asciiIndex).toBeNull();
+
+	const owner = t.withIdentity(OWNER);
+	const doc = await owner.query(api.documents.get, {
+		documentId: accented.documentId,
+	});
+	await owner.mutation(api.documents.updateMarkdown, {
+		documentId: accented.documentId,
+		markdown: "plain text now",
+		wordCount: 3,
+		expectedUpdatedAt: doc?.updatedAt ?? 0,
+		expectedHeadNodeId: accented.nodeId,
+	});
+	expect(
+		await t.run((ctx) =>
+			ctx.db
+				.query("documentAccentedIndex")
+				.withIndex("by_document", (q) =>
+					q.eq("documentId", accented.documentId),
+				)
+				.unique(),
+		),
+	).toBeNull();
+
+	const legacy = await createDraft(t, "Crème brûlée", OWNER);
+	await t.run(async (ctx) => {
+		const summary = await ctx.db
+			.query("documentSummaries")
+			.withIndex("by_document", (q) => q.eq("documentId", legacy.documentId))
+			.unique();
+		const indexRow = await ctx.db
+			.query("documentAccentedIndex")
+			.withIndex("by_document", (q) => q.eq("documentId", legacy.documentId))
+			.unique();
+		if (summary) {
+			await ctx.db.patch(summary._id, {
+				accentedTokens: "creme brulee",
+				accentedIndexed: undefined,
+			});
+		}
+		if (indexRow) await ctx.db.delete(indexRow._id);
+	});
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, { text: "creme" }),
+	).toEqual({ ids: [legacy.documentId], complete: true });
+
+	await t.run(async (ctx) => {
+		const row = await ctx.db.get(legacy.documentId);
+		if (row) await syncDocumentSummary(ctx, row);
+	});
+	const refreshed = await t.run(async (ctx) => ({
+		summary: await ctx.db
+			.query("documentSummaries")
+			.withIndex("by_document", (q) => q.eq("documentId", legacy.documentId))
+			.unique(),
+		indexRow: await ctx.db
+			.query("documentAccentedIndex")
+			.withIndex("by_document", (q) => q.eq("documentId", legacy.documentId))
+			.unique(),
+	}));
+	expect(refreshed.summary?.accentedTokens).toBeUndefined();
+	expect(refreshed.summary?.accentedIndexed).toBe(true);
+	expect(refreshed.indexRow?.accentedTokens).toContain("creme");
+});
+
+it("falls back for symbol-only and CJK queries while keeping Latin and accented queries indexed", async () => {
+	const t = limitedBackend();
+	await t.run(async (ctx) => {
+		await ctx.db.insert("migrationProgress", {
+			name: SUMMARY_BACKFILL,
+			cursor: 0,
+			done: true,
+			updatedAt: 1,
+		});
+	});
+	const draft = await createDraft(
+		t,
+		"Café river --> 日本語テスト xylophone_needle",
+		OWNER,
+	);
+	const owner = t.withIdentity(OWNER);
+
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, { text: "-->" }),
+	).toEqual({ ids: [], complete: false });
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, { text: "テスト" }),
+	).toEqual({ ids: [], complete: false });
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, { text: "river -->" }),
+	).toEqual({ ids: [], complete: false });
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, { text: "日本語" }),
+	).toEqual({ ids: [], complete: false });
+
+	expect(
+		await owner.query(api.review.searchDocuments, {
+			documentIds: [draft.documentId],
+			text: "-->",
+		}),
+	).toEqual({ ids: [draft.documentId], checked: 1 });
+	expect(
+		await owner.query(api.review.searchDocuments, {
+			documentIds: [draft.documentId],
+			text: "テスト",
+		}),
+	).toEqual({ ids: [draft.documentId], checked: 1 });
+
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, { text: "cafe" }),
+	).toEqual({ ids: [draft.documentId], complete: true });
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, {
+			text: "xylophone_needle",
+		}),
+	).toEqual({ ids: [draft.documentId], complete: true });
+});
+
+it("keeps documents.list under 256 KiB and searchOwnedDocuments complete across heavily accented libraries", async () => {
+	const seedAccentedLibrary = async (t: ReturnType<typeof limitedBackend>) => {
+		await t.run(async (ctx) => {
+			await ctx.db.insert("migrationProgress", {
+				name: SUMMARY_BACKFILL,
+				cursor: 0,
+				done: true,
+				updatedAt: 1,
+			});
+		});
+		const docIds: Id<"documents">[] = [];
+		for (let i = 0; i < 80; i++) {
+			const tokens = Array.from(
+				{ length: 1_500 },
+				(_, k) => `café_${i}_${k}_résumé`,
+			).join(" ");
+			const id = await t.run(async (ctx) => {
+				const inserted = await ctx.db.insert("documents", {
+					userId: OWNER.subject,
+					title: `Doc ${i}`,
+					titleMode: "derived",
+					markdown: tokens,
+					wordCount: 1_500,
+					currentNodeId: "root",
+					markdownHeadNodeId: "root",
+					rootNodeId: "root",
+					createdAt: i,
+					updatedAt: i,
+				});
+				const doc = await ctx.db.get(inserted);
+				if (doc) await syncDocumentSummary(ctx, doc);
+				return inserted;
+			});
+			docIds.push(id);
+		}
+		return docIds;
+	};
+
+	const listBackend = limitedBackend({ bytesRead: 256 * 1024 });
+	await seedAccentedLibrary(listBackend);
+	const listed = await listBackend
+		.withIdentity(OWNER)
+		.query(api.documents.list, {});
+	expect(listed).toHaveLength(80);
+
+	const searchBackend = limitedBackend({ bytesRead: 3 * 1024 * 1024 });
+	const docIds = await seedAccentedLibrary(searchBackend);
+	const found = await searchBackend
+		.withIdentity(OWNER)
+		.query(api.review.searchOwnedDocuments, {
+			text: "cafe_79_0_resume",
+		});
+	expect(found).toEqual({ ids: [docIds[79]], complete: true });
 });

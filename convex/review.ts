@@ -95,6 +95,9 @@ const LIST_READ_RESERVE = 2 * 1024 * 1024;
 const SEARCH_READ_BUDGET = 4 * 1024 * 1024;
 const MAX_SEARCH_INDEX_QUERIES = 8;
 const SEARCH_INDEX_RESULT_CAP = 1_024;
+const HAS_ALNUM_UNICODE = /[\p{L}\p{N}]/u;
+const HAS_CJK_SCRIPT =
+	/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u;
 const REPLY_REMOVAL_BATCH = 256;
 const MAX_EMAIL_LENGTH = 320;
 const MAX_USER_ID_LENGTH = 256;
@@ -373,6 +376,13 @@ export const searchOwnedDocuments = query({
 		if (words.length === 0 || text.length > 512) {
 			throw new Error("Invalid document search");
 		}
+		if (
+			words.some(
+				(word) => !HAS_ALNUM_UNICODE.test(word) || HAS_CJK_SCRIPT.test(word),
+			)
+		) {
+			return { ids: [], complete: false };
+		}
 		const backfill = await ctx.db
 			.query("migrationProgress")
 			.withIndex("by_name", (q) => q.eq("name", SUMMARY_BACKFILL))
@@ -432,7 +442,7 @@ export const searchOwnedDocuments = query({
 			if (
 				summary.staleMarkdown === true ||
 				summary.accentedOverflow === true ||
-				summary.accentedTokens === undefined
+				summary.accentedIndexed !== true
 			) {
 				unindexedIds.push(summary.documentId);
 			}
@@ -500,21 +510,24 @@ export const searchOwnedDocuments = query({
 				break;
 			}
 			const hits = ctx.db
-				.query("documentSummaries")
+				.query("documentAccentedIndex")
 				.withSearchIndex("search_accented", (q) =>
 					q.search("accentedTokens", term).eq("userId", userId),
 				);
 			let queryHits = 0;
-			for await (const summary of hits) {
+			for await (const hit of hits) {
 				queryHits++;
-				if (seen.has(summary.documentId)) continue;
-				if (checked && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) {
+				if (
+					(checked > 0 || queryHits > 1) &&
+					!(await hasReadRoom(ctx, LIST_READ_RESERVE))
+				) {
 					complete = false;
 					break;
 				}
-				seen.add(summary.documentId);
+				if (seen.has(hit.documentId)) continue;
+				seen.add(hit.documentId);
 				checked++;
-				const doc = await ctx.db.get(summary.documentId);
+				const doc = await ctx.db.get(hit.documentId);
 				if (doc && doc.userId === userId) {
 					if (!(await checkDocument(doc, checked))) break;
 				}
