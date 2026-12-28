@@ -15,6 +15,7 @@ import {
 } from "../lib/review/merge";
 import {
 	documentMatcher,
+	foldSearchText,
 	SEARCH_BATCH_SIZE,
 	searchWords,
 } from "../lib/studio/document-search";
@@ -45,6 +46,7 @@ import {
 	SUMMARY_BACKFILL,
 	storedDocumentFacts,
 	storedDocumentOwner,
+	storedDocumentTitle,
 } from "./documentSummaries";
 import {
 	MARKDOWN_TOO_LARGE_MESSAGE,
@@ -91,6 +93,8 @@ const MAX_CONVEX_DOCUMENT_BYTES = 1_048_576;
 const MAX_REOPEN_EDIT_LENGTH = 250;
 const LIST_READ_RESERVE = 2 * 1024 * 1024;
 const SEARCH_READ_BUDGET = 4 * 1024 * 1024;
+const MAX_SEARCH_INDEX_QUERIES = 8;
+const SEARCH_INDEX_RESULT_CAP = 1_024;
 const REPLY_REMOVAL_BATCH = 256;
 const MAX_EMAIL_LENGTH = 320;
 const MAX_USER_ID_LENGTH = 256;
@@ -299,34 +303,242 @@ async function findSearchableDocument(
 	documentId: Id<"documents">,
 	identity: UserIdentity,
 	ownersComplete: boolean,
-): Promise<Doc<"documents"> | null> {
+	matchesTitle: (title: string) => boolean,
+): Promise<{ doc: Doc<"documents"> | null; titleMatched: boolean }> {
 	const userId = identity.subject;
 	const owner = await storedDocumentOwner(ctx, documentId);
 	if (owner !== null) {
 		if (owner === userId) {
+			const title = await storedDocumentTitle(ctx, documentId);
+			if (title !== null && matchesTitle(title)) {
+				return { doc: null, titleMatched: true };
+			}
 			const doc = await ctx.db.get(documentId);
-			return doc && doc.userId === userId ? doc : null;
+			return {
+				doc: doc && doc.userId === userId ? doc : null,
+				titleMatched: false,
+			};
 		}
-		if (await findTombstone(ctx, owner)) return null;
+		if (await findTombstone(ctx, owner)) {
+			return { doc: null, titleMatched: false };
+		}
 		const share = await findShare(ctx, documentId, identity);
-		if (!share) return null;
-		if (await usersAreBlocked(ctx, userId, owner)) return null;
-		if (ROLE_RANK[share.role] < ROLE_RANK.commenter) return null;
+		if (!share) return { doc: null, titleMatched: false };
+		if (await usersAreBlocked(ctx, userId, owner)) {
+			return { doc: null, titleMatched: false };
+		}
+		if (ROLE_RANK[share.role] < ROLE_RANK.commenter) {
+			return { doc: null, titleMatched: false };
+		}
+		const title = await storedDocumentTitle(ctx, documentId);
+		if (title !== null && matchesTitle(title)) {
+			return { doc: null, titleMatched: true };
+		}
 		const doc = await ctx.db.get(documentId);
-		return doc && doc.userId === owner ? doc : null;
+		return {
+			doc: doc && doc.userId === owner ? doc : null,
+			titleMatched: false,
+		};
 	}
-	if (ownersComplete) return null;
+	if (ownersComplete) return { doc: null, titleMatched: false };
 	const share = await findShare(ctx, documentId, identity);
 	if (share) {
-		if (await findTombstone(ctx, share.ownerUserId)) return null;
-		if (await usersAreBlocked(ctx, userId, share.ownerUserId)) return null;
-		if (ROLE_RANK[share.role] < ROLE_RANK.commenter) return null;
+		if (await findTombstone(ctx, share.ownerUserId)) {
+			return { doc: null, titleMatched: false };
+		}
+		if (await usersAreBlocked(ctx, userId, share.ownerUserId)) {
+			return { doc: null, titleMatched: false };
+		}
+		if (ROLE_RANK[share.role] < ROLE_RANK.commenter) {
+			return { doc: null, titleMatched: false };
+		}
 		const doc = await ctx.db.get(documentId);
-		return doc && doc.userId === share.ownerUserId ? doc : null;
+		return {
+			doc: doc && doc.userId === share.ownerUserId ? doc : null,
+			titleMatched: false,
+		};
 	}
 	const doc = await ctx.db.get(documentId);
-	return doc && doc.userId === userId ? doc : null;
+	return {
+		doc: doc && doc.userId === userId ? doc : null,
+		titleMatched: false,
+	};
 }
+
+export const searchOwnedDocuments = query({
+	args: { text: v.string() },
+	handler: async (ctx, { text }) => {
+		const userId = await requireUserId(ctx);
+		const words = searchWords(text);
+		if (words.length === 0 || text.length > 512) {
+			throw new Error("Invalid document search");
+		}
+		const backfill = await ctx.db
+			.query("migrationProgress")
+			.withIndex("by_name", (q) => q.eq("name", SUMMARY_BACKFILL))
+			.unique();
+		if (!backfill?.done) {
+			return { ids: [], complete: false };
+		}
+
+		const matches = documentMatcher(text);
+		const ids: Id<"documents">[] = [];
+		const seen = new Set<Id<"documents">>();
+		const bodyQueries = new Set<string>();
+		const accentedQueries = new Set<string>();
+		const unindexedIds: Id<"documents">[] = [];
+		const trimmed = text.trim();
+		const rawTokens = trimmed.split(/\s+/).filter(Boolean);
+		if (trimmed) bodyQueries.add(trimmed);
+		const folded = words.join(" ");
+		if (folded) {
+			accentedQueries.add(folded);
+			if (folded !== trimmed.toLowerCase()) bodyQueries.add(folded);
+		}
+
+		let complete = true;
+		const addBodyQuery = (term: string) => {
+			if (!term || bodyQueries.has(term)) return;
+			if (bodyQueries.size >= MAX_SEARCH_INDEX_QUERIES) {
+				complete = false;
+				return;
+			}
+			bodyQueries.add(term);
+		};
+		const addAccentedQuery = (term: string) => {
+			if (!term || accentedQueries.has(term)) return;
+			if (accentedQueries.size >= MAX_SEARCH_INDEX_QUERIES) {
+				complete = false;
+				return;
+			}
+			accentedQueries.add(term);
+		};
+
+		const summaries = ctx.db
+			.query("documentSummaries")
+			.withIndex("by_user_updated", (q) => q.eq("userId", userId));
+		for await (const summary of summaries) {
+			if (!(await hasReadRoom(ctx, LIST_READ_RESERVE))) {
+				complete = false;
+				break;
+			}
+			const name = foldSearchText(summary.title);
+			const missing = words.filter((word) => !name.includes(word));
+			if (missing.length === 0) {
+				seen.add(summary.documentId);
+				ids.push(summary.documentId);
+				continue;
+			}
+			if (
+				summary.staleMarkdown === true ||
+				summary.accentedOverflow === true ||
+				summary.accentedTokens === undefined
+			) {
+				unindexedIds.push(summary.documentId);
+			}
+			if (missing.length < words.length) {
+				const rawMissing = rawTokens.filter((token) => {
+					const key = foldSearchText(token);
+					return key.length > 0 && !name.includes(key);
+				});
+				const rawTerm = rawMissing.join(" ");
+				const foldedTerm = missing.join(" ");
+				addBodyQuery(rawTerm);
+				if (foldedTerm !== rawTerm.toLowerCase()) {
+					addBodyQuery(foldedTerm);
+				}
+				addAccentedQuery(foldedTerm);
+			}
+		}
+
+		const checkDocument = async (
+			doc: Doc<"documents">,
+			checked: number,
+		): Promise<boolean> => {
+			let markdown = doc.markdown;
+			if (doc.markdownHeadNodeId !== doc.currentNodeId) {
+				if (checked > 1 && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) {
+					complete = false;
+					return false;
+				}
+				const path = await HistoryPath.open(ctx, doc._id);
+				markdown = (await path.text(doc.currentNodeId)) ?? doc.markdown;
+			}
+			if (matches(doc.title, markdown)) ids.push(doc._id);
+			return true;
+		};
+
+		let checked = 0;
+		for (const term of bodyQueries) {
+			if (checked > 0 && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) {
+				complete = false;
+				break;
+			}
+			const hits = ctx.db
+				.query("documents")
+				.withSearchIndex("search_body", (q) =>
+					q.search("markdown", term).eq("userId", userId),
+				);
+			let queryHits = 0;
+			for await (const doc of hits) {
+				queryHits++;
+				if (checked && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) {
+					complete = false;
+					break;
+				}
+				checked++;
+				if (seen.has(doc._id)) continue;
+				seen.add(doc._id);
+				if (!(await checkDocument(doc, checked))) break;
+			}
+			if (queryHits >= SEARCH_INDEX_RESULT_CAP) complete = false;
+		}
+
+		for (const term of accentedQueries) {
+			if (checked > 0 && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) {
+				complete = false;
+				break;
+			}
+			const hits = ctx.db
+				.query("documentSummaries")
+				.withSearchIndex("search_accented", (q) =>
+					q.search("accentedTokens", term).eq("userId", userId),
+				);
+			let queryHits = 0;
+			for await (const summary of hits) {
+				queryHits++;
+				if (seen.has(summary.documentId)) continue;
+				if (checked && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) {
+					complete = false;
+					break;
+				}
+				seen.add(summary.documentId);
+				checked++;
+				const doc = await ctx.db.get(summary.documentId);
+				if (doc && doc.userId === userId) {
+					if (!(await checkDocument(doc, checked))) break;
+				}
+			}
+			if (queryHits >= SEARCH_INDEX_RESULT_CAP) complete = false;
+		}
+
+		for (const id of unindexedIds) {
+			if (seen.has(id)) continue;
+			if (checked && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) {
+				complete = false;
+				break;
+			}
+			seen.add(id);
+			checked++;
+			const doc = await ctx.db.get(id);
+			if (doc && doc.userId === userId) {
+				if (!(await checkDocument(doc, checked))) break;
+			}
+		}
+
+		return { ids, complete };
+	},
+});
 
 export const searchDocuments = query({
 	args: { documentIds: v.array(v.id("documents")), text: v.string() },
@@ -346,6 +558,7 @@ export const searchDocuments = query({
 			.unique();
 		const ownersComplete = Boolean(backfill?.done);
 		const matches = documentMatcher(text);
+		const matchesTitle = (title: string) => matches(title, "");
 		const ids: Id<"documents">[] = [];
 		const seen = new Set<Id<"documents">>();
 		let checked = 0;
@@ -359,13 +572,17 @@ export const searchDocuments = query({
 				break;
 			if (!seen.has(id)) {
 				seen.add(id);
-				const doc = await findSearchableDocument(
+				const found = await findSearchableDocument(
 					ctx,
 					id,
 					identity,
 					ownersComplete,
+					matchesTitle,
 				);
-				if (doc) {
+				if (found.titleMatched) {
+					ids.push(id);
+				} else if (found.doc) {
+					const doc = found.doc;
 					let markdown = doc.markdown;
 					if (doc.markdownHeadNodeId !== doc.currentNodeId) {
 						if (checked) break;

@@ -1,4 +1,5 @@
 import { ConvexProvider } from "convex/react";
+import { getFunctionName } from "convex/server";
 import { ConvexError } from "convex/values";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -272,7 +273,16 @@ it("searches unsaved text locally and only asks for the other bodies", async () 
 		{ _id: DOC, title: "Essay", wordCount: 3 },
 		{ _id: "other", title: "Other essay", wordCount: 3 },
 	];
-	const query = vi.fn().mockResolvedValue({ ids: [], checked: 1 });
+	const query = vi.fn().mockImplementation(async (ref, args) => {
+		const name = getFunctionName(ref);
+		if (name === "review:searchOwnedDocuments") {
+			if (args.text === "old text") {
+				return { ids: [DOC], complete: true };
+			}
+			return { ids: [], complete: true };
+		}
+		return { ids: [], checked: args.documentIds.length };
+	});
 	Object.assign(server.client, { query });
 	vi.stubGlobal("localStorage", createMemoryStorage());
 	try {
@@ -295,19 +305,76 @@ it("searches unsaved text locally and only asks for the other bodies", async () 
 		await type("essay cafe");
 		expect(page()).toContain("Essay");
 		expect(page()).not.toContain("Other essay");
-		expect(query).toHaveBeenCalledWith(expect.anything(), {
-			text: "essay cafe",
-			documentIds: ["other"],
-		});
+		expect(query).toHaveBeenCalledTimes(1);
+		expect(getFunctionName(query.mock.calls[0]?.[0])).toBe(
+			"review:searchOwnedDocuments",
+		);
+		expect(query.mock.calls[0]?.[1]).toEqual({ text: "essay cafe" });
 		await type("old text");
 		expect(page()).not.toContain("Essay");
-		expect(query).toHaveBeenLastCalledWith(expect.anything(), {
-			text: "old text",
-			documentIds: ["other"],
-		});
+		expect(query).toHaveBeenCalledTimes(2);
+		expect(getFunctionName(query.mock.calls[1]?.[0])).toBe(
+			"review:searchOwnedDocuments",
+		);
+		expect(query.mock.calls[1]?.[1]).toEqual({ text: "old text" });
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+
+it("falls back to batched searchDocuments when searchOwnedDocuments is incomplete and surfaces failures", async () => {
+	server.answers["documents:list"] = [
+		{ _id: "first", title: "First", wordCount: 3 },
+		{ _id: "second", title: "Second", wordCount: 3 },
+	];
+	let shouldFail = false;
+	const query = vi.fn().mockImplementation(async (ref, args) => {
+		const name = getFunctionName(ref);
+		if (name === "review:searchOwnedDocuments") {
+			return { ids: ["first"], complete: false };
+		}
+		if (name === "review:searchDocuments") {
+			if (shouldFail) throw TIMED_OUT;
+			return { ids: ["second"], checked: args.documentIds.length };
+		}
+		return null;
+	});
+	Object.assign(server.client, { query });
+	await show(switcher);
+	const input = document.querySelector<HTMLInputElement>("[cmdk-input]");
+	if (!input) throw new Error("Missing search input");
+	const type = async (value: string) => {
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(input, value);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(300);
+		});
+	};
+	await type("needle");
+	expect(page()).toContain("First");
+	expect(page()).toContain("Second");
+	expect(page()).not.toContain("Some documents could not be searched.");
+	expect(query).toHaveBeenCalledTimes(2);
+	expect(getFunctionName(query.mock.calls[0]?.[0])).toBe(
+		"review:searchOwnedDocuments",
+	);
+	expect(getFunctionName(query.mock.calls[1]?.[0])).toBe(
+		"review:searchDocuments",
+	);
+	expect(query.mock.calls[1]?.[1]).toEqual({
+		text: "needle",
+		documentIds: ["second"],
+	});
+
+	shouldFail = true;
+	await type("needle two");
+	expect(page()).toContain("First");
+	expect(page()).toContain("Some documents could not be searched.");
 });
 
 it("stops showing shared documents after a refusal, and does not ask again", async () => {
