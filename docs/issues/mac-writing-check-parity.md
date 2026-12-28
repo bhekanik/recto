@@ -6,4 +6,4 @@ Status: resolved in PR #216 (Mac 0.1.18, `2f973a6d`). Local checks, synced prefe
 
 Run `apple/scripts/copy-js-bundles.sh` before building the app. Run `swift test --package-path apple/Packages/RectoCoreJS --filter offlineProofing` to check the packaged engine. The app tests in `ProseLintingTests` cover editor marks, navigation, corrections and undo.
 
-The settings sync work owns persistence for `englishVariety`, `readingAudience`, `dictionary` and `checksOff`. The Lab work owns the editorial passes. The local checker does not request a rewrite or send text to Assist.
+Signed-out writers persist `englishVariety`, `readingAudience`, `dictionary` and `checksOff` in local `UserDefaults`, while signed-in accounts isolate and sync them through `StudioSettingsSync`. The Lab work owns the editorial passes. The local checker does not request a rewrite or send text to Assist.

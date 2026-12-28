@@ -33,6 +33,10 @@ actor ScriptedAPI: RectoAPI {
         failures[name] = error
     }
 
+    func clearFailure(_ name: String) {
+        failures.removeValue(forKey: name)
+    }
+
     /// Calls to `name` are recorded, then wait for `release`.
     func hold(_ name: String) { held[name] = [] }
 

@@ -22,6 +22,8 @@ struct CloudLibraryView: View {
     /// list keeps the keyboard while the writer browses.
     @State private var editorWantsKeyboard = true
     @State private var searchQuery = ""
+    @State private var search = LibrarySearchModel()
+    @State private var submitTask: Task<Void, Never>?
     @FocusState private var searchFocused: Bool
 
     private var theme: RectoEditorTheme { StudioSettings.shared.theme }
@@ -29,7 +31,7 @@ struct CloudLibraryView: View {
     var body: some View {
         @Bindable var model = model
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            let groups = LibraryGroups.groups(model.documents, matching: searchQuery)
+            let groups = search.displayedGroups(documents: model.documents, query: searchQuery)
             let shared = (model.guests?.documents ?? []).filter {
                 searchQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(searchQuery)
             }
@@ -67,9 +69,12 @@ struct CloudLibraryView: View {
                 }
             }
             .overlay {
-                if groups.isEmpty, shared.isEmpty, model.guests?.failed != true, !searchQuery.isEmpty {
+                if groups.isEmpty, shared.isEmpty, model.guests?.failed != true,
+                   !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !search.isAwaitingResults(for: searchQuery) {
                     ContentUnavailableView.search(text: searchQuery)
-                } else if groups.isEmpty, shared.isEmpty, model.guests?.failed != true {
+                } else if groups.isEmpty, shared.isEmpty, model.guests?.failed != true,
+                          searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ContentUnavailableView {
                         Text("No documents on this Mac yet")
                     } actions: {
@@ -79,8 +84,39 @@ struct CloudLibraryView: View {
             }
             .searchable(text: $searchQuery, placement: .sidebar, prompt: "Search")
             .searchFocused($searchFocused)
+            .onChange(of: searchQuery) { _, query in
+                submitTask?.cancel()
+                submitTask = nil
+                search.clearIfEmpty(query, documents: model.documents)
+            }
+            .onDisappear {
+                submitTask?.cancel()
+                submitTask = nil
+            }
+            .task(id: LibrarySearchModel.key(documents: model.documents, query: searchQuery)) {
+                await search.run(documents: model.documents, query: searchQuery)
+            }
             // Return in the search field opens the first match for writing.
             .onSubmit(of: .search) {
+                submitTask?.cancel()
+                submitTask = nil
+                if search.isAwaitingResults(for: searchQuery) {
+                    let query = searchQuery
+                    submitTask = Task {
+                        guard let current = await search.run(documents: model.documents, query: query, debounce: .zero),
+                              !Task.isCancelled, searchQuery == query else { return }
+                        let currentShared = (model.guests?.documents ?? []).filter {
+                            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+                        }
+                        if let first = current.first?.documents.first {
+                            model.librarySelection = .owned(first.localId)
+                        } else if let first = currentShared.first {
+                            model.librarySelection = .guest(first.id)
+                        }
+                        model.request(.focusEditor)
+                    }
+                    return
+                }
                 if let first = groups.first?.documents.first {
                     model.librarySelection = .owned(first.localId)
                 } else if let first = shared.first {

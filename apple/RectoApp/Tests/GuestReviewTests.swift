@@ -1,12 +1,15 @@
+import AppKit
 import Foundation
+import RectoEditor
 import RectoHistory
 import RectoSync
 import RectoStore
+import SwiftUI
 @testable import RectoAuth
 import Testing
 @testable import Recto
 
-@Suite("Shared with you")
+@Suite("Shared with you", .serialized)
 @MainActor
 struct GuestReviewTests {
     private let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -162,5 +165,148 @@ struct GuestReviewTests {
         await review.submit()
         #expect(await api.calls(to: ConvexFunction.reviewAddComment).isEmpty)
         #expect(await api.calls(to: ConvexFunction.reviewReviewerAppend).isEmpty)
+    }
+
+    @Test("GuestReviewView gives suggesters local Undo, Redo, and formatting while keeping commenters read-only")
+    func guestReviewViewUndoRedoAndFormatting() async throws {
+        _ = NSApplication.shared
+        let suite = "com.bhekani.recto.tests.guest-review.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let settings = StudioSettings(defaults: defaults, systemAppearance: { .dark })
+
+        let api = await prepare("suggester")
+        let review = GuestReview(documentId: "doc-edit", userId: "guest-1", api: api, directory: directory)
+        review.open()
+        defer { review.stop() }
+        try await waitFor { review.storage != nil }
+
+        let host = NSHostingView(rootView: GuestReviewView(review: review, settings: settings).frame(width: 720, height: 500))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 500),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+
+        let storage = try #require(review.storage)
+        let textView = try #require(storage.textView.nsTextView)
+        #expect(EditorHostRegistry.shared.controller(in: window) != nil)
+        #expect(window.makeFirstResponder(textView))
+
+        textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+        textView.insertText(" extra", replacementRange: textView.selectedRange())
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+        #expect(storage.markdown == "Merged suggestion extra")
+
+        #expect(UndoRedoCommands.perform(.undo, keyWindow: window, editors: .shared))
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+        #expect(storage.markdown == "Merged suggestion")
+
+        #expect(UndoRedoCommands.perform(.redo, keyWindow: window, editors: .shared))
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+        #expect(storage.markdown == "Merged suggestion extra")
+
+        let extraRange = (storage.markdown as NSString).range(of: "extra")
+        textView.setSelectedRange(extraRange)
+        #expect(FormatCommands.perform(.bold, keyWindow: window, editors: .shared))
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+        #expect(storage.markdown == "Merged suggestion **extra**")
+
+        #expect(UndoRedoCommands.perform(.undo, keyWindow: window, editors: .shared))
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+        #expect(storage.markdown == "Merged suggestion extra")
+
+        await review.submit()
+        let calls = await api.calls(to: ConvexFunction.reviewReviewerAppend)
+        #expect(calls.count == 1)
+        #expect(await api.calls.allSatisfy { $0.name.hasPrefix("review:") })
+
+        let commenterAPI = await prepare("commenter")
+        let commenter = GuestReview(documentId: "doc-ro", userId: "guest-2", api: commenterAPI, directory: directory)
+        commenter.open()
+        defer { commenter.stop() }
+        try await waitFor { commenter.storage != nil }
+
+        let roHost = NSHostingView(rootView: GuestReviewView(review: commenter, settings: settings).frame(width: 720, height: 500))
+        let roWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 500),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        roWindow.isReleasedWhenClosed = false
+        roWindow.contentView = roHost
+        roWindow.makeKeyAndOrderFront(nil)
+        defer { roWindow.close() }
+        roHost.layoutSubtreeIfNeeded()
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+
+        let roTextView = try #require(commenter.storage?.textView.nsTextView)
+        #expect(!roTextView.isEditable)
+        #expect(EditorHostRegistry.shared.controller(in: roWindow) == nil)
+        #expect(!FormatCommands.perform(.bold, keyWindow: roWindow, editors: .shared))
+        #expect(commenter.storage?.markdown == "Owner text")
+    }
+
+    @Test("Recovered unsent suggestions queue automatically for review:reviewerAppend")
+    func recoveredBackupAutoQueues() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "guest-autoqueue-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let firstAPI = await prepare("suggester")
+        let first = GuestReview(documentId: "doc-rec", userId: "one", api: firstAPI, directory: dir)
+        first.open()
+        try await waitFor { first.storage != nil }
+        first.storage?.markdown = "Recovered edit"
+        first.changed()
+        first.stop()
+        #expect(await firstAPI.calls(to: ConvexFunction.reviewReviewerAppend).isEmpty)
+
+        let secondAPI = await prepare("suggester")
+        let resumed = GuestReview(documentId: "doc-rec", userId: "one", api: secondAPI, directory: dir)
+        resumed.open()
+        defer { resumed.stop() }
+        try await waitFor { resumed.storage != nil }
+        #expect(resumed.storage?.markdown == "Recovered edit")
+
+        try await waitFor { await secondAPI.calls(to: ConvexFunction.reviewReviewerAppend).count == 1 }
+        #expect(!resumed.hasChanges)
+        #expect(await secondAPI.calls.allSatisfy { $0.name.hasPrefix("review:") })
+    }
+
+    @Test("Debounced background backups persist after pause and flush synchronously on demand")
+    func debouncedBackupAndFlush() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "guest-backup-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let api = await prepare("suggester")
+        let review = GuestReview(documentId: "doc-bg", userId: "one", api: api, directory: dir)
+        review.open()
+        try await waitFor { review.storage != nil }
+        review.storage?.markdown = "Debounced edit"
+        review.changed()
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
+
+        try await waitFor {
+            (try? FileManager.default.subpathsOfDirectory(atPath: dir.path))?.count ?? 0 >= 2
+        }
+        review.storage?.markdown = "Flushed edit"
+        review.changed()
+        review.flushBackup()
+        review.stop()
+
+        let reopenedAPI = await prepare("suggester")
+        let reopened = GuestReview(documentId: "doc-bg", userId: "one", api: reopenedAPI, directory: dir)
+        reopened.open()
+        defer { reopened.stop() }
+        try await waitFor { reopened.storage != nil }
+        #expect(reopened.storage?.markdown == "Flushed edit")
     }
 }

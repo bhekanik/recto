@@ -207,6 +207,11 @@ public struct RectoTextView {
         controller.keyInterceptor = nil
     }
 
+    public func installImageTransferHandler(_ handler: (any RectoImageTransferHandler)?) {
+        guard let textView = nsTextView else { return }
+        RectoImageTransferBridge.install(handler, on: textView)
+    }
+
     func rects(forSourceRange range: NSRange) -> [CGRect] {
         guard range.length > 0,
               let textView = nsTextView,

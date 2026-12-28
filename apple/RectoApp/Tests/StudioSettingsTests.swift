@@ -368,4 +368,40 @@ extension StudioSettingsTests {
         #expect(studio.lint)
         #expect(studio.palette == .dawn)
     }
+
+    @Test("signed-out writing-check settings survive relaunch and stay isolated across sign-in and sign-out")
+    func localWritingSettingsPersistAndStayIsolated() {
+        let first = settings()
+        first.englishVariety = .british
+        first.readingAudience = .expert
+        first.dictionary = ["Recto"]
+        first.checksOff = ["AnA"]
+
+        let relaunched = settings()
+        #expect(relaunched.englishVariety == .british)
+        #expect(relaunched.readingAudience == .expert)
+        #expect(relaunched.dictionary == ["Recto"])
+        #expect(relaunched.checksOff == ["AnA"])
+
+        relaunched.follow(owner: "account-1", api: ScriptedAPI())
+        #expect(relaunched.dictionary.isEmpty)
+        #expect(relaunched.checksOff.isEmpty)
+
+        relaunched.englishVariety = .australian
+        relaunched.readingAudience = .informed
+        relaunched.dictionary = ["AccountOnly"]
+        relaunched.checksOff = ["AccountRule"]
+
+        relaunched.stopFollowing()
+        #expect(relaunched.englishVariety == .british)
+        #expect(relaunched.readingAudience == .expert)
+        #expect(relaunched.dictionary == ["Recto"])
+        #expect(relaunched.checksOff == ["AnA"])
+
+        let afterSignOut = settings()
+        #expect(afterSignOut.englishVariety == .british)
+        #expect(afterSignOut.readingAudience == .expert)
+        #expect(afterSignOut.dictionary == ["Recto"])
+        #expect(afterSignOut.checksOff == ["AnA"])
+    }
 }

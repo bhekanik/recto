@@ -160,6 +160,97 @@ struct WindowToolbarTests {
         #expect(UndoRedoCommands.perform(.redo, keyWindow: window, editors: .shared))
     }
 
+    @Test("Cmd+Z and Format shortcuts in an in-window text field leave the document untouched")
+    func fieldUndoAndFormatDoNotTouchDocument() async throws {
+        _ = NSApplication.shared
+        final class StringBox { var value = "" }
+        let fieldBox = StringBox()
+        let box = DocumentBox("Original draft.")
+        let storage = RectoTextStorage(documentId: "field-undo-\(UUID().uuidString)", markdown: box.value.markdown)
+        let settings = scratchSettings()
+        let host = NSHostingView(rootView: VStack(spacing: 0) {
+            TextField("Search", text: Binding(get: { fieldBox.value }, set: { fieldBox.value = $0 }))
+                .frame(width: 240)
+            EditorHostView(
+                document: Binding(get: { box.value }, set: { box.value = $0 }),
+                isEditable: true,
+                storage: storage,
+                settings: settings
+            )
+        }.defaultAppStorage(scratch))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        await settle()
+
+        let prose = try #require(storage.textView.nsTextView)
+        let chrome = try #require(EditorHostRegistry.shared.controller(in: window))
+        #expect(window.makeFirstResponder(prose))
+        prose.setSelectedRange(NSRange(location: prose.string.utf16.count, length: 0))
+        prose.insertText(" Edited.", replacementRange: prose.selectedRange())
+        await settle()
+        #expect(storage.markdown == "Original draft. Edited.")
+
+        func findEditableField(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            for child in view.subviews {
+                if let found = findEditableField(in: child) { return found }
+            }
+            return nil
+        }
+
+        let nsField = try #require(findEditableField(in: host))
+        #expect(window.makeFirstResponder(nsField))
+        await settle()
+        let fieldEditor = try #require(window.firstResponder as? NSTextView)
+        #expect(fieldEditor !== prose)
+        fieldEditor.insertText("search query", replacementRange: fieldEditor.selectedRange())
+        fieldEditor.breakUndoCoalescing()
+        await settle()
+        #expect(fieldEditor.string == "search query")
+
+        #expect(!UndoRedoCommands.perform(.undo, keyWindow: window, editors: .shared))
+        await settle()
+        #expect(storage.markdown == "Original draft. Edited.")
+        #expect(fieldEditor.string == "")
+
+        #expect(!UndoRedoCommands.perform(.redo, keyWindow: window, editors: .shared))
+        await settle()
+        #expect(storage.markdown == "Original draft. Edited.")
+        #expect(fieldEditor.string == "search query")
+
+        prose.setSelectedRange(NSRange(location: 0, length: 8))
+        #expect(!FormatCommands.perform(.bold, keyWindow: window, editors: .shared))
+        await settle()
+        #expect(storage.markdown == "Original draft. Edited.")
+
+        chrome.formatToolbarActions.undo()
+        await settle()
+        #expect(storage.markdown == "Original draft.")
+        chrome.formatToolbarActions.redo()
+        await settle()
+        #expect(storage.markdown == "Original draft. Edited.")
+
+        #expect(window.makeFirstResponder(prose))
+        await settle()
+        #expect(UndoRedoCommands.perform(.undo, keyWindow: window, editors: .shared))
+        await settle()
+        #expect(storage.markdown == "Original draft.")
+
+        prose.setSelectedRange(NSRange(location: 0, length: 8))
+        #expect(FormatCommands.perform(.bold, keyWindow: window, editors: .shared))
+        await settle()
+        #expect(storage.markdown == "**Original** draft.")
+    }
+
     private static func event(
         _ characters: String, _ modifiers: NSEvent.ModifierFlags
     ) -> NSEvent {
