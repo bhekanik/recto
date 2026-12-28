@@ -64,6 +64,42 @@ struct ReviewModelTests {
         #expect(await api.calls(to: ConvexFunction.reviewSetCommentResolved).first?.args["resolved"] == true)
     }
 
+    @Test("concurrent post and reply calls send only one mutation while in flight")
+    func doubleSubmitGuard() async throws {
+        let api = ScriptedAPI()
+        await api.respond(ConvexFunction.reviewListComments, json: commentsJSON)
+        await api.hold(ConvexFunction.reviewAddComment)
+        let comments = CommentsModel()
+        comments.follow(CloudDocumentContext(api: api, convexId: "doc1"))
+        try await waitUntil { !comments.comments.isEmpty }
+
+        comments.startDraft(markdown: "The second line.", selection: NSRange(location: 4, length: 6))
+        comments.draft?.body = "Once"
+        let firstPost = Task { await comments.post() }
+        try await waitUntil { comments.isPosting }
+        let secondPost = Task { await comments.post() }
+        await secondPost.value
+        await api.release(ConvexFunction.reviewAddComment)
+        await firstPost.value
+        #expect(comments.draft == nil)
+        #expect(!comments.isPosting)
+        #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 1)
+
+        let root = try #require(comments.comments.first)
+        await api.hold(ConvexFunction.reviewAddComment)
+        let firstReply = Task { await comments.reply(to: root, body: "One reply") }
+        try await waitUntil { comments.replyingIds.contains(root.id) }
+        let duplicateAccepted = await comments.reply(to: root, body: "One reply")
+        #expect(!duplicateAccepted)
+        await api.release(ConvexFunction.reviewAddComment)
+        #expect(await firstReply.value)
+        #expect(!comments.replyingIds.contains(root.id))
+        #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 2)
+
+        #expect(await comments.reply(to: root, body: "Follow-up"))
+        #expect(await api.calls(to: ConvexFunction.reviewAddComment).count == 3)
+    }
+
     @Test("an empty selection on whitespace asks for a selection instead of anchoring nothing")
     func emptySelection() {
         let comments = CommentsModel()

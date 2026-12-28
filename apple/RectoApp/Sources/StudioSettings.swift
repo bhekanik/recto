@@ -116,6 +116,10 @@ final class StudioSettings {
         static let showsSheet = "studio.sheet"
         static let compactStatusBar = "studio.compactStatusBar"
         static let focusBlur = "studio.focusBlur"
+        static let englishVariety = "studio.englishVariety"
+        static let readingAudience = "studio.readingAudience"
+        static let dictionary = "studio.dictionary"
+        static let checksOff = "studio.checksOff"
     }
 
     /// The web's zoom steps: `READING_SCALE_MIN/MAX/STEP` in `settings-schema.ts`.
@@ -226,20 +230,20 @@ final class StudioSettings {
         didSet { defaults.set(readingScale, forKey: Key.readingScale) }
     }
 
-    var englishVariety: WritingPreferences.Variety = .auto {
-        didSet { syncedSettingChanged() }
+    var englishVariety: WritingPreferences.Variety {
+        didSet { storeSynced(englishVariety.rawValue, key: Key.englishVariety) }
     }
 
-    var readingAudience: WritingPreferences.Audience = .general {
-        didSet { syncedSettingChanged() }
+    var readingAudience: WritingPreferences.Audience {
+        didSet { storeSynced(readingAudience.rawValue, key: Key.readingAudience) }
     }
 
-    var dictionary: [String] = [] {
-        didSet { syncedSettingChanged() }
+    var dictionary: [String] {
+        didSet { storeSynced(dictionary, key: Key.dictionary) }
     }
 
-    var checksOff: [String] = [] {
-        didSet { syncedSettingChanged() }
+    var checksOff: [String] {
+        didSet { storeSynced(checksOff, key: Key.checksOff) }
     }
 
     var spellcheck: Bool {
@@ -340,6 +344,12 @@ final class StudioSettings {
         goalStyle = defaults.string(forKey: Key.goalStyle).flatMap(GoalStyle.init(rawValue:)) ?? .ring
         readingScale = (defaults.object(forKey: Key.readingScale) as? Double)
             .map(Self.clampScale) ?? Self.readingScaleDefault
+        englishVariety = defaults.string(forKey: Key.englishVariety)
+            .flatMap(WritingPreferences.Variety.init(rawValue:)) ?? .auto
+        readingAudience = defaults.string(forKey: Key.readingAudience)
+            .flatMap(WritingPreferences.Audience.init(rawValue:)) ?? .general
+        dictionary = WritingPreferences.clean(defaults.stringArray(forKey: Key.dictionary) ?? [], dictionary: true)
+        checksOff = WritingPreferences.clean(defaults.stringArray(forKey: Key.checksOff) ?? [], dictionary: false)
         // Off until asked for: no squiggles while drafting, ⌘; for a checking pass.
         spellcheck = defaults.object(forKey: Key.spellcheck) as? Bool ?? false
         typewriter = defaults.object(forKey: Key.typewriter) as? Bool ?? false

@@ -58,4 +58,32 @@ struct LibraryGroupsTests {
         #expect(ids("quiet") == ["b"], "the text counts, not just the title")
         #expect(ids("letter draft").isEmpty, "every word has to match")
     }
+
+    @Test("search model runs off MainActor, matches title and body, and clears instantly when empty")
+    @MainActor
+    func asyncSearchAndInstantClear() async throws {
+        let documents = [
+            document("a", "Café — second draft", daysAgo: 0, text: "Opening line"),
+            document("b", "Reading list", daysAgo: 0, text: "Notes on quiet software"),
+            document("c", "Weekly letter", daysAgo: 1, text: "Nothing matching"),
+        ]
+        let model = LibrarySearchModel()
+        #expect(model.displayedGroups(documents: documents, query: "").flatMap(\.documents).map(\.localId) == ["a", "b", "c"])
+
+        #expect(model.isAwaitingResults(for: "quiet list"))
+        await model.run(documents: documents, query: "quiet list", debounce: .milliseconds(20), now: now, calendar: calendar)
+        #expect(!model.isAwaitingResults(for: "quiet list"))
+        #expect(model.displayedGroups(documents: documents, query: "quiet list").flatMap(\.documents).map(\.localId) == ["b"])
+
+        let staleTask = Task {
+            await model.run(documents: documents, query: "letter", debounce: .milliseconds(200), now: now, calendar: calendar)
+        }
+        staleTask.cancel()
+        await staleTask.value
+        #expect(model.displayedGroups(documents: documents, query: "quiet list").flatMap(\.documents).map(\.localId) == ["b"])
+
+        model.clearIfEmpty("", documents: documents)
+        #expect(!model.isAwaitingResults(for: ""))
+        #expect(model.displayedGroups(documents: documents, query: "").flatMap(\.documents).map(\.localId) == ["a", "b", "c"])
+    }
 }

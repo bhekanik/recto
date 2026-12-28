@@ -77,6 +77,23 @@ final class EditorHostController {
         if let text = window?.firstResponder as? OverflowTextView { text.undoManager?.redo() }
         else { redo() }
     }
+
+    func ownsKeyboardUndo(in window: NSWindow?) -> Bool {
+        guard let first = window?.firstResponder else { return true }
+        if let textView = seam?.nsTextView, first === textView { return true }
+        if first is OverflowTextView { return true }
+        return !(first is NSText)
+    }
+
+    func ownsKeyboardFormat(in window: NSWindow?) -> Bool {
+        guard let first = window?.firstResponder else { return true }
+        if let textView = seam?.nsTextView, first === textView { return true }
+        return !(first is NSText)
+    }
+
+    weak var imageTransferHandler: (any RectoImageTransferHandler)? {
+        didSet { seam?.installImageTransferHandler(imageTransferHandler) }
+    }
     /// Set by the host: the lens is this window's own, so a mode switch from
     /// the palette lands on the window it was pressed in.
     var choosePresentation: (Presentation) -> Void = { _ in }
@@ -130,7 +147,11 @@ final class EditorHostController {
 
     /// `RectoEditorView.onAttach`.
     func attach(_ seam: RectoTextView?) {
+        if self.seam?.nsTextView !== seam?.nsTextView {
+            self.seam?.installImageTransferHandler(nil)
+        }
         self.seam = seam
+        seam?.installImageTransferHandler(imageTransferHandler)
         find.attach(to: seam)
         typewriter.attach(to: seam)
         blur.attach(to: seam)

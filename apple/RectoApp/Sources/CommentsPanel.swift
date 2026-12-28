@@ -92,7 +92,7 @@ struct CommentsPanel: View {
                     Button("Cancel") { comments.draft = nil }
                     Button("Comment") { Task { await comments.post() } }
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled((comments.draft?.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(comments.isPosting || (comments.draft?.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .controlSize(.small)
             }
@@ -133,7 +133,7 @@ struct CommentsPanel: View {
     }
 
     private func sendReply(_ root: RemoteComment) {
-        guard let text = replies[root.id] else { return }
+        guard !comments.replyingIds.contains(root.id), let text = replies[root.id] else { return }
         Task { if await comments.reply(to: root, body: text) { replies[root.id] = "" } }
     }
 

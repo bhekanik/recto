@@ -7,6 +7,7 @@ const result = await Bun.build({
 	entrypoints: [join(import.meta.dir, "entry.ts")],
 	target: "browser",
 	format: "iife",
+	minify: true,
 	conditions: ["worker"],
 	banner: `globalThis.self = globalThis.global = globalThis;
 globalThis.console ||= { log(){}, info(){}, warn(){}, error(){}, debug(){} };

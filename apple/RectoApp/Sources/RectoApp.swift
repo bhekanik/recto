@@ -1,4 +1,5 @@
 import AppKit
+import RectoEditor
 import SwiftUI
 
 @main
@@ -345,7 +346,7 @@ private struct StudioCommands: Commands {
     @ViewBuilder
     private func formatButton(_ action: FormatToolbarAction) -> some View {
         let button = Button(action.label) {
-            editors.controller(in: NSApp.keyWindow)?.format(action.command)
+            FormatCommands.perform(action.command, keyWindow: NSApp.keyWindow, editors: editors)
         }
         if let (key, modifiers) = action.shortcut {
             button.keyboardShortcut(KeyEquivalent(key), modifiers: modifiers)
@@ -434,16 +435,45 @@ enum UndoRedoCommands {
     static func perform(
         _ direction: Direction, keyWindow: NSWindow?, editors: EditorHostRegistry
     ) -> Bool {
-        if let chrome = editors.controller(in: keyWindow) {
+        if let chrome = editors.controller(in: keyWindow),
+           chrome.ownsKeyboardUndo(in: keyWindow) {
             switch direction {
             case .undo: chrome.performUndo()
             case .redo: chrome.performRedo()
             }
             return true
         }
-        NSApp.sendAction(
-            direction == .undo ? undoSelector : redoSelector,
-            to: nil, from: nil)
+        let selector = direction == .undo ? undoSelector : redoSelector
+        if keyWindow == nil || NSApp.keyWindow === keyWindow {
+            if !NSApp.sendAction(selector, to: nil, from: nil) {
+                let action = direction == .undo ? Selector(("undo:")) : Selector(("redo:"))
+                if !NSApp.sendAction(action, to: nil, from: nil),
+                   let manager = (keyWindow ?? NSApp.keyWindow)?.firstResponder?.undoManager {
+                    switch direction {
+                    case .undo: manager.undo()
+                    case .redo: manager.redo()
+                    }
+                }
+            }
+        } else if let manager = keyWindow?.firstResponder?.undoManager {
+            switch direction {
+            case .undo: manager.undo()
+            case .redo: manager.redo()
+            }
+        }
         return false
+    }
+}
+
+@MainActor
+enum FormatCommands {
+    @discardableResult
+    static func perform(
+        _ command: RectoEditorCommand, keyWindow: NSWindow?, editors: EditorHostRegistry
+    ) -> Bool {
+        guard let chrome = editors.controller(in: keyWindow),
+              chrome.ownsKeyboardFormat(in: keyWindow) else { return false }
+        chrome.format(command)
+        return true
     }
 }
