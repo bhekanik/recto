@@ -1,5 +1,8 @@
 export const SEARCH_BATCH_SIZE = 64;
 
+const ACCENTED_TOKEN_LIMIT = 65_536;
+const WORD_TOKEN = /[\p{L}\p{M}\p{N}_]+/gu;
+
 function isAscii(text: string): boolean {
 	for (let i = 0; i < text.length; i++) {
 		if (text.charCodeAt(i) > 0x7f) return false;
@@ -10,6 +13,32 @@ function isAscii(text: string): boolean {
 export function foldSearchText(text: string): string {
 	if (isAscii(text)) return text.toLowerCase();
 	return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+export function extractAccentedTokens(
+	title: string,
+	markdown: string,
+	maxChars = ACCENTED_TOKEN_LIMIT,
+): string | undefined {
+	if (isAscii(title) && isAscii(markdown)) return "";
+	const tokens = new Set<string>();
+	let length = 0;
+	for (const source of [title, markdown]) {
+		if (isAscii(source)) continue;
+		for (const match of source.matchAll(WORD_TOKEN)) {
+			const raw = match[0];
+			if (isAscii(raw)) continue;
+			const folded = foldSearchText(raw);
+			if (!folded || folded === raw.toLowerCase() || tokens.has(folded)) {
+				continue;
+			}
+			const added = length === 0 ? folded.length : folded.length + 1;
+			if (length + added > maxChars) return undefined;
+			tokens.add(folded);
+			length += added;
+		}
+	}
+	return [...tokens].join(" ");
 }
 
 export function searchWords(query: string): string[] {

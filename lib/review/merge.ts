@@ -127,6 +127,25 @@ function splitKeepNewlines(text: string): string[] {
 	return lines;
 }
 
+function pushEdit(
+	edits: TextPatch[],
+	from: number,
+	to: number,
+	insert: string,
+): void {
+	const prev = edits.at(-1);
+	if (prev && prev.to === from) {
+		prev.to = to;
+		prev.insert += insert;
+	} else {
+		edits.push({ from, to, insert });
+	}
+}
+
+function isNonSpace(text: string, index: number): boolean {
+	return index >= 0 && index < text.length && text.charCodeAt(index) > 32;
+}
+
 function diffSingleLine(
 	edits: TextPatch[],
 	a: string,
@@ -138,8 +157,8 @@ function diffSingleLine(
 	let prefix = commonPrefixLength(a, b);
 	while (
 		prefix > 0 &&
-		a.charCodeAt(prefix - 1) > 32 &&
-		a.charCodeAt(prefix) > 32
+		isNonSpace(a, prefix - 1) &&
+		(isNonSpace(a, prefix) || isNonSpace(b, prefix))
 	) {
 		prefix--;
 	}
@@ -149,10 +168,8 @@ function diffSingleLine(
 	while (
 		endA < a.length &&
 		endB < b.length &&
-		endA > prefix &&
-		endB > prefix &&
-		a.charCodeAt(endA - 1) > 32 &&
-		a.charCodeAt(endA) > 32
+		(isNonSpace(a, endA - 1) || isNonSpace(b, endB - 1)) &&
+		(isNonSpace(a, endA) || isNonSpace(b, endB))
 	) {
 		endA++;
 		endB++;
@@ -163,11 +180,7 @@ function diffSingleLine(
 	if (changes) {
 		appendChanges(edits, changes, lineOffset + prefix);
 	} else {
-		edits.push({
-			from: lineOffset + prefix,
-			to: lineOffset + endA,
-			insert: bMid,
-		});
+		pushEdit(edits, lineOffset + prefix, lineOffset + endA, bMid);
 	}
 }
 
@@ -183,7 +196,9 @@ function alignedLineEdits(
 	let ia = 0;
 	let ib = 0;
 	let offset = startOffset;
+	let consecutiveMismatches = 0;
 	const LOOKAHEAD = 16;
+	const MAX_CONSECUTIVE_MISMATCHES = 16;
 
 	while (ia < a.length && ib < b.length) {
 		const la = a[ia] as string;
@@ -192,6 +207,7 @@ function alignedLineEdits(
 			offset += la.length;
 			ia++;
 			ib++;
+			consecutiveMismatches = 0;
 			continue;
 		}
 		let matched = false;
@@ -205,10 +221,9 @@ function alignedLineEdits(
 			) {
 				let insert = "";
 				for (let j = 0; j < k; j++) insert += b[ib + j] as string;
-				const prev = edits.at(-1);
-				if (prev && prev.to === offset) prev.insert += insert;
-				else edits.push({ from: offset, to: offset, insert });
+				pushEdit(edits, offset, offset, insert);
 				ib += k;
+				consecutiveMismatches = 0;
 				matched = true;
 				break;
 			}
@@ -221,11 +236,10 @@ function alignedLineEdits(
 			) {
 				let removed = 0;
 				for (let j = 0; j < k; j++) removed += (a[ia + j] as string).length;
-				const prev = edits.at(-1);
-				if (prev && prev.to === offset) prev.to += removed;
-				else edits.push({ from: offset, to: offset + removed, insert: "" });
+				pushEdit(edits, offset, offset + removed, "");
 				offset += removed;
 				ia += k;
+				consecutiveMismatches = 0;
 				matched = true;
 				break;
 			}
@@ -235,6 +249,12 @@ function alignedLineEdits(
 		const nextMatches =
 			ia + 1 < a.length && ib + 1 < b.length && a[ia + 1] === b[ib + 1];
 		if (!remainingMatch && !nextMatches) return null;
+		if (nextMatches) {
+			consecutiveMismatches = 0;
+		} else {
+			consecutiveMismatches++;
+			if (consecutiveMismatches > MAX_CONSECUTIVE_MISMATCHES) return null;
+		}
 		diffSingleLine(edits, la, lb, offset, maxEditLength);
 		offset += la.length;
 		ia++;
@@ -244,16 +264,12 @@ function alignedLineEdits(
 	if (ia < a.length) {
 		let removed = 0;
 		for (; ia < a.length; ia++) removed += (a[ia] as string).length;
-		const prev = edits.at(-1);
-		if (prev && prev.to === offset) prev.to += removed;
-		else edits.push({ from: offset, to: offset + removed, insert: "" });
+		pushEdit(edits, offset, offset + removed, "");
 	}
 	if (ib < b.length) {
 		let insert = "";
 		for (; ib < b.length; ib++) insert += b[ib] as string;
-		const prev = edits.at(-1);
-		if (prev && prev.to === offset) prev.insert += insert;
-		else edits.push({ from: offset, to: offset, insert });
+		pushEdit(edits, offset, offset, insert);
 	}
 	return edits;
 }
@@ -295,11 +311,12 @@ export function textEdits(
 		const flushBlock = () => {
 			if (!pendingRemoved && !pendingAdded) return;
 			if (!pendingRemoved || !pendingAdded) {
-				edits.push({
-					from: blockStart,
-					to: blockStart + pendingRemoved.length,
-					insert: pendingAdded,
-				});
+				pushEdit(
+					edits,
+					blockStart,
+					blockStart + pendingRemoved.length,
+					pendingAdded,
+				);
 			} else {
 				const wordChanges = diffWordsWithSpace(
 					pendingRemoved,
@@ -309,11 +326,12 @@ export function textEdits(
 				if (wordChanges) {
 					appendChanges(edits, wordChanges, blockStart);
 				} else {
-					edits.push({
-						from: blockStart,
-						to: blockStart + pendingRemoved.length,
-						insert: pendingAdded,
-					});
+					pushEdit(
+						edits,
+						blockStart,
+						blockStart + pendingRemoved.length,
+						pendingAdded,
+					);
 				}
 			}
 			pendingRemoved = "";

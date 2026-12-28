@@ -99,7 +99,7 @@ import {
 } from "@/lib/review/comment-decorations-pm";
 import { askLink } from "@/lib/ui/ask";
 import type { WritingMark } from "@/lib/writing/marks";
-import { applyIncrementalBody } from "./apply-change";
+import * as applyChange from "./apply-change";
 import { caretSectionRange } from "./caret-section";
 import { checksPlugin, milkdownChecks } from "./checks";
 import { canonicalCommonmark } from "./commonmark";
@@ -454,10 +454,16 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				if (programmatic) {
 					const oldBody = readBodyRef.current();
 					if (
-						applyIncrementalBody(editor, oldBody, seededRef.current.body, {
-							programmatic: true,
-							preserveCaretBlock: false,
-						})
+						applyChange.applyIncrementalBody(
+							editor,
+							oldBody,
+							seededRef.current.body,
+							{
+								programmatic: true,
+								preserveCaretBlock: false,
+								canonical: false,
+							},
+						).mode !== "none"
 					) {
 						return;
 					}
@@ -1044,26 +1050,33 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				const editor = editorRef.current;
 				const { meta, frontmatter, body } = splitFrontmatter(markdown);
 				if (editor && frontmatter === seededRef.current.frontmatter) {
-					const oldBody = readBodyRef.current();
+					const oldBody = splitFrontmatter(readDocumentRef.current()).body;
 					const wasCanonical = seededRef.current.canonical;
 					programmaticRef.current = true;
-					let applied = false;
+					let applied: applyChange.IncrementalApplyResult = {
+						mode: "none",
+						canonical: false,
+					};
 					try {
-						applied = applyIncrementalBody(editor, oldBody, body, {
+						applied = applyChange.applyIncrementalBody(editor, oldBody, body, {
 							programmatic: true,
 							preserveCaretBlock: true,
+							canonical: wasCanonical,
 						});
 					} finally {
 						programmaticRef.current = false;
 					}
-					if (applied) {
+					if (applied.mode !== "none") {
 						metaRef.current = meta;
+						const nextCanonical =
+							applied.canonical &&
+							(wasCanonical ||
+								frontmatter === "" ||
+								normalizeMarkdown(`${frontmatter}x\n`) === `${frontmatter}x\n`);
 						seededRef.current = {
 							frontmatter,
 							body,
-							canonical: wasCanonical
-								? normalizeMarkdown(markdown) === markdown
-								: false,
+							canonical: nextCanonical,
 						};
 						lastReadRef.current = {
 							seeded: seededRef.current,

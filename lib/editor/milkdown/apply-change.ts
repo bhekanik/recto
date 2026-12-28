@@ -18,8 +18,10 @@ import {
 import { BRIDGE_META } from "@/lib/bridge/protocol";
 import { applyEdits, carryEdits } from "@/lib/editor/carry-edits";
 import { sentinelsFor } from "@/lib/editor/markdown-caret";
+import { normalizeMarkdown } from "@/lib/markdown";
 import { changedPassages, NEXT_BLOCK } from "@/lib/markdown/changed-passage";
 import { readTree } from "@/lib/markdown/parse";
+import { normalizePieces, sharingPieces } from "@/lib/markdown/pieces";
 import { childrenOf, createChangeSerializer } from "./changed-document";
 import { changeSerializerFor } from "./kept-source";
 
@@ -56,6 +58,7 @@ function canonicalSerializerFor(
 }
 
 const MAX_LOCAL_OVERLAP_CHARS = 16_384;
+const SAFE_SLICE_START = /^(?:[\p{L}"'“‘«(_#]|\[[^^]|\*\S)/u;
 const NON_BLOCK_MDAST = new Set([
 	"definition",
 	"footnoteDefinition",
@@ -197,14 +200,41 @@ function isCarriedSlice(
 	return without === target && open === written;
 }
 
+type ApplyBodyOutcome = {
+	ok: boolean;
+	canonical: boolean;
+};
+
+function isBodyCanonical(body: string): boolean {
+	return sharingPieces(() => normalizePieces(body) === body);
+}
+
+function isSliceCanonical(
+	source: string,
+	before: number,
+	isLast: boolean,
+): boolean {
+	if (source.startsWith("\n")) return false;
+	if (before > 0 && !SAFE_SLICE_START.test(source.slice(0, 2))) return false;
+	if (!isLast && (!source.endsWith("\n\n") || source.endsWith("\n\n\n"))) {
+		return false;
+	}
+	const sliceText = isLast ? source : source.replace(/\n\n$/, "\n");
+	return normalizeMarkdown(sliceText) === sliceText;
+}
+
 function tryApplyBody(
 	editor: Editor,
 	oldBody: string,
 	nextBody: string,
 	aligned: AlignedBlocks,
 	currentSource: MarkdownSource | null,
-	opts: { programmatic: boolean; preserveCaretBlock: boolean },
-): boolean {
+	opts: {
+		programmatic: boolean;
+		preserveCaretBlock: boolean;
+		canonical: boolean;
+	},
+): ApplyBodyOutcome {
 	const { ctx } = editor;
 	const view = ctx.get(editorViewCtx);
 	const schema = ctx.get(schemaCtx);
@@ -255,9 +285,13 @@ function tryApplyBody(
 		nextBody,
 	)) {
 		const { from, to, before, after, isLast } = passage;
-		if (from === 0 && isLast) return false;
-		if (starts.length > 8 && (after - before) * 2 > starts.length) return false;
-		if (trailingEmpty && before === starts.length) return false;
+		if (from === 0 && isLast) return { ok: false, canonical: false };
+		if (starts.length > 8 && (after - before) * 2 > starts.length) {
+			return { ok: false, canonical: false };
+		}
+		if (trailingEmpty && before === starts.length) {
+			return { ok: false, canonical: false };
+		}
 		if (before > 0 && !verifyBoundaryBlock(before - 1)) continue;
 		if (after < starts.length && !verifyBoundaryBlock(after)) continue;
 
@@ -265,12 +299,16 @@ function tryApplyBody(
 		const parsed = parserState
 			.run(remark, isLast ? source : source + NEXT_BLOCK)
 			.toResult();
-		if (!parsed.blocks || parsed.detached.length > 0) return false;
+		if (!parsed.blocks || parsed.detached.length > 0) {
+			return { ok: false, canonical: false };
+		}
 		if (!isLast && parsed.blocks.at(-1)?.from !== source.length) continue;
 
 		const size = isLast ? parsed.doc.childCount : parsed.doc.childCount - 1;
 		const sliceBlocks = parsed.blocks.slice(0, size);
-		if (sliceBlocks.some((block) => block === null)) return false;
+		if (sliceBlocks.some((block) => block === null)) {
+			return { ok: false, canonical: false };
+		}
 
 		const newNodes = childrenOf(parsed.doc).slice(0, size);
 		const replaceFrom = offsets[before] ?? 0;
@@ -301,6 +339,12 @@ function tryApplyBody(
 			return next;
 		};
 
+		const nextCanonical = () => {
+			if (!opts.canonical) return false;
+			if (isSliceCanonical(source, before, isLast)) return true;
+			return isBodyCanonical(nextBody);
+		};
+
 		if (!opts.preserveCaretBlock || !overlapsSelection) {
 			const tr = view.state.tr.replace(
 				replaceFrom,
@@ -308,7 +352,9 @@ function tryApplyBody(
 				new Slice(Fragment.from(newNodes), 0, 0),
 			);
 			const nextBlocks = buildNextBlocks(sliceBlocks as SourceBlock[]);
-			if (nextBlocks.length !== tr.doc.childCount) return false;
+			if (nextBlocks.length !== tr.doc.childCount) {
+				return { ok: false, canonical: false };
+			}
 			const nextSource: MarkdownSource = {
 				source: nextBody,
 				doc: tr.doc,
@@ -320,7 +366,7 @@ function tryApplyBody(
 			tr.setMeta(BRIDGE_META, true);
 			if (opts.programmatic) tr.setMeta("addToHistory", false);
 			view.dispatch(tr);
-			return true;
+			return { ok: true, canonical: nextCanonical() };
 		}
 
 		const oldFrom = before === 0 ? 0 : (starts[before] ?? 0);
@@ -329,20 +375,31 @@ function tryApplyBody(
 			to - from > MAX_LOCAL_OVERLAP_CHARS ||
 			oldTo - oldFrom > MAX_LOCAL_OVERLAP_CHARS
 		) {
-			return false;
+			return { ok: false, canonical: false };
 		}
 
-		const oldSliceText = oldBody.slice(oldFrom, oldTo);
-		const sentinelPair = sentinelsFor(oldSliceText + source);
-		if (!sentinelPair) return false;
+		const oldSliceRaw = oldBody.slice(oldFrom, oldTo);
+		const oldSliceText = isLast
+			? oldSliceRaw
+			: oldSliceRaw.replace(/\n\n$/, "\n");
+		const targetTrimmed = isLast ? source : source.replace(/\n\n$/, "");
+		const targetWithEnd = targetTrimmed.endsWith("\n")
+			? targetTrimmed
+			: `${targetTrimmed}\n`;
+		const sentinelPair = sentinelsFor(oldSliceText + targetWithEnd);
+		if (!sentinelPair) return { ok: false, canonical: false };
 		const [sentinel] = sentinelPair;
 		const serialize = ctx.get(serializerCtx);
+		const serializeSlice = (doc: PMNode) =>
+			opts.canonical ? normalizeMarkdown(serialize(doc)) : serialize(doc);
 
 		const oldSubNodes = childrenOf(oldDoc).slice(before, after);
-		if (oldSubNodes.length === 0) return false;
+		if (oldSubNodes.length === 0) return { ok: false, canonical: false };
 		const oldSubDoc = schema.topNodeType.create(null, oldSubNodes);
 		const localHead = selection.head - replaceFrom;
-		if (localHead < 0 || localHead > oldSubDoc.content.size) return false;
+		if (localHead < 0 || localHead > oldSubDoc.content.size) {
+			return { ok: false, canonical: false };
+		}
 		let markedSlice: string;
 		try {
 			const markedDoc = view.state.schema.topNodeType.create(
@@ -350,31 +407,46 @@ function tryApplyBody(
 				oldSubDoc.content,
 			);
 			const subState = TextSelection.near(markedDoc.resolve(localHead));
+			const activeMarks = markedDoc.resolve(subState.head).marks();
 			const inserted = markedDoc.replace(
 				subState.head,
 				subState.head,
-				new Slice(Fragment.from(schema.text(sentinel)), 0, 0),
+				new Slice(Fragment.from(schema.text(sentinel, activeMarks)), 0, 0),
 			);
-			markedSlice = serialize(inserted);
+			markedSlice = serializeSlice(inserted);
 		} catch {
-			return false;
+			return { ok: false, canonical: false };
 		}
 
-		const edits = carryEdits(markedSlice, oldSliceText, source);
+		const edits = carryEdits(markedSlice, oldSliceText, targetWithEnd);
 		const carriedSlice = applyEdits(markedSlice, edits);
+		const carriedForParse = isLast
+			? carriedSlice
+			: carriedSlice.endsWith("\n\n")
+				? carriedSlice
+				: carriedSlice.endsWith("\n")
+					? `${carriedSlice}\n`
+					: `${carriedSlice}\n\n`;
 		const markedParsed = parserState
-			.run(remark, isLast ? carriedSlice : carriedSlice + NEXT_BLOCK)
+			.run(remark, isLast ? carriedForParse : carriedForParse + NEXT_BLOCK)
 			.toResult();
-		if (!markedParsed.blocks || markedParsed.detached.length > 0) return false;
-		if (!isLast && markedParsed.blocks.at(-1)?.from !== carriedSlice.length) {
-			return false;
+		if (!markedParsed.blocks || markedParsed.detached.length > 0) {
+			return { ok: false, canonical: false };
+		}
+		if (
+			!isLast &&
+			markedParsed.blocks.at(-1)?.from !== carriedForParse.length
+		) {
+			return { ok: false, canonical: false };
 		}
 		const markedSize = isLast
 			? markedParsed.doc.childCount
 			: markedParsed.doc.childCount - 1;
 		const markedNodes = childrenOf(markedParsed.doc).slice(0, markedSize);
 		const markedBlocks = markedParsed.blocks.slice(0, markedSize);
-		if (markedBlocks.some((block) => block === null)) return false;
+		if (markedBlocks.some((block) => block === null)) {
+			return { ok: false, canonical: false };
+		}
 
 		const tr = view.state.tr.replace(
 			replaceFrom,
@@ -388,7 +460,7 @@ function tryApplyBody(
 			insertedEnd,
 			sentinel,
 		);
-		if (sentinelPos < 0) return false;
+		if (sentinelPos < 0) return { ok: false, canonical: false };
 		tr.delete(sentinelPos, sentinelPos + sentinel.length);
 		tr.setSelection(TextSelection.create(tr.doc, sentinelPos));
 
@@ -402,26 +474,29 @@ function tryApplyBody(
 			return true;
 		});
 		const verifyDoc = schema.topNodeType.create(null, replacedNodes);
-		const writtenClean = serialize(verifyDoc);
-		const verifyMarked = verifyDoc.replace(
-			sentinelPos - replaceFrom,
-			sentinelPos - replaceFrom,
-			new Slice(Fragment.from(schema.text(sentinel)), 0, 0),
-		);
-		const targetWithEnd = source.endsWith("\n") ? source : `${source}\n`;
-		if (
-			!isCarriedSlice(
-				writtenClean,
-				targetWithEnd,
-				serialize(verifyMarked),
-				sentinel,
-			)
-		) {
-			return false;
+		let writtenClean: string;
+		let writtenMarked: string;
+		try {
+			const localSentinel = sentinelPos - replaceFrom;
+			const verifyMarks = verifyDoc.resolve(localSentinel).marks();
+			const verifyMarked = verifyDoc.replace(
+				localSentinel,
+				localSentinel,
+				new Slice(Fragment.from(schema.text(sentinel, verifyMarks)), 0, 0),
+			);
+			writtenClean = serializeSlice(verifyDoc);
+			writtenMarked = serializeSlice(verifyMarked);
+		} catch {
+			return { ok: false, canonical: false };
+		}
+		if (!isCarriedSlice(writtenClean, targetWithEnd, writtenMarked, sentinel)) {
+			return { ok: false, canonical: false };
 		}
 
 		const nextBlocks = buildNextBlocks(sliceBlocks as SourceBlock[]);
-		if (nextBlocks.length !== tr.doc.childCount) return false;
+		if (nextBlocks.length !== tr.doc.childCount) {
+			return { ok: false, canonical: false };
+		}
 		const nextSource: MarkdownSource = {
 			source: nextBody,
 			doc: tr.doc,
@@ -433,10 +508,10 @@ function tryApplyBody(
 		tr.setMeta(BRIDGE_META, true);
 		if (opts.programmatic) tr.setMeta("addToHistory", false);
 		view.dispatch(tr);
-		return true;
+		return { ok: true, canonical: nextCanonical() };
 	}
 
-	return false;
+	return { ok: false, canonical: false };
 }
 
 function alignFromSegments(
@@ -470,30 +545,46 @@ function alignFromSegments(
 	return { starts, blocks, trailingEmpty, exactSource: true };
 }
 
+export type IncrementalApplyResult = {
+	mode: "none" | "source" | "canonical";
+	canonical: boolean;
+};
+
+const NOT_APPLIED: IncrementalApplyResult = { mode: "none", canonical: false };
+
 export function applyIncrementalBody(
 	editor: Editor,
 	oldBody: string,
 	nextBody: string,
-	opts: { programmatic: boolean; preserveCaretBlock: boolean },
-): boolean {
-	if (!oldBody.trim() || !nextBody.trim()) return false;
+	opts: {
+		programmatic: boolean;
+		preserveCaretBlock: boolean;
+		canonical?: boolean;
+	},
+): IncrementalApplyResult {
+	if (!oldBody.trim() || !nextBody.trim()) return NOT_APPLIED;
 	if (
 		oldBody.includes("]:") ||
 		nextBody.includes("]:") ||
 		oldBody.includes("\r\n") ||
 		nextBody.includes("\r\n")
 	) {
-		return false;
+		return NOT_APPLIED;
 	}
 
 	const view = editor.ctx.get(editorViewCtx);
 	const oldDoc = view.state.doc;
 	const sourceState = markdownSourceKey.getState(view.state);
 	const currentSource = sourceState?.current ?? null;
+	const wasCanonical = opts.canonical ?? false;
 
 	if (oldBody === nextBody) {
-		if (opts.preserveCaretBlock) return true;
-		return currentSource?.doc === oldDoc && currentSource.source === nextBody;
+		if (opts.preserveCaretBlock) {
+			return { mode: "source", canonical: wasCanonical };
+		}
+		return currentSource?.doc === oldDoc && currentSource.source === nextBody
+			? { mode: "source", canonical: wasCanonical }
+			: NOT_APPLIED;
 	}
 
 	if (oldDoc.childCount <= 8 || unchangedRatio(oldBody, nextBody) >= 0.5) {
@@ -503,29 +594,36 @@ export function applyIncrementalBody(
 			currentSource,
 			opts.preserveCaretBlock,
 		);
-		if (
-			aligned &&
-			tryApplyBody(editor, oldBody, nextBody, aligned, currentSource, opts)
-		) {
-			return true;
+		if (aligned) {
+			const outcome = tryApplyBody(
+				editor,
+				oldBody,
+				nextBody,
+				aligned,
+				currentSource,
+				{ ...opts, canonical: wasCanonical },
+			);
+			if (outcome.ok) {
+				return { mode: "source", canonical: outcome.canonical };
+			}
 		}
 	}
 
 	const canonical = canonicalSerializerFor(editor)(oldDoc);
-	if (!canonical.full || canonical.full === oldBody) return false;
+	if (!canonical.full || canonical.full === oldBody) return NOT_APPLIED;
 	if (oldDoc.childCount > 8 && unchangedRatio(canonical.full, nextBody) < 0.5) {
-		return false;
+		return NOT_APPLIED;
 	}
 	const canonicalAligned = alignFromSegments(
 		oldDoc,
 		canonical,
 		opts.preserveCaretBlock,
 	);
-	if (!canonicalAligned) return false;
+	if (!canonicalAligned) return NOT_APPLIED;
 	if (canonical.full === nextBody) {
 		const nextBlocks: (SourceBlock | null)[] = [...canonicalAligned.blocks];
 		if (canonicalAligned.trailingEmpty) nextBlocks.push(null);
-		if (nextBlocks.length !== oldDoc.childCount) return false;
+		if (nextBlocks.length !== oldDoc.childCount) return NOT_APPLIED;
 		const nextSource: MarkdownSource = {
 			source: nextBody,
 			doc: oldDoc,
@@ -541,14 +639,23 @@ export function applyIncrementalBody(
 			.setMeta(BRIDGE_META, true);
 		if (opts.programmatic) tr.setMeta("addToHistory", false);
 		view.dispatch(tr);
-		return true;
+		return {
+			mode: "canonical",
+			canonical: isBodyCanonical(nextBody),
+		};
 	}
-	return tryApplyBody(
+	const outcome = tryApplyBody(
 		editor,
 		canonical.full,
 		nextBody,
 		canonicalAligned,
 		currentSource,
-		opts,
+		{ ...opts, canonical: false },
 	);
+	return outcome.ok
+		? {
+				mode: "canonical",
+				canonical: isBodyCanonical(nextBody),
+			}
+		: NOT_APPLIED;
 }

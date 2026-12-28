@@ -1,4 +1,5 @@
 import type { GenericMutationCtx, GenericQueryCtx } from "convex/server";
+import { extractAccentedTokens } from "../lib/studio/document-search";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 
 type QueryCtx = GenericQueryCtx<DataModel>;
@@ -57,6 +58,11 @@ export async function syncDocumentSummary(
 	} else if (owner.userId !== doc.userId) {
 		await ctx.db.patch(owner._id, { userId: doc.userId });
 	}
+	const isFreshRoot =
+		doc.markdownHeadNodeId === undefined &&
+		doc.rootNodeId !== undefined &&
+		doc.currentNodeId === doc.rootNodeId &&
+		doc.markdown === "";
 	const next = {
 		documentId: doc._id,
 		userId: doc.userId,
@@ -65,6 +71,11 @@ export async function syncDocumentSummary(
 		wordCount: doc.wordCount,
 		updatedAt: doc.updatedAt,
 		documentUuid: doc.documentUuid,
+		accentedTokens: extractAccentedTokens(doc.title, doc.markdown),
+		staleMarkdown:
+			!isFreshRoot && doc.markdownHeadNodeId !== doc.currentNodeId
+				? true
+				: undefined,
 	};
 	const existing = await findSummary(ctx, doc._id);
 	if (!existing) {
@@ -77,7 +88,9 @@ export async function syncDocumentSummary(
 		existing.titleMode === next.titleMode &&
 		existing.wordCount === next.wordCount &&
 		existing.updatedAt === next.updatedAt &&
-		existing.documentUuid === next.documentUuid
+		existing.documentUuid === next.documentUuid &&
+		existing.accentedTokens === next.accentedTokens &&
+		existing.staleMarkdown === next.staleMarkdown
 	) {
 		return;
 	}

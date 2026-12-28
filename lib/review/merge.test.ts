@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { applyAcceptedHunks, diffRuns, groupHunks } from "@/lib/history/diff";
-import { type BranchMerge, conflictHunks, mergeBranch } from "./merge";
+import {
+	type BranchMerge,
+	conflictHunks,
+	mergeBranch,
+	textEdits,
+} from "./merge";
 
 const TOKENS = ["the ", "cat ", "sat. ", "\n\n", "\r\n", "😀 ", "漢字", "- "];
 const REPEATED = ["the ", "cat ", "sat. ", "\n", "a ", "b ", "X "];
@@ -169,5 +174,44 @@ describe("mergeBranch", () => {
 		expect(markdown).toBe(
 			`Intro.\n${text("b")}\nEnd.\n\nWritten by the owner.\n`,
 		);
+	});
+
+	it("keeps word-level conflicts intact on documents larger than 32 KiB", () => {
+		const pad = Array.from(
+			{ length: 700 },
+			(_, i) => `Paragraph line ${i} with unique content.\n`,
+		).join("");
+		const base = `retesting\n${pad}tail line.\n`;
+		const current = `testing\n${pad}tail line A.\n`;
+		const branch = `retestings\n${pad}tail line B.\n`;
+		const small = mergeBranch(
+			"retesting\ntail line.\n",
+			"testing\ntail line A.\n",
+			"retestings\ntail line B.\n",
+		);
+		const big = mergeBranch(base, current, branch);
+		expect(big.markdown.split("\n")[0]).toBe(small.markdown.split("\n")[0]);
+		expect(big.conflicts).toHaveLength(small.conflicts.length);
+	});
+
+	it("falls back to line diff without false conflicts when a block over 16 lines moves", () => {
+		const lines = Array.from(
+			{ length: 800 },
+			(_, i) =>
+				`Line number ${i} containing distinct words alpha_${i} beta_${i}.\n`,
+		);
+		const base = lines.join("");
+		const moved = [...lines];
+		const block = moved.splice(10, 20);
+		moved.splice(580, 0, ...block);
+		const current = moved.join("");
+		const branchLines = [...lines];
+		branchLines[300] =
+			branchLines[300]?.replace("alpha_300", "ALPHA_EDITED_300") ?? "";
+		const edits = textEdits(base, current);
+		const merged = mergeBranch(base, current, branchLines.join(""));
+		expect(edits.length).toBeLessThan(10);
+		expect(merged.conflicts).toEqual([]);
+		expect(merged.markdown).toContain("ALPHA_EDITED_300");
 	});
 });

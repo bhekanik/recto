@@ -90,9 +90,15 @@ export default defineSchema({
 		wordCount: v.number(),
 		updatedAt: v.number(),
 		documentUuid: v.optional(v.string()),
+		accentedTokens: v.optional(v.string()),
+		staleMarkdown: v.optional(v.boolean()),
 	})
 		.index("by_document", ["documentId"])
-		.index("by_user_updated", ["userId", "updatedAt"]),
+		.index("by_user_updated", ["userId", "updatedAt"])
+		.searchIndex("search_accented", {
+			searchField: "accentedTokens",
+			filterFields: ["userId"],
+		}),
 
 	documentOwners: defineTable({
 		documentId: v.id("documents"),

@@ -8,6 +8,7 @@ import {
 	type CodeMirrorEditorHandle,
 } from "./codemirror/editor";
 import { MilkdownEditor, type MilkdownEditorHandle } from "./milkdown";
+import * as applyChange from "./milkdown/apply-change";
 
 let root: Root;
 
@@ -173,8 +174,8 @@ describe("Incremental remote join preserves untouched blocks and ADR-43 source",
 		expect(handle.getCanonicalMarkdown()).toContain("* one\n\n* two");
 	});
 
-	it("handles concurrent edits in the same paragraph incrementally", async () => {
-		const saved = largeDraft(20_000, false);
+	it("handles concurrent edits in a non-last paragraph incrementally without falling back", async () => {
+		const saved = normalizeMarkdown(largeDraft(20_000, false));
 		const { handle, type } = await openRich();
 		act(() => handle.seed(saved, { programmatic: true }));
 		const view = handle.getPmView();
@@ -187,7 +188,17 @@ describe("Incremental remote join preserves untouched blocks and ADR-43 source",
 		const local = handle.getCanonicalMarkdown();
 		const joined = local.replace("The quiet river", "The calm quiet river");
 
-		act(() => handle.takeChanges?.(joined));
+		const spy = vi.spyOn(applyChange, "applyIncrementalBody");
+		try {
+			act(() => handle.takeChanges?.(joined));
+			expect(spy).toHaveBeenCalledTimes(1);
+			expect(spy.mock.results[0]?.value).toEqual({
+				mode: "source",
+				canonical: true,
+			});
+		} finally {
+			spy.mockRestore();
+		}
 
 		expect(view.state.doc.child(view.state.doc.childCount - 1)).toBe(
 			lastBlockBefore,
@@ -196,6 +207,58 @@ describe("Incremental remote join preserves untouched blocks and ADR-43 source",
 		type(" after");
 		expect(handle.getCanonicalMarkdown()).toContain("localwords after");
 		expect(handle.getCanonicalMarkdown()).toContain("The calm quiet river");
+	});
+
+	it("preserves bold marks when a concurrent edit lands in the same non-last paragraph", async () => {
+		const saved = normalizeMarkdown(largeDraft(20_000, false));
+		const { handle, type } = await openRich();
+		act(() => handle.seed(saved, { programmatic: true }));
+		const target = "**stea";
+		handle.importMarkdownCaret?.(saved, saved.indexOf(target) + target.length);
+		type("X");
+		const local = handle.getCanonicalMarkdown();
+		const joined = local.replace("The quiet river", "The swift river");
+
+		const spy = vi.spyOn(applyChange, "applyIncrementalBody");
+		try {
+			act(() => handle.takeChanges?.(joined));
+			expect(spy).toHaveBeenCalledTimes(1);
+			expect(spy.mock.results[0]?.value).toEqual({
+				mode: "source",
+				canonical: true,
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		type("Y");
+		expect(handle.getCanonicalMarkdown()).toContain("**steaXYdy**");
+		expect(handle.getCanonicalMarkdown()).toContain("The swift river");
+	});
+
+	it("marks canonical state after an incremental canonical bridge transition", async () => {
+		const nonCanonical = "* one\n\n* two\n\nPlain *old* words.\n";
+		const canonical = normalizeMarkdown(nonCanonical);
+		const { handle, type } = await openRich();
+		act(() => handle.seed(nonCanonical, { programmatic: true }));
+		expect(handle.getCanonicalMarkdown()).toBe(nonCanonical);
+
+		const spy = vi.spyOn(applyChange, "applyIncrementalBody");
+		try {
+			act(() => handle.takeChanges?.(canonical));
+			expect(spy).toHaveBeenCalledTimes(1);
+			expect(spy.mock.results[0]?.value).toEqual({
+				mode: "canonical",
+				canonical: true,
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(handle.getCanonicalMarkdown()).toBe(canonical);
+		handle.importMarkdownCaret?.(canonical, canonical.indexOf("words.") + 6);
+		type(" ");
+		expect(handle.getCanonicalMarkdown()).toBe(canonical);
 	});
 
 	it("applies a 100 KB Raw remote join incrementally with caret intact", async () => {

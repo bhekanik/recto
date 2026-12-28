@@ -10,6 +10,7 @@ import {
 	STRANGER,
 	SUGGESTER,
 } from "./backend.testing";
+import { SUMMARY_BACKFILL, syncDocumentSummary } from "./documentSummaries";
 
 it("matches every word across title and body and returns only authorised IDs", async () => {
 	const t = limitedBackend();
@@ -227,6 +228,21 @@ it("searches owned documents via the body search index and isolates users", asyn
 		title: "Xylophone Notes",
 	});
 
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, {
+			text: "xylophone_needle",
+		}),
+	).toEqual({ ids: [], complete: false });
+
+	await t.run(async (ctx) => {
+		await ctx.db.insert("migrationProgress", {
+			name: SUMMARY_BACKFILL,
+			cursor: 0,
+			done: true,
+			updatedAt: 1,
+		});
+	});
+
 	const byBody = await owner.query(api.review.searchOwnedDocuments, {
 		text: "xylophone_needle",
 	});
@@ -256,4 +272,56 @@ it("searches owned documents via the body search index and isolates users", asyn
 	await expect(
 		owner.query(api.review.searchOwnedDocuments, { text: "\u0301" }),
 	).rejects.toThrow("Invalid document search");
+});
+
+it("matches NFC diacritics, stale heads, and reports incomplete past the query subset cap", async () => {
+	const t = limitedBackend();
+	await t.run(async (ctx) => {
+		await ctx.db.insert("migrationProgress", {
+			name: SUMMARY_BACKFILL,
+			cursor: 0,
+			done: true,
+			updatedAt: 1,
+		});
+	});
+	const accented = await createDraft(t, "Café über notes", OWNER);
+	const stale = await createDraft(t, "secret_in_node_only", OWNER);
+	await t.run(async (ctx) => {
+		await ctx.db.patch(stale.documentId, {
+			markdown: "stale old body",
+			markdownHeadNodeId: "older-node",
+		});
+		const doc = await ctx.db.get(stale.documentId);
+		if (doc) await syncDocumentSummary(ctx, doc);
+	});
+
+	const owner = t.withIdentity(OWNER);
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, { text: "cafe" }),
+	).toEqual({ ids: [accented.documentId], complete: true });
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, { text: "uber" }),
+	).toEqual({ ids: [accented.documentId], complete: true });
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, {
+			text: "cafe\u0301",
+		}),
+	).toEqual({ ids: [accented.documentId], complete: true });
+	expect(
+		await owner.query(api.review.searchOwnedDocuments, {
+			text: "secret_in_node_only",
+		}),
+	).toEqual({ ids: [stale.documentId], complete: true });
+
+	for (let i = 0; i < 9; i++) {
+		const d = await createDraft(t, "body text", OWNER);
+		await owner.mutation(api.documents.rename, {
+			documentId: d.documentId,
+			title: `tag${i}`,
+		});
+	}
+	const manySubsets = await owner.query(api.review.searchOwnedDocuments, {
+		text: "tag0 tag1 tag2 tag3 tag4 tag5 tag6 tag7 tag8",
+	});
+	expect(manySubsets.complete).toBe(false);
 });

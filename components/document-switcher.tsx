@@ -162,6 +162,7 @@ function useDocumentSearch(
 		const timer = setTimeout(async () => {
 			const ids = new Set(search.hits);
 			try {
+				const fallbackIds: Id<"documents">[] = [];
 				if (search.pendingOwned.size > 0) {
 					const owned = await client.query(api.review.searchOwnedDocuments, {
 						text: search.text,
@@ -170,17 +171,24 @@ function useDocumentSearch(
 					for (const id of owned.ids) {
 						if (search.pendingOwned.has(id)) ids.add(id);
 					}
+					if (!owned.complete) {
+						for (const id of search.pendingOwned) {
+							if (!ids.has(id)) fallbackIds.push(id);
+						}
+					}
 				}
-				for (let start = 0; start < search.pendingShared.length; ) {
+				for (const id of search.pendingShared) fallbackIds.push(id);
+				for (let start = 0; start < fallbackIds.length; ) {
 					const batch = await client.query(api.review.searchDocuments, {
 						text: search.text,
-						documentIds: search.pendingShared.slice(
-							start,
-							start + SEARCH_BATCH_SIZE,
-						),
+						documentIds: fallbackIds.slice(start, start + SEARCH_BATCH_SIZE),
 					});
 					if (cancelled) return;
 					for (const id of batch.ids) ids.add(id);
+					if (batch.checked <= 0) {
+						setResult({ search, ids, failed: true });
+						return;
+					}
 					start += batch.checked;
 				}
 				setResult({ search, ids, failed: false });

@@ -50,7 +50,14 @@ function differingLines(a: string, b: string): [string, string] {
 	}
 	let endA = a.length - suffix;
 	let endB = b.length - suffix;
-	while (endA < a.length && endB < b.length && a.charCodeAt(endA - 1) !== 10) {
+	while (
+		endA < a.length &&
+		endB < b.length &&
+		(endA <= start ||
+			endB <= start ||
+			a.charCodeAt(endA - 1) !== 10 ||
+			b.charCodeAt(endB - 1) !== 10)
+	) {
 		endA++;
 		endB++;
 	}
