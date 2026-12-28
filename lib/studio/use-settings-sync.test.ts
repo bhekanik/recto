@@ -49,8 +49,11 @@ const saveMock = vi.fn(
 	async (_args: {
 		json: string;
 		expectedUpdatedAt?: number;
+		expectedUserId?: string;
 	}): Promise<SaveResult> => ({ saved: true, conflict: false, updatedAt: 1 }),
 );
+
+const queryArgsLog: unknown[] = [];
 
 /** The `json` the mocked mutation was called with, parsed. */
 function sentJson(call: number): Record<string, unknown> {
@@ -65,8 +68,10 @@ vi.mock("convex/react", () => ({
 		isAuthenticated: state.isAuthenticated,
 		isLoading: false,
 	}),
-	useQuery_experimental: ({ args }: { args: unknown }) =>
-		asQueryResult(args === "skip" ? undefined : state.remote),
+	useQuery_experimental: ({ args }: { args: unknown }) => {
+		queryArgsLog.push(args);
+		return asQueryResult(args === "skip" ? undefined : state.remote);
+	},
 	useMutation: () => saveMock,
 }));
 
@@ -127,6 +132,7 @@ beforeEach(() => {
 	globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 	vi.useFakeTimers();
 	saveMock.mockClear();
+	queryArgsLog.length = 0;
 	state.isAuthenticated = true;
 	state.userId = "writer-a";
 	state.remote = undefined;
@@ -242,6 +248,8 @@ describe("useSettingsSync", () => {
 		expect(saveMock).toHaveBeenCalledTimes(1);
 		const sent = sentJson(0);
 		expect(sent.theme).toBe("moonlit");
+		expect(queryArgsLog).toContainEqual({ expectedUserId: "writer-a" });
+		expect(saveMock.mock.calls[0]?.[0]?.expectedUserId).toBe("writer-a");
 	});
 
 	it("costs no mutation when only a device-local setting changes", () => {

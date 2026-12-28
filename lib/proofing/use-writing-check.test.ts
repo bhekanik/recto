@@ -46,10 +46,19 @@ let rich: ReturnType<typeof surface>;
 let code: ReturnType<typeof surface>;
 let active: ReturnType<typeof useActiveCheck>;
 
-function Pane({ mode, isActive }: { mode: "rich" | "raw"; isActive: boolean }) {
+function Pane({
+	mode,
+	isActive,
+	documentLang,
+}: {
+	mode: "rich" | "raw";
+	isActive: boolean;
+	documentLang?: string;
+}) {
 	useWritingCheck({
 		userId: "writer",
 		documentId: "doc",
+		documentLang,
 		settings: SETTINGS,
 		isActive,
 		isEditing: true,
@@ -63,8 +72,8 @@ function Pane({ mode, isActive }: { mode: "rich" | "raw"; isActive: boolean }) {
 	return null;
 }
 
-const show = (mode: "rich" | "raw", isActive = true) =>
-	act(() => root.render(createElement(Pane, { mode, isActive })));
+const show = (mode: "rich" | "raw", isActive = true, documentLang?: string) =>
+	act(() => root.render(createElement(Pane, { mode, isActive, documentLang })));
 const pause = () => act(() => vi.advanceTimersByTimeAsync(450));
 
 beforeEach(() => {
@@ -153,4 +162,34 @@ it("offers no correction that the editor would refuse", async () => {
 	);
 	expect(active.check?.issues[0]?.fixes).toEqual([other]);
 	expect(rich.show).toHaveBeenCalledWith(active.check?.issues);
+});
+
+it("forwards isOtherLanguage to requestCheck for non-English frontmatter in Rich and Raw modes", async () => {
+	const seen: { markdown: string; isOtherLanguage?: boolean }[] = [];
+	vi.spyOn(client, "requestCheck").mockImplementation(
+		(markdown, options, done) => {
+			seen.push({ markdown, isOtherLanguage: options.isOtherLanguage });
+			done({ issues: [], stats: null, engine: "not-english" }, true);
+		},
+	);
+	rich.checks.read = () => ({
+		markdown: "Bonjour tout le monde, comment allez-vous.\n",
+		show: rich.show,
+	});
+	code.checks.read = () => ({
+		markdown:
+			"---\ntitle: Notes\nlang: fr\n---\n\nBonjour tout le monde, comment allez-vous.\n",
+		show: code.show,
+	});
+
+	show("rich", true, "fr");
+	await pause();
+	show("raw", true, "fr");
+	await pause();
+
+	expect(seen).toHaveLength(2);
+	expect(seen[0]?.isOtherLanguage).toBe(true);
+	expect(seen[1]?.isOtherLanguage).toBe(true);
+	expect(active.check?.engine).toBe("not-english");
+	expect(active.check?.issues).toEqual([]);
 });

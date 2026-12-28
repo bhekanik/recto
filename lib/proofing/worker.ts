@@ -79,6 +79,13 @@ scope.onmessage = async (event: MessageEvent<CheckRequest>) => {
 		console.error("Style checks failed", error);
 		return { issues: [], stats: null };
 	});
+	if (options.isOtherLanguage) {
+		send(
+			toResult(markdown, options, style, { state: "not-english", issues: [] }),
+			true,
+		);
+		return;
+	}
 	if (!proofreader && performance.now() - failedAt > RETRY_AFTER_MS) {
 		send(
 			toResult(markdown, options, style, { state: "loading", issues: [] }),

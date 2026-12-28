@@ -99,12 +99,23 @@ describe("spelling and grammar", () => {
 				(issue) => issue.text,
 			),
 		).toEqual(["colour"]);
-		const frenchPiece = "---\nlang: fr\n---\n\nBonjour le monde.";
+		const frenchPiece =
+			"---\ntitle: Notes\nlang: fr\n---\n\nBonjour tout le monde, comment allez-vous.\n";
 		expect(
 			await proofreader.proofread(frenchPiece, {
 				...OPTIONS,
 				variety: "american",
 			}),
+		).toEqual({ state: "not-english", issues: [] });
+		expect(
+			await proofreader.proofread(
+				"Bonjour tout le monde, comment allez-vous.\n",
+				{
+					...OPTIONS,
+					variety: "american",
+					isOtherLanguage: true,
+				},
+			),
 		).toEqual({ state: "not-english", issues: [] });
 	});
 

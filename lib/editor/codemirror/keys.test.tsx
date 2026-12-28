@@ -67,3 +67,110 @@ it("toggles italic and bold with Mod-i and Mod-b", async () => {
 
 	root.unmount();
 });
+
+it("toggles italic cleanly on bold-italic, underscore-bold, and multi-span italics", async () => {
+	const ref = createRef<CodeMirrorEditorHandle>();
+	const root = createRoot(
+		document.body.appendChild(document.createElement("div")),
+	);
+	root.render(
+		createElement(CodeMirrorEditor, {
+			ref,
+			vimEnabled: false,
+			localText: "hello world",
+		}),
+	);
+	const view = await vi.waitFor(() => {
+		const mounted = ref.current?.getCmView();
+		if (!mounted) throw new Error("not mounted");
+		return mounted;
+	});
+	vi.spyOn(view, "focus").mockImplementation(() => {});
+
+	view.dispatch({ selection: { anchor: 0, head: 5 } });
+	ref.current?.runFormat("bold");
+	expect(view.state.doc.toString()).toBe("**hello** world");
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("***hello*** world");
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("**hello** world");
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "***hello*** world",
+		},
+		selection: { anchor: 0, head: 11 },
+	});
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("**hello** world");
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "__hello__ world",
+		},
+		selection: { anchor: 2, head: 7 },
+	});
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("__*hello*__ world");
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("__hello__ world");
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "__hello__ world",
+		},
+		selection: { anchor: 0, head: 9 },
+	});
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("*__hello__* world");
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("__hello__ world");
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "_a_ and _b_",
+		},
+		selection: { anchor: 0, head: 11 },
+	});
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("*_a_ and _b_*");
+
+	for (const sample of [
+		"**cats**, **dogs**",
+		"**a**—**b**",
+		"**a**; **b**",
+		"__a__, __b__",
+	]) {
+		view.dispatch({
+			changes: {
+				from: 0,
+				to: view.state.doc.length,
+				insert: sample,
+			},
+			selection: { anchor: 0, head: sample.length },
+		});
+		ref.current?.runFormat("bold");
+		expect(view.state.doc.toString()).toBe(`**${sample}**`);
+	}
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "__foo__bar__",
+		},
+		selection: { anchor: 0, head: 12 },
+	});
+	ref.current?.runFormat("bold");
+	expect(view.state.doc.toString()).toBe("foo__bar");
+
+	root.unmount();
+});

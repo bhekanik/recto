@@ -143,6 +143,9 @@ export async function createProofreader(
 
 	return {
 		async proofread(markdown, options) {
+			if (options.isOtherLanguage) {
+				return { state: "not-english", issues: [] };
+			}
 			const { meta, frontmatter, body } = splitFrontmatter(markdown);
 			const pieceLanguage = parseDocumentLanguage(meta.lang);
 			if (pieceLanguage === "other") {

@@ -16,6 +16,7 @@ import {
 import {
 	documentMatcher,
 	SEARCH_BATCH_SIZE,
+	searchWords,
 } from "../lib/studio/document-search";
 import {
 	decodeWritingState,
@@ -40,7 +41,11 @@ import {
 	commentSizeProblem,
 	MAX_LISTED_COMMENTS,
 } from "./commentLimits";
-import { storedDocumentFacts } from "./documentSummaries";
+import {
+	SUMMARY_BACKFILL,
+	storedDocumentFacts,
+	storedDocumentOwner,
+} from "./documentSummaries";
 import {
 	MARKDOWN_TOO_LARGE_MESSAGE,
 	MAX_MARKDOWN_LENGTH,
@@ -85,6 +90,7 @@ const ACCEPTED_ORIGIN = "review-accept";
 const MAX_CONVEX_DOCUMENT_BYTES = 1_048_576;
 const MAX_REOPEN_EDIT_LENGTH = 250;
 const LIST_READ_RESERVE = 2 * 1024 * 1024;
+const SEARCH_READ_BUDGET = 4 * 1024 * 1024;
 const REPLY_REMOVAL_BATCH = 256;
 const MAX_EMAIL_LENGTH = 320;
 const MAX_USER_ID_LENGTH = 256;
@@ -288,31 +294,87 @@ const granteeRoleValidator = v.union(
 	v.literal("suggester"),
 );
 
+async function findSearchableDocument(
+	ctx: QueryCtx,
+	documentId: Id<"documents">,
+	identity: UserIdentity,
+	ownersComplete: boolean,
+): Promise<Doc<"documents"> | null> {
+	const userId = identity.subject;
+	const owner = await storedDocumentOwner(ctx, documentId);
+	if (owner !== null) {
+		if (owner === userId) {
+			const doc = await ctx.db.get(documentId);
+			return doc && doc.userId === userId ? doc : null;
+		}
+		if (await findTombstone(ctx, owner)) return null;
+		const share = await findShare(ctx, documentId, identity);
+		if (!share) return null;
+		if (await usersAreBlocked(ctx, userId, owner)) return null;
+		if (ROLE_RANK[share.role] < ROLE_RANK.commenter) return null;
+		const doc = await ctx.db.get(documentId);
+		return doc && doc.userId === owner ? doc : null;
+	}
+	if (ownersComplete) return null;
+	const share = await findShare(ctx, documentId, identity);
+	if (share) {
+		if (await findTombstone(ctx, share.ownerUserId)) return null;
+		if (await usersAreBlocked(ctx, userId, share.ownerUserId)) return null;
+		if (ROLE_RANK[share.role] < ROLE_RANK.commenter) return null;
+		const doc = await ctx.db.get(documentId);
+		return doc && doc.userId === share.ownerUserId ? doc : null;
+	}
+	const doc = await ctx.db.get(documentId);
+	return doc && doc.userId === userId ? doc : null;
+}
+
 export const searchDocuments = query({
 	args: { documentIds: v.array(v.id("documents")), text: v.string() },
 	handler: async (ctx, { documentIds, text }) => {
 		await requireUserId(ctx);
+		const identity = await ctx.auth.getUserIdentity();
+		if (!identity) throw new Error("Unauthenticated");
 		if (
 			documentIds.length > SEARCH_BATCH_SIZE ||
-			!text.trim() ||
+			searchWords(text).length === 0 ||
 			text.length > 512
 		)
 			throw new Error("Invalid document search");
+		const backfill = await ctx.db
+			.query("migrationProgress")
+			.withIndex("by_name", (q) => q.eq("name", SUMMARY_BACKFILL))
+			.unique();
+		const ownersComplete = Boolean(backfill?.done);
 		const matches = documentMatcher(text);
 		const ids: Id<"documents">[] = [];
+		const seen = new Set<Id<"documents">>();
 		let checked = 0;
+		let readableBytes = 0;
 		for (const id of documentIds) {
-			if (checked && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) break;
-			const access = await findDocumentAccess(ctx, id, "commenter");
-			if (access) {
-				const { doc } = access;
-				let markdown = doc.markdown;
-				if (doc.markdownHeadNodeId !== doc.currentNodeId) {
-					if (checked) break;
-					const path = await HistoryPath.open(ctx, id);
-					markdown = (await path.text(doc.currentNodeId)) ?? doc.markdown;
+			if (
+				checked &&
+				(readableBytes >= SEARCH_READ_BUDGET ||
+					!(await hasReadRoom(ctx, LIST_READ_RESERVE)))
+			)
+				break;
+			if (!seen.has(id)) {
+				seen.add(id);
+				const doc = await findSearchableDocument(
+					ctx,
+					id,
+					identity,
+					ownersComplete,
+				);
+				if (doc) {
+					let markdown = doc.markdown;
+					if (doc.markdownHeadNodeId !== doc.currentNodeId) {
+						if (checked) break;
+						const path = await HistoryPath.open(ctx, id);
+						markdown = (await path.text(doc.currentNodeId)) ?? doc.markdown;
+					}
+					readableBytes += utf8Length(doc.title) + utf8Length(markdown);
+					if (matches(doc.title, markdown)) ids.push(id);
 				}
-				if (matches(doc.title, markdown)) ids.push(id);
 			}
 			checked++;
 		}

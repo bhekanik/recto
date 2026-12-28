@@ -59,4 +59,20 @@ it("checks two panes at once in different varieties of English", async () => {
 	]);
 	for (const { issues } of finals)
 		expect(issues.map(({ text }) => text)).toEqual(["teh"]);
+
+	answers.length = 0;
+	await worker.onmessage({
+		data: {
+			id: 99,
+			markdown: "Bonjour tout le monde, comment allez-vous.\n",
+			options: { ...OPTIONS, variety: "american", isOtherLanguage: true },
+		},
+	});
+	expect(answers).toHaveLength(1);
+	expect(answers[0]).toMatchObject({
+		type: "result",
+		id: 99,
+		final: true,
+		result: { engine: "not-english", issues: [] },
+	});
 }, 60_000);

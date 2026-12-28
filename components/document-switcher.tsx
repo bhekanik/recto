@@ -27,6 +27,7 @@ import { suggestionScope } from "@/lib/review/suggestion-drafts";
 import {
 	documentMatcher,
 	SEARCH_BATCH_SIZE,
+	searchWords,
 } from "@/lib/studio/document-search";
 import type { useDocumentActions } from "@/lib/studio/use-document-actions";
 import { loadDraft } from "@/lib/sync/draft-buffer";
@@ -134,12 +135,15 @@ function useDocumentSearch(
 		getDocumentSync,
 	]);
 	const search = useMemo(() => {
+		const words = searchWords(text);
 		const matches = documentMatcher(text);
 		const hits = new Set<Id<"documents">>();
 		const pending: Id<"documents">[] = [];
-		for (const { row, local } of candidates) {
-			if (matches(row.label, local)) hits.add(row.id);
-			else if (local === undefined) pending.push(row.id);
+		if (words.length > 0) {
+			for (const { row, local } of candidates) {
+				if (matches(row.label, local)) hits.add(row.id);
+				else if (local === undefined) pending.push(row.id);
+			}
 		}
 		return { hits, pending, text, attempt };
 	}, [candidates, text, attempt]);

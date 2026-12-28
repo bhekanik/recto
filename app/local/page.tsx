@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AskHost } from "@/components/ask-host";
 import { Segmented } from "@/components/segmented";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,6 +9,7 @@ import {
 	CodeMirrorEditor,
 	type CodeMirrorEditorHandle,
 } from "@/lib/editor/codemirror/editor";
+import { FORMAT_EVENT, type FormatEventDetail } from "@/lib/editor/format";
 import {
 	MilkdownEditor,
 	type MilkdownEditorHandle,
@@ -180,11 +182,25 @@ export default function LocalPage() {
 				void save();
 			}
 		}
+		function format(event: Event) {
+			const { command, href } = (event as CustomEvent<FormatEventDetail>)
+				.detail;
+			if (mode === "rich") {
+				rich.current?.runFormat(command, { href });
+				if (rich.current?.hasUnreportedEdit?.()) rich.current.reportLastEdit();
+				return;
+			}
+			if (mode === "raw" || mode === "vim") {
+				code.current?.runFormat(command, { href });
+			}
+		}
 		window.addEventListener("beforeunload", leave);
 		window.addEventListener("keydown", shortcut, true);
+		window.addEventListener(FORMAT_EVENT, format);
 		return () => {
 			window.removeEventListener("beforeunload", leave);
 			window.removeEventListener("keydown", shortcut, true);
+			window.removeEventListener(FORMAT_EVENT, format);
 		};
 	});
 
@@ -278,7 +294,12 @@ export default function LocalPage() {
 							className="recto-preview mx-auto max-w-3xl p-6"
 						/>
 					) : mode === "rich" ? (
-						<MilkdownEditor ref={rich} className="milkdown" onChange={edit} />
+						<MilkdownEditor
+							ref={rich}
+							className="milkdown"
+							localHistory
+							onChange={edit}
+						/>
 					) : (
 						<CodeMirrorEditor
 							ref={code}
@@ -291,6 +312,7 @@ export default function LocalPage() {
 					)}
 				</div>
 			)}
+			<AskHost />
 		</main>
 	);
 }

@@ -248,8 +248,7 @@ jobs:
             echo "::endgroup::"
           done
 
-  # Browser smoke suite (plan 021). Non-blocking (continue-on-error) for the
-  # first iteration — flip it to blocking once it has been stable ~2 weeks.
+  # Browser smoke suite (plan 021).
   #
   # Required repo secrets (NAMES only — values are the operator's to set; use
   # dev-instance/test keys only, never production):
@@ -268,7 +267,6 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

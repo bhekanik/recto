@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import { EmailPreview } from "@/components/workspace/email-preview";
 import { splitFrontmatter } from "@/lib/markdown";
 import { renderPreviewHtml } from "@/lib/preview/render";
+import { normalizeLangTag } from "@/lib/proofing/variety";
 import { useStudioSettingsContext } from "@/lib/studio/settings-context";
 import { cn } from "@/lib/utils";
 
@@ -42,6 +43,7 @@ export function ArticlePreview({ markdown, className }: PreviewPaneProps) {
 	return (
 		<article
 			aria-label="Preview"
+			lang={normalizeLangTag(meta.lang, "") || undefined}
 			// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs keyboard focus
 			tabIndex={0}
 			className={cn("focus-visible:-outline-offset-2", className)}
