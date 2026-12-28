@@ -884,51 +884,62 @@ const MilkdownEditorInner = forwardRef<MilkdownEditorHandle, InnerProps>(
 				);
 
 			if (localHistoryRef.current) {
-				const historyModule = import("@milkdown/prose/history");
+				const historyModule = import("@milkdown/prose/history").catch(
+					() => null,
+				);
 				editor
-					.use($proseAsync(async () => (await historyModule).history()))
 					.use(
 						$proseAsync(async () => {
-							const { undo, redo } = await historyModule;
+							const mod = await historyModule;
+							return mod ? mod.history() : new Plugin({});
+						}),
+					)
+					.use(
+						$proseAsync(async () => {
+							const mod = await historyModule;
+							if (!mod) return new Plugin({});
 							return keymap({
-								"Mod-z": undo,
-								"Shift-Mod-z": redo,
-								"Mod-y": redo,
+								"Mod-z": mod.undo,
+								"Shift-Mod-z": mod.redo,
+								"Mod-y": mod.redo,
 							});
 						}),
 					);
 			}
 
-			editor.create().then((created) => {
-				editorRef.current = created;
-				parserRef.current = created.ctx.get(parserCtx);
-				keepSourceOfEditedDocuments(created.ctx);
-				showSeedRef.current(true);
-				try {
-					const view = created.ctx.get(editorViewCtx);
-					if (pendingCommentMarksRef.current) {
-						view.dispatch(
-							view.state.tr.setMeta(
-								setCommentMeta,
-								pendingCommentMarksRef.current,
-							),
-						);
-					}
-					if (pendingWritingMarksRef.current) {
-						view.dispatch(
-							view.state.tr.setMeta(
-								setWritingMeta,
-								pendingWritingMarksRef.current,
-							),
-						);
-					}
-					if (pendingLabMarksRef.current) {
-						view.dispatch(
-							view.state.tr.setMeta(setLabMeta, pendingLabMarksRef.current),
-						);
-					}
-				} catch {}
-			});
+			editor
+				.create()
+				.then((created) => {
+					editorRef.current = created;
+					parserRef.current = created.ctx.get(parserCtx);
+					keepSourceOfEditedDocuments(created.ctx);
+					showSeedRef.current(true);
+					try {
+						const view = created.ctx.get(editorViewCtx);
+						if (pendingCommentMarksRef.current) {
+							view.dispatch(
+								view.state.tr.setMeta(
+									setCommentMeta,
+									pendingCommentMarksRef.current,
+								),
+							);
+						}
+						if (pendingWritingMarksRef.current) {
+							view.dispatch(
+								view.state.tr.setMeta(
+									setWritingMeta,
+									pendingWritingMarksRef.current,
+								),
+							);
+						}
+						if (pendingLabMarksRef.current) {
+							view.dispatch(
+								view.state.tr.setMeta(setLabMeta, pendingLabMarksRef.current),
+							);
+						}
+					} catch {}
+				})
+				.catch(() => {});
 
 			return editor;
 		}, []);

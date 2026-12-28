@@ -544,26 +544,81 @@ function StudioWorkspace() {
 
 	const toolsApiRef = useRef<StudioToolsApi | null>(null);
 	const [toolsApi, setToolsApi] = useState<StudioToolsApi | null>(null);
-	const pendingToolActionsRef = useRef<Array<(api: StudioToolsApi) => void>>(
-		[],
-	);
+	const activeDocIdRef = useRef<Id<"documents"> | null>(activeDocId);
+	activeDocIdRef.current = activeDocId;
+	const pendingToolActionsRef = useRef<
+		Array<{
+			documentId: Id<"documents"> | null;
+			needsReviewReady?: boolean;
+			run: (api: StudioToolsApi) => void;
+		}>
+	>([]);
+	const loadTools = useCallback((notifyOnFailure = true) => {
+		return studioTools.load().catch(() => {
+			pendingToolActionsRef.current = [];
+			if (notifyOnFailure) {
+				toast(
+					"Assist tools did not load. Check your connection, then try again.",
+					"error",
+				);
+			}
+			return null;
+		});
+	}, []);
 	const handleToolsStateChange = useCallback((api: StudioToolsApi) => {
 		setToolsApi(api);
-		if (pendingToolActionsRef.current.length > 0) {
-			const queued = pendingToolActionsRef.current;
+	}, []);
+	const withTools = useCallback(
+		(
+			run: (api: StudioToolsApi) => void,
+			options?: { needsReviewReady?: boolean },
+		) => {
+			const api = toolsApiRef.current;
+			if (api && (!options?.needsReviewReady || api.ai.aiReview.ready)) {
+				run(api);
+				return;
+			}
+			pendingToolActionsRef.current.push({
+				documentId: activeDocIdRef.current,
+				needsReviewReady: options?.needsReviewReady,
+				run,
+			});
+			void loadTools(true);
+		},
+		[loadTools],
+	);
+	const getActiveController = useCallback(() => activeHistoryRef.current, []);
+
+	const prevActiveDocIdRef = useRef<Id<"documents"> | null>(activeDocId);
+	useEffect(() => {
+		if (prevActiveDocIdRef.current !== activeDocId) {
+			prevActiveDocIdRef.current = activeDocId;
 			pendingToolActionsRef.current = [];
-			for (const run of queued) run(api);
 		}
-	}, []);
-	const withTools = useCallback((run: (api: StudioToolsApi) => void) => {
-		const api = toolsApiRef.current;
-		if (api) {
-			run(api);
-			return;
+	}, [activeDocId]);
+	useEffect(
+		() => () => {
+			pendingToolActionsRef.current = [];
+		},
+		[],
+	);
+
+	useEffect(() => {
+		const api = toolsApi;
+		if (!api || pendingToolActionsRef.current.length === 0) return;
+		const remaining: typeof pendingToolActionsRef.current = [];
+		const readyToRun: Array<(loaded: StudioToolsApi) => void> = [];
+		for (const item of pendingToolActionsRef.current) {
+			if (item.documentId !== activeDocId) continue;
+			if (item.needsReviewReady && !api.ai.aiReview.ready) {
+				remaining.push(item);
+				continue;
+			}
+			readyToRun.push(item.run);
 		}
-		pendingToolActionsRef.current.push(run);
-		void studioTools.load();
-	}, []);
+		pendingToolActionsRef.current = remaining;
+		for (const run of readyToRun) run(api);
+	}, [toolsApi, activeDocId]);
 
 	useEffect(() => {
 		assistFlag.set(effectiveAiEnabled);
@@ -585,9 +640,9 @@ function StudioWorkspace() {
 			sideTool === "overflow" ||
 			sideTool === "check"
 		) {
-			void studioTools.load();
+			void loadTools(sideTool !== "check");
 		}
-	}, [sideTool]);
+	}, [sideTool, loadTools]);
 
 	const aiTransform = toolsApi?.ai.aiTransform ?? null;
 	const aiPopover = toolsApi?.ai.aiPopover ?? {
@@ -885,11 +940,14 @@ function StudioWorkspace() {
 			: undefined;
 	const reviewDraft = useCallback(() => {
 		setSideTool("assist");
-		withTools((api) => {
-			api.lab.dismissReview();
-			api.ai.setAssistView("review");
-			if (api.ai.aiReview.state !== "loading") void api.ai.aiReview.run();
-		});
+		withTools(
+			(api) => {
+				api.lab.dismissReview();
+				api.ai.setAssistView("review");
+				if (api.ai.aiReview.state !== "loading") void api.ai.aiReview.run();
+			},
+			{ needsReviewReady: true },
+		);
 	}, [setSideTool, withTools]);
 	const findRelated = useCallback(() => {
 		setSideTool("assist");
@@ -1804,16 +1862,20 @@ function StudioWorkspace() {
 					)}
 				</LazyDialog>
 
-				{!showEmpty && activeDocId && checkUi && lab && (
+				{!showEmpty && activeDocId && checkUi && (
 					<checkUi.IssueCard
-						rewriting={{
-							availability: assistAvailability,
-							turnOn: toggleAiEnabled,
-							ask: lab.rewriteIssue,
-							recall: lab.recallRewrites,
-							isCurrent: lab.isCurrentRewrite,
-							apply: lab.applyRewrite,
-						}}
+						rewriting={
+							lab
+								? {
+										availability: assistAvailability,
+										turnOn: toggleAiEnabled,
+										ask: lab.rewriteIssue,
+										recall: lab.recallRewrites,
+										isCurrent: lab.isCurrentRewrite,
+										apply: lab.applyRewrite,
+									}
+								: undefined
+						}
 					/>
 				)}
 
@@ -1931,7 +1993,7 @@ function StudioWorkspace() {
 						aiTransformMode={settings.aiTransformMode}
 						projectionGeneration={activeSync?.projectionGeneration ?? null}
 						getActiveMarkdown={getActiveMarkdown}
-						getController={() => activeHistoryRef.current}
+						getController={getActiveController}
 						setPaneDocument={actions.setPaneDocument}
 						overflowNotes={overflowNotes}
 						isMobile={isMobile}

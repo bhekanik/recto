@@ -11,6 +11,7 @@ import type { Mode } from "@/lib/modes/types";
 import { createAnchor } from "@/lib/review/anchor";
 import {
 	commentPlugin,
+	commentPluginKey,
 	setCommentMeta,
 } from "@/lib/review/comment-decorations-pm";
 import {
@@ -25,7 +26,9 @@ vi.mock("@/lib/review/use-access-query", () => ({
 	useAccessQuery: () => ({ data: review.comments, error: null }),
 }));
 
-const { useCommentHighlights } = await import("./use-comment-highlights");
+const { computeCommentHighlights, useCommentHighlights } = await import(
+	"./use-comment-highlights"
+);
 
 let text = "";
 let isTyping = false;
@@ -216,4 +219,97 @@ it("waits for a pause in the typing before it reads a draft with comments", asyn
 	await act(async () => vi.advanceTimersByTimeAsync(300));
 	expect(read).toHaveBeenCalledOnce();
 	expect(pushed.at(-1)?.cm).toMatchObject([{ from: 10, to: 13 }]);
+});
+
+it("updates comment decorations across occurrence shifts and speculative state.apply calls", () => {
+	const p = (value: string) =>
+		schema.node("paragraph", null, schema.text(value));
+	const comment = {
+		_id: "c1",
+		anchor: {
+			quote: "foo",
+			prefix: "gamma ",
+			suffix: " delta",
+			offsetHint: 22,
+		},
+		resolved: false,
+	};
+
+	let state = EditorState.create({
+		doc: schema.node("doc", null, [
+			p("alpha foo beta"),
+			p("gamma foo delta"),
+			p("epsilon bar zeta"),
+		]),
+		plugins: [commentPlugin()],
+	});
+	const initialMarks = computeCommentHighlights(
+		"alpha foo beta\n\ngamma foo delta\n\nepsilon bar zeta\n",
+		[comment],
+		true,
+	).pm;
+	state = state.apply(state.tr.setMeta(setCommentMeta, initialMarks));
+	const editTr = state.tr
+		.insertText("gamma foo delta", 34, 50)
+		.insertText("yyy", 27, 32)
+		.insertText("xxx", 17, 22)
+		.insertText("baz", 7, 10);
+	state = state.apply(editTr);
+	const shiftedMarks = computeCommentHighlights(
+		"alpha baz beta\n\nxxx foo yyy\n\ngamma foo delta\n",
+		[comment],
+		true,
+	).pm;
+	state = state.apply(state.tr.setMeta(setCommentMeta, shiftedMarks));
+	const fresh = EditorState.create({
+		doc: state.doc,
+		plugins: [commentPlugin()],
+	});
+	const expectedState = fresh.apply(
+		fresh.tr.setMeta(setCommentMeta, shiftedMarks),
+	);
+	const actualRanges = commentPluginKey
+		.getState(state)
+		?.find()
+		.map((deco) => [deco.from, deco.to]);
+	const expectedRanges = commentPluginKey
+		.getState(expectedState)
+		?.find()
+		.map((deco) => [deco.from, deco.to]);
+	expect(actualRanges).toEqual([[36, 39]]);
+	expect(actualRanges).toEqual(expectedRanges);
+
+	const plugin = commentPlugin();
+	const s0 = EditorState.create({
+		doc: schema.node("doc", null, [p("alpha foo beta")]),
+		plugins: [plugin],
+	});
+	const unresolvedMarks = computeCommentHighlights(
+		"alpha foo beta\n",
+		[
+			{
+				...comment,
+				anchor: {
+					quote: "foo",
+					prefix: "alpha ",
+					suffix: " beta",
+					offsetHint: 6,
+				},
+			},
+		],
+		true,
+	).pm;
+	const s1 = s0.apply(s0.tr.setMeta(setCommentMeta, unresolvedMarks));
+	const resolvedMarks = unresolvedMarks.map((mark) => ({
+		...mark,
+		resolved: true,
+	}));
+	void s1.apply(s1.tr.setMeta(setCommentMeta, resolvedMarks));
+	const s2 = s1.apply(s1.tr.setMeta(setCommentMeta, resolvedMarks));
+	const deco = commentPluginKey.getState(s2)?.find()[0] as
+		| { type: { attrs: { class: string } } }
+		| undefined;
+	expect(deco?.type.attrs.class).toBe(
+		"recto-comment-mark recto-comment-mark--resolved",
+	);
 });

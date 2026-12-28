@@ -204,10 +204,7 @@ function alignedLineEdits(
 	let totalMismatches = 0;
 	const LOOKAHEAD = 16;
 	const MAX_CONSECUTIVE_MISMATCHES = 8;
-	const maxTotalMismatches = Math.max(
-		16,
-		Math.floor(Math.min(a.length, b.length) * 0.35),
-	);
+	const MAX_TOTAL_MISMATCHES = 16;
 
 	const nextNonBlankMatches = (ai: number, bi: number): boolean => {
 		let i = ai;
@@ -276,7 +273,7 @@ function alignedLineEdits(
 		if (!remainingMatch && !nextMatches) return null;
 		if (laNonBlank || lbNonBlank) {
 			totalMismatches++;
-			if (totalMismatches > maxTotalMismatches) return null;
+			if (totalMismatches > MAX_TOTAL_MISMATCHES) return null;
 			if (nextMatches) {
 				consecutiveMismatches = 0;
 			} else {

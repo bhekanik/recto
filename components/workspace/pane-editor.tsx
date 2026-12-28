@@ -1072,6 +1072,10 @@ export function PaneEditor({
 		isPreview ||
 		(shownPreviewRef.current.markdown !== "" &&
 			shownPreviewRef.current.documentId === documentId);
+	const isRichOverlayShown =
+		leaf.mode === "rich" &&
+		Boolean(initialRichMarkdown) &&
+		richReadyDocId !== documentId;
 
 	return (
 		<PaneShell
@@ -1109,7 +1113,10 @@ export function PaneEditor({
 				/>
 			) : loading ? (
 				initialRichMarkdown ? (
-					<InitialRichProse markdown={initialRichMarkdown} lang={langTag} />
+					<div className="relative h-full min-h-[30vh]">
+						<InitialRichProse markdown={initialRichMarkdown} lang={langTag} />
+						<OpeningNotice isActive={isActive} onRetry={null} />
+					</div>
 				) : (
 					<EditorSkeleton />
 				)
@@ -1132,7 +1139,7 @@ export function PaneEditor({
 								<DocumentHeader
 									meta={headerMeta}
 									onChange={handleMetaChange}
-									readOnly={isOpening}
+									readOnly={isOpening || isRichOverlayShown}
 									onEnterBody={() => richRef.current?.focus()}
 								/>
 								<div className="contents" spellCheck={needsBrowserSpelling}>
@@ -1157,15 +1164,14 @@ export function PaneEditor({
 										className="milkdown"
 									/>
 								</div>
-								{leaf.mode === "rich" &&
-									initialRichMarkdown &&
-									richReadyDocId !== documentId && (
-										<InitialRichProse
-											markdown={initialRichMarkdown}
-											lang={langTag}
-											className="pointer-events-none absolute inset-0 z-10"
-										/>
-									)}
+								{isRichOverlayShown && initialRichMarkdown && (
+									<InitialRichProse
+										markdown={initialRichMarkdown}
+										lang={langTag}
+										decorative
+										className="pointer-events-auto absolute inset-0 z-10"
+									/>
+								)}
 							</div>
 						) : (
 							leaf.mode === "rich" && (
@@ -1173,10 +1179,15 @@ export function PaneEditor({
 									load={richEditor.load}
 									fallback={
 										initialRichMarkdown ? (
-											<InitialRichProse
-												markdown={initialRichMarkdown}
-												lang={langTag}
-											/>
+											<div className="relative h-full min-h-[30vh]">
+												<InitialRichProse
+													markdown={initialRichMarkdown}
+													lang={langTag}
+												/>
+												{!isOpening && (
+													<OpeningNotice isActive={isActive} onRetry={null} />
+												)}
+											</div>
 										) : undefined
 									}
 								/>
@@ -1223,8 +1234,11 @@ export function PaneEditor({
 							<EditorLoading load={previewPane.load} />
 						)}
 					</div>
-					{isOpening && (
-						<OpeningNotice isActive={isActive} onRetry={sync.retryOpen} />
+					{(isOpening || (Boolean(MilkdownEditor) && isRichOverlayShown)) && (
+						<OpeningNotice
+							isActive={isActive}
+							onRetry={isOpening ? sync.retryOpen : null}
+						/>
 					)}
 				</div>
 			)}

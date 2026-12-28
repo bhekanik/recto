@@ -1,5 +1,9 @@
 import type { Node as PMNode } from "@milkdown/prose/model";
-import { Plugin, PluginKey } from "@milkdown/prose/state";
+import {
+	Plugin,
+	PluginKey,
+	type EditorState as PMEditorState,
+} from "@milkdown/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/prose/view";
 import { allOccurrences } from "./anchor";
 import { dispatchOpenComment } from "./summon";
@@ -20,7 +24,21 @@ type BlockCompact = {
 	relPositions: Int32Array;
 };
 
+type CommentStateMeta = {
+	doc: PMNode;
+	marks: readonly CommentMark[];
+	allPlaced: boolean;
+};
+
+type DesiredDecoration = {
+	commentId: string;
+	from: number;
+	to: number;
+	resolved: boolean;
+};
+
 const blockCompactCache = new WeakMap<PMNode, BlockCompact>();
+const stateMeta = new WeakMap<PMEditorState, CommentStateMeta>();
 
 function isWhitespaceCode(code: number, text: string, index: number): boolean {
 	if (code === 32 || (code >= 9 && code <= 13)) return true;
@@ -67,51 +85,6 @@ function compactOfBlock(block: PMNode): BlockCompact {
 	return result;
 }
 
-function matchesDecorationRange(
-	doc: PMNode,
-	from: number,
-	to: number,
-	expected: string,
-): boolean {
-	if (from >= to || !expected) return false;
-	let matched = 0;
-	let ok = true;
-	let sawStart = false;
-	let sawEnd = false;
-	doc.nodesBetween(from, to, (node, pos) => {
-		if (!ok) return false;
-		if (!node.isText || !node.text) return;
-		const start = Math.max(0, from - pos);
-		const end = Math.min(node.text.length, to - pos);
-		if (start >= end) return;
-		const value = node.text;
-		if (pos + start === from) {
-			sawStart = true;
-			if (isWhitespaceCode(value.charCodeAt(start), value, start)) {
-				ok = false;
-				return false;
-			}
-		}
-		if (pos + end === to) {
-			sawEnd = true;
-			if (isWhitespaceCode(value.charCodeAt(end - 1), value, end - 1)) {
-				ok = false;
-				return false;
-			}
-		}
-		for (let i = start; i < end; i += 1) {
-			const code = value.charCodeAt(i);
-			if (isWhitespaceCode(code, value, i)) continue;
-			if (matched >= expected.length || expected.charCodeAt(matched) !== code) {
-				ok = false;
-				return false;
-			}
-			matched += 1;
-		}
-	});
-	return ok && sawStart && sawEnd && matched === expected.length;
-}
-
 function sameMarks(
 	a: readonly CommentMark[],
 	b: readonly CommentMark[],
@@ -135,24 +108,31 @@ function sameMarks(
 	return true;
 }
 
-function decorationsStillMatch(
-	doc: PMNode,
+function existingMatchesDesired(
 	set: DecorationSet,
-	marks: readonly CommentMark[],
+	desired: readonly DesiredDecoration[],
 ): boolean {
 	const existing = set.find();
-	if (existing.length !== marks.length) return false;
+	if (existing.length !== desired.length) return false;
+	if (desired.length === 0) return true;
 	const byId = new Map<string, Decoration>();
 	for (const deco of existing) {
-		const id = (deco.spec as { commentId?: string } | undefined)?.commentId;
-		if (!id) return false;
-		byId.set(id, deco);
+		const spec = deco.spec as
+			| { commentId?: string; resolved?: boolean }
+			| undefined;
+		if (!spec?.commentId) return false;
+		byId.set(spec.commentId, deco);
 	}
-	if (byId.size !== marks.length) return false;
-	for (const mark of marks) {
-		const deco = byId.get(mark.commentId);
-		const expected = mark.quote.replace(/\s/g, "");
-		if (!deco || !matchesDecorationRange(doc, deco.from, deco.to, expected)) {
+	if (byId.size !== desired.length) return false;
+	for (const item of desired) {
+		const deco = byId.get(item.commentId);
+		const spec = deco?.spec as { resolved?: boolean } | undefined;
+		if (
+			!deco ||
+			deco.from !== item.from ||
+			deco.to !== item.to ||
+			spec?.resolved !== item.resolved
+		) {
 			return false;
 		}
 	}
@@ -180,6 +160,7 @@ function findBlockForOffset(
 function buildDecorations(
 	doc: PMNode,
 	marks: readonly CommentMark[],
+	existing?: DecorationSet,
 ): { set: DecorationSet; allPlaced: boolean } {
 	if (marks.length === 0) return { set: DecorationSet.empty, allPlaced: true };
 
@@ -215,7 +196,7 @@ function buildDecorations(
 	};
 
 	const occurrencesByQuote = new Map<string, number[]>();
-	const decorations: Decoration[] = [];
+	const desired: DesiredDecoration[] = [];
 	for (const mark of marks) {
 		const quote = mark.quote.replace(/\s/g, "");
 		if (!quote) continue;
@@ -229,55 +210,76 @@ function buildDecorations(
 		const from = posAt(offset);
 		const last = posAt(offset + quote.length - 1);
 		if (from === undefined || last === undefined) continue;
-		decorations.push(
-			Decoration.inline(
-				from,
-				last + 1,
-				{
-					class: mark.resolved
-						? "recto-comment-mark recto-comment-mark--resolved"
-						: "recto-comment-mark",
-					"data-comment-id": mark.commentId,
-				},
-				{ commentId: mark.commentId },
-			),
-		);
+		desired.push({
+			commentId: mark.commentId,
+			from,
+			to: last + 1,
+			resolved: mark.resolved,
+		});
 	}
+
+	if (existing && existingMatchesDesired(existing, desired)) {
+		return {
+			set: existing,
+			allPlaced: desired.length === marks.length,
+		};
+	}
+
+	const decorations = desired.map((item) =>
+		Decoration.inline(
+			item.from,
+			item.to,
+			{
+				class: item.resolved
+					? "recto-comment-mark recto-comment-mark--resolved"
+					: "recto-comment-mark",
+				"data-comment-id": item.commentId,
+			},
+			{ commentId: item.commentId, resolved: item.resolved },
+		),
+	);
 	return {
 		set: DecorationSet.create(doc, decorations),
-		allPlaced: decorations.length === marks.length,
+		allPlaced: desired.length === marks.length,
 	};
 }
 
 export function commentPlugin(): Plugin<DecorationSet> {
-	let lastMarks: readonly CommentMark[] | null = null;
-	let lastAllPlaced = false;
 	return new Plugin<DecorationSet>({
 		key: commentPluginKey,
 		state: {
-			init: () => {
-				lastMarks = null;
-				lastAllPlaced = false;
+			init(_config, state) {
+				stateMeta.set(state, {
+					doc: state.doc,
+					marks: [],
+					allPlaced: true,
+				});
 				return DecorationSet.empty;
 			},
-			apply(tr, old) {
+			apply(tr, old, oldState, newState) {
+				const prev = stateMeta.get(oldState);
 				const marks = tr.getMeta(setCommentMeta) as CommentMark[] | undefined;
-				if (marks) {
-					const mapped = tr.docChanged ? old.map(tr.mapping, tr.doc) : old;
-					if (
-						lastMarks !== null &&
-						lastAllPlaced &&
-						sameMarks(marks, lastMarks) &&
-						decorationsStillMatch(tr.doc, mapped, marks)
-					) {
-						return mapped;
-					}
-					const built = buildDecorations(tr.doc, marks);
-					lastMarks = marks;
-					lastAllPlaced = built.allPlaced;
-					return built.set;
+				const mapped = tr.docChanged ? old.map(tr.mapping, tr.doc) : old;
+				if (!marks) {
+					if (prev) stateMeta.set(newState, prev);
+					return mapped;
 				}
-				return old.map(tr.mapping, tr.doc);
+				if (
+					prev &&
+					prev.doc === tr.doc &&
+					prev.allPlaced &&
+					sameMarks(marks, prev.marks)
+				) {
+					stateMeta.set(newState, prev);
+					return mapped;
+				}
+				const built = buildDecorations(tr.doc, marks, mapped);
+				stateMeta.set(newState, {
+					doc: tr.doc,
+					marks,
+					allPlaced: built.allPlaced,
+				});
+				return built.set;
 			},
 		},
 		props: {

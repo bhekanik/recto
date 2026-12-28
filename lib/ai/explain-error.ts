@@ -59,11 +59,18 @@ export function explainAiCode(
 type RefusalData = { code: string; message?: string };
 
 function parseRefusalData(error: unknown): RefusalData | null {
-	if (typeof error !== "object" || error === null || !("data" in error)) {
+	if (
+		typeof error !== "object" ||
+		error === null ||
+		Array.isArray(error) ||
+		!Object.hasOwn(error, "data")
+	) {
 		return null;
 	}
 	const data = (error as { data: unknown }).data;
-	if (typeof data !== "object" || data === null) return null;
+	if (typeof data !== "object" || data === null || Array.isArray(data)) {
+		return null;
+	}
 	const { code, message } = data as { code?: unknown; message?: unknown };
 	if (typeof code !== "string") return null;
 	if (message !== undefined && typeof message !== "string") return null;

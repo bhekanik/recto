@@ -45,10 +45,57 @@ function renderInline(text: string): ReactNode[] {
 	return out;
 }
 
+function splitMarkdownBlocks(slice: string): string[] {
+	const lines = slice.trimStart().split(/\r?\n/);
+	const blocks: string[] = [];
+	let current: string[] = [];
+	let fenceChar: string | null = null;
+	let fenceLength = 0;
+
+	const flush = () => {
+		if (current.length === 0) return;
+		blocks.push(current.join("\n"));
+		current = [];
+	};
+
+	for (const line of lines) {
+		if (blocks.length >= MAX_PREVIEW_BLOCKS) break;
+		if (fenceChar !== null) {
+			current.push(line);
+			const closeMatch = /^(```+|~~~+)\s*$/.exec(line.trim());
+			if (
+				closeMatch?.[1] &&
+				closeMatch[1][0] === fenceChar &&
+				closeMatch[1].length >= fenceLength
+			) {
+				fenceChar = null;
+				fenceLength = 0;
+				flush();
+			}
+			continue;
+		}
+		if (line.trim() === "") {
+			flush();
+			continue;
+		}
+		const openMatch = /^(```+|~~~+)/.exec(line.trimStart());
+		if (openMatch?.[1]) {
+			flush();
+			fenceChar = openMatch[1][0] ?? null;
+			fenceLength = openMatch[1].length;
+			current.push(line);
+			continue;
+		}
+		current.push(line);
+	}
+	if (blocks.length < MAX_PREVIEW_BLOCKS) flush();
+	return blocks;
+}
+
 function renderBlocks(body: string): ReactNode[] {
 	const slice =
 		body.length > MAX_PREVIEW_CHARS ? body.slice(0, MAX_PREVIEW_CHARS) : body;
-	const chunks = slice.trimStart().split(/\r?\n\r?\n+/);
+	const chunks = splitMarkdownBlocks(slice);
 	const nodes: ReactNode[] = [];
 	for (let i = 0; i < chunks.length && nodes.length < MAX_PREVIEW_BLOCKS; i++) {
 		const raw = chunks[i]?.trim();
@@ -65,11 +112,17 @@ function renderBlocks(body: string): ReactNode[] {
 			else nodes.push(<h6 key={i}>{content}</h6>);
 			continue;
 		}
-		if (raw.startsWith("```") || raw.startsWith("~~~")) {
+		const fenceOpen = /^(```+|~~~+)/.exec(raw);
+		if (fenceOpen?.[1]) {
 			const lines = raw.split(/\r?\n/);
-			const inner = lines
-				.slice(1, lines.at(-1)?.startsWith(raw.slice(0, 3)) ? -1 : undefined)
-				.join("\n");
+			const lastLine = lines.at(-1)?.trim() ?? "";
+			const fenceClose = /^(```+|~~~+)$/.exec(lastLine);
+			const hasClose =
+				lines.length > 1 &&
+				fenceClose?.[1] !== undefined &&
+				fenceClose[1][0] === fenceOpen[1][0] &&
+				fenceClose[1].length >= fenceOpen[1].length;
+			const inner = lines.slice(1, hasClose ? -1 : undefined).join("\n");
 			nodes.push(
 				<pre key={i}>
 					<code>{inner}</code>
@@ -112,10 +165,12 @@ export function InitialRichProse({
 	markdown,
 	lang,
 	className,
+	decorative = false,
 }: {
 	markdown: string;
 	lang?: string;
 	className?: string;
+	decorative?: boolean;
 }) {
 	const { meta, blocks } = useMemo(() => {
 		const { meta: parsedMeta, body } = splitFrontmatter(markdown);
@@ -125,15 +180,14 @@ export function InitialRichProse({
 	return (
 		<div
 			lang={lang}
+			aria-hidden={decorative || undefined}
 			className={cn(
 				"recto-editor-body recto-rich-pane recto-preview h-full min-h-0 overflow-auto bg-[var(--color-bg-surface)]",
 				className,
 			)}
 		>
 			<DocumentHeader meta={meta} onChange={NOOP_META} readOnly />
-			<div className="recto-prose" aria-hidden="true">
-				{blocks}
-			</div>
+			<div className="recto-prose">{blocks}</div>
 		</div>
 	);
 }

@@ -337,7 +337,9 @@ function unknownOutcome(partial = ""): AiTransformState {
 function parseAiTransformError(
 	value: unknown,
 ): { error: string; code?: string } | null {
-	if (typeof value !== "object" || value === null) return null;
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return null;
+	}
 	const { error, code } = value as { error?: unknown; code?: unknown };
 	if (typeof error !== "string") return null;
 	if (code !== undefined && typeof code !== "string") return null;

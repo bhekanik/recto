@@ -4,7 +4,12 @@ import type { HistoryView } from "@/components/history/history-panel";
 import type { Id } from "@/convex/_generated/dataModel";
 import { dispatchFormat, type FormatCommand } from "@/lib/editor/format";
 import { dispatchSetDocumentLanguage } from "@/lib/events";
-import type { ExportSource } from "@/lib/export";
+import {
+	copyAsMarkdown,
+	copyAsRichText,
+	type ExportSource,
+} from "@/lib/export/clipboard";
+import { exportDocx, exportFile } from "@/lib/export/load";
 import { macAppDocumentURL } from "@/lib/handoff/document-link";
 import { MAC_APP_DOWNLOAD_URL } from "@/lib/handoff/mac-app";
 import type { HistoryController } from "@/lib/history/use-document-history";
@@ -18,6 +23,7 @@ import { SOURCE_REPOSITORY_URL } from "@/lib/project-links";
 import { VARIETY_TAGS } from "@/lib/proofing/variety";
 import type { SideTool } from "@/lib/studio/settings-schema";
 import type { StudioSettingsApi } from "@/lib/studio/use-studio-settings";
+import { toast } from "@/lib/ui/toast";
 import type { WorkspaceActions } from "@/lib/workspace/use-workspace-persistence";
 import type { ReviewPass, TrimTarget } from "@/lib/writing/lab";
 
@@ -205,33 +211,54 @@ export function createActionMap(
 		},
 		"copy-rich": () => {
 			const source = getExportSource();
-			if (source)
-				void import("@/lib/export").then((m) => m.copyAsRichText(source));
+			if (source) void copyAsRichText(source);
 		},
 		"copy-markdown": () => {
 			const source = getExportSource();
 			if (source)
-				void import("@/lib/export").then((m) =>
-					m.copyAsMarkdown({
-						...source,
-						markdown: source.sourceMarkdown ?? source.markdown,
-					}),
-				);
+				void copyAsMarkdown({
+					...source,
+					markdown: source.sourceMarkdown ?? source.markdown,
+				});
 		},
 		"export-md": () => {
 			const source = getExportSource();
 			if (source)
-				void import("@/lib/export").then((m) => m.exportMarkdownFile(source));
+				void exportFile
+					.load()
+					.then((m) => m.exportMarkdownFile(source))
+					.catch(() =>
+						toast(
+							"Export did not load. Check your connection, then try again.",
+							"error",
+						),
+					);
 		},
 		"export-html": () => {
 			const source = getExportSource();
 			if (source)
-				void import("@/lib/export").then((m) => m.exportHtmlFile(source));
+				void exportFile
+					.load()
+					.then((m) => m.exportHtmlFile(source))
+					.catch(() =>
+						toast(
+							"Export did not load. Check your connection, then try again.",
+							"error",
+						),
+					);
 		},
 		"export-docx": () => {
 			const source = getExportSource();
 			if (source)
-				void import("@/lib/export").then((m) => m.exportDocxFile(source));
+				void exportDocx
+					.load()
+					.then((m) => m.exportDocxFile(source))
+					.catch(() =>
+						toast(
+							"Export did not load. Check your connection, then try again.",
+							"error",
+						),
+					);
 		},
 		"find-replace": () => openFindReplace(),
 		"toggle-sheet": () => settings.toggleSheet(),

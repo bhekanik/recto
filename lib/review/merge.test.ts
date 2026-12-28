@@ -280,4 +280,66 @@ describe("mergeBranch", () => {
 			joinedParas.find((p) => p.includes("Paragraph number 140")),
 		).toContain("alpha140");
 	});
+
+	it.each([
+		[
+			"periodic dividers and list items",
+			5,
+			10,
+			152,
+			162,
+			(i: number) =>
+				i % 5 === 0
+					? "---\n\n- item"
+					: `Paragraph ${i} with realistic prose length and unique tokens alpha${i} beta${i} gamma${i} delta${i}.`,
+		],
+		[
+			"periodic fenced code blocks",
+			4,
+			12,
+			151,
+			163,
+			(i: number) =>
+				i % 4 === 0
+					? "```ts\nconst x = 1;\n```"
+					: `Paragraph ${i} with realistic prose length and unique tokens alpha${i} beta${i} gamma${i} delta${i}.`,
+		],
+		[
+			"periodic headings",
+			3,
+			12,
+			151,
+			163,
+			(i: number) =>
+				i % 3 === 0
+					? "## Section"
+					: `Paragraph ${i} with realistic prose length and unique tokens alpha${i} beta${i} gamma${i} delta${i}.`,
+		],
+	])("does not splice concurrent edits into shifted paragraphs on 600-paragraph docs with %s", (_label, _period, moveCount, editedIndex, shiftedIndex, makeBlock) => {
+		const paras = Array.from({ length: 600 }, (_, i) => makeBlock(i));
+		const base = normalizeMarkdown(paras.join("\n\n"));
+		const moved = [...paras];
+		const block = moved.splice(8, moveCount);
+		moved.splice(360, 0, ...block);
+		const theirs = normalizeMarkdown(moved.join("\n\n"));
+		const token = `alpha${editedIndex}`;
+		const editedToken = `ALPHAEDITED${editedIndex}`;
+		const mine = normalizeMarkdown(
+			paras
+				.map((p, i) => (i === editedIndex ? p.replace(token, editedToken) : p))
+				.join("\n\n"),
+		);
+
+		expect(textEdits(base, theirs).length).toBe(2);
+		expect(mergeBranch(base, theirs, mine).conflicts).toEqual([]);
+		const joined = joinTyped(base, theirs, mine);
+		const joinedParas = joined.markdown.split("\n\n");
+		expect(
+			joinedParas.find((p) => p.includes(`Paragraph ${editedIndex} `)),
+		).toContain(editedToken);
+		expect(
+			joinedParas.find((p) => p.includes(`Paragraph ${shiftedIndex} `)),
+		).toContain(`alpha${shiftedIndex}`);
+		expect(joinedParas.filter((p) => p.includes(editedToken))).toHaveLength(1);
+	});
 });

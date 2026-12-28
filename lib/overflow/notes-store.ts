@@ -128,7 +128,9 @@ function ownKey(documentId: Id<"documents">): string {
 function parseRecovery(raw: string): Recovery | null {
 	try {
 		const value = JSON.parse(raw) as unknown;
-		if (typeof value !== "object" || value === null) return null;
+		if (typeof value !== "object" || value === null || Array.isArray(value)) {
+			return null;
+		}
 		const { markdown, revision, sent, updatedAt } = value as Record<
 			string,
 			unknown

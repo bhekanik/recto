@@ -390,23 +390,47 @@ function isIntrawordRun(
 }
 
 function stripStrikethroughPairs(text: string): string {
-	const positions: number[] = [];
-	for (let i = 0; i < text.length - 1; ) {
-		if (text[i] === "~" && text[i + 1] === "~" && !isEscapedAt(text, i)) {
+	const toStrip: number[] = [];
+	let openAt: number | null = null;
+	for (let i = 0; i < text.length; ) {
+		if (
+			text[i] === "\n" &&
+			(text[i + 1] === "\n" || (text[i + 1] === "\r" && text[i + 2] === "\n"))
+		) {
+			openAt = null;
+			i++;
+			continue;
+		}
+		if (
+			i < text.length - 1 &&
+			text[i] === "~" &&
+			text[i + 1] === "~" &&
+			!isEscapedAt(text, i)
+		) {
 			let end = i + 2;
 			while (end < text.length && text[end] === "~") end++;
-			if (end - i === 2) positions.push(i);
+			if (end - i === 2) {
+				const prev = i > 0 ? (text[i - 1] ?? "") : "";
+				const next = end < text.length ? (text[end] ?? "") : "";
+				const canClose = prev !== "" && !/\s/.test(prev);
+				const canOpen = next !== "" && !/\s/.test(next);
+				if (openAt !== null && canClose) {
+					toStrip.push(openAt, i);
+					openAt = null;
+				} else if (openAt === null && canOpen) {
+					openAt = i;
+				}
+			}
 			i = end;
 			continue;
 		}
 		i++;
 	}
-	const pairCount = Math.floor(positions.length / 2) * 2;
-	if (pairCount === 0) return text;
+	if (toStrip.length === 0) return text;
+	toStrip.sort((a, b) => a - b);
 	let out = "";
 	let cursor = 0;
-	for (let i = 0; i < pairCount; i++) {
-		const at = positions[i] ?? cursor;
+	for (const at of toStrip) {
 		out += text.slice(cursor, at);
 		cursor = at + 2;
 	}
@@ -488,6 +512,24 @@ function wrapInline(
 						{ from: to, to: to + 1, insert: "" },
 					],
 					selection: { anchor: from - 1, head: to - 1 },
+				});
+				view.focus();
+				return;
+			} else if (
+				before % 2 === 0 &&
+				after % 2 === 0 &&
+				lead >= 2 &&
+				trail >= 2 &&
+				lead % 2 === 0 &&
+				trail % 2 === 0 &&
+				hasInnerContent &&
+				hasUnmatchedClosingDelimiter(interior, candidate) &&
+				!hasUnmatchedClosingDelimiter(selected.slice(1, -1), candidate)
+			) {
+				const inner = selected.slice(1, -1);
+				view.dispatch({
+					changes: { from, to, insert: inner },
+					selection: { anchor: from, head: from + inner.length },
 				});
 				view.focus();
 				return;

@@ -200,7 +200,7 @@ export function useAlternatives({
 		null,
 	);
 	// Bumped after this hook commits, so the panel re-renders and re-derives.
-	const [, setRevision] = useState(0);
+	const [revision, setRevision] = useState(0);
 
 	const resolve = useCallback((): {
 		documentId: Id<"documents">;
@@ -758,6 +758,7 @@ export function useAlternatives({
 
 	return {
 		targets,
+		revision,
 		previewGroupId: preview?.groupId ?? null,
 		previewShownId: preview?.shownId ?? null,
 		writing,

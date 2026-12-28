@@ -46,26 +46,26 @@ export type StudioToolsBridgeProps = {
 
 function sameSnapshot(a: StudioToolsApi | null, b: StudioToolsApi): boolean {
 	if (!a) return false;
-	const sameWriting =
-		b.alternatives.targets === null
-			? a.alternatives.targets === null
-			: a.alternatives.writing === b.alternatives.writing ||
-				JSON.stringify(a.alternatives.writing) ===
-					JSON.stringify(b.alternatives.writing);
 	return (
 		a.ai.aiTransform.state === b.ai.aiTransform.state &&
 		a.ai.aiPopover === b.ai.aiPopover &&
 		a.ai.aiReview.state === b.ai.aiReview.state &&
+		a.ai.aiReview.ready === b.ai.aiReview.ready &&
 		a.ai.aiReview.summary === b.ai.aiReview.summary &&
 		a.ai.aiReview.error === b.ai.aiReview.error &&
 		a.ai.assistView === b.ai.assistView &&
 		a.alternatives.targets === b.alternatives.targets &&
+		a.alternatives.revision === b.alternatives.revision &&
 		a.alternatives.previewGroupId === b.alternatives.previewGroupId &&
 		a.alternatives.previewShownId === b.alternatives.previewShownId &&
-		sameWriting &&
 		a.lab.busy === b.lab.busy &&
 		a.lab.proposal === b.lab.proposal &&
-		a.lab.review === b.lab.review
+		a.lab.review === b.lab.review &&
+		a.lab.rewriteIssue === b.lab.rewriteIssue &&
+		a.lab.recallRewrites === b.lab.recallRewrites &&
+		a.lab.isCurrentRewrite === b.lab.isCurrentRewrite &&
+		a.lab.applyRewrite === b.lab.applyRewrite &&
+		a.lab.suggest === b.lab.suggest
 	);
 }
 

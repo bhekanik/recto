@@ -32,7 +32,9 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 function parseReviewSummary(value: unknown): AiReviewSummary | null {
-	if (typeof value !== "object" || value === null) return null;
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return null;
+	}
 	const row = value as Record<string, unknown>;
 	if (
 		!isFiniteNumber(row.commentsPlaced) ||
@@ -230,6 +232,7 @@ export function useAiReview(args: {
 	}
 	documentRef.current = documentId;
 	const [state, setState] = useState<AiReviewState>("idle");
+	const [ready, setReady] = useState(documentId === null);
 	const [summary, setSummary] = useState<AiReviewSummary | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
@@ -252,7 +255,9 @@ export function useAiReview(args: {
 
 	useEffect(() => {
 		let current = true;
-		recoveryReadyRef.current = documentId === null;
+		const isEmpty = documentId === null;
+		recoveryReadyRef.current = isEmpty;
+		setReady(isEmpty);
 		if (!documentId) return;
 		setState("loading");
 		void convex
@@ -281,7 +286,10 @@ export function useAiReview(args: {
 				}
 			})
 			.finally(() => {
-				if (current) recoveryReadyRef.current = true;
+				if (current) {
+					recoveryReadyRef.current = true;
+					setReady(true);
+				}
 			});
 		return () => {
 			current = false;
@@ -554,5 +562,5 @@ export function useAiReview(args: {
 		setError(UNKNOWN_REVIEW);
 	}, [acknowledgeRun, cancelRun, convex]);
 
-	return { state, summary, error, run, reset, reconcile };
+	return { state, ready, summary, error, run, reset, reconcile };
 }

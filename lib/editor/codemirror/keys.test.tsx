@@ -189,12 +189,45 @@ it("toggles italic cleanly on bold-italic, underscore-bold, and multi-span itali
 		changes: {
 			from: 0,
 			to: view.state.doc.length,
+			insert: "\\~~a~~ and ~~b~~",
+		},
+		selection: { anchor: 0, head: 16 },
+	});
+	ref.current?.runFormat("strike");
+	expect(view.state.doc.toString()).toBe("~~\\~~a~~ and b~~");
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "~~a~~ and ~~b",
+		},
+		selection: { anchor: 0, head: 13 },
+	});
+	ref.current?.runFormat("strike");
+	expect(view.state.doc.toString()).toBe("~~a and ~~b~~");
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
 			insert: "*a* and *b*",
 		},
 		selection: { anchor: 0, head: 11 },
 	});
 	ref.current?.runFormat("italic");
 	expect(view.state.doc.toString()).toBe("**a* and *b**");
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("*a* and *b*");
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "**a* and *b**",
+		},
+		selection: { anchor: 0, head: 13 },
+	});
 	ref.current?.runFormat("italic");
 	expect(view.state.doc.toString()).toBe("*a* and *b*");
 
