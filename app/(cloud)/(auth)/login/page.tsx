@@ -27,7 +27,10 @@ export default function LoginPage() {
 				</div>
 
 				<div className="flex flex-col items-center gap-[var(--space-2)]">
-					<a className="text-sm underline" href="/local">
+					<a
+						className="text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--color-ink-primary)]"
+						href="/local"
+					>
 						Open local Markdown file without signing in
 					</a>
 					<MacAppSignInNote />

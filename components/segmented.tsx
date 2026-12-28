@@ -38,7 +38,7 @@ export function Segmented<T extends string>({
 							aria-label={`${label}: ${option.label}`}
 							onClick={() => onChange(option.value)}
 							className={cn(
-								"min-h-6 flex-1 rounded-[var(--radius-sm)] px-2 py-1 text-[length:var(--text-ui-sm)] transition-colors duration-[var(--motion-instant)]",
+								"min-h-6 flex-1 whitespace-nowrap rounded-[var(--radius-sm)] px-2 py-1 text-[length:var(--text-ui-sm)] transition-colors duration-[var(--motion-instant)]",
 								active
 									? "bg-[var(--color-accent-wash)] text-[var(--color-ink-primary)]"
 									: "text-[var(--color-ink-tertiary)] hover:text-[var(--color-ink-secondary)]",

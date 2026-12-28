@@ -784,7 +784,7 @@ function StudioWorkspace() {
 	]);
 	const closeSidePanel = useCallback(() => {
 		if (sideTool === "assist") leaveAssist();
-		if (sideTool === "notes" && settings.notesPinned) toggleNotesPinned();
+		if (settings.notesPinned) toggleNotesPinned();
 		setSideTool(null);
 		setCommentDraft(null);
 		setFocusedCommentId(null);
@@ -1584,6 +1584,7 @@ function StudioWorkspace() {
 								),
 								notes: (
 									<panels.NotesPanel
+										canPin={!isMobile}
 										pinned={settings.notesPinned}
 										onTogglePin={toggleNotesPinned}
 										flags={flagState.flags}
@@ -1630,8 +1631,16 @@ function StudioWorkspace() {
 									<checkUi.CheckPanel
 										key={activeDocId}
 										isPreview={activeMode === "preview"}
+										isOpening={activeSync?.markdown === null}
 										pieceLanguage={activePieceLanguage}
-										onPieceLanguageChange={dispatchSetDocumentLanguage}
+										onPieceLanguageChange={
+											activeDocIsOwned ||
+											(sharedWithMe?.find((d) => d._id === activeDocId)
+												?.role === "suggester" &&
+												!hasShareEnded)
+												? dispatchSetDocumentLanguage
+												: undefined
+										}
 										onGoTo={goFromPanel}
 										canRewrite={activeDocIsOwned}
 										onProofread={
@@ -1655,6 +1664,11 @@ function StudioWorkspace() {
 												: runAction(id)
 										}
 										onManageKey={() => setAssistKeyOpen(true)}
+										onManageShare={
+											activeDocIsOwned
+												? () => setShareDialogOpen(true)
+												: undefined
+										}
 									/>
 								),
 							}}
@@ -1817,6 +1831,10 @@ function StudioWorkspace() {
 								onClose={() => {
 									setReviewOpen(false);
 									dispatchFocusEditor();
+								}}
+								onShare={() => {
+									setReviewOpen(false);
+									setShareDialogOpen(true);
 								}}
 							/>
 						)}

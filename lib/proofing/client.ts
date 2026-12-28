@@ -89,6 +89,10 @@ export function holdChecker(): () => void {
 	};
 }
 
+export function resetFailedChecker(): void {
+	if (!worker) workerFailed = false;
+}
+
 export function requestCheck(
 	markdown: string,
 	options: CheckOptions,

@@ -328,7 +328,7 @@ function SwitcherBody({
 				{entry.label}
 			</span>
 			<span
-				className={`shrink-0 tabular-nums text-[var(--color-ink-secondary)] ${entry.id === selected && toolsTop !== null ? "invisible min-w-28" : ""}`}
+				className={`shrink-0 tabular-nums text-[var(--color-ink-secondary)] ${entry.id === selected && toolsTop !== null ? "invisible min-w-36" : ""}`}
 			>
 				{entry.detail}
 			</span>
@@ -373,13 +373,26 @@ function SwitcherBody({
 				</div>
 			)}
 			{failed && (
-				<QueryFailed onRetry={retry}>
-					Some documents could not be searched.
-				</QueryFailed>
+				<div className="p-[var(--space-2)]">
+					<QueryFailed onRetry={retry}>
+						Some documents could not be searched.
+					</QueryFailed>
+				</div>
 			)}
 			{searching && (
-				<p role="status" className="px-4 py-2 text-sm text-muted-foreground">
+				<p
+					role="status"
+					className="px-[var(--space-4)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
+				>
 					Searching document text…
+				</p>
+			)}
+			{documents === undefined && unreadLists.length === 0 && (
+				<p
+					role="status"
+					className="px-[var(--space-4)] py-[var(--space-5)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
+				>
+					Loading documents…
 				</p>
 			)}
 			{documents &&
@@ -387,14 +400,28 @@ function SwitcherBody({
 				!failed &&
 				unreadLists.length === 0 &&
 				all.length === 0 && (
-					<p
+					<div
 						role="status"
-						className="px-[var(--space-4)] py-[var(--space-5)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
+						className="flex flex-col items-center gap-[var(--space-2)] px-[var(--space-4)] py-[var(--space-5)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]"
 					>
-						{query.trim()
-							? `No document matches "${query.trim()}".`
-							: "No documents yet."}
-					</p>
+						<p>
+							{query.trim()
+								? `No document matches "${query.trim()}".`
+								: "No documents yet."}
+						</p>
+						{query.trim() && (
+							<Button
+								size="sm"
+								variant="outline"
+								onClick={() => {
+									setQuery("");
+									inputRef.current?.focus();
+								}}
+							>
+								Clear search
+							</Button>
+						)}
+					</div>
 				)}
 			<div ref={frameRef} className="relative overflow-hidden">
 				<Command.List

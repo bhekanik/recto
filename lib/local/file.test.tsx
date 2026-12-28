@@ -118,10 +118,16 @@ it("retains source through all modes and guards a downloaded draft", async ({
 	if (!(blob instanceof Blob)) throw new Error("Missing download");
 	expect(await blob.text()).toBe("* item!");
 	expect(guarded()).toBe(true);
-	const confirm = vi.fn(() => false);
-	vi.stubGlobal("confirm", confirm);
+	expect(document.querySelectorAll("h1")).toHaveLength(1);
+	expect(document.querySelector("h1")?.textContent).toBe("draft.md");
 	choose();
-	await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+	await vi.waitFor(() =>
+		expect(document.querySelector('[role="alertdialog"]')).toBeTruthy(),
+	);
+	button("Cancel").click();
+	await vi.waitFor(() =>
+		expect(document.querySelector('[role="alertdialog"]')).toBeNull(),
+	);
 	expect(document.querySelector("article")?.textContent).toContain("item!");
 });
 
@@ -399,7 +405,7 @@ it("lets the user retry when an editor chunk fails to load and clears the error"
 
 	await vi.waitFor(() => expect(button("Try again")).toBeTruthy());
 	expect(attempts).toBe(1);
-	expect(document.querySelector('[role="status"]')?.textContent).toContain(
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain(
 		"Could not load the editor.",
 	);
 
@@ -411,7 +417,5 @@ it("lets the user retry when an editor chunk fails to load and clears the error"
 		expect(view().state.doc.toString()).toBe("Hello local\n"),
 	);
 	expect(attempts).toBe(2);
-	expect(document.querySelector('[role="status"]')?.textContent).not.toContain(
-		"Could not load the editor.",
-	);
+	expect(document.querySelector('[role="alert"]')).toBeNull();
 });

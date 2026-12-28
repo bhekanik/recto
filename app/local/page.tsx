@@ -1,8 +1,10 @@
 "use client";
 
+import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AskHost } from "@/components/ask-host";
 import { Segmented } from "@/components/segmented";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { LoadFailed } from "@/components/workspace/editor-loading";
@@ -26,6 +28,7 @@ import {
 	saveLocalFile,
 } from "@/lib/local/file";
 import { MODE_RING, type Mode, modeToLabel } from "@/lib/modes/types";
+import { askConfirm } from "@/lib/ui/ask";
 
 const LOAD_ERROR =
 	"Could not load the editor. Check your connection and try again.";
@@ -47,7 +50,12 @@ export default function LocalPage() {
 	const [file, setFile] = useState<LocalFile | null>(null);
 	const [mode, setMode] = useState<Mode>("raw");
 	const [busy, setBusy] = useState(false);
-	const [message, setMessage] = useState("");
+	const [statusMessage, setStatusMessage] = useState("");
+	const [errorMessage, setErrorMessage] = useState<{
+		text: string;
+		recovery?: "copy" | "download";
+	} | null>(null);
+	const [canPickDirect, setCanPickDirect] = useState(false);
 	const [dirty, setDirty] = useState(false);
 	const changed = useRef(false);
 	const revision = useRef(0);
@@ -61,22 +69,34 @@ export default function LocalPage() {
 	const previewModule = useLazyModule(previewPane);
 
 	useEffect(() => {
+		setCanPickDirect(typeof window.showOpenFilePicker === "function");
+	}, []);
+
+	useEffect(() => {
+		document.title = file ? `${file.name} · Recto` : "Local Markdown · Recto";
+	}, [file]);
+
+	useEffect(() => {
 		if (!file || loadAttempt < 0) return;
 		let active = true;
 		setLoadFailed(false);
-		setMessage((current) => (current === LOAD_ERROR ? "" : current));
+		setErrorMessage((current) =>
+			current?.text === LOAD_ERROR ? null : current,
+		);
 		void editorForMode(mode)
 			.load()
 			.then(() => {
 				if (!active) return;
 				setLoadFailed(false);
-				setMessage((current) => (current === LOAD_ERROR ? "" : current));
+				setErrorMessage((current) =>
+					current?.text === LOAD_ERROR ? null : current,
+				);
 				void loadEditors();
 			})
 			.catch(() => {
 				if (!active) return;
 				setLoadFailed(true);
-				setMessage(LOAD_ERROR);
+				setErrorMessage({ text: LOAD_ERROR });
 			});
 		return () => {
 			active = false;
@@ -92,7 +112,8 @@ export default function LocalPage() {
 		changed.current = true;
 		revision.current++;
 		setDirty(true);
-		setMessage("");
+		setStatusMessage("");
+		setErrorMessage(null);
 	}
 
 	function text() {
@@ -140,7 +161,12 @@ export default function LocalPage() {
 			if (
 				(revision.current !== saved.current ||
 					rich.current?.hasUnreportedEdit?.()) &&
-				!window.confirm("Discard unsaved changes and open another file?")
+				!(await askConfirm({
+					title: "Discard unsaved changes?",
+					description:
+						"Opening another file discards your unsaved edits in this tab.",
+					confirm: "Discard and open",
+				}))
 			)
 				return;
 			rich.current?.reportLastEdit();
@@ -151,12 +177,14 @@ export default function LocalPage() {
 			saved.current = revision.current;
 			setFile(next);
 			setGeneration((value) => value + 1);
-			setMessage("");
+			setStatusMessage("");
+			setErrorMessage(null);
 		} catch (error) {
 			if (!(error instanceof DOMException && error.name === "AbortError"))
-				setMessage(
-					"Could not open the file. Choose a UTF-8 Markdown file or open a copy.",
-				);
+				setErrorMessage({
+					text: "Could not open the file. Choose a UTF-8 Markdown file or open a copy.",
+					recovery: "copy",
+				});
 		} finally {
 			setBusy(false);
 		}
@@ -176,28 +204,39 @@ export default function LocalPage() {
 					new Blob([contents], { type: "text/markdown;charset=utf-8" }),
 					file.name,
 				);
-				setMessage("Check your downloads. The original file stays unchanged.");
+				setStatusMessage(
+					"Check your downloads. The original file stays unchanged.",
+				);
+				setErrorMessage(null);
 				return;
 			}
 			const saving = revision.current;
 			if (!(await saveLocalFile(file.handle, original.current, contents))) {
-				setMessage(
-					"The file changed on disk. Download a copy to keep both versions.",
-				);
+				setErrorMessage({
+					text: "The file changed on disk. Download a copy to keep both versions.",
+					recovery: "download",
+				});
 				return;
 			}
 			original.current = contents;
 			saved.current = saving;
 			if (revision.current === saving) {
 				setDirty(false);
-				setMessage("Saved on this device.");
+				setStatusMessage("Saved on this device.");
+				setErrorMessage(null);
 			}
 		} catch {
-			setMessage("Could not save the file. Try again or download a copy.");
+			setErrorMessage({
+				text: "Could not save the file. Try again or download a copy.",
+				recovery: "download",
+			});
 		} finally {
 			setBusy(false);
 		}
 	}
+
+	const liveRef = useRef({ mode, save });
+	liveRef.current = { mode, save };
 
 	useEffect(() => {
 		function leave(event: BeforeUnloadEvent) {
@@ -212,18 +251,19 @@ export default function LocalPage() {
 		function shortcut(event: KeyboardEvent) {
 			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
 				event.preventDefault();
-				void save();
+				void liveRef.current.save();
 			}
 		}
 		function format(event: Event) {
 			const { command, href } = (event as CustomEvent<FormatEventDetail>)
 				.detail;
-			if (mode === "rich") {
+			const activeMode = liveRef.current.mode;
+			if (activeMode === "rich") {
 				rich.current?.runFormat(command, { href });
 				if (rich.current?.hasUnreportedEdit?.()) rich.current.reportLastEdit();
 				return;
 			}
-			if (mode === "raw" || mode === "vim") {
+			if (activeMode === "raw" || activeMode === "vim") {
 				code.current?.runFormat(command, { href });
 			}
 		}
@@ -235,17 +275,23 @@ export default function LocalPage() {
 			window.removeEventListener("keydown", shortcut, true);
 			window.removeEventListener(FORMAT_EVENT, format);
 		};
-	});
+	}, []);
 
 	return (
 		<main className="flex h-dvh flex-col bg-background text-foreground">
-			<header className="flex flex-wrap items-center gap-3 border-b p-3 text-sm">
+			<header className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
 				<a href="/" className="font-semibold">
 					Recto
 				</a>
-				<span className="min-w-0 flex-1 truncate">
-					{file?.name ?? "Local Markdown"}
-				</span>
+				{file ? (
+					<h1 className="min-w-0 flex-1 truncate text-sm font-medium">
+						{file.name}
+					</h1>
+				) : (
+					<span className="min-w-0 flex-1 truncate text-muted-foreground">
+						Local Markdown
+					</span>
+				)}
 				{file && (
 					<Segmented
 						label="Mode"
@@ -258,51 +304,100 @@ export default function LocalPage() {
 						onChange={switchMode}
 					/>
 				)}
-				<Button disabled={busy} variant="outline" onClick={() => void open()}>
-					Open local file
-				</Button>
-				<Input
-					ref={input}
-					type="file"
-					className="hidden"
-					accept={extensions.join(",")}
-					aria-label="Open a Markdown copy"
-					onChange={(event) => {
-						const selected = event.target.files?.[0];
-						event.target.value = "";
-						if (selected) void open(selected);
-					}}
-				/>
-				{file?.handle && (
-					<Button disabled={busy} onClick={() => void save()}>
-						Save
-					</Button>
-				)}
-				{file && (
+				<div className="flex items-center gap-2">
 					<Button
+						size="sm"
 						disabled={busy}
 						variant="outline"
-						onClick={() => void save(true)}
+						onClick={() => void open()}
 					>
-						Download a copy
+						Open local file
+					</Button>
+					<Input
+						ref={input}
+						type="file"
+						className="hidden"
+						accept={extensions.join(",")}
+						aria-label="Open a Markdown copy"
+						onChange={(event) => {
+							const selected = event.target.files?.[0];
+							event.target.value = "";
+							if (selected) void open(selected);
+						}}
+					/>
+					{file?.handle && (
+						<Button size="sm" disabled={busy} onClick={() => void save()}>
+							Save
+						</Button>
+					)}
+					{file && (
+						<Button
+							size="sm"
+							disabled={busy}
+							variant="outline"
+							onClick={() => void save(true)}
+						>
+							Download a copy
+						</Button>
+					)}
+				</div>
+			</header>
+			<div className="flex flex-wrap items-center gap-2 px-3 py-1.5 text-sm text-muted-foreground">
+				<span role="status">
+					{dirty ? "Unsaved changes · " : ""}Local only
+					{statusMessage ? ` · ${statusMessage}` : ""}
+				</span>
+				{canPickDirect && (
+					<Button
+						variant="link"
+						size="sm"
+						disabled={busy}
+						onClick={() => input.current?.click()}
+					>
+						Open a copy
 					</Button>
 				)}
-			</header>
-			<div
-				className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm text-muted-foreground"
-				role="status"
-			>
-				<span>{dirty ? "Unsaved changes · " : ""}Local only</span>
-				{message}
-				<Button
-					variant="link"
-					size="sm"
-					disabled={busy}
-					onClick={() => input.current?.click()}
-				>
-					Open a copy
-				</Button>
 			</div>
+			{errorMessage && (
+				<div className="px-3 pb-2">
+					<Alert
+						variant="destructive"
+						className="flex flex-wrap items-center justify-between gap-2"
+					>
+						<AlertDescription>{errorMessage.text}</AlertDescription>
+						<div className="flex items-center gap-2">
+							{errorMessage.recovery === "copy" && (
+								<Button
+									size="sm"
+									variant="outline"
+									disabled={busy}
+									onClick={() => input.current?.click()}
+								>
+									Open a copy
+								</Button>
+							)}
+							{errorMessage.recovery === "download" && file && (
+								<Button
+									size="sm"
+									variant="outline"
+									disabled={busy}
+									onClick={() => void save(true)}
+								>
+									Download a copy
+								</Button>
+							)}
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								aria-label="Dismiss error"
+								onClick={() => setErrorMessage(null)}
+							>
+								<X aria-hidden className="size-3.5" />
+							</Button>
+						</div>
+					</Alert>
+				</div>
+			)}
 			{!file ? (
 				<section className="m-auto max-w-md space-y-4 p-6">
 					<h1 className="text-2xl font-semibold">Edit a file on this device</h1>
@@ -314,6 +409,20 @@ export default function LocalPage() {
 						Open a local file to save changes directly where your browser allows
 						it. Open a copy to keep the original unchanged.
 					</p>
+					<div className="flex flex-wrap gap-2 pt-2">
+						<Button disabled={busy} onClick={() => void open()}>
+							Open local file
+						</Button>
+						{canPickDirect && (
+							<Button
+								disabled={busy}
+								variant="outline"
+								onClick={() => input.current?.click()}
+							>
+								Open a copy
+							</Button>
+						)}
+					</div>
 				</section>
 			) : (
 				<div

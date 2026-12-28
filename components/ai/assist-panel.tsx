@@ -29,6 +29,7 @@ type AssistPanelProps = {
 	onReviewFirstChange: () => void;
 	onRun: (id: ActionId) => void;
 	onManageKey: () => void;
+	onManageShare?: () => void;
 };
 
 const UNAVAILABLE = {
@@ -57,6 +58,7 @@ export function AssistPanel({
 	onReviewFirstChange,
 	onRun,
 	onManageKey,
+	onManageShare,
 }: AssistPanelProps) {
 	const body = "flex flex-col gap-[var(--space-5)] p-[var(--space-4)]";
 	if (availability === "unknown") {
@@ -81,6 +83,16 @@ export function AssistPanel({
 				<p className="text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]">
 					{UNAVAILABLE[availability]}
 				</p>
+				{availability === "shared" && onManageShare && (
+					<Button
+						size="sm"
+						variant="outline"
+						className="self-start"
+						onClick={onManageShare}
+					>
+						Manage sharing
+					</Button>
+				)}
 			</div>
 		);
 	}
@@ -144,7 +156,8 @@ export function AssistPanel({
 							variant="outline"
 							size="sm"
 							disabled={busy}
-							aria-label={label}
+							aria-label={`${target}%, ${label.toLowerCase()}`}
+							title={label}
 							className="flex-1 font-normal"
 							onClick={() => onRun(`lab-trim-${target}`)}
 						>

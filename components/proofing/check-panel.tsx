@@ -480,6 +480,7 @@ function CheckSettings() {
 
 export function CheckPanel({
 	isPreview,
+	isOpening = false,
 	canRewrite,
 	pieceLanguage = "",
 	onPieceLanguageChange,
@@ -487,6 +488,7 @@ export function CheckPanel({
 	onGoTo,
 }: {
 	isPreview: boolean;
+	isOpening?: boolean;
 	canRewrite: boolean;
 	pieceLanguage?: string;
 	onPieceLanguageChange?: (lang: string) => void;
@@ -506,6 +508,13 @@ export function CheckPanel({
 				: VARIETY_TAGS[parsedPieceLang];
 	const issues = check?.issues ?? [];
 	const on = settings.spellcheck || settings.lint;
+	const failed = hasFailed(check);
+	const pieceLanguageDisabled = isPreview || isOpening;
+	const pieceLanguageReason = isPreview
+		? "Switch out of Preview to change this piece's language."
+		: isOpening
+			? "Opening this draft…"
+			: null;
 	const note = check?.stats
 		? engineNote(check.engine, settings.spellcheck)
 		: null;
@@ -513,8 +522,10 @@ export function CheckPanel({
 		? "Find spelling mistakes, grammar slips and hard sentences, and fix them one by one. Your text stays on this device."
 		: isPreview
 			? "Preview is for reading. Switch to rich text, Markdown or Vim to check the draft."
-			: hasFailed(check)
-				? "The writing check failed. Edit the draft to try again."
+			: failed
+				? check?.retry
+					? "The writing check failed."
+					: "The writing check failed. Edit the draft to try again."
 				: !check?.stats
 					? "Checking…"
 					: issues.length === 0
@@ -558,7 +569,10 @@ export function CheckPanel({
 						<NativeSelect
 							id={`${id}-piece-language`}
 							size="sm"
-							disabled={isPreview}
+							disabled={pieceLanguageDisabled}
+							aria-describedby={
+								pieceLanguageReason ? `${id}-piece-language-note` : undefined
+							}
 							value={pieceSelectValue}
 							onChange={(event) => onPieceLanguageChange(event.target.value)}
 						>
@@ -577,6 +591,11 @@ export function CheckPanel({
 								</NativeSelectOption>
 							)}
 						</NativeSelect>
+						{pieceLanguageReason && (
+							<p id={`${id}-piece-language-note`} className={quiet}>
+								{pieceLanguageReason}
+							</p>
+						)}
 					</div>
 				)}
 				<div className="flex flex-col gap-[var(--space-1)]">
@@ -617,6 +636,19 @@ export function CheckPanel({
 				{!on && !isPreview && (
 					<Button size="sm" className="self-start" onClick={checkDraft}>
 						Check this draft
+					</Button>
+				)}
+				{on && !isPreview && failed && check?.retry && (
+					<Button
+						size="sm"
+						variant="outline"
+						className="self-start"
+						onClick={() => {
+							check.retry?.();
+							statusRef.current?.focus();
+						}}
+					>
+						Try again
 					</Button>
 				)}
 				{issues.length > 0 && (

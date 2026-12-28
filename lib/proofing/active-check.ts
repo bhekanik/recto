@@ -18,6 +18,7 @@ export type ActiveCheck = {
 	engine: EngineState;
 	surface: CheckSurface | null;
 	beforeFix: () => void;
+	retry?: () => void;
 };
 
 export type OpenIssue = {

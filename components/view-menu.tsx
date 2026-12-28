@@ -45,62 +45,72 @@ export function ViewMenu({
 
 export function StatusDisplay(state: ViewMenuState) {
 	const display = state.settings;
+	if (display.compactStatusBar) return null;
+	const pct = Math.round(display.readingScale * 100);
+	const atMin = display.readingScale <= READING_SCALE_MIN;
+	const atMax = display.readingScale >= READING_SCALE_MAX;
 	return (
-		<>
-			<div
-				className={
-					display.compactStatusBar
-						? "hidden sm:block"
-						: "hidden sm:block lg:hidden"
+		<div
+			role="toolbar"
+			aria-label="Display controls"
+			className="hidden lg:flex items-center"
+		>
+			<Button
+				variant="ghost"
+				size="sm"
+				aria-label={
+					display.readingFont === "serif"
+						? "Serif, switch to sans-serif"
+						: "Sans, switch to serif"
 				}
+				title={
+					display.readingFont === "serif"
+						? "Switch to sans-serif"
+						: "Switch to serif"
+				}
+				onClick={display.toggleReadingFont}
 			>
-				<ViewMenu {...state} label="Display settings" />
-			</div>
-			{!display.compactStatusBar && (
-				<div
-					role="toolbar"
-					aria-label="Display controls"
-					className="hidden lg:flex items-center"
-				>
-					<Button variant="ghost" size="sm" onClick={display.toggleReadingFont}>
-						{display.readingFont === "serif" ? "Serif" : "Sans"}
-					</Button>
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						disabled={display.readingScale <= READING_SCALE_MIN}
-						aria-label="Zoom out"
-						onClick={display.zoomOut}
-					>
-						<Minus aria-hidden />
-					</Button>
-					<Button
-						variant="ghost"
-						size="sm"
-						aria-label="Reset zoom"
-						onClick={display.zoomReset}
-					>
-						{Math.round(display.readingScale * 100)}%
-					</Button>
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						disabled={display.readingScale >= READING_SCALE_MAX}
-						aria-label="Zoom in"
-						onClick={display.zoomIn}
-					>
-						<Plus aria-hidden />
-					</Button>
-					<Button
-						variant="ghost"
-						size="sm"
-						aria-pressed={display.showsSheet}
-						onClick={display.toggleSheet}
-					>
-						Page sheet
-					</Button>
-				</div>
-			)}
-		</>
+				{display.readingFont === "serif" ? "Serif" : "Sans"}
+			</Button>
+			<Button
+				variant="ghost"
+				size="icon-sm"
+				disabled={atMin}
+				aria-label="Decrease text size"
+				title={atMin ? "Minimum text size" : "Decrease text size"}
+				onClick={display.zoomOut}
+			>
+				<Minus aria-hidden />
+			</Button>
+			<Button
+				variant="ghost"
+				size="sm"
+				aria-label={`${pct}%, reset text size`}
+				title="Reset text size"
+				onClick={display.zoomReset}
+			>
+				{pct}%
+			</Button>
+			<Button
+				variant="ghost"
+				size="icon-sm"
+				disabled={atMax}
+				aria-label="Increase text size"
+				title={atMax ? "Maximum text size" : "Increase text size"}
+				onClick={display.zoomIn}
+			>
+				<Plus aria-hidden />
+			</Button>
+			<Button
+				variant="ghost"
+				size="sm"
+				aria-pressed={display.showsSheet}
+				title={display.showsSheet ? "Hide page sheet" : "Show page sheet"}
+				className="aria-pressed:bg-[var(--color-accent-wash)] aria-pressed:text-[var(--color-ink-primary)]"
+				onClick={display.toggleSheet}
+			>
+				Page sheet
+			</Button>
+		</div>
 	);
 }

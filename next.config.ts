@@ -62,7 +62,7 @@ const nextConfig: NextConfig = {
 					key: "Content-Security-Policy",
 					value:
 						CONTENT_POLICY +
-						"; img-src data: blob:; media-src data: blob:; frame-src 'none'",
+						"; img-src 'self' data: blob:; media-src data: blob:; frame-src 'none'",
 				},
 			],
 		},

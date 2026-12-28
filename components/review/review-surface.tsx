@@ -43,6 +43,7 @@ type ReviewSurfaceProps = {
 	documentId: Id<"documents">;
 	open: boolean;
 	onClose: () => void;
+	onShare?: () => void;
 	/** Takes the focus on close when the control that opened this is gone. */
 	returnFocusTo?: RefObject<HTMLElement | null>;
 };
@@ -77,6 +78,7 @@ export function ReviewSurface({
 	documentId,
 	open,
 	onClose,
+	onShare,
 	returnFocusTo,
 }: ReviewSurfaceProps) {
 	const branchList = useLiveQuery(
@@ -194,20 +196,33 @@ export function ReviewSurface({
 					>
 						<GitBranch aria-hidden className="size-3.5" /> Review suggestions
 					</h2>
-					<button
-						type="button"
+					<Button
+						variant="ghost"
+						size="icon-sm"
 						onClick={onClose}
 						aria-label="Close review"
-						className="text-[var(--color-ink-tertiary)] transition-colors hover:text-[var(--color-ink-primary)]"
+						className="text-[var(--color-ink-tertiary)] hover:text-[var(--color-ink-primary)]"
 					>
 						<X aria-hidden className="size-4" />
-					</button>
+					</Button>
 				</div>
 
 				<div className="min-h-0 flex-1 overflow-y-auto px-[var(--space-2)] py-[var(--space-2)]">
 					{error && (
-						<Alert variant="destructive" className="mb-[var(--space-2)]">
+						<Alert
+							variant="destructive"
+							className="mb-[var(--space-2)] flex items-start justify-between gap-[var(--space-2)]"
+						>
 							<AlertDescription>{error}</AlertDescription>
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								aria-label="Dismiss error"
+								onClick={() => setError(null)}
+								className="-mr-1 -mt-1 shrink-0"
+							>
+								<X aria-hidden className="size-3.5" />
+							</Button>
 						</Alert>
 					)}
 					{!branches?.length && branchList.error ? (
@@ -219,9 +234,14 @@ export function ReviewSurface({
 							Loading…
 						</p>
 					) : branches.length === 0 ? (
-						<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
-							No open suggestions. Share this draft to collect feedback.
-						</p>
+						<div className="flex flex-col items-center gap-[var(--space-2)] px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
+							<p>No open suggestions. Share this draft to collect feedback.</p>
+							{onShare && (
+								<Button size="sm" variant="outline" onClick={onShare}>
+									Share this draft
+								</Button>
+							)}
+						</div>
 					) : (
 						<ul className="flex flex-col gap-[var(--space-2)]">
 							{branches.map((branch) => (
@@ -377,9 +397,10 @@ function BranchDiff({
 
 	const acceptedCount = accepted.size;
 	const allAccepted = hunkCount > 0 && acceptedCount === hunkCount;
+	const nothingSelected = perHunk && acceptedCount === 0;
 
 	const handlePrimaryAccept = useCallback(() => {
-		if (!diff) return;
+		if (!diff || nothingSelected) return;
 		if (!perHunk || (allAccepted && !diff.hasConflicts)) {
 			onAccept(diff.reviewed);
 			return;
@@ -392,6 +413,7 @@ function BranchDiff({
 		});
 	}, [
 		diff,
+		nothingSelected,
 		perHunk,
 		allAccepted,
 		conflicts,
@@ -480,30 +502,47 @@ function BranchDiff({
 				)}
 			</section>
 
-			<div className="flex shrink-0 items-center justify-end gap-[var(--space-2)] border-t border-[var(--color-line)] px-[var(--space-3)] py-[var(--space-2)]">
-				{perHunk && (
-					<span className="mr-auto text-[0.6875rem] text-[var(--color-ink-tertiary)]">
-						{acceptedCount} of {hunkCount} accepted
-					</span>
+			<div className="flex flex-col gap-[var(--space-1)] border-t border-[var(--color-line)] px-[var(--space-3)] py-[var(--space-2)]">
+				{nothingSelected && (
+					<p className="text-[0.6875rem] text-[var(--color-ink-tertiary)]">
+						Select at least one change, or choose Reject.
+					</p>
 				)}
-				<Button variant="ghost" size="sm" disabled={pending} onClick={onReject}>
-					<X aria-hidden className="size-3.5" /> Reject
-				</Button>
-				<Button
-					size="sm"
-					disabled={
-						pending || !diff?.mergeable || (!perHunk && diff.hasConflicts)
-					}
-					onClick={handlePrimaryAccept}
-					title={
-						perHunk && !allAccepted
-							? "Merge the accepted changes; discard the rest"
-							: "Accept all changes"
-					}
-				>
-					<Check aria-hidden className="size-3.5" />{" "}
-					{perHunk && !allAccepted ? `Accept ${acceptedCount}` : "Accept all"}
-				</Button>
+				<div className="flex shrink-0 items-center justify-end gap-[var(--space-2)]">
+					{perHunk && (
+						<span className="mr-auto text-[0.6875rem] text-[var(--color-ink-tertiary)]">
+							{acceptedCount} of {hunkCount} accepted
+						</span>
+					)}
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={pending}
+						onClick={onReject}
+					>
+						<X aria-hidden className="size-3.5" /> Reject
+					</Button>
+					<Button
+						size="sm"
+						disabled={
+							pending ||
+							!diff?.mergeable ||
+							(!perHunk && diff.hasConflicts) ||
+							nothingSelected
+						}
+						onClick={handlePrimaryAccept}
+						title={
+							nothingSelected
+								? "Select at least one change, or choose Reject"
+								: perHunk && !allAccepted
+									? "Merge the accepted changes; discard the rest"
+									: "Accept all changes"
+						}
+					>
+						<Check aria-hidden className="size-3.5" />{" "}
+						{perHunk && !allAccepted ? `Accept ${acceptedCount}` : "Accept all"}
+					</Button>
+				</div>
 			</div>
 		</div>
 	);
@@ -568,6 +607,11 @@ function DiffRunsToggleInline({
 				type="button"
 				onClick={onToggleGranularity}
 				disabled={wordsUnavailable}
+				title={
+					wordsUnavailable
+						? "Too many changes to compare word by word"
+						: undefined
+				}
 				className="transition-colors enabled:hover:text-[var(--color-ink-primary)] disabled:opacity-50"
 			>
 				{granularity === "word" ? "Word" : "Line"} diff
