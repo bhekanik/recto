@@ -91,8 +91,7 @@ export function CommentsPanel({
 	const submittingRef = useRef(false);
 
 	const draftRef = useRef<HTMLTextAreaElement | null>(null);
-	// Per-comment DOM nodes, so a clicked highlight can scroll its panel row into
-	// view and flash it.
+	const replyTriggersRef = useRef(new Map<string, HTMLButtonElement>());
 	const commentNodesRef = useRef(new Map<string, HTMLLIElement>());
 
 	// Focus the composer the moment a selection is captured for a new comment.
@@ -202,6 +201,14 @@ export function CommentsPanel({
 		}
 	}, [addComment, documentId, draft, draftBody, onClearDraft]);
 
+	const closeReply = useCallback((parentId: Id<"comments">) => {
+		setReplyTo(null);
+		setReplyBody("");
+		requestAnimationFrame(() => {
+			replyTriggersRef.current.get(parentId)?.focus();
+		});
+	}, []);
+
 	const submitReply = useCallback(
 		async (parentId: Id<"comments">, anchor: CommentAnchor) => {
 			const body = replyBody.trim();
@@ -274,7 +281,7 @@ export function CommentsPanel({
 							disabled={pending || !draftBody.trim()}
 							onClick={() => void submitDraft()}
 						>
-							Comment
+							{pending ? "Posting…" : "Comment"}
 						</Button>
 					</div>
 				</div>
@@ -327,7 +334,6 @@ export function CommentsPanel({
 												<CommentItem
 													comment={reply}
 													canModerate={canModerate(reply)}
-													onToggleResolved={() => toggleResolved(reply)}
 													onDelete={() => void deleteComment(reply, 0)}
 												/>
 											</li>
@@ -348,8 +354,7 @@ export function CommentsPanel({
 												}
 												if (e.key === "Escape") {
 													e.stopPropagation();
-													setReplyTo(null);
-													setReplyBody("");
+													closeReply(root._id);
 												}
 											}}
 											rows={2}
@@ -363,10 +368,7 @@ export function CommentsPanel({
 											<Button
 												variant="ghost"
 												size="sm"
-												onClick={() => {
-													setReplyTo(null);
-													setReplyBody("");
-												}}
+												onClick={() => closeReply(root._id)}
 											>
 												Cancel
 											</Button>
@@ -375,12 +377,16 @@ export function CommentsPanel({
 												disabled={pending || !replyBody.trim()}
 												onClick={() => void submitReply(root._id, root.anchor)}
 											>
-												Reply
+												{pending ? "Posting…" : "Reply"}
 											</Button>
 										</div>
 									</div>
 								) : (
 									<button
+										ref={(node) => {
+											if (node) replyTriggersRef.current.set(root._id, node);
+											else replyTriggersRef.current.delete(root._id);
+										}}
 										type="button"
 										onClick={() => {
 											setReplyTo(root._id);
@@ -405,7 +411,7 @@ type CommentItemProps = {
 	comment: CommentRow;
 	canModerate: boolean;
 	onJump?: () => void;
-	onToggleResolved: () => void;
+	onToggleResolved?: () => void;
 	onDelete: () => void;
 };
 
@@ -435,19 +441,21 @@ function CommentItem({
 				</div>
 				{canModerate && (
 					<div className="flex shrink-0 items-center gap-0.5">
-						<button
-							type="button"
-							onClick={onToggleResolved}
-							aria-label={comment.resolved ? "Reopen" : "Resolve"}
-							title={comment.resolved ? "Reopen" : "Resolve"}
-							className="flex size-6 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-ink-tertiary)] transition-colors hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-ink-primary)]"
-						>
-							{comment.resolved ? (
-								<RotateCcw aria-hidden className="size-3.5" />
-							) : (
-								<Check aria-hidden className="size-3.5" />
-							)}
-						</button>
+						{onToggleResolved && (
+							<button
+								type="button"
+								onClick={onToggleResolved}
+								aria-label={comment.resolved ? "Reopen" : "Resolve"}
+								title={comment.resolved ? "Reopen" : "Resolve"}
+								className="flex size-6 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-ink-tertiary)] transition-colors hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-ink-primary)]"
+							>
+								{comment.resolved ? (
+									<RotateCcw aria-hidden className="size-3.5" />
+								) : (
+									<Check aria-hidden className="size-3.5" />
+								)}
+							</button>
+						)}
 						<button
 							type="button"
 							onClick={onDelete}

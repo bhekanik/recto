@@ -10,6 +10,7 @@ const addFlagAction = ACTIONS.find((action) => action.id === "add-flag");
 const ADD_FLAG_CHORD = addFlagAction ? shortcutHint(addFlagAction) : "";
 
 type NotesPanelProps = {
+	canPin?: boolean;
 	pinned: boolean;
 	onTogglePin: () => void;
 	flags: Flag[];
@@ -19,6 +20,7 @@ type NotesPanelProps = {
 
 /** The writer's flags in document order. */
 export function NotesPanel({
+	canPin = true,
 	pinned,
 	onTogglePin,
 	flags,
@@ -27,14 +29,17 @@ export function NotesPanel({
 }: NotesPanelProps) {
 	return (
 		<div className="px-[var(--space-2)] py-[var(--space-2)]">
-			<Button
-				variant="ghost"
-				size="sm"
-				aria-pressed={pinned}
-				onClick={onTogglePin}
-			>
-				{pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}Keep notes open
-			</Button>
+			{canPin && (
+				<Button
+					variant="ghost"
+					size="sm"
+					aria-pressed={pinned}
+					className="aria-pressed:bg-[var(--color-accent-wash)] aria-pressed:text-[var(--color-ink-primary)]"
+					onClick={onTogglePin}
+				>
+					{pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}Keep notes open
+				</Button>
+			)}
 			{flags.length === 0 ? (
 				<p className="px-[var(--space-2)] py-[var(--space-4)] text-center text-[length:var(--text-ui-sm)] text-[var(--color-ink-tertiary)]">
 					Nothing flagged. Press {ADD_FLAG_CHORD} while writing to leave a note

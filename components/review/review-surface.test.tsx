@@ -252,4 +252,40 @@ describe("the review surface", () => {
 		await render(false);
 		expect(document.activeElement).toBe(list);
 	});
+
+	it("disables Accept 0 in per-hunk mode with helper text and lets the owner dismiss errors", async () => {
+		await show({ word: [], line: [] }, false, "One and theirs.");
+		await press("Review each change");
+		await press("Reject change 1");
+		await press("Reject change 2");
+
+		const acceptZero = [...document.querySelectorAll("button")].find(
+			(b) => b.textContent?.trim() === "Accept 0",
+		);
+		expect(acceptZero?.hasAttribute("disabled")).toBe(true);
+		expect(document.body.textContent).toContain(
+			"Select at least one change, or choose Reject.",
+		);
+		await act(async () => acceptZero?.click());
+		expect(convex.mutate).not.toHaveBeenCalled();
+	});
+
+	it("offers Share this draft in the empty state when onShare is provided", async () => {
+		convex.branches = [];
+		const onShare = vi.fn();
+		const host = document.body.appendChild(document.createElement("div"));
+		root = createRoot(host);
+		await act(async () =>
+			root?.render(
+				<ReviewSurface
+					documentId={"doc" as Id<"documents">}
+					open
+					onClose={vi.fn()}
+					onShare={onShare}
+				/>,
+			),
+		);
+		await press("Share this draft");
+		expect(onShare).toHaveBeenCalledTimes(1);
+	});
 });

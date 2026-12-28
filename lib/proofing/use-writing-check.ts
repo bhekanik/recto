@@ -7,7 +7,7 @@ import type { CheckSource, CheckSurface } from "@/lib/editor/checks";
 import { EDITOR_CHANGE_EVENT } from "@/lib/events";
 import type { StudioSettings } from "@/lib/studio/settings-schema";
 import { publishCheck } from "./active-check";
-import { holdChecker, requestCheck } from "./client";
+import { holdChecker, requestCheck, resetFailedChecker } from "./client";
 import { dismissalsKey, useDismissed } from "./dismissed";
 import type { CheckOptions, CheckResult } from "./types";
 import { resolveDocumentLanguage } from "./variety";
@@ -179,6 +179,16 @@ export function useWritingCheck({
 	}, [checked, issues, check]);
 
 	const commit = useCallback(() => live.current.beforeFix(), []);
+	const retryCheck = useCallback(() => {
+		generation.current += 1;
+		inFlight.current = false;
+		queued.current = false;
+		check.cancel();
+		resetFailedChecker();
+		setChecked(null);
+		check();
+		check.flush();
+	}, [check]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: another editor means another surface to correct
 	useEffect(() => {
 		if (!isActive || !running || !documentId) return;
@@ -191,6 +201,7 @@ export function useWritingCheck({
 			engine: checked?.result.engine ?? "loading",
 			surface: live.current.getSurface(),
 			beforeFix: commit,
+			retry: retryCheck,
 		});
 	}, [
 		isActive,
@@ -202,6 +213,7 @@ export function useWritingCheck({
 		hiddenCount,
 		checked,
 		commit,
+		retryCheck,
 	]);
 
 	useEffect(() => {

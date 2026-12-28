@@ -75,7 +75,7 @@ function Group({
 	children: React.ReactNode;
 }) {
 	return (
-		<section className="flex flex-col gap-[var(--space-1)] border-t border-[var(--color-line)] pt-[var(--space-3)] first:border-t-0 first:pt-0">
+		<section className="flex flex-col gap-[var(--space-1)] border-t border-[var(--color-line)] pt-[var(--space-2)] first:border-t-0 first:pt-0">
 			<h2 className="mb-[var(--space-1)] text-[length:var(--text-ui-sm)] font-medium text-[var(--color-ink-tertiary)]">
 				{title}
 			</h2>
@@ -94,6 +94,9 @@ export function ViewMenuContent({
 	onClose,
 }: ViewMenuState & { onClose: () => void }) {
 	const defaultLanguageId = useId();
+	const pct = Math.round(settings.readingScale * 100);
+	const atMin = settings.readingScale <= READING_SCALE_MIN;
+	const atMax = settings.readingScale >= READING_SCALE_MAX;
 	const leave = (id: ActionId) => {
 		onClose();
 		onRun(id);
@@ -117,7 +120,7 @@ export function ViewMenuContent({
 		<PopoverContent
 			align="end"
 			aria-label="View options"
-			className="max-h-[calc(100dvh-4rem)] w-80 max-w-[calc(100vw-1rem)] gap-[var(--space-3)] overflow-y-auto border border-[var(--color-line)] bg-[var(--color-bg-raised)] p-[var(--space-4)] text-[length:var(--text-ui-sm)]"
+			className="max-h-[calc(100dvh-4rem)] w-80 max-w-[calc(100vw-1rem)] gap-[var(--space-2)] overflow-y-auto border border-[var(--color-line)] bg-[var(--color-bg-raised)] p-[var(--space-3)] text-[length:var(--text-ui-sm)]"
 		>
 			<Group title="Page">
 				<Segmented
@@ -152,7 +155,8 @@ export function ViewMenuContent({
 						variant="ghost"
 						size="icon-sm"
 						aria-label="Decrease text size"
-						disabled={settings.readingScale <= READING_SCALE_MIN}
+						title={atMin ? "Minimum text size" : "Decrease text size"}
+						disabled={atMin}
 						onClick={settings.zoomOut}
 					>
 						<Minus aria-hidden />
@@ -160,17 +164,19 @@ export function ViewMenuContent({
 					<Button
 						variant="ghost"
 						size="sm"
-						aria-label={`Text size ${Math.round(settings.readingScale * 100)}%. Reset`}
+						aria-label={`${pct}%, reset text size`}
+						title="Reset text size"
 						className="min-w-12 font-normal tabular-nums"
 						onClick={settings.zoomReset}
 					>
-						{Math.round(settings.readingScale * 100)}%
+						{pct}%
 					</Button>
 					<Button
 						variant="ghost"
 						size="icon-sm"
 						aria-label="Increase text size"
-						disabled={settings.readingScale >= READING_SCALE_MAX}
+						title={atMax ? "Maximum text size" : "Increase text size"}
+						disabled={atMax}
 						onClick={settings.zoomIn}
 					>
 						<Plus aria-hidden />
@@ -234,16 +240,17 @@ export function ViewMenuContent({
 					checked={settings.lint}
 					onChange={() => onRun("toggle-lint")}
 				/>
-				<div className="flex min-h-7 items-center gap-[var(--space-2)] pt-[var(--space-1)]">
+				<div className="flex min-h-7 items-center justify-between gap-[var(--space-2)] pt-[var(--space-1)]">
 					<Label
 						htmlFor={defaultLanguageId}
-						className="flex-1 font-normal text-[var(--color-ink-primary)]"
+						className="shrink-0 whitespace-nowrap font-normal text-[var(--color-ink-primary)]"
 					>
 						Default language
 					</Label>
 					<NativeSelect
 						id={defaultLanguageId}
 						size="sm"
+						className="min-w-0 max-w-44"
 						value={settings.englishVariety}
 						onChange={(event) =>
 							settings.setEnglishVariety(
@@ -265,11 +272,13 @@ export function ViewMenuContent({
 			</Group>
 
 			<Group title="Window">
-				<Row
-					label="Compact status bar"
-					checked={settings.compactStatusBar}
-					onChange={settings.toggleCompactStatusBar}
-				/>
+				<div className="hidden lg:block">
+					<Row
+						label="Compact status bar"
+						checked={settings.compactStatusBar}
+						onChange={settings.toggleCompactStatusBar}
+					/>
+				</div>
 				<Row
 					label="Page sheet"
 					checked={settings.showsSheet}
