@@ -578,3 +578,74 @@ it("keeps documents.list under 256 KiB and searchOwnedDocuments complete across 
 		});
 	expect(found).toEqual({ ids: [docIds[79]], complete: true });
 });
+
+it("stops cleanly before stale unindexedIds when already-seen accented hits exhaust read room", async () => {
+	const t = limitedBackend({ bytesRead: 2_200_000 });
+	await t.run(async (ctx) => {
+		await ctx.db.insert("migrationProgress", {
+			name: SUMMARY_BACKFILL,
+			cursor: 0,
+			done: true,
+			updatedAt: 1,
+		});
+	});
+
+	const titleIds: Id<"documents">[] = [];
+	for (let i = 0; i < 4; i++) {
+		const tokens = `café ${Array.from(
+			{ length: 2_000 },
+			(_, k) => `résumé_${i}_${k}_crème`,
+		).join(" ")}`;
+		const id = await t.run(async (ctx) => {
+			const inserted = await ctx.db.insert("documents", {
+				userId: OWNER.subject,
+				title: `Café ${i}`,
+				titleMode: "manual",
+				markdown: tokens,
+				wordCount: 2_001,
+				currentNodeId: "root",
+				markdownHeadNodeId: "root",
+				rootNodeId: "root",
+				createdAt: i,
+				updatedAt: i,
+			});
+			const doc = await ctx.db.get(inserted);
+			if (doc) await syncDocumentSummary(ctx, doc);
+			return inserted;
+		});
+		titleIds.push(id);
+	}
+
+	await t.run(async (ctx) => {
+		const staleId = await ctx.db.insert("documents", {
+			userId: OWNER.subject,
+			title: "Unrelated stale draft",
+			titleMode: "manual",
+			markdown: "stale body",
+			wordCount: 2,
+			currentNodeId: "root",
+			markdownHeadNodeId: "older-node",
+			rootNodeId: "root",
+			createdAt: 10,
+			updatedAt: 10,
+		});
+		await ctx.db.insert("docNodes", {
+			documentId: staleId,
+			nodeId: "root",
+			parentNodeId: null,
+			patch: JSON.stringify({ from: 0, to: 0, insert: "fresh body" }),
+			snapshot: "fresh body",
+			selection: null,
+			origin: "device",
+			createdAt: 10,
+		});
+		const doc = await ctx.db.get(staleId);
+		if (doc) await syncDocumentSummary(ctx, doc);
+	});
+
+	const result = await t
+		.withIdentity(OWNER)
+		.query(api.review.searchOwnedDocuments, { text: "cafe" });
+	expect(result.complete).toBe(false);
+	expect(new Set(result.ids)).toEqual(new Set(titleIds));
+});

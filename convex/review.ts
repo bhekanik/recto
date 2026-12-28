@@ -517,16 +517,13 @@ export const searchOwnedDocuments = query({
 			let queryHits = 0;
 			for await (const hit of hits) {
 				queryHits++;
-				if (
-					(checked > 0 || queryHits > 1) &&
-					!(await hasReadRoom(ctx, LIST_READ_RESERVE))
-				) {
+				if (checked && !(await hasReadRoom(ctx, LIST_READ_RESERVE))) {
 					complete = false;
 					break;
 				}
+				checked++;
 				if (seen.has(hit.documentId)) continue;
 				seen.add(hit.documentId);
-				checked++;
 				const doc = await ctx.db.get(hit.documentId);
 				if (doc && doc.userId === userId) {
 					if (!(await checkDocument(doc, checked))) break;
