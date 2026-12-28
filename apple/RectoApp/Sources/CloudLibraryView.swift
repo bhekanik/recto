@@ -103,9 +103,8 @@ struct CloudLibraryView: View {
                 if search.isAwaitingResults(for: searchQuery) {
                     let query = searchQuery
                     submitTask = Task {
-                        await search.run(documents: model.documents, query: query, debounce: .zero)
-                        guard !Task.isCancelled, searchQuery == query else { return }
-                        let current = search.displayedGroups(documents: model.documents, query: query)
+                        guard let current = await search.run(documents: model.documents, query: query, debounce: .zero),
+                              !Task.isCancelled, searchQuery == query else { return }
                         let currentShared = (model.guests?.documents ?? []).filter {
                             query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
                         }

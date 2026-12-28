@@ -35,7 +35,7 @@ enum LibraryGroups {
         var order: [String] = []
         var buckets: [String: [DocumentRecord]] = [:]
         for document in matching {
-            if Task.isCancelled { return [] }
+            if !words.isEmpty, Task.isCancelled { return [] }
             let title = bucket(for: Date(timeIntervalSince1970: document.updatedAt / 1000), now: now, calendar: calendar)
             if buckets[title] == nil { order.append(title) }
             buckets[title, default: []].append(document)
@@ -156,25 +156,27 @@ final class LibrarySearchModel {
         resolvedQuery = ""
     }
 
+    @discardableResult
     func run(
         documents: [DocumentRecord],
         query: String,
         debounce: Duration = .milliseconds(150),
         now: Date = .now,
         calendar: Calendar = .current
-    ) async {
+    ) async -> [LibraryGroups.Group]? {
+        guard !Task.isCancelled else { return nil }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             clearIfEmpty(query, documents: documents)
-            return
+            return unfilteredGroups
         }
         generation &+= 1
         let ticket = generation
         if debounce > .zero {
             do { try await Task.sleep(for: debounce) }
-            catch { return }
+            catch { return nil }
         }
-        guard !Task.isCancelled, generation == ticket else { return }
+        guard !Task.isCancelled, generation == ticket else { return nil }
         let worker = Task.detached(priority: .userInitiated) {
             LibraryGroups.groups(documents, matching: trimmed, now: now, calendar: calendar)
         }
@@ -183,8 +185,9 @@ final class LibrarySearchModel {
         } onCancel: {
             worker.cancel()
         }
-        guard !Task.isCancelled, generation == ticket else { return }
+        guard !Task.isCancelled, !worker.isCancelled, generation == ticket else { return nil }
         groups = computed
         resolvedQuery = trimmed
+        return computed
     }
 }
