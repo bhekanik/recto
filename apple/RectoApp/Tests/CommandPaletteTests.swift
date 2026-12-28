@@ -869,6 +869,65 @@ struct CommandPaletteControllerTests {
         #expect(pasteboard.string(forType: .string) == "# Title\n\nbody", "the Markdown source rides along")
     }
 
+    @Test("piece-lang actions surface errors instead of dropping them")
+    func pieceLanguageFailureSurfacesError() async throws {
+        var presented: [(headline: String, message: String)] = []
+        let settings = settings()
+        let controller = CommandPaletteController(
+            settings: settings,
+            editors: EditorHostRegistry(),
+            pasteboard: pasteboard,
+            presentError: { headline, message in presented.append((headline, message)) }
+        )
+
+        let detached = EditorHostController(settings: settings)
+        #expect(controller.perform("piece-lang-british", editor: detached, library: PaletteLibrary()))
+        try await waitUntil("the detached piece-language error to surface") { presented.count == 1 }
+        try #require(presented.count == 1)
+        #expect(presented[0].headline == "Couldn’t update the piece language.")
+        #expect(presented[0].message == "The document is no longer open.")
+
+        let mounted = try await mount("Colour of the sky.\n", id: "palette-piece-lang-error")
+        defer { mounted.window.close() }
+        let mountedController = CommandPaletteController(
+            settings: mounted.settings,
+            editors: mounted.registry,
+            pasteboard: pasteboard,
+            presentError: { headline, message in presented.append((headline, message)) }
+        )
+        mounted.textView.setMarkedText(
+            "a",
+            selectedRange: NSRange(location: 0, length: 1),
+            replacementRange: NSRange(location: 0, length: 0)
+        )
+        #expect(mountedController.perform("piece-lang-american", editor: mounted.chrome, library: PaletteLibrary()))
+        try await waitUntil("the marked-text piece-language error to surface") { presented.count == 2 }
+        try #require(presented.count == 2)
+        #expect(presented[1].headline == "Couldn’t update the piece language.")
+        #expect(presented[1].message == "The draft changed. Choose the language again.")
+
+        mounted.textView.unmarkText()
+        #expect(mountedController.perform("piece-lang-british", editor: mounted.chrome, library: PaletteLibrary()))
+        try await waitUntil("the piece language header to update") {
+            mounted.chrome.markdown?.contains("lang: en-GB") == true
+        }
+        #expect(presented.count == 2)
+
+        let preview = try await mount("Colour of the sky.\n", id: "palette-piece-lang-preview", presentation: .preview)
+        defer { preview.window.close() }
+        let previewController = CommandPaletteController(
+            settings: preview.settings,
+            editors: preview.registry,
+            pasteboard: pasteboard,
+            presentError: { headline, message in presented.append((headline, message)) }
+        )
+        #expect(previewController.perform("piece-lang-canadian", editor: preview.chrome, library: PaletteLibrary()))
+        try await waitUntil("the read-only piece-language error to surface") { presented.count == 3 }
+        try #require(presented.count == 3)
+        #expect(presented[2].headline == "Couldn’t update the piece language.")
+        #expect(presented[2].message == "")
+    }
+
     // MARK: - Harness
 
     /// Polls the main queue until `condition` holds; the heading finder and
@@ -906,11 +965,12 @@ struct CommandPaletteControllerTests {
         let settings: StudioSettings
         let chrome: EditorHostController
         let storage: RectoTextStorage
+        var presentation: Presentation = .rich
 
         var body: some View {
             RectoEditorView(
                 storage: storage,
-                styler: settings.styler(presentation: .rich),
+                styler: settings.styler(presentation: presentation),
                 onAttach: chrome.attach,
                 writingController: chrome.writingController
             )
@@ -918,13 +978,15 @@ struct CommandPaletteControllerTests {
         }
     }
 
-    private func mount(_ markdown: String, id: String) async throws -> Mounted {
+    private func mount(_ markdown: String, id: String, presentation: Presentation = .rich) async throws -> Mounted {
         _ = NSApplication.shared
         let settings = settings()
         let registry = EditorHostRegistry()
         let chrome = EditorHostController(settings: settings, registry: registry)
         let storage = RectoTextStorage(documentId: id, markdown: markdown)
-        let host = NSHostingView(rootView: Host(settings: settings, chrome: chrome, storage: storage))
+        let host = NSHostingView(rootView: Host(
+            settings: settings, chrome: chrome, storage: storage, presentation: presentation
+        ))
         let window = KeySpyWindow(contentViewController: NSViewController())
         window.isReleasedWhenClosed = false
         window.contentView = host

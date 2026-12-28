@@ -49,6 +49,7 @@ final class CommandPaletteController {
     private let editors: EditorHostRegistry
     private let pasteboard: NSPasteboard
     private let goals: GoalConfigController
+    private let presentError: @MainActor (String, String) -> Void
     private var panel: PalettePanel?
     /// The model the open panel shows, for the headings finder's tests; `nil`
     /// while no palette is up.
@@ -60,12 +61,14 @@ final class CommandPaletteController {
         settings: StudioSettings,
         editors: EditorHostRegistry = .shared,
         pasteboard: NSPasteboard = .general,
-        goals: GoalConfigController = .shared
+        goals: GoalConfigController = .shared,
+        presentError: @escaping @MainActor (String, String) -> Void = { ExportController.presentError($0, $1) }
     ) {
         self.settings = settings
         self.editors = editors
         self.pasteboard = pasteboard
         self.goals = goals
+        self.presentError = presentError
     }
 
     var isOpen: Bool { panel != nil }
@@ -506,17 +509,17 @@ final class CommandPaletteController {
         case "toggle-lint-weasel":
             settings.toggleLintCategory(.weasel)
         case "piece-lang-default":
-            if let editor { Task { await editor.setPieceLanguage("") } }
+            applyPieceLanguage("", in: editor)
         case "piece-lang-british":
-            if let editor { Task { await editor.setPieceLanguage(WritingPreferences.Variety.british.langTag) } }
+            applyPieceLanguage(WritingPreferences.Variety.british.langTag, in: editor)
         case "piece-lang-american":
-            if let editor { Task { await editor.setPieceLanguage(WritingPreferences.Variety.american.langTag) } }
+            applyPieceLanguage(WritingPreferences.Variety.american.langTag, in: editor)
         case "piece-lang-australian":
-            if let editor { Task { await editor.setPieceLanguage(WritingPreferences.Variety.australian.langTag) } }
+            applyPieceLanguage(WritingPreferences.Variety.australian.langTag, in: editor)
         case "piece-lang-canadian":
-            if let editor { Task { await editor.setPieceLanguage(WritingPreferences.Variety.canadian.langTag) } }
+            applyPieceLanguage(WritingPreferences.Variety.canadian.langTag, in: editor)
         case "piece-lang-indian":
-            if let editor { Task { await editor.setPieceLanguage(WritingPreferences.Variety.indian.langTag) } }
+            applyPieceLanguage(WritingPreferences.Variety.indian.langTag, in: editor)
         case "default-lang-auto":
             settings.englishVariety = .auto
         case "default-lang-british":
@@ -584,6 +587,19 @@ final class CommandPaletteController {
             return false
         }
         return true
+    }
+
+    private func applyPieceLanguage(_ lang: String, in editor: EditorHostController?) {
+        guard let editor else { return }
+        Task { @MainActor [weak self, weak editor] in
+            guard let self, let editor else { return }
+            if let error = await editor.setPieceLanguage(lang) {
+                let headline = "Couldn’t update the piece language."
+                self.presentError(headline, error == headline ? "" : error)
+            } else {
+                editor.checker?.notice = nil
+            }
+        }
     }
 
     // MARK: - Window plumbing
