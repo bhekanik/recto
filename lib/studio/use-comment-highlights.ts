@@ -9,7 +9,10 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { SELECTION_NOT_FOUND } from "@/lib/editor/handle";
 import { bodyOf } from "@/lib/markdown/frontmatter";
 import { readTree } from "@/lib/markdown/parse";
-import { readVisible } from "@/lib/markdown/visible-text";
+import {
+	readVisibleOffsets,
+	type VisibleOffsets,
+} from "@/lib/markdown/visible-text";
 import type { Mode } from "@/lib/modes/types";
 import {
 	allOccurrences,
@@ -53,12 +56,18 @@ export type UseCommentHighlightsResult = {
 	summonAddComment: () => void;
 };
 
-type Place = { from: number; to: number };
-
 type VisibleIndex = {
 	compact: string;
 	nonSpaceBefore: Int32Array;
 };
+
+type CachedVisible = {
+	markdown: string;
+	shown: VisibleOffsets;
+	index: VisibleIndex;
+};
+
+let lastVisible: CachedVisible | null = null;
 
 function isSpace(text: string, index: number): boolean {
 	const code = text.charCodeAt(index);
@@ -90,29 +99,43 @@ function indexVisibleText(text: string): VisibleIndex {
 	return { compact: parts.join(""), nonSpaceBefore };
 }
 
+function cachedVisibleFor(markdown: string): CachedVisible {
+	if (lastVisible?.markdown === markdown) return lastVisible;
+	const shown = readVisibleOffsets(
+		markdown,
+		markdown,
+		bodyOf(readTree(markdown), markdown),
+	);
+	const index = indexVisibleText(shown.text);
+	lastVisible = { markdown, shown, index };
+	return lastVisible;
+}
+
 function firstPlaceEndingAfter(
-	places: readonly Place[],
+	tos: Int32Array,
+	length: number,
 	offset: number,
 ): number {
 	let lo = 0;
-	let hi = places.length;
+	let hi = length;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		if ((places[mid]?.to ?? 0) > offset) hi = mid;
+		if ((tos[mid] ?? 0) > offset) hi = mid;
 		else lo = mid + 1;
 	}
-	return lo < places.length ? lo : -1;
+	return lo < length ? lo : -1;
 }
 
 function lastPlaceStartingBefore(
-	places: readonly Place[],
+	froms: Int32Array,
+	length: number,
 	offset: number,
 ): number {
 	let lo = 0;
-	let hi = places.length;
+	let hi = length;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		if ((places[mid]?.from ?? 0) < offset) lo = mid + 1;
+		if ((froms[mid] ?? 0) < offset) lo = mid + 1;
 		else hi = mid;
 	}
 	return lo - 1;
@@ -132,12 +155,12 @@ export function computeCommentHighlights(
 ): { cm: CommentHighlight[]; pm: CommentMark[] } {
 	const cm: CommentHighlight[] = [];
 	const pm: CommentMark[] = [];
-	let shown: ReturnType<typeof readVisible> | undefined;
-	let visibleIndex: VisibleIndex | undefined;
+	const rawOccurrences = new Map<string, number[]>();
+	let visible: CachedVisible | undefined;
 	let occurrencesByQuote: Map<string, number[]> | undefined;
 	for (const c of comments) {
 		if (c.threadParentId) continue;
-		const range = locateAnchor(markdown, c.anchor);
+		const range = locateAnchor(markdown, c.anchor, rawOccurrences);
 		if (!range) continue;
 		cm.push({
 			commentId: c._id,
@@ -146,15 +169,12 @@ export function computeCommentHighlights(
 			resolved: c.resolved,
 		});
 		if (!includePm) continue;
-		shown ??= readVisible(
-			markdown,
-			markdown,
-			bodyOf(readTree(markdown), markdown),
-		);
-		visibleIndex ??= indexVisibleText(shown.text);
+		visible ??= cachedVisibleFor(markdown);
 		occurrencesByQuote ??= new Map();
-		const start = firstPlaceEndingAfter(shown.places, range.from);
-		const end = lastPlaceStartingBefore(shown.places, range.to) + 1;
+		const { shown, index: visibleIndex } = visible;
+		const start = firstPlaceEndingAfter(shown.tos, shown.length, range.from);
+		const end =
+			lastPlaceStartingBefore(shown.froms, shown.length, range.to) + 1;
 		if (start < 0 || end <= start) continue;
 		const quote = shown.text.slice(start, end).trim();
 		const compactQuote = quote.replace(/\s/g, "");

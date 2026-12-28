@@ -1,4 +1,3 @@
-import * as z from "zod/v4-mini";
 import type { Id } from "@/convex/_generated/dataModel";
 import { classifyRefusal } from "@/lib/sync/refusal";
 import {
@@ -43,16 +42,12 @@ export type NotesView = {
 	conflict: ServerNotes | null;
 };
 
-const recoverySchema = z.object({
-	markdown: z.string(),
-	/** The server revision this text was edited from. */
-	revision: z.number(),
-	/** Text of a save that had not been answered when this was written. */
-	sent: z.optional(z.string()),
-	updatedAt: z._default(z.number(), 0),
-});
-
-type Recovery = z.infer<typeof recoverySchema>;
+type Recovery = {
+	markdown: string;
+	revision: number;
+	sent?: string;
+	updatedAt: number;
+};
 
 type StoredRecovery = { key: string; raw: string; recovery: Recovery };
 
@@ -132,7 +127,32 @@ function ownKey(documentId: Id<"documents">): string {
 
 function parseRecovery(raw: string): Recovery | null {
 	try {
-		return recoverySchema.parse(JSON.parse(raw));
+		const value = JSON.parse(raw) as unknown;
+		if (typeof value !== "object" || value === null) return null;
+		const { markdown, revision, sent, updatedAt } = value as Record<
+			string,
+			unknown
+		>;
+		if (
+			typeof markdown !== "string" ||
+			typeof revision !== "number" ||
+			!Number.isFinite(revision)
+		) {
+			return null;
+		}
+		if (sent !== undefined && typeof sent !== "string") return null;
+		if (
+			updatedAt !== undefined &&
+			(typeof updatedAt !== "number" || !Number.isFinite(updatedAt))
+		) {
+			return null;
+		}
+		return {
+			markdown,
+			revision,
+			...(sent !== undefined ? { sent } : {}),
+			updatedAt: updatedAt ?? 0,
+		};
 	} catch {
 		return null;
 	}

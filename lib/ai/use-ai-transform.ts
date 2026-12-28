@@ -3,7 +3,6 @@
 import { useAuth } from "@clerk/nextjs";
 import { useConvex, useMutation } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import * as z from "zod/v4-mini";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { AI_RUN_LIFETIME_MS } from "@/convex/ai/runLifetime";
@@ -335,10 +334,15 @@ function unknownOutcome(partial = ""): AiTransformState {
 	};
 }
 
-const aiTransformErrorSchema = z.object({
-	error: z.string(),
-	code: z.optional(z.string()),
-});
+function parseAiTransformError(
+	value: unknown,
+): { error: string; code?: string } | null {
+	if (typeof value !== "object" || value === null) return null;
+	const { error, code } = value as { error?: unknown; code?: unknown };
+	if (typeof error !== "string") return null;
+	if (code !== undefined && typeof code !== "string") return null;
+	return { error, code };
+}
 
 function refusalMessage(errorCode: string | undefined): string {
 	return explainAiCode(
@@ -358,27 +362,20 @@ export async function readAiTransformError(response: Response): Promise<{
 	willFailAgain: boolean;
 	requestInProgress: boolean;
 }> {
-	const body = await response
+	const parsed = await response
 		.json()
-		.then((value) => aiTransformErrorSchema.safeParse(value))
+		.then((value) => parseAiTransformError(value))
 		.catch(() => null);
 	return {
-		message: explainAiCode(body?.success ? body.data.code : undefined),
-		outcomeUnknown: Boolean(
-			body?.success && body.data.code === "request_outcome_unknown",
-		),
-		requestInProgress: Boolean(
-			body?.success && body.data.code === "request_in_progress",
-		),
+		message: explainAiCode(parsed?.code),
+		outcomeUnknown: Boolean(parsed?.code === "request_outcome_unknown"),
+		requestInProgress: Boolean(parsed?.code === "request_in_progress"),
 		retrySafe: Boolean(
-			body?.success &&
-				body.data.code &&
-				body.data.code !== "request_outcome_unknown" &&
-				body.data.code !== "request_in_progress",
+			parsed?.code &&
+				parsed.code !== "request_outcome_unknown" &&
+				parsed.code !== "request_in_progress",
 		),
-		willFailAgain: Boolean(
-			body?.success && sameRequestWillFail(body.data.code),
-		),
+		willFailAgain: Boolean(parsed && sameRequestWillFail(parsed.code)),
 	};
 }
 

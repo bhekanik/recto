@@ -9,14 +9,7 @@ import {
 	PanelRight,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import {
-	useCallback,
-	useEffect,
-	useEffectEvent,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { AccountMenu } from "@/components/account-menu";
 import { AskHost } from "@/components/ask-host";
@@ -29,6 +22,7 @@ import { LazyDialog } from "@/components/lazy-dialog";
 import { OpeningPage } from "@/components/opening-page";
 import { ShareMenu } from "@/components/share-menu";
 import { SidePanelOpening } from "@/components/side-panel-opening";
+import type { StudioToolsApi } from "@/components/studio-tools-bridge";
 import { SyncStatusBar } from "@/components/sync/sync-status-bar";
 import { Toaster } from "@/components/toaster";
 import { TopFormatToolbar } from "@/components/top-format-toolbar";
@@ -44,6 +38,7 @@ import {
 	ASSIST_KEY_NEEDED_EVENT,
 	explainAiError,
 } from "@/lib/ai/explain-error";
+import { AI_TRANSFORM_SUMMON_EVENT, assistFlag } from "@/lib/ai/summon";
 import { dispatchOpenSearch } from "@/lib/editor/codemirror";
 import { editorForMode } from "@/lib/editor/load";
 import {
@@ -78,7 +73,6 @@ import { useLazyModule } from "@/lib/loading/lazy-module";
 import { whenIdle } from "@/lib/loading/when-idle";
 import { readingTimeMinutes, splitFrontmatter } from "@/lib/markdown";
 import { headingsWithFlags } from "@/lib/outline/flagged-headings";
-import { useOverflowMoves } from "@/lib/overflow/use-overflow-moves";
 import { useOverflowNotes } from "@/lib/overflow/use-overflow-notes";
 import {
 	openNextIssue,
@@ -89,10 +83,14 @@ import { writingCheckUi } from "@/lib/proofing/load";
 import { forgetAccount } from "@/lib/studio/account-data";
 import { createActionMap } from "@/lib/studio/action-map";
 import { latestDocumentId } from "@/lib/studio/latest-document";
-import { loadStudioUi, studioDialogs, studioPanels } from "@/lib/studio/load";
+import {
+	loadStudioUi,
+	studioDialogs,
+	studioPanels,
+	studioTools,
+} from "@/lib/studio/load";
 import { StudioSettingsProvider } from "@/lib/studio/settings-context";
 import { SIDE_TOOLS, type SideTool } from "@/lib/studio/settings-schema";
-import { useAiFeatures } from "@/lib/studio/use-ai-features";
 import { useCommentHighlights } from "@/lib/studio/use-comment-highlights";
 import { useDocumentActions } from "@/lib/studio/use-document-actions";
 import { useDocumentSharing } from "@/lib/studio/use-document-sharing";
@@ -113,13 +111,10 @@ import {
 	useWorkspace,
 	WorkspaceProvider,
 } from "@/lib/workspace/workspace-context";
-import type { ReviewPass } from "@/lib/writing/lab";
+import type { ReviewPass, TrimTarget } from "@/lib/writing/lab";
 import { assistResults } from "@/lib/writing/load";
 import { readerMarkdown } from "@/lib/writing/reader";
 import { ghostRangesFor } from "@/lib/writing/state";
-import { useAlternatives } from "@/lib/writing/use-alternatives";
-import { useLab } from "@/lib/writing/use-lab";
-import { useWritingActions } from "@/lib/writing/use-writing-actions";
 
 const OWNER_ACTIONS: ReadonlySet<ActionId> = new Set([
 	"rename-document",
@@ -260,7 +255,14 @@ function StudioWorkspace() {
 	isMobileRef.current = isMobile;
 	const activeDocId = activeLeaf?.documentId ?? null;
 	const panels = useLazyModule(studioPanels);
+	const toolsModule = useLazyModule(studioTools);
 	const activeEditor = useLazyModule<unknown>(editorForMode(activeMode));
+	useEffect(() => {
+		if (!activeLeaf?.documentId) return;
+		void editorForMode(activeLeaf.mode)
+			.load()
+			.catch(() => {});
+	}, [activeLeaf?.documentId, activeLeaf?.mode]);
 	const isOpeningEditor = loading || (activeDocId !== null && !activeEditor);
 	useEffect(() => {
 		if (isOpeningEditor) return;
@@ -540,32 +542,99 @@ function StudioWorkspace() {
 		openComments,
 	});
 
-	// --- AI features (plan 009 transform + RAG, plan 011 reviewer) — gated behind
-	// the EFFECTIVE AI flag (settings.aiEnabled AND the active doc not being shared
-	// for review, plan 010).
-	const {
-		aiTransform,
-		aiPopover,
-		setAiPopover,
-		aiReview,
-		assistView,
-		setAssistView,
-		summonAiTransform,
-		runAiTransform,
-		getSavedMarkdown,
-		handleReindex,
-		openRelatedPassage,
-	} = useAiFeatures({
-		activeDocId,
-		workspace,
-		registry,
-		activeMode,
-		effectiveAiEnabled,
-		aiTransformMode: settings.aiTransformMode,
-		getActiveMarkdown,
-		getController: () => activeHistoryRef.current,
-		setPaneDocument: actions.setPaneDocument,
-	});
+	const toolsApiRef = useRef<StudioToolsApi | null>(null);
+	const [toolsApi, setToolsApi] = useState<StudioToolsApi | null>(null);
+	const pendingToolActionsRef = useRef<Array<(api: StudioToolsApi) => void>>(
+		[],
+	);
+	const handleToolsStateChange = useCallback((api: StudioToolsApi) => {
+		setToolsApi(api);
+		if (pendingToolActionsRef.current.length > 0) {
+			const queued = pendingToolActionsRef.current;
+			pendingToolActionsRef.current = [];
+			for (const run of queued) run(api);
+		}
+	}, []);
+	const withTools = useCallback((run: (api: StudioToolsApi) => void) => {
+		const api = toolsApiRef.current;
+		if (api) {
+			run(api);
+			return;
+		}
+		pendingToolActionsRef.current.push(run);
+		void studioTools.load();
+	}, []);
+
+	useEffect(() => {
+		assistFlag.set(effectiveAiEnabled);
+	}, [effectiveAiEnabled]);
+
+	useEffect(() => {
+		if (toolsApi) return;
+		const onSummon = () => {
+			withTools((api) => api.ai.summonAiTransform());
+		};
+		window.addEventListener(AI_TRANSFORM_SUMMON_EVENT, onSummon);
+		return () =>
+			window.removeEventListener(AI_TRANSFORM_SUMMON_EVENT, onSummon);
+	}, [toolsApi, withTools]);
+
+	useEffect(() => {
+		if (
+			sideTool === "assist" ||
+			sideTool === "overflow" ||
+			sideTool === "check"
+		) {
+			void studioTools.load();
+		}
+	}, [sideTool]);
+
+	const aiTransform = toolsApi?.ai.aiTransform ?? null;
+	const aiPopover = toolsApi?.ai.aiPopover ?? {
+		open: false,
+		selection: null,
+	};
+	const setAiPopover = useCallback(
+		(
+			next:
+				| { open: boolean; selection: null }
+				| ((prev: { open: boolean; selection: null }) => {
+						open: boolean;
+						selection: null;
+				  }),
+		) => {
+			toolsApiRef.current?.ai.setAiPopover(next as never);
+		},
+		[],
+	);
+	const aiReview = toolsApi?.ai.aiReview ?? null;
+	const assistView = toolsApi?.ai.assistView ?? "menu";
+	const summonAiTransform = useCallback(
+		() => withTools((api) => api.ai.summonAiTransform()),
+		[withTools],
+	);
+	const runAiTransform = useCallback(
+		(req: Parameters<StudioToolsApi["ai"]["runAiTransform"]>[0]) =>
+			withTools((api) => api.ai.runAiTransform(req)),
+		[withTools],
+	);
+	const getSavedMarkdown = useCallback(
+		() => toolsApiRef.current?.ai.getSavedMarkdown() ?? getActiveMarkdown(),
+		[getActiveMarkdown],
+	);
+	const handleReindex = useCallback(async () => {
+		const api = toolsApiRef.current;
+		if (api) {
+			await api.ai.handleReindex();
+			return;
+		}
+		withTools((loaded) => void loaded.ai.handleReindex());
+	}, [withTools]);
+	const openRelatedPassage = useCallback(
+		(documentId: Id<"documents">, charStart: number) =>
+			withTools((api) => api.ai.openRelatedPassage(documentId, charStart)),
+		[withTools],
+	);
 
 	const handleCheckpoint = useCallback(() => {
 		if (activeHistoryRef.current) void saveVersion(activeHistoryRef.current);
@@ -709,43 +778,17 @@ function StudioWorkspace() {
 	const overflowNotes = useOverflowNotes(
 		activeDocId && activeDocIsOwned ? activeDocId : null,
 	);
-	const overflowMoves = useOverflowMoves({
-		registry,
-		activeDocId,
-		activePaneId: workspace?.activePaneId ?? null,
-		activeMode,
-		getController: () => activeHistoryRef.current,
-		notes: overflowNotes,
-	});
 	const stashInOverflow = useCallback(() => {
-		void overflowMoves.stash();
-	}, [overflowMoves]);
+		withTools((api) => void api.overflowMoves.stash());
+	}, [withTools]);
 
-	const alternatives = useAlternatives({
-		registry,
-		activeDocId,
-		activePaneId: workspace?.activePaneId ?? null,
-		activeMode,
-		getController: () => activeHistoryRef.current,
-	});
-	const wordingsOpen = activeDocIsOwned && alternatives.targets !== null;
-	const showPassage = useEffectEvent(alternatives.showPassage);
-	useEffect(() => {
-		if (isMobile && wordingsOpen) showPassage();
-	}, [isMobile, wordingsOpen]);
-	const lab = useLab({
-		registry,
-		activeDocId,
-		activePaneId: workspace?.activePaneId ?? null,
-		activeMode,
-		enabled: effectiveAiEnabled && activeDocIsOwned,
-		projectionGeneration: activeSync?.projectionGeneration ?? null,
-		getController: () => activeHistoryRef.current,
-		alternatives,
-	});
+	const alternatives = toolsApi?.alternatives ?? null;
+	const wordingsOpen =
+		activeDocIsOwned && (alternatives?.targets ?? null) !== null;
+	const lab = toolsApi?.lab ?? null;
 	const canUseLab = effectiveAiEnabled && activeDocIsOwned;
 	const resultsUi = useLazyModule(assistResults);
-	const isLabBusy = lab.busy !== null;
+	const isLabBusy = (lab?.busy ?? null) !== null;
 	useEffect(() => {
 		if (!canUseLab) return;
 		assistResults.load().catch((error: unknown) => {
@@ -757,31 +800,32 @@ function StudioWorkspace() {
 				);
 		});
 	}, [canUseLab, isLabBusy]);
-	const writingActions = useWritingActions({
-		registry,
-		activeDocId,
-		activePaneId: workspace?.activePaneId ?? null,
-		activeMode,
-		getController: () => activeHistoryRef.current,
-	});
+	const toggleGhost = useCallback(
+		() => withTools((api) => api.writingActions.toggleGhost()),
+		[withTools],
+	);
+	const openAlternatives = useCallback(
+		() => withTools((api) => api.alternatives.open()),
+		[withTools],
+	);
+	const suggestAlternatives = useCallback(
+		() => withTools((api) => api.lab.suggestAtCaret()),
+		[withTools],
+	);
+	const labTrim = useCallback(
+		(target: TrimTarget) => withTools((api) => api.lab.trim(target)),
+		[withTools],
+	);
 
-	const { reset: resetDraftReview, run: runDraftReview } = aiReview;
-	const { dismissReview, startReview } = lab;
-	const isWalkingMetaphors = Boolean(lab.review?.walk);
 	const leaveAssist = useCallback(() => {
-		if (!isWalkingMetaphors) dismissReview();
-		if (assistView === "review" && aiReview.state !== "loading") {
-			resetDraftReview();
+		const api = toolsApiRef.current;
+		if (!api) return;
+		if (!api.lab.review?.walk) api.lab.dismissReview();
+		if (api.ai.assistView === "review" && api.ai.aiReview.state !== "loading") {
+			api.ai.aiReview.reset();
 		}
-		setAssistView("menu");
-	}, [
-		isWalkingMetaphors,
-		dismissReview,
-		assistView,
-		setAssistView,
-		aiReview.state,
-		resetDraftReview,
-	]);
+		api.ai.setAssistView("menu");
+	}, []);
 	const closeSidePanel = useCallback(() => {
 		if (sideTool === "assist") leaveAssist();
 		if (settings.notesPinned) toggleNotesPinned();
@@ -840,29 +884,29 @@ function StudioWorkspace() {
 			? draftToCompare?.nodeId
 			: undefined;
 	const reviewDraft = useCallback(() => {
-		dismissReview();
-		setAssistView("review");
 		setSideTool("assist");
-		if (aiReview.state !== "loading") void runDraftReview();
-	}, [
-		dismissReview,
-		setAssistView,
-		setSideTool,
-		aiReview.state,
-		runDraftReview,
-	]);
+		withTools((api) => {
+			api.lab.dismissReview();
+			api.ai.setAssistView("review");
+			if (api.ai.aiReview.state !== "loading") void api.ai.aiReview.run();
+		});
+	}, [setSideTool, withTools]);
 	const findRelated = useCallback(() => {
-		dismissReview();
-		setAssistView("related");
 		setSideTool("assist");
-	}, [dismissReview, setAssistView, setSideTool]);
+		withTools((api) => {
+			api.lab.dismissReview();
+			api.ai.setAssistView("related");
+		});
+	}, [setSideTool, withTools]);
 	const reviewPart = useCallback(
 		(pass: ReviewPass) => {
-			setAssistView("menu");
 			setSideTool(pass === "metaphors" ? null : "assist");
-			startReview(pass);
+			withTools((api) => {
+				api.ai.setAssistView("menu");
+				api.lab.startReview(pass);
+			});
 		},
-		[setAssistView, setSideTool, startReview],
+		[setSideTool, withTools],
 	);
 	const emailPreviewOn =
 		settings.previewVariant === "email" && activeMode === "preview";
@@ -904,11 +948,11 @@ function StudioWorkspace() {
 				goToNextIssue,
 				showWritingCheck,
 				stashInOverflow,
-				toggleGhost: writingActions.toggleGhost,
-				openAlternatives: alternatives.open,
-				suggestAlternatives: lab.suggestAtCaret,
+				toggleGhost,
+				openAlternatives,
+				suggestAlternatives,
 				labReview: reviewPart,
-				labTrim: lab.trim,
+				labTrim,
 				effectiveAiEnabled,
 				activeDocId,
 				activeDocIsOwned,
@@ -952,11 +996,11 @@ function StudioWorkspace() {
 			goToNextIssue,
 			showWritingCheck,
 			stashInOverflow,
-			writingActions.toggleGhost,
-			alternatives.open,
-			lab.suggestAtCaret,
+			toggleGhost,
+			openAlternatives,
+			suggestAlternatives,
 			reviewPart,
-			lab.trim,
+			labTrim,
 			effectiveAiEnabled,
 			activeDocId,
 			activeDocIsOwned,
@@ -1312,7 +1356,7 @@ function StudioWorkspace() {
 						: "off";
 	const retryAssist =
 		retrySharing ?? (isConsentUnknown && consentError ? retryConsent : null);
-	const assistResult = !panels ? null : lab.review && !lab.review.walk ? (
+	const assistResult = !panels ? null : lab?.review && !lab.review.walk ? (
 		resultsUi ? (
 			<resultsUi.FindingsPanel
 				review={lab.review}
@@ -1322,7 +1366,7 @@ function StudioWorkspace() {
 				}}
 			/>
 		) : null
-	) : assistView === "review" && aiReview.state !== "idle" ? (
+	) : assistView === "review" && aiReview && aiReview.state !== "idle" ? (
 		<panels.AiReviewPanel
 			review={aiReview}
 			onRetry={reviewDraft}
@@ -1345,8 +1389,8 @@ function StudioWorkspace() {
 		/>
 	) : null;
 	const closeWordings = () => {
-		alternatives.restore();
-		alternatives.close();
+		toolsApiRef.current?.alternatives.restore();
+		toolsApiRef.current?.alternatives.close();
 		dispatchFocusEditor();
 	};
 	const viewMenu = {
@@ -1552,15 +1596,17 @@ function StudioWorkspace() {
 							tool={sideTool}
 							tools={tools}
 							task={
-								alternatives.targets && activeDocIsOwned
+								alternatives?.targets && activeDocIsOwned
 									? {
 											title: "Wordings",
 											body: (
 												<panels.AlternativesPanel
 													key={JSON.stringify(alternatives.targets)}
 													alternatives={alternatives}
-													suggest={effectiveAiEnabled ? lab.suggest : undefined}
-													suggesting={lab.busy?.kind === "suggest"}
+													suggest={
+														effectiveAiEnabled ? lab?.suggest : undefined
+													}
+													suggesting={lab?.busy?.kind === "suggest"}
 												/>
 											),
 											onClose: closeWordings,
@@ -1598,7 +1644,10 @@ function StudioWorkspace() {
 									<panels.OverflowPanel
 										notes={overflowNotes}
 										onMoveIntoDraft={(from, text) =>
-											void overflowMoves.moveIntoDraft(from, text)
+											withTools(
+												(api) =>
+													void api.overflowMoves.moveIntoDraft(from, text),
+											)
 										}
 									/>
 								),
@@ -1652,7 +1701,7 @@ function StudioWorkspace() {
 									<panels.AssistPanel
 										availability={assistAvailability}
 										onCheckAgain={retryAssist}
-										busy={lab.busy !== null}
+										busy={(lab?.busy ?? null) !== null}
 										reviewFirst={settings.aiTransformMode === "pending"}
 										result={assistResult}
 										savedKeyLast4={savedKeyLast4}
@@ -1684,7 +1733,9 @@ function StudioWorkspace() {
 					)}
 				</div>
 
-				{!showEmpty && canUseLab && resultsUi && <resultsUi.LabBar lab={lab} />}
+				{!showEmpty && canUseLab && resultsUi && lab && (
+					<resultsUi.LabBar lab={lab} />
+				)}
 
 				{!showEmpty && (statusVisible || hasSaveFailed) && activeSync && (
 					<div className={bottomChromeClass} {...chromeHoverProps}>
@@ -1753,7 +1804,7 @@ function StudioWorkspace() {
 					)}
 				</LazyDialog>
 
-				{!showEmpty && activeDocId && checkUi && (
+				{!showEmpty && activeDocId && checkUi && lab && (
 					<checkUi.IssueCard
 						rewriting={{
 							availability: assistAvailability,
@@ -1841,7 +1892,7 @@ function StudioWorkspace() {
 					</LazyDialog>
 				)}
 
-				{effectiveAiEnabled && (
+				{effectiveAiEnabled && aiTransform && (
 					<LazyDialog
 						module={studioDialogs}
 						open={aiPopover.open}
@@ -1867,6 +1918,26 @@ function StudioWorkspace() {
 							/>
 						)}
 					</LazyDialog>
+				)}
+
+				{toolsModule && (
+					<toolsModule.StudioToolsBridge
+						activeDocId={activeDocId}
+						workspace={workspace}
+						registry={registry}
+						activeMode={activeMode}
+						effectiveAiEnabled={effectiveAiEnabled}
+						activeDocIsOwned={activeDocIsOwned}
+						aiTransformMode={settings.aiTransformMode}
+						projectionGeneration={activeSync?.projectionGeneration ?? null}
+						getActiveMarkdown={getActiveMarkdown}
+						getController={() => activeHistoryRef.current}
+						setPaneDocument={actions.setPaneDocument}
+						overflowNotes={overflowNotes}
+						isMobile={isMobile}
+						apiRef={toolsApiRef}
+						onStateChange={handleToolsStateChange}
+					/>
 				)}
 
 				<AskHost />

@@ -172,5 +172,44 @@ it("toggles italic cleanly on bold-italic, underscore-bold, and multi-span itali
 	ref.current?.runFormat("bold");
 	expect(view.state.doc.toString()).toBe("foo__bar");
 
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "~~a~~ and ~~b~~",
+		},
+		selection: { anchor: 0, head: 15 },
+	});
+	ref.current?.runFormat("strike");
+	expect(view.state.doc.toString()).toBe("~~a and b~~");
+	ref.current?.runFormat("strike");
+	expect(view.state.doc.toString()).toBe("a and b");
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "*a* and *b*",
+		},
+		selection: { anchor: 0, head: 11 },
+	});
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("**a* and *b**");
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("*a* and *b*");
+
+	view.dispatch({
+		changes: {
+			from: 0,
+			to: view.state.doc.length,
+			insert: "snake_case_name",
+		},
+		selection: { anchor: 6, head: 10 },
+	});
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("snake_*case*_name");
+	ref.current?.runFormat("italic");
+	expect(view.state.doc.toString()).toBe("snake_case_name");
+
 	root.unmount();
 });

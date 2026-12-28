@@ -1,5 +1,3 @@
-import * as z from "zod/v4-mini";
-
 import { PASSAGE_TOO_LONG } from "@/convex/ai/errors";
 
 export const ASSIST_STILL_RUNNING =
@@ -58,16 +56,26 @@ export function explainAiCode(
 	}
 }
 
-const refusalSchema = z.object({
-	data: z.object({ code: z.string(), message: z.optional(z.string()) }),
-});
+type RefusalData = { code: string; message?: string };
+
+function parseRefusalData(error: unknown): RefusalData | null {
+	if (typeof error !== "object" || error === null || !("data" in error)) {
+		return null;
+	}
+	const data = (error as { data: unknown }).data;
+	if (typeof data !== "object" || data === null) return null;
+	const { code, message } = data as { code?: unknown; message?: unknown };
+	if (typeof code !== "string") return null;
+	if (message !== undefined && typeof message !== "string") return null;
+	return { code, message };
+}
 
 export function aiErrorCode(error: unknown): string | undefined {
-	return refusalSchema.safeParse(error).data?.data.code;
+	return parseRefusalData(error)?.code;
 }
 
 export function explainAiError(error: unknown): string {
-	const refusal = refusalSchema.safeParse(error).data?.data;
+	const refusal = parseRefusalData(error);
 	if (refusal?.code === "ai_text_too_long" && refusal.message) {
 		return refusal.message;
 	}

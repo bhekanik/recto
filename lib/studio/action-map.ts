@@ -5,13 +5,6 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { dispatchFormat, type FormatCommand } from "@/lib/editor/format";
 import { dispatchSetDocumentLanguage } from "@/lib/events";
 import type { ExportSource } from "@/lib/export";
-import {
-	copyAsMarkdown,
-	copyAsRichText,
-	exportDocxFile,
-	exportHtmlFile,
-	exportMarkdownFile,
-} from "@/lib/export";
 import { macAppDocumentURL } from "@/lib/handoff/document-link";
 import { MAC_APP_DOWNLOAD_URL } from "@/lib/handoff/mac-app";
 import type { HistoryController } from "@/lib/history/use-document-history";
@@ -212,28 +205,33 @@ export function createActionMap(
 		},
 		"copy-rich": () => {
 			const source = getExportSource();
-			if (source) void copyAsRichText(source);
+			if (source)
+				void import("@/lib/export").then((m) => m.copyAsRichText(source));
 		},
 		"copy-markdown": () => {
 			const source = getExportSource();
-			// The source copy keeps everything, ghosts included.
 			if (source)
-				void copyAsMarkdown({
-					...source,
-					markdown: source.sourceMarkdown ?? source.markdown,
-				});
+				void import("@/lib/export").then((m) =>
+					m.copyAsMarkdown({
+						...source,
+						markdown: source.sourceMarkdown ?? source.markdown,
+					}),
+				);
 		},
 		"export-md": () => {
 			const source = getExportSource();
-			if (source) exportMarkdownFile(source);
+			if (source)
+				void import("@/lib/export").then((m) => m.exportMarkdownFile(source));
 		},
 		"export-html": () => {
 			const source = getExportSource();
-			if (source) exportHtmlFile(source);
+			if (source)
+				void import("@/lib/export").then((m) => m.exportHtmlFile(source));
 		},
 		"export-docx": () => {
 			const source = getExportSource();
-			if (source) void exportDocxFile(source);
+			if (source)
+				void import("@/lib/export").then((m) => m.exportDocxFile(source));
 		},
 		"find-replace": () => openFindReplace(),
 		"toggle-sheet": () => settings.toggleSheet(),
