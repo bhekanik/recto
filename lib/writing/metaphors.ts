@@ -61,6 +61,24 @@ export function startWalk(review: LabReview): LabReview {
 	return moveTo(review, (open ?? stops[0])?.group ?? null);
 }
 
+export function selectStop(review: LabReview, group: number): LabReview {
+	if (!metaphorStops(review).some((stop) => stop.group === group))
+		return review;
+	return moveTo(review, group);
+}
+
+export function stepNext(review: LabReview): LabReview {
+	const at = review.walk?.at ?? null;
+	if (at === null) return startWalk(review);
+	const next = metaphorStops(review).find((stop) => stop.group > at);
+	return next ? moveTo(review, next.group) : review;
+}
+
+export function closeStop(review: LabReview): LabReview {
+	if (!review.walk || review.walk.at === null) return review;
+	return moveTo(review, null);
+}
+
 export function decideStop(
 	review: LabReview,
 	choice: MetaphorChoice,
@@ -205,16 +223,26 @@ function passageOf(review: LabReview, stop: MetaphorStop): Range | null {
 
 export function metaphorMarks(
 	review: LabReview,
-	mark: (range: Range, kind: WritingMark["kind"]) => WritingMark,
+	mark: (
+		range: Range,
+		kind: WritingMark["kind"],
+		group?: number,
+	) => WritingMark,
 ): WritingMark[] {
 	const current = currentStop(review);
 	const passage = current && passageOf(review, current);
 	const stops = new Set(metaphorStops(review).map((stop) => stop.group));
 	const marks = review.findings.map((finding) => {
 		const group = finding.group ?? 0;
-		if (group === current?.group) return mark(finding, "lab-metaphor-current");
+		const stopGroup = stops.has(group) ? group : undefined;
+		if (group === current?.group)
+			return mark(finding, "lab-metaphor-current", stopGroup);
 		const quiet = !stops.has(group) || review.walk?.decided[group];
-		return mark(finding, quiet ? "lab-metaphor-quiet" : "lab-metaphor");
+		return mark(
+			finding,
+			quiet ? "lab-metaphor-quiet" : "lab-metaphor",
+			stopGroup,
+		);
 	});
 	return passage ? [mark(passage, "lab-passage"), ...marks] : marks;
 }

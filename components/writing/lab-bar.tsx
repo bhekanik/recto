@@ -12,7 +12,7 @@ import {
 	trimLabel,
 } from "@/lib/writing/lab";
 import type { LabController } from "@/lib/writing/use-lab";
-import { BAR_TEXT, type MetaphorLab, MetaphorWalk } from "./metaphor-walk";
+import { BAR_TEXT } from "./metaphor-walk";
 
 function thenWrite(done: () => void): void {
 	done();
@@ -22,15 +22,8 @@ function thenWrite(done: () => void): void {
 type LabBarProps = {
 	lab: Pick<
 		LabController,
-		| "busy"
-		| "proposal"
-		| "review"
-		| "makeCuts"
-		| "walk"
-		| "decide"
-		| "dismissProposal"
-	> &
-		MetaphorLab;
+		"busy" | "proposal" | "makeCuts" | "walk" | "decide" | "dismissProposal"
+	>;
 };
 
 /**
@@ -46,13 +39,10 @@ export function LabBar({ lab }: LabBarProps) {
 			: busy?.kind === "review"
 				? reviewLabel(busy.pass)
 				: null;
-	const metaphors = lab.review?.walk ? lab.review : null;
-	if (!reading && !proposal && !metaphors) return null;
+	if (!reading && !proposal) return null;
 	return (
 		<section
-			aria-label={
-				metaphors && !reading && !proposal ? "Metaphors" : "Suggested cuts"
-			}
+			aria-label="Suggested cuts"
 			className="flex shrink-0 flex-wrap items-center gap-x-[var(--space-3)] gap-y-[var(--space-2)] border-t border-[var(--color-line)] bg-[var(--color-bg-raised)] px-[var(--space-4)] py-[var(--space-2)] text-[length:var(--text-ui-sm)] text-[var(--color-ink-secondary)]"
 		>
 			{reading ? (
@@ -67,8 +57,6 @@ export function LabBar({ lab }: LabBarProps) {
 				<Walkthrough lab={lab} proposal={proposal} index={proposal.walking} />
 			) : proposal ? (
 				<Summary lab={lab} proposal={proposal} />
-			) : metaphors ? (
-				<MetaphorWalk lab={lab} review={metaphors} />
 			) : null}
 		</section>
 	);

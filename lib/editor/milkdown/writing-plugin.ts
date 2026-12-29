@@ -39,7 +39,12 @@ function decorate(doc: PMNode, marks: WritingMark[]): DecorationSet {
 				Decoration.inline(
 					exact.from,
 					exact.to,
-					{ class: `recto-writing-${mark.kind}` },
+					{
+						class: `recto-writing-${mark.kind}`,
+						...(mark.group === undefined
+							? {}
+							: { "data-metaphor-group": String(mark.group) }),
+					},
 					{ kind: mark.kind },
 				),
 			);

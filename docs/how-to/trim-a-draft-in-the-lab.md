@@ -29,10 +29,10 @@ For the first five reviews, each point quotes the exact passage, which is underl
 
 Metaphors are easy to read past, and two that are fine alone can clash when they are together. `Find the metaphors` makes you stop at them. You decide which ones work.
 
-1. Choose `Find the metaphors` in the flask menu on the Mac or the Assist tab on the web. Recto highlights each metaphor in the draft. It also highlights words whose feeling does not fit the sentence, such as an attack that is "nestled" in a year of war.
-2. Choose `Walk through`. The rest of the draft fades. The bar quotes the metaphors that you read together and says what would happen if they were literally true. Then it asks if the picture does the job there.
+1. Choose `Find the metaphors` in the flask menu on the Mac or the Assist tab on the web. Recto highlights each metaphor in the draft. It also highlights words whose feeling does not fit the sentence, such as an attack that is "nestled" in a year of war. On wide screens on both the Mac and the web, each metaphor appears as a note in the right margin beside its line.
+2. Choose `Walk through`, or select any note in the margin or highlighted metaphor in the draft. The rest of the draft fades. The margin card (or a centred floating card on narrow screens) quotes the metaphors that you read together and says what would happen if they were literally true. Then it asks if the picture does the job there.
 3. Choose `Keep it`, or choose `Flag to rework` to leave a writing flag at the end of that paragraph. The flag names the words. Open Notes to see the flags. You can edit the sentence in the draft during the review.
-4. Choose `Back` to revisit a decision. If you choose `Keep it`, Recto removes the flag for that group. After the last decision, choose `Walk through again` to revisit all the groups.
+4. Use the previous and next controls (or the Left and Right arrow keys while the card has focus) to revisit a decision. If you choose `Keep it`, Recto removes the flag for that group. After the last decision, choose `Walk through again` to revisit all the groups.
 
 `Show Assist’s view` gives the feeling of the sentence and any word that does not share it, says if the literal picture could happen, and then gives an opinion. An impossible picture can still be a good metaphor: "time flies" is one. The view stays hidden until you ask, so that you judge first.
 

@@ -123,16 +123,50 @@ final class AIController {
                 let kind: String
                 let from: Int
                 let to: Int
+                let group: Int?
                 var range: NSRange { NSRange(location: from, length: to - from) }
+            }
+
+            struct Stop: Codable, Equatable, Identifiable {
+                let group: Int
+                let phrases: [String]
+                let reason: String
+                let feeling: String?
+                let real: String?
+                let doubt: String?
+                let choice: String?
+                let from: Int
+                let to: Int
+
+                var id: Int { group }
+                var range: NSRange { NSRange(location: from, length: max(0, to - from)) }
             }
 
             let count, worn, kept, flagged, index: Int
             let phrases: [String]
+            let stops: [Stop]?
             let marks: [Mark]
             var left: Int { count - kept - flagged }
+            var stopList: [Stop] { stops ?? [] }
         }
 
-        enum Action: String { case follow, start, back, keep, rework }
+        enum Action: Equatable {
+            case follow, start, back, next, close, keep, rework
+            case select(Int)
+
+            var wireValue: String {
+                switch self {
+                case .follow: "follow"
+                case .start: "start"
+                case .back: "back"
+                case .next: "next"
+                case .close: "close"
+                case .keep: "keep"
+                case .rework: "rework"
+                case let .select(group): "select:\(group)"
+                }
+            }
+        }
 
         let pass: ReviewPass
         let assessment: String
@@ -146,7 +180,7 @@ final class AIController {
 
         func updating(_ action: Action, on markdown: String) async throws -> Self {
             let json = String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
-            let result = try await SharedRectoCore.core().labReview(json, markdown: markdown, action: action.rawValue)
+            let result = try await SharedRectoCore.core().labReview(json, markdown: markdown, action: action.wireValue)
             return try JSONDecoder().decode(Self.self, from: Data(result.utf8))
         }
     }
@@ -407,7 +441,7 @@ final class AIController {
         chrome.focusText()
     }
 
-    func moveMetaphor(_ action: LabReview.Action, seen: LabReview) async {
+    func moveMetaphor(_ action: LabReview.Action, seen: LabReview, reveal: Bool = true) async {
         guard !deciding, labState == .idle, labReview == seen, seen.pass == .metaphors else { return }
         guard canUseLab() else { return }
         deciding = true
@@ -432,10 +466,17 @@ final class AIController {
             }
             following?.cancel()
             labReview = next
-            revealMetaphor(next)
+            if reveal {
+                revealMetaphor(next)
+            }
         } catch {
             errorMessage = "Recto could not update this metaphor. Check the passage and try again."
         }
+    }
+
+    func revealCurrentMetaphor() {
+        guard let review = labReview else { return }
+        revealMetaphor(review)
     }
 
     private func revealMetaphor(_ review: LabReview) {

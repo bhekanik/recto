@@ -1794,6 +1794,21 @@ function StudioWorkspace() {
 				{!showEmpty && canUseLab && resultsUi && lab && (
 					<resultsUi.LabBar lab={lab} />
 				)}
+				{!showEmpty &&
+					canUseLab &&
+					resultsUi &&
+					lab &&
+					lab.busy === null &&
+					lab.proposal === null &&
+					lab.review?.walk && (
+						<resultsUi.MetaphorMargin
+							lab={lab}
+							review={lab.review}
+							activePaneId={activePaneId ?? null}
+							activeDocId={activeDocId ?? null}
+							activeMode={activeMode}
+						/>
+					)}
 
 				{!showEmpty && (statusVisible || hasSaveFailed) && activeSync && (
 					<div className={bottomChromeClass} {...chromeHoverProps}>

@@ -28,14 +28,17 @@ function markField(effectType: StateEffectType<WritingMark[]>) {
 				deco = Decoration.set(
 					effect.value
 						.filter((mark) => mark.from < mark.to && mark.to <= length)
-						.map((mark) =>
-							Decoration.mark({
+						.map((mark) => {
+							const attributes: Record<string, string> = {};
+							if (mark.index !== undefined)
+								attributes["data-lab-cut"] = String(mark.index);
+							if (mark.group !== undefined)
+								attributes["data-metaphor-group"] = String(mark.group);
+							return Decoration.mark({
 								class: `recto-writing-${mark.kind}`,
-								...(mark.index === undefined
-									? {}
-									: { attributes: { "data-lab-cut": String(mark.index) } }),
-							}).range(mark.from, mark.to),
-						),
+								...(Object.keys(attributes).length > 0 ? { attributes } : {}),
+							}).range(mark.from, mark.to);
+						}),
 					true,
 				);
 			}

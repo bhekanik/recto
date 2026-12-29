@@ -96,4 +96,25 @@ describe("Mac Lab review", () => {
 		expect(() => move(start, "keep", changed)).toThrow("gone");
 		expect(move(start, "follow", changed).walk.at).toBe(1);
 	});
+	it("supports direct stop selection, stepping forward, closing to overview, and exposes stop summaries", () => {
+		const overview = move(review, "follow");
+		expect(overview.summary.stops).toHaveLength(2);
+		expect(overview.summary.stops[0]).toMatchObject({
+			group: 0,
+			phrases: ["sun", "smiled"],
+			reason: "A face in the sky.",
+		});
+		expect(overview.summary.stops[1]).toMatchObject({
+			group: 1,
+			phrases: ["Time flies"],
+		});
+		const jumped = move(overview, "select:1");
+		expect(jumped.walk.at).toBe(1);
+		const closed = move(jumped, "close");
+		expect(closed.walk.at).toBeNull();
+		const started = move(closed, "start");
+		expect(started.walk.at).toBe(0);
+		const advanced = move(started, "next");
+		expect(advanced.walk.at).toBe(1);
+	});
 });
