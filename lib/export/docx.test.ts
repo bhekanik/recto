@@ -162,11 +162,115 @@ describe("generateDocxBlob", () => {
 		expect(xml).toMatch(/three[\s\S]*<w:br\/>[\s\S]*four/);
 	});
 
-	it("never renders frontmatter into the document body", async () => {
-		const blob = await generateDocxBlob(FIXTURE, "Fallback");
+	it("renders frontmatter title and subtitle at the top of the body and in Word properties", async () => {
+		const blob = await generateDocxBlob(
+			`---\ntitle: Secret Frontmatter Title\nsubtitle: Hidden subtitle\nsubject: Newsletter subject\npreview: Preheader text\ntags: [draft]\n---\n\n# Fixture Heading\n\nBody text.\n`,
+			"Fallback",
+		);
 		const documentXml = await unzipEntry(blob, "word/document.xml");
-		expect(documentXml).not.toContain("Secret Frontmatter Title");
-		expect(documentXml).not.toContain("Hidden subtitle");
+		const coreXml = await unzipEntry(blob, "docProps/core.xml");
+		const stylesXml = await unzipEntry(blob, "word/styles.xml");
+
+		const [title = "", subtitle = "", divider = "", heading = ""] =
+			paragraphsOf(documentXml);
+		expect(textOf(title)).toBe("Secret Frontmatter Title");
+		expect(title).toContain('<w:pStyle w:val="Title"/>');
+		expect(textOf(subtitle)).toBe("Hidden subtitle");
+		expect(subtitle).toContain('<w:pStyle w:val="Subtitle"/>');
+		expect(divider).toContain("<w:pBdr>");
+		expect(textOf(heading)).toBe("Fixture Heading");
+
+		expect(stylesXml).toContain('w:styleId="Subtitle"');
+		expect(documentXml).not.toContain("title: Secret");
+		expect(documentXml).not.toContain("Newsletter subject");
+		expect(documentXml).not.toContain("Preheader text");
+		expect(documentXml).not.toContain("tags:");
+
+		expect(coreXml).toContain("<dc:title>Secret Frontmatter Title</dc:title>");
+		expect(coreXml).toContain(
+			"<dc:description>Hidden subtitle</dc:description>",
+		);
+	});
+
+	it("renders title without subtitle and omits empty subtitle markup", async () => {
+		const blob = await generateDocxBlob(
+			`---\ntitle: Title Only\n---\n\nBody text.\n`,
+			"Fallback",
+		);
+		const documentXml = await unzipEntry(blob, "word/document.xml");
+		const coreXml = await unzipEntry(blob, "docProps/core.xml");
+
+		const [title = "", divider = "", body = ""] = paragraphsOf(documentXml);
+		expect(textOf(title)).toBe("Title Only");
+		expect(title).toContain('<w:pStyle w:val="Title"/>');
+		expect(divider).toContain("<w:pBdr>");
+		expect(textOf(body)).toBe("Body text.");
+		expect(documentXml).not.toContain('w:val="Subtitle"');
+		expect(coreXml).toContain("<dc:title>Title Only</dc:title>");
+		expect(coreXml).not.toContain("<dc:description>");
+	});
+
+	it("renders subtitle without title and falls back to the passed title in Word properties", async () => {
+		const blob = await generateDocxBlob(
+			`---\ntitle: "   "\nsubtitle: Subtitle Only\n---\n\nBody text.\n`,
+			"Fallback Title",
+		);
+		const documentXml = await unzipEntry(blob, "word/document.xml");
+		const coreXml = await unzipEntry(blob, "docProps/core.xml");
+
+		const [subtitle = "", divider = "", body = ""] = paragraphsOf(documentXml);
+		expect(textOf(subtitle)).toBe("Subtitle Only");
+		expect(subtitle).toContain('<w:pStyle w:val="Subtitle"/>');
+		expect(divider).toContain("<w:pBdr>");
+		expect(textOf(body)).toBe("Body text.");
+		expect(documentXml).not.toContain('w:val="Title"');
+		expect(coreXml).toContain("<dc:title>Fallback Title</dc:title>");
+		expect(coreXml).toContain("<dc:description>Subtitle Only</dc:description>");
+	});
+
+	it("emits no header when frontmatter has no title or subtitle and never duplicates a leading H1", async () => {
+		const blob = await generateDocxBlob(
+			"# My Heading\n\nBody.\n",
+			"My Heading",
+		);
+		const documentXml = await unzipEntry(blob, "word/document.xml");
+		const coreXml = await unzipEntry(blob, "docProps/core.xml");
+
+		const paragraphs = paragraphsOf(documentXml);
+		expect(paragraphs).toHaveLength(2);
+		expect(textOf(paragraphs[0] ?? "")).toBe("My Heading");
+		expect(textOf(paragraphs[1] ?? "")).toBe("Body.");
+		expect(documentXml).not.toContain("<w:pBdr>");
+		expect(coreXml).toContain("<dc:title>My Heading</dc:title>");
+	});
+
+	it("emits no empty heading or title property when all titles and subtitles are blank", async () => {
+		const blob = await generateDocxBlob(
+			`---\ntitle: "  "\nsubtitle: "\\t "\n---\n\nBody.\n`,
+			"   ",
+		);
+		const documentXml = await unzipEntry(blob, "word/document.xml");
+		const coreXml = await unzipEntry(blob, "docProps/core.xml");
+
+		const paragraphs = paragraphsOf(documentXml);
+		expect(paragraphs).toHaveLength(1);
+		expect(textOf(paragraphs[0] ?? "")).toBe("Body.");
+		expect(documentXml).not.toContain('w:val="Title"');
+		expect(documentXml).not.toContain('w:val="Subtitle"');
+		expect(coreXml).not.toContain("<dc:title>");
+		expect(coreXml).not.toContain("<dc:description>");
+	});
+
+	it("renders a frontmatter-only document with no body paragraphs", async () => {
+		const blob = await generateDocxBlob(
+			`---\ntitle: Standalone Title\nsubtitle: Standalone Subtitle\n---\n`,
+			"Fallback",
+		);
+		const documentXml = await unzipEntry(blob, "word/document.xml");
+		const [title = "", subtitle = "", divider = ""] = paragraphsOf(documentXml);
+		expect(textOf(title)).toBe("Standalone Title");
+		expect(textOf(subtitle)).toBe("Standalone Subtitle");
+		expect(divider).toContain("<w:pBdr>");
 	});
 
 	it("rewrites images to hyperlinks and absolutizes relative link urls", async () => {
@@ -264,7 +368,7 @@ describe("generateDocxBlob", () => {
 	it("writes valid XML in every part whatever characters the text holds", async () => {
 		const bad = "a\u000bb\u0001c\ud83dd\uffffe\ufffef";
 		const blob = await generateDocxBlob(
-			`---\ntitle: "T\\x01\\v\\uFFFE"\n---\n\n# ${bad}\n\n${bad} \`${bad}\` <b title="${bad}"> [${bad}](https://a.example/${bad}) ![${bad}](/i.png) [r][r] n[^n]\n\n\`\`\`\n${bad}\n\`\`\`\n\n| ${bad} |\n| - |\n| 🎉 |\n\n[r]: https://b.example/${bad}\n[^n]: ${bad}\n`,
+			`---\ntitle: "T\\x01\\v\\uFFFE"\nsubtitle: "S\\x01\\vX\\uFFFE"\n---\n\n# ${bad}\n\n${bad} \`${bad}\` <b title="${bad}"> [${bad}](https://a.example/${bad}) ![${bad}](/i.png) [r][r] n[^n]\n\n\`\`\`\n${bad}\n\`\`\`\n\n| ${bad} |\n| - |\n| 🎉 |\n\n[r]: https://b.example/${bad}\n[^n]: ${bad}\n`,
 			`Fallback ${bad}`,
 		);
 		const zip = await JSZip.loadAsync(await blob.arrayBuffer());

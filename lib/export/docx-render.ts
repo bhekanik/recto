@@ -1,8 +1,10 @@
 import type {
 	Link,
 	LinkReference,
+	Paragraph as MdastParagraph,
 	Root as MdastRoot,
 	PhrasingContent,
+	RootContent,
 } from "mdast";
 import type { RemarkDocxPlugin } from "remark-docx";
 import { unified } from "unified";
@@ -195,6 +197,54 @@ const codeInWordParagraphs: RemarkDocxPlugin = async ({ root }) => {
 	};
 };
 
+const SUBTITLE_STYLE = {
+	paragraphStyles: [
+		{
+			id: "Subtitle",
+			name: "Subtitle",
+			basedOn: "Normal",
+			next: "Normal",
+			quickFormat: true,
+			run: { size: 28, color: "555555" },
+			paragraph: { spacing: { after: 120 } },
+		},
+	],
+};
+
+function headerLines(text: string): PhrasingContent[] {
+	return text
+		.split(/\r\n|\r|\n/)
+		.flatMap((line, at): PhrasingContent[] =>
+			at === 0
+				? [{ type: "text", value: line }]
+				: [{ type: "break" }, { type: "text", value: line }],
+		);
+}
+
+function styleSubtitleParagraphs(
+	subtitleNodes: WeakSet<object>,
+	subtitleText: string,
+): RemarkDocxPlugin {
+	return async () => {
+		const { Paragraph, TextRun } = await import("docx");
+		return {
+			paragraph: (node) => {
+				if (!subtitleNodes.has(node)) return null;
+				return new Paragraph({
+					style: "Subtitle",
+					children: subtitleText.split(/\r\n|\r|\n/).map(
+						(line, at) =>
+							new TextRun({
+								text: line,
+								break: at === 0 ? undefined : 1,
+							}),
+					),
+				});
+			},
+		};
+	};
+}
+
 /**
  * Compile canonical Markdown to `.docx` bytes — real OOXML (footnotes, GFM
  * table alignment, task lists) straight from the MDAST, no HTML round-trip.
@@ -210,7 +260,36 @@ export async function renderDocx(
 ): Promise<ArrayBuffer> {
 	const { default: remarkDocx } = await import("remark-docx");
 	const { meta } = splitFrontmatter(markdown);
-	const docTitle = xmlText(meta.title).trim() || xmlText(fallbackTitle);
+	const headerTitle = xmlText(meta.title).trim();
+	const headerSubtitle = xmlText(meta.subtitle).trim();
+	const docTitle = headerTitle || xmlText(fallbackTitle).trim();
+	const subtitleNodes = new WeakSet<object>();
+	const header: RootContent[] = [];
+	if (headerTitle) {
+		header.push({
+			type: "heading",
+			depth: 1,
+			children: headerLines(headerTitle),
+		});
+	}
+	if (headerSubtitle) {
+		const subtitleNode: MdastParagraph = {
+			type: "paragraph",
+			children: headerLines(headerSubtitle),
+		};
+		subtitleNodes.add(subtitleNode);
+		header.push(subtitleNode);
+	}
+	if (header.length > 0) {
+		header.push({ type: "thematicBreak" });
+	}
+	const plugins: RemarkDocxPlugin[] = [
+		keepListsInWordLevels,
+		codeInWordParagraphs,
+	];
+	if (headerSubtitle) {
+		plugins.push(styleSubtitleParagraphs(subtitleNodes, headerSubtitle));
+	}
 	const processor = unified()
 		// remark-docx prints raw HTML as text; a writing flag is not prose.
 		.use(() => stripFlagsFromMdast)
@@ -221,11 +300,17 @@ export async function renderDocx(
 		.use(keepXmlText)
 		// The dialect's `---` is a horizontal rule, not a page break.
 		.use(remarkDocx, {
-			title: docTitle,
+			title: docTitle || undefined,
+			description: headerSubtitle || undefined,
+			styles: headerSubtitle ? SUBTITLE_STYLE : undefined,
 			thematicBreak: "line",
-			plugins: [keepListsInWordLevels, codeInWordParagraphs],
+			plugins,
 		});
 	const tree = parseBody(markdown);
 	await processor.run(tree);
-	return await processor.stringify(tree);
+	const output =
+		header.length > 0
+			? { ...tree, children: [...header, ...tree.children] }
+			: tree;
+	return await processor.stringify(output);
 }

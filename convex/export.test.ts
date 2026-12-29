@@ -126,8 +126,10 @@ describe("export.docx", () => {
 		expect(rels).toContain("https://example.test/doc/abc");
 
 		const body = await zip.file("word/document.xml")?.async("string");
-		// Frontmatter is metadata, not body — the same rule the web export follows.
-		expect(body).not.toContain("Frontmatter Title");
+		expect(body).toContain("Frontmatter Title");
+		expect(body).not.toContain("title: Frontmatter Title");
+		const core = await zip.file("docProps/core.xml")?.async("string");
+		expect(core).toContain("<dc:title>Frontmatter Title</dc:title>");
 	});
 
 	it("queues the stored file's deletion at the TTL, not immediately", async () => {
