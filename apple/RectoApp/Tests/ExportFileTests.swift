@@ -92,22 +92,22 @@ struct ExportFileTests {
         #expect(a === b)
     }
 
+    private func readPart(_ archive: Data, _ entry: String) throws -> String {
+        let file = FileManager.default.temporaryDirectory.appending(path: "word-test-\(UUID().uuidString).docx")
+        try archive.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        process.arguments = ["-p", file.path, entry]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        process.waitUntilExit()
+        return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    }
+
     @Test("repeated Word exports reuse the runtime without leaking content across documents")
     func repeatedWordExportsStayIsolated() async throws {
-        func readPart(_ archive: Data, _ entry: String) throws -> String {
-            let file = FileManager.default.temporaryDirectory.appending(path: "word-test-\(UUID().uuidString).docx")
-            try archive.write(to: file)
-            defer { try? FileManager.default.removeItem(at: file) }
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-            process.arguments = ["-p", file.path, entry]
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            try process.run()
-            process.waitUntilExit()
-            return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        }
-
         let first = try await WordExport.render(
             markdown: "# First\n\nAlpha body[^1]\n\n[^1]: First note",
             title: "First"
@@ -127,5 +127,21 @@ struct ExportFileTests {
         #expect(secondDoc.contains("Beta body"))
         #expect(!secondDoc.contains("Alpha body"))
         #expect(!secondNotes.contains("First note"))
+    }
+
+    @Test("Word export places frontmatter title and subtitle in both body and file properties")
+    func wordExportIncludesFrontmatterHeader() async throws {
+        let archive = try await WordExport.render(
+            markdown: "---\ntitle: Mac Title\nsubtitle: Mac Subtitle\n---\n\nBody text.\n",
+            title: "Fallback"
+        )
+        let doc = try readPart(archive, "word/document.xml")
+        let core = try readPart(archive, "docProps/core.xml")
+        #expect(doc.contains("Mac Title"))
+        #expect(doc.contains("Mac Subtitle"))
+        #expect(doc.contains("Body text."))
+        #expect(!doc.contains("title: Mac Title"))
+        #expect(core.contains("<dc:title>Mac Title</dc:title>"))
+        #expect(core.contains("<dc:description>Mac Subtitle</dc:description>"))
     }
 }
