@@ -363,7 +363,9 @@ extension CloudLibraryView {
             if let localId = pane.documentId, model.documents.contains(where: { $0.localId == localId }),
                let registry = model.registry {
                 CloudDocumentView(
-                    localId: localId, registry: registry, api: model.api, imageAuth: model.auth,
+                    localId: localId, registry: registry,
+                    api: model.isOfflineSession ? nil : model.api,
+                    imageAuth: model.auth,
                     isOffline: model.isOfflineSession,
                     panes: PaneContext(
                         documents: documents, paneId: pane.id, isActive: isActive,

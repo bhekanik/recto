@@ -2035,4 +2035,233 @@ struct OfflineRelaunchAndSignOutCleanupTests {
         try await Task.sleep(for: .milliseconds(500))
         #expect(!FileManager.default.fileExists(atPath: unsentDir.path))
     }
+
+    @MainActor
+    @Test("hard auth rejection on reconnect preserves unsynced offline edits for the same owner while clearing UnsentReviews")
+    func offlineRelaunchHardRejectionWithUnsyncedEditsRetainsAndRecovers() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "recto-n4-retain-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let databaseURL = dir.appending(path: "recto.sqlite")
+        let unsentDir = dir.appending(path: "UnsentReviews", directoryHint: .isDirectory)
+
+        let seeded = try await seedCachedStore(at: databaseURL, owner: "user-A")
+        let leftoverBackup = unsentDir.appending(path: "stale-owner/stale-doc")
+        try FileManager.default.createDirectory(
+            at: leftoverBackup.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"original\":\"a\",\"text\":\"secret\"}".utf8).write(to: leftoverBackup)
+
+        let transport = RecordingSyncTransport()
+        await transport.seed(.init(
+            id: "convex-existing", title: "Saved draft", markdown: "Written before quit",
+            currentNodeId: "root-existing", pointerRevision: 1, updatedAt: 100))
+
+        let store = try RectoStore(url: databaseURL)
+        let components = try await makeComponents(
+            store: store, transport: transport, unsentReviewsDirectory: unsentDir)
+        let model = RectoApplicationModel(components: components)
+        await model.start()
+        await waitForAuthStatus(.signedOut, in: model)
+
+        components.auth.convexAuthProvider.activeSessionID = { "session-A" }
+        components.auth.convexAuthProvider.cachedLoginResult = { .transientFailure }
+        await components.auth.restoreSessionForTesting(userId: "user-A")
+        await waitForAuthStatus(.offlineCached(userId: "user-A"), in: model)
+        try await waitForCondition { model.loadedLibraryOwner == "user-A" }
+
+        let editor = try await CloudDocumentModel.open(localId: seeded.localId, registry: components.registry)
+        editor.storage.markdown = "Written before quit\n\nUnsent offline work"
+        editor.accept(editor.storage.markdown)
+        await editor.save()
+
+        components.auth.convexAuthProvider.cachedLoginResult = { .hardAuthFailure }
+        await model.networkChanged(satisfied: true)
+        await waitForAuthStatus(.signedOut, in: model)
+
+        #expect(model.authStatus == .signedOut)
+        #expect(model.documents.isEmpty)
+        #expect(!editor.isEditable)
+        #expect(!FileManager.default.fileExists(atPath: unsentDir.path))
+        #expect(try await store.mirrorOwner() == "user-A")
+        #expect(try await store.pendingJobCount() > 0)
+        #expect(try await store.document(localId: seeded.localId)?.displayMarkdown == "Written before quit\n\nUnsent offline work")
+        await editor.close()
+
+        components.auth.convexAuthProvider.activeSessionID = { "session-A2" }
+        components.auth.convexAuthProvider.cachedLoginResult = { .succeeded }
+        await components.auth.restoreSessionForTesting(userId: "user-A")
+        await waitForAuthStatus(.signedIn(userId: "user-A"), in: model)
+        try await waitForCondition { try await store.pendingJobCount() == 0 }
+
+        let synced = try #require(await transport.documents["convex-existing"])
+        #expect(synced.markdown == "Written before quit\n\nUnsent offline work")
+        await components.sync.stop()
+        try await store.closeForTesting()
+    }
+
+    @MainActor
+    @Test("offline sign-out in offlineCached succeeds without error banner and stays signed out across offline and online relaunch")
+    func offlineSignOutSucceedsAndRelaunchesSignedOut() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "recto-n4-offlinesignout-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let databaseURL = dir.appending(path: "recto.sqlite")
+        let unsentDir = dir.appending(path: "UnsentReviews", directoryHint: .isDirectory)
+
+        _ = try await seedCachedStore(at: databaseURL, owner: "user-A")
+        let leftoverBackup = unsentDir.appending(path: "stale-owner/stale-doc")
+        try FileManager.default.createDirectory(
+            at: leftoverBackup.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"original\":\"a\",\"text\":\"secret\"}".utf8).write(to: leftoverBackup)
+
+        @MainActor
+        final class KeychainBox {
+            var userId: String? = "user-A"
+            var sessionId: String? = "session-A"
+        }
+        let keychain = KeychainBox()
+
+        do {
+            let store = try RectoStore(url: databaseURL)
+            let components = try await makeComponents(
+                store: store, transport: TestTransport(), unsentReviewsDirectory: unsentDir)
+            let model = RectoApplicationModel(components: components)
+            await model.start()
+            await waitForAuthStatus(.signedOut, in: model)
+
+            components.auth.convexAuthProvider.activeSessionID = { keychain.sessionId }
+            components.auth.convexAuthProvider.cachedLoginResult = { .transientFailure }
+            components.auth.convexAuthProvider.clerkSignOut = { throw URLError(.notConnectedToInternet) }
+            components.auth.convexAuthProvider.clearClerkKeychain = {
+                keychain.userId = nil
+                keychain.sessionId = nil
+            }
+            await components.auth.restoreSessionForTesting(userId: keychain.userId)
+            await waitForAuthStatus(.offlineCached(userId: "user-A"), in: model)
+
+            await model.signOut()
+            await waitForAuthStatus(.signedOut, in: model)
+
+            #expect(model.errorMessage == nil)
+            #expect(model.authStatus == .signedOut)
+            #expect(keychain.userId == nil)
+            #expect(keychain.sessionId == nil)
+            #expect(try await store.documents().isEmpty)
+            #expect(try await store.mirrorOwner() == nil)
+            #expect(!FileManager.default.fileExists(atPath: unsentDir.path))
+            try await store.closeForTesting()
+        }
+
+        for loginOutcome in [CachedLoginResult.transientFailure, .succeeded] {
+            let relaunchedStore = try RectoStore(url: databaseURL)
+            let components = try await makeComponents(
+                store: relaunchedStore, transport: TestTransport(), unsentReviewsDirectory: unsentDir)
+            let model = RectoApplicationModel(components: components)
+            await model.start()
+            await waitForAuthStatus(.signedOut, in: model)
+            components.auth.convexAuthProvider.activeSessionID = { keychain.sessionId }
+            components.auth.convexAuthProvider.cachedLoginResult = { loginOutcome }
+            await components.auth.restoreSessionForTesting(userId: keychain.userId)
+            await waitForAuthStatus(.signedOut, in: model)
+
+            #expect(model.authStatus == .signedOut)
+            #expect(RectoCloudRootView.route(startup: model.startupState, auth: model.authStatus) == .signedOut)
+            try await relaunchedStore.closeForTesting()
+        }
+    }
+
+    @MainActor
+    @Observable
+    fileprivate final class OfflineDocumentHarness {
+        var isOffline = true
+    }
+
+    @MainActor
+    fileprivate struct OfflineDocumentHost: View {
+        let localId: String
+        let registry: DocumentSessionRegistry
+        let api: any RectoAPI
+        let harness: OfflineDocumentHarness
+        let settings: StudioSettings
+
+        var body: some View {
+            CloudDocumentView(
+                localId: localId,
+                registry: registry,
+                api: harness.isOffline ? nil : api,
+                isOffline: harness.isOffline,
+                settings: settings
+            )
+            .frame(width: 800, height: 500)
+        }
+    }
+
+    @MainActor
+    @Test("CloudDocumentView opens no Convex comment subscription while offline and loads comments cleanly after reconnect")
+    func cloudDocumentViewDefersCommentsUntilOnlineAndRecoversCleanly() async throws {
+        _ = NSApplication.shared
+        let suite = "com.bhekani.recto.tests.offline-doc.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let settings = StudioSettings(defaults: defaults, systemAppearance: { .dark })
+
+        let api = ScriptedAPI()
+        let commentsJSON = #"""
+        [{"_id":"c1","authorUserId":"user-A","authorName":"BK","anchor":{"quote":"Saved","prefix":"","suffix":"","offsetHint":0},"body":"Looks good","threadParentId":null,"resolved":false,"createdAt":10}]
+        """#
+        await api.respond(ConvexFunction.reviewListComments, json: commentsJSON)
+
+        let components = try await makeComponents(transport: TestTransport(), api: api)
+        let document = DocumentRecord(
+            localId: "doc-comments", convexId: "convex-comments", title: "Comments",
+            markdown: "Saved text", wordCount: 2,
+            localHeadNodeId: "root", remoteHeadNodeId: "root", syncState: .synced,
+            updatedAt: 1, createdAt: 1)
+        let root = DocNodeRecord(
+            documentLocalId: document.localId, nodeId: "root", parentNodeId: nil,
+            patch: TextPatch(from: 0, to: 0, insert: "Saved text").encoded,
+            snapshot: "Saved text", origin: "mac", createdAt: 1,
+            materialized: "Saved text", synced: true)
+        try await components.store.hydrate(document: document, nodes: [root])
+
+        let harness = OfflineDocumentHarness()
+        let host = NSHostingView(rootView: OfflineDocumentHost(
+            localId: document.localId,
+            registry: components.registry,
+            api: api,
+            harness: harness,
+            settings: settings
+        ))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+
+        try await waitForCondition { await components.registry.openDocumentIds.contains(document.localId) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await api.calls(to: ConvexFunction.reviewListComments).isEmpty)
+
+        harness.isOffline = false
+        host.layoutSubtreeIfNeeded()
+        try await waitForCondition { await api.calls(to: ConvexFunction.reviewListComments).count == 1 }
+
+        let model = CommentsModel()
+        model.follow(nil)
+        #expect(!model.loadFailed)
+        #expect(model.hasLoaded)
+        model.follow(CloudDocumentContext(api: api, convexId: "convex-comments"))
+        try await waitForCondition { model.comments.count == 1 }
+        #expect(!model.loadFailed)
+        #expect(model.hasLoaded)
+        model.stop()
+    }
 }

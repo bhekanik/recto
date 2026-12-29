@@ -214,6 +214,7 @@ struct CloudDocumentView: View {
         .onChange(of: settings.theme) { chrome.applySettings() }
         .onChange(of: settings.typewriter) { chrome.applySettings() }
         .onChange(of: settings.focusBlur) { chrome.applySettings() }
+        .onChange(of: isOffline) { syncCloudContext(for: model) }
         .onChange(of: styler.presentation) { _, presentation in
             vim.sync(seam: paneStorage(model).textView, presentation: presentation)
             chrome.applySettings()
@@ -344,16 +345,21 @@ struct CloudDocumentView: View {
     }
 
     private func cloudContext(_ model: CloudDocumentModel, convexId: String?) -> CloudDocumentContext? {
-        api.map { CloudDocumentContext(api: $0, convexId: convexId, syncForExport: { await model.syncForExport() }) }
+        guard !isOffline, let api else { return nil }
+        return CloudDocumentContext(api: api, convexId: convexId, syncForExport: { await model.syncForExport() })
+    }
+
+    private func syncCloudContext(for model: CloudDocumentModel, convexId: String? = nil) {
+        chrome.cloud = cloudContext(model, convexId: convexId ?? model.state.convexId)
+        history?.followVersions(chrome.cloud)
+        comments.follow(chrome.cloud)
+        review?.follow(chrome.cloud)
     }
 
     private func react(_ change: DocumentChanges.Change, _ model: CloudDocumentModel) {
         switch change {
         case .convexId(let convexId):
-            chrome.cloud = cloudContext(model, convexId: convexId)
-            history?.followVersions(chrome.cloud)
-            comments.follow(chrome.cloud)
-            review?.follow(chrome.cloud)
+            syncCloudContext(for: model, convexId: convexId)
         case .title(let title):
             chrome.documentTitle = title
         case .head:

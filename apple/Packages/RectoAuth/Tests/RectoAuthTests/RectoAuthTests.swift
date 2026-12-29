@@ -1,4 +1,5 @@
 import ClerkKit
+@preconcurrency import ConvexMobile
 import Foundation
 import RectoStore
 import Testing
@@ -370,11 +371,119 @@ struct ColdSessionRestorationTests {
     #expect(await coordinator.events.contains("sync.start") == false)
   }
 
+  @MainActor
+  @Test("offline relaunch retains unsynced edits on hard auth rejection and recovers them on re-sign-in")
+  func offlineRelaunchHardRejectionRetainsUnsyncedEditsForOwner() async throws {
+    let store = try RectoStore.inMemory()
+    try await store.setMirrorOwner("user-restored")
+    try await store.save(
+      DocumentRecord(
+        localId: "doc-cached", title: "Cached", markdown: "original", wordCount: 1,
+        localHeadNodeId: "root", syncState: .synced, updatedAt: 1, createdAt: 1))
+    let auth = RectoAuth(store: store)
+    let coordinator = Coordinator()
+    auth.attach(sync: coordinator)
+    auth.attach(sessions: coordinator)
+    let attempts = Counter()
+    let accountEnded = Counter()
+    let keychainClears = Counter()
+    let session = ActiveSession("session-restored")
+    auth.onAccountEnd = { Task { await accountEnded.bump() } }
+    auth.convexAuthProvider.activeSessionID = { session.id }
+    auth.convexAuthProvider.cachedLoginResult = {
+      await attempts.bump() == 1 ? .transientFailure : .hardAuthFailure
+    }
+    auth.convexAuthProvider.clerkSignOut = { throw URLError(.notConnectedToInternet) }
+    auth.convexAuthProvider.clearClerkKeychain = {
+      await keychainClears.bump()
+      session.id = nil
+    }
+
+    await auth.restoreSessionForTesting(userId: "user-restored")
+    #expect(auth.status == .offlineCached(userId: "user-restored"))
+
+    _ = try await store.saveDraft(
+      documentLocalId: "doc-cached", markdown: "edited offline", selection: nil, wordCount: 2,
+      job: OutboxJob(
+        documentLocalId: "doc-cached", kind: .commitEdit, clientMutationId: "m-offline",
+        payload: "{}", createdAt: 2))
+
+    #expect(await auth.recoverConvexLoginIfNeeded() == false)
+    #expect(auth.status == .signedOut)
+    #expect(auth.retainedUnsyncedWork == 2)
+    #expect(try await store.mirrorOwner() == "user-restored")
+    #expect(try await store.document(localId: "doc-cached")?.draftMarkdown == "edited offline")
+    #expect(try await store.pendingJobCount() == 1)
+    #expect(await coordinator.events.contains("sessions.invalidate"))
+    #expect(await keychainClears.value == 1)
+    for _ in 0..<50 where await accountEnded.value == 0 { await Task.yield() }
+    #expect(await accountEnded.value == 1)
+
+    session.id = "session-new"
+    auth.convexAuthProvider.cachedLoginResult = { .succeeded }
+    await auth.restoreSessionForTesting(userId: "user-restored")
+    #expect(auth.status == .signedIn(userId: "user-restored"))
+    #expect(try await store.document(localId: "doc-cached")?.draftMarkdown == "edited offline")
+    #expect(try await store.pendingJobCount() == 1)
+  }
+
+  @MainActor
+  @Test("offline sign-out drops Convex bridge, clears local Clerk keychain, and stays signed out across relaunch")
+  func offlineSignOutDropsConvexBridgeAndClearsLocalClerkKeychain() async throws {
+    let store = try RectoStore.inMemory()
+    try await store.setMirrorOwner("user-restored")
+    try await store.save(
+      DocumentRecord(
+        localId: "doc-cached", title: "Cached", markdown: "synced", wordCount: 1,
+        localHeadNodeId: "root", syncState: .synced, updatedAt: 1, createdAt: 1))
+    let auth = RectoAuth(store: store)
+    let coordinator = Coordinator()
+    auth.attach(sync: coordinator)
+    auth.attach(sessions: coordinator)
+    let session = ActiveSession("session-restored")
+    let order = OrderRecorder()
+    auth.convexAuthProvider.activeSessionID = { session.id }
+    auth.convexAuthProvider.cachedLoginResult = { .transientFailure }
+    auth.convexAuthProvider.convexLogout = { await order.append("convex.logout") }
+    auth.convexAuthProvider.clerkSignOut = {
+      await order.append("clerk.signOut")
+      throw URLError(.notConnectedToInternet)
+    }
+    auth.convexAuthProvider.clearClerkKeychain = {
+      await order.append("clerk.clearKeychain")
+      session.id = nil
+    }
+
+    await auth.restoreSessionForTesting(userId: "user-restored")
+    #expect(auth.status == .offlineCached(userId: "user-restored"))
+
+    try await auth.signOut()
+    #expect(auth.status == .signedOut)
+    #expect(try await store.documents().isEmpty)
+    #expect(try await store.mirrorOwner() == nil)
+    #expect(session.id == nil)
+    let recorded = await order.events
+    let dropIndex = try #require(recorded.lastIndex(of: "convex.logout"))
+    let signOutIndex = try #require(recorded.firstIndex(of: "clerk.signOut"))
+    let clearIndex = try #require(recorded.firstIndex(of: "clerk.clearKeychain"))
+    #expect(dropIndex < signOutIndex)
+    #expect(signOutIndex < clearIndex)
+
+    await auth.restoreSessionForTesting(userId: nil)
+    #expect(auth.status == .signedOut)
+  }
+
   @Test("login failure classifier separates transient network and 5xx errors from hard auth rejections")
   func loginFailureClassification() throws {
     func clerkError(_ code: String, message: String) throws -> ClerkAPIError {
       let json = Data(#"{"code":"\#(code)","message":"\#(message)"}"#.utf8)
       return try JSONDecoder().decode(ClerkAPIError.self, from: json)
+    }
+
+    struct WrappedClerkError: ClerkError {
+      let message: String? = "wrapped"
+      let context: [String: String]? = nil
+      let underlyingError: (any Error)?
     }
 
     let transientErrors: [any Error] = [
@@ -383,9 +492,23 @@ struct ColdSessionRestorationTests {
       URLError(.timedOut),
       URLError(.networkConnectionLost),
       URLError(.cannotFindHost),
+      URLError(.cannotConnectToHost),
+      URLError(.dataNotAllowed),
+      URLError(.internationalRoamingOff),
+      URLError(.callIsActive),
+      URLError(.cannotLoadFromNetwork),
+      URLError(.resourceUnavailable),
       URLError(.badServerResponse),
-      URLError(.unknown),
       CancellationError(),
+      DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "captive portal html")),
+      RectoAuthError.clerkNotLoaded,
+      RectoAuthError.httpStatus(408),
+      RectoAuthError.httpStatus(429),
+      RectoAuthError.httpStatus(500),
+      RectoAuthError.httpStatus(503),
+      ClientError.InternalError(msg: "bridge busy"),
+      ClientError.ServerError(msg: "temporary server error"),
+      WrappedClerkError(underlyingError: URLError(.notConnectedToInternet)),
       NSError(domain: "HTTP", code: 503, userInfo: ["HTTPStatusCode": 503]),
       NSError(domain: "HTTP", code: 500, userInfo: ["statusCode": 500]),
       NSError(domain: "HTTP", code: 429, userInfo: ["statusCode": 429]),
@@ -401,8 +524,15 @@ struct ColdSessionRestorationTests {
       RectoAuthError.noActiveSession,
       RectoAuthError.noToken,
       RectoAuthError.wrongAudience("other"),
-      RectoAuthError.clerkNotLoaded,
+      RectoAuthError.httpStatus(401),
+      RectoAuthError.httpStatus(403),
+      URLError(.unknown),
       URLError(.userAuthenticationRequired),
+      URLError(.clientCertificateRejected),
+      URLError(.badURL),
+      URLError(.appTransportSecurityRequiresSecureConnection),
+      URLError(.noPermissionsToReadFile),
+      WrappedClerkError(underlyingError: RectoAuthError.noActiveSession),
       NSError(domain: "HTTP", code: 401, userInfo: ["HTTPStatusCode": 401]),
       NSError(domain: "HTTP", code: 403, userInfo: ["statusCode": 403]),
       try clerkError("authentication_invalid", message: "Invalid auth"),
@@ -415,6 +545,34 @@ struct ColdSessionRestorationTests {
     for error in hardAuthErrors {
       #expect(ConvexTemplateAuthProvider.classifyLoginFailure(error) == .hardAuthFailure)
     }
+  }
+
+  @Test("non-JSON HTTP response middleware preserves status codes without intercepting Clerk API JSON errors")
+  func nonJSONHTTPErrorMiddlewarePreservesStatusCode() async throws {
+    let middleware = NonJSONHTTPErrorMiddleware()
+    let url = try #require(URL(string: "https://clerk.example.test/v1/client/sessions/s1/tokens/convex"))
+    let request = URLRequest(url: url)
+
+    func response(_ statusCode: Int) throws -> HTTPURLResponse {
+      try #require(HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil))
+    }
+
+    await #expect(throws: RectoAuthError.httpStatus(401)) {
+      try await middleware.validate(try response(401), data: Data("<html>Unauthorized</html>".utf8), for: request)
+    }
+    await #expect(throws: RectoAuthError.httpStatus(403)) {
+      try await middleware.validate(try response(403), data: Data("Forbidden".utf8), for: request)
+    }
+    await #expect(throws: RectoAuthError.httpStatus(503)) {
+      try await middleware.validate(try response(503), data: Data("<html>503</html>".utf8), for: request)
+    }
+    await #expect(throws: RectoAuthError.httpStatus(429)) {
+      try await middleware.validate(try response(429), data: Data("Too Many Requests".utf8), for: request)
+    }
+
+    let validClerkJSON = Data(#"{"errors":[{"code":"authentication_invalid","message":"Invalid"}]}"#.utf8)
+    try await middleware.validate(try response(401), data: validClerkJSON, for: request)
+    try await middleware.validate(try response(200), data: Data("<html>ok</html>".utf8), for: request)
   }
 
   @Test("an auth event emitted during session restoration is not lost")
@@ -2058,6 +2216,11 @@ struct Round6AuthTests {
     #expect(auth.status == .signedOut)
     #expect(await coordinator.startCount == 0)
   }
+}
+
+private actor OrderRecorder {
+  private(set) var events: [String] = []
+  func append(_ event: String) { events.append(event) }
 }
 
 private actor Counter {

@@ -542,8 +542,10 @@ or 5xx failures during cold launch for the mirror's existing owner publish
 `.offlineCached(userId:)` with sync stopped so the writer can keep reading and
 editing locally while `RectoAuth.recoverConvexLoginIfNeeded()` retries on
 reconnect and foreground. Hard auth rejections (HTTP 401/403, revoked or
-expired sessions, missing credentials) immediately sign out and purge the
-cached mirror. The session id is written only after `loginFromCache()` succeeds
+expired sessions, missing credentials) sign out immediately, clear `UnsentReviews`,
+invalidate open sessions, and purge the mirror when clean; if unsynced offline
+work exists, it is retained under the previous owner just like an observed
+revocation. The session id is written only after `loginFromCache()` succeeds
 and cleared when it does not, so one transient failure never suppresses later
 retries.
 

@@ -65,7 +65,7 @@ final class GuestReview {
     private var saveTask: Task<Void, Never>?
     private var backupTask: Task<Void, Never>?
     private static let backupQueue = DispatchQueue(label: "recto.guest-review.backup", qos: .utility)
-    private static let clearEpoch = Mutex<UInt64>(0)
+    private nonisolated static let clearEpochs = Mutex<[String: UInt64]>([:])
     private var backupGeneration: UInt64 = 0
     private var terminateObserver: NSObjectProtocol?
     private var nodesSinceSnapshot = 0
@@ -78,6 +78,7 @@ final class GuestReview {
     }
 
     private let backupURL: URL
+    private let backupDirectoryKey: String
     private(set) var conflictingDraft: String?
     private(set) var backupError: String?
 
@@ -85,12 +86,24 @@ final class GuestReview {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    nonisolated private static func directoryKey(for directory: URL) -> String {
+        directory.standardizedFileURL.path
+    }
+
+    nonisolated private static func currentEpoch(for key: String) -> UInt64 {
+        clearEpochs.withLock { $0[key] ?? 0 }
+    }
+
+    nonisolated private static func bumpEpoch(for key: String) {
+        clearEpochs.withLock { $0[key, default: 0] &+= 1 }
+    }
+
     nonisolated static var defaultBackupDirectory: URL {
         URL.applicationSupportDirectory.appending(path: "Recto/UnsentReviews")
     }
 
     static func forgetAccount(_ owner: String, in directory: URL = defaultBackupDirectory) throws {
-        clearEpoch.withLock { $0 &+= 1 }
+        bumpEpoch(for: directoryKey(for: directory))
         let folder = directory.appending(path: digest(owner))
         try backupQueue.sync {
             do {
@@ -100,7 +113,7 @@ final class GuestReview {
     }
 
     static func clearAllBackups(in directory: URL = defaultBackupDirectory) throws {
-        clearEpoch.withLock { $0 &+= 1 }
+        bumpEpoch(for: directoryKey(for: directory))
         try backupQueue.sync {
             do {
                 try FileManager.default.removeItem(at: directory)
@@ -110,6 +123,7 @@ final class GuestReview {
 
     init(documentId: String, userId: String, api: any RectoAPI,
          directory: URL = GuestReview.defaultBackupDirectory) {
+        backupDirectoryKey = Self.directoryKey(for: directory)
         backupURL = directory.appending(path: Self.digest(userId)).appending(path: Self.digest(documentId))
         self.documentId = documentId
         self.userId = userId
@@ -185,12 +199,13 @@ final class GuestReview {
         backupTask?.cancel()
         backupGeneration &+= 1
         let expectedGeneration = backupGeneration
-        let expectedEpoch = Self.clearEpoch.withLock { $0 }
+        let directoryKey = backupDirectoryKey
+        let expectedEpoch = Self.currentEpoch(for: directoryKey)
         let url = backupURL
         backupTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             guard let self, !Task.isCancelled, self.backupGeneration == expectedGeneration,
-                  Self.clearEpoch.withLock({ $0 }) == expectedEpoch,
+                  Self.currentEpoch(for: directoryKey) == expectedEpoch,
                   self.role == .suggester, self.conflictingDraft == nil,
                   let liveStorage = self.storage else { return }
             let latestText = liveStorage.markdown
@@ -198,7 +213,7 @@ final class GuestReview {
             let isSending = self.sending
             let errorMessage: String? = await withCheckedContinuation { continuation in
                 Self.backupQueue.async {
-                    guard Self.clearEpoch.withLock({ $0 }) == expectedEpoch else {
+                    guard Self.currentEpoch(for: directoryKey) == expectedEpoch else {
                         continuation.resume(returning: nil)
                         return
                     }

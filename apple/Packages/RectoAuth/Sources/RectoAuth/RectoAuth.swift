@@ -162,7 +162,7 @@ public final class RectoAuth {
 
   private var activePublicationLease: IdentityLease?
   private var publicationContainment: PublicationContainment?
-  private var activeRecovery: (lease: IdentityLease, task: Task<Bool, Never>)?
+  private var activeRecovery: (token: UUID, lease: IdentityLease, task: Task<Bool, Never>)?
   private var containmentGeneration = 0
   private var activeContainmentCount = 0
   private var containmentWaiters: [CheckedContinuation<Void, Never>] = []
@@ -224,7 +224,10 @@ public final class RectoAuth {
 
   /// Configure the Clerk SDK. Call once, from the app's `init`.
   public static func configureClerk(publishableKey: String) {
-    Clerk.configure(publishableKey: publishableKey)
+    Clerk.configure(
+      publishableKey: publishableKey,
+      options: .init(middleware: .init(response: [NonJSONHTTPErrorMiddleware()]))
+    )
     isClerkConfigured = true
   }
 
@@ -601,11 +604,30 @@ public final class RectoAuth {
     if initialFreeze == nil { _ = await sessions?.freezeAndFlushAll() }
     await sync?.stop()
     onAccountEnd?()
-    await convexAuthProvider.logoutConvexClient()
-    if Self.isClerkConfigured {
-      try? await convexAuthProvider.logout()
+    await convexAuthProvider.dropConvexBridge()
+    _ = try? await convexAuthProvider.endClerkSession(clearingLocalCacheOnFailure: true)
+    guard isExpected(epoch: revocationEpoch, identity: nil) else { return }
+    let pending: Int
+    do {
+      pending = try await store.unsyncedWorkCount()
+    } catch {
+      logger.error(
+        "could not count unsynced work after auth rejection; retaining the mirror: \(error.localizedDescription, privacy: .public)"
+      )
+      await sessions?.invalidateAll()
+      status = self.expectedIdentity == nil ? .signedOut : .loading
+      return
     }
     guard isExpected(epoch: revocationEpoch, identity: nil) else { return }
+    if pending > 0 {
+      logger.error(
+        "session rejected with \(pending) unsynced change(s); retaining them for the previous account"
+      )
+      retainedUnsyncedWork = pending
+      await sessions?.invalidateAll()
+      status = self.expectedIdentity == nil ? .signedOut : .loading
+      return
+    }
     do {
       try await store.purgeAndSetMirrorOwner(nil)
     } catch {
@@ -714,7 +736,11 @@ public final class RectoAuth {
     if let existing = activeRecovery, existing.lease == lease {
       return await existing.task.value
     }
+    let token = UUID()
     let task = Task { @MainActor [weak self] () -> Bool in
+      defer {
+        if self?.activeRecovery?.token == token { self?.activeRecovery = nil }
+      }
       guard let self else { return false }
       self.logger.info("retrying the cached Convex login with the sockets stopped")
       await self.sync?.stop()
@@ -725,10 +751,8 @@ public final class RectoAuth {
         allowOfflineCache: allowOfflineCache,
         lease: lease)
     }
-    activeRecovery = (lease: lease, task: task)
-    let result = await task.value
-    if activeRecovery?.lease == lease { activeRecovery = nil }
-    return result
+    activeRecovery = (token: token, lease: lease, task: task)
+    return await task.value
   }
 
   /// Status changes, for the UI and for `RectoSync` (which must re-subscribe on
@@ -937,17 +961,11 @@ public final class RectoAuth {
     }
 
     onAccountEnd?()
+    await convexAuthProvider.dropConvexBridge()
     do {
-      // The Convex client first, through the SDK's own `logout()`: it is the
-      // only path that drops the FFI auth callback. Ending the Clerk session
-      // alone leaves the client holding a dead bridge.
-      await convexAuthProvider.logoutConvexClient()
-      if Self.isClerkConfigured { try await convexAuthProvider.logout() }
+      _ = try await convexAuthProvider.endClerkSession(clearingLocalCacheOnFailure: true)
     } catch {
       logger.error("clerk sign-out failed: \(error.localizedDescription, privacy: .public)")
-      // The text still has to go: a network error must not leave a signed-out
-      // user's drafts readable on a shared Mac. One transaction, so ownership
-      // never moves without the rows going with it.
       try await store.purgeAndSetMirrorOwner(nil)
       await sessions?.invalidateAll()
       status = expectedIdentity == nil ? .signedOut : .loading
@@ -1046,14 +1064,12 @@ public final class RectoAuth {
       // bridge until the SDK's own `logout()` clears the FFI callback.
       await convexAuthProvider.logoutConvexClient()
       if pending > 0 {
-        // Retained, not deleted, and not readable: the data stays owned by the
-        // previous account, so `claimMirror` refuses to open it under anyone
-        // else and a later sign-in by the same user recovers it.
         logger.error(
           "session revoked with \(pending) unsynced change(s); retaining them for the previous account"
         )
         retainedUnsyncedWork = pending
         onAccountEnd?()
+        await sessions?.invalidateAll()
         status = .signedOut
         return
       }
@@ -1115,10 +1131,8 @@ public final class RectoAuth {
     expectedIdentity = nil
     defer { transitionCount -= 1 }
     await sync?.stop()
-    await convexAuthProvider.logoutConvexClient()
-    if Self.isClerkConfigured {
-      try await convexAuthProvider.logout()
-    }
+    await convexAuthProvider.dropConvexBridge()
+    _ = try await convexAuthProvider.endClerkSession(clearingLocalCacheOnFailure: true)
     status = .signedOut
   }
 

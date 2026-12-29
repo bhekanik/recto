@@ -17,6 +17,7 @@ public enum RectoAuthError: LocalizedError, Equatable {
   case noActiveSession
   case noToken
   case wrongAudience(String?)
+  case httpStatus(Int)
   case featureDisabled(String)
   case unsyncedWork(count: Int)
 
@@ -25,11 +26,31 @@ public enum RectoAuthError: LocalizedError, Equatable {
     case .clerkNotLoaded: "Recto is still getting ready to sign you in. Try again in a moment."
     case .noActiveSession: "You’re signed out. Sign in again."
     case .noToken, .wrongAudience: "Recto couldn’t confirm your sign-in. Sign out, then sign in again."
+    case .httpStatus(let code): "Recto couldn’t reach your account (HTTP \(code)). Try again in a moment."
     case .featureDisabled(let name): "\(name) isn’t available yet. Use your email instead."
     case .unsyncedWork(let count):
       "\(count) change\(count == 1 ? " has" : "s have") not reached the server yet. "
         + "Signing out would delete that work."
     }
+  }
+}
+
+struct NonJSONHTTPErrorMiddleware: ClerkResponseMiddleware {
+  private static func makeDecoder() -> JSONDecoder {
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    decoder.dateDecodingStrategy = .millisecondsSince1970
+    return decoder
+  }
+
+  func validate(_ response: HTTPURLResponse, data: Data, for request: URLRequest) async throws {
+    guard response.statusCode >= 400 else { return }
+    if let decoded = try? Self.makeDecoder().decode(ClerkErrorResponse.self, from: data),
+      !decoded.errors.isEmpty
+    {
+      return
+    }
+    throw RectoAuthError.httpStatus(response.statusCode)
   }
 }
 
@@ -108,6 +129,8 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
   var cachedLogin: (@MainActor @Sendable () async -> Bool)?
   var cachedLoginResult: (@MainActor @Sendable () async -> CachedLoginResult)?
   var convexLogout: (@MainActor @Sendable () async -> Void)?
+  var clerkSignOut: (@MainActor @Sendable () async throws -> Void)?
+  var clearClerkKeychain: (@MainActor @Sendable () async throws -> Void)?
 
   public init(template: String = convexJWTTemplate) {
     self.template = template
@@ -128,7 +151,6 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
   /// exists yet.
   public func bind(client: ConvexClientWithAuth<String>) async {
     self.client = client
-    await syncActiveSession()
   }
 
   public func login(onIdToken: @Sendable @escaping (String?) -> Void) async throws -> String {
@@ -153,12 +175,34 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
   /// token.
   public func logout() async throws {
     syncedSessionID = nil
-    // `dropConvexBridge()` needs the SDK's teardown WITHOUT ending the Clerk
-    // session — there is nothing to retry a login with otherwise. The SDK calls
-    // this with no arguments, so the intent has to travel on the instance.
     guard !isDroppingBridgeOnly else { return }
+    if let clerkSignOut {
+      try await clerkSignOut()
+      return
+    }
     guard RectoAuth.isClerkConfigured, Clerk.shared.session != nil else { return }
     try await Clerk.shared.auth.signOut()
+  }
+
+  @discardableResult
+  public func endClerkSession(clearingLocalCacheOnFailure: Bool = true) async throws -> Bool {
+    syncedSessionID = nil
+    do {
+      if let clerkSignOut {
+        try await clerkSignOut()
+      } else if RectoAuth.isClerkConfigured, Clerk.shared.session != nil {
+        try await Clerk.shared.auth.signOut()
+      }
+      return true
+    } catch {
+      guard clearingLocalCacheOnFailure else { throw error }
+      if let clearClerkKeychain {
+        try await clearClerkKeychain()
+      } else if RectoAuth.isClerkConfigured {
+        try await Clerk.clearAllKeychainItemsAndWait()
+      }
+      return false
+    }
   }
 
   private var isDroppingBridgeOnly = false
@@ -260,12 +304,24 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
   }
 
   public nonisolated static func classifyLoginFailure(_ error: any Error) -> CachedLoginResult {
+    classifyLoginFailure(error, depth: 0)
+  }
+
+  private nonisolated static func classifyLoginFailure(
+    _ error: any Error,
+    depth: Int
+  ) -> CachedLoginResult {
+    guard depth < 8 else { return .hardAuthFailure }
     if error is CancellationError { return .transientFailure }
+    if error is DecodingError { return .transientFailure }
 
     if let authError = error as? RectoAuthError {
       switch authError {
-      case .noActiveSession, .noToken, .wrongAudience, .clerkNotLoaded,
-        .featureDisabled, .unsyncedWork:
+      case .clerkNotLoaded:
+        return .transientFailure
+      case .httpStatus(let statusCode):
+        return classifyHTTPStatus(statusCode)
+      case .noActiveSession, .noToken, .wrongAudience, .featureDisabled, .unsyncedWork:
         return .hardAuthFailure
       }
     }
@@ -274,39 +330,69 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
       return Self.isTransientClerkCode(clerkError.code) ? .transientFailure : .hardAuthFailure
     }
 
-    if let urlError = error as? URLError {
-      switch urlError.code {
-      case .userAuthenticationRequired, .userCancelledAuthentication:
-        return .hardAuthFailure
-      default:
+    if let clerkError = error as? any ClerkError, let underlying = clerkError.underlyingError {
+      return classifyLoginFailure(underlying, depth: depth + 1)
+    }
+
+    if let clientError = error as? ClientError {
+      switch clientError {
+      case .InternalError, .ServerError:
         return .transientFailure
+      case .ConvexError:
+        return .hardAuthFailure
       }
+    }
+
+    if let urlError = error as? URLError {
+      return Self.isTransientURLErrorCode(urlError.code) ? .transientFailure : .hardAuthFailure
     }
 
     let nsError = error as NSError
     if nsError.domain == NSURLErrorDomain {
       let code = URLError.Code(rawValue: nsError.code)
-      if code == .userAuthenticationRequired || code == .userCancelledAuthentication {
-        return .hardAuthFailure
-      }
-      return .transientFailure
+      return Self.isTransientURLErrorCode(code) ? .transientFailure : .hardAuthFailure
     }
     if nsError.domain == NSPOSIXErrorDomain || nsError.domain == kCFErrorDomainCFNetwork as String {
       return .transientFailure
     }
 
     if let statusCode = Self.httpStatusCode(from: nsError) {
-      if statusCode == 401 || statusCode == 403 { return .hardAuthFailure }
-      if statusCode == 408 || statusCode == 429 || (500...599).contains(statusCode) {
-        return .transientFailure
-      }
+      return classifyHTTPStatus(statusCode)
     }
 
     if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? any Error {
-      return classifyLoginFailure(underlying)
+      return classifyLoginFailure(underlying, depth: depth + 1)
     }
 
     return .hardAuthFailure
+  }
+
+  private nonisolated static func classifyHTTPStatus(_ statusCode: Int) -> CachedLoginResult {
+    if statusCode == 401 || statusCode == 403 { return .hardAuthFailure }
+    if statusCode == 408 || statusCode == 429 || (500...599).contains(statusCode) {
+      return .transientFailure
+    }
+    return .hardAuthFailure
+  }
+
+  private nonisolated static func isTransientURLErrorCode(_ code: URLError.Code) -> Bool {
+    switch code {
+    case .notConnectedToInternet,
+      .timedOut,
+      .cannotFindHost,
+      .cannotConnectToHost,
+      .networkConnectionLost,
+      .dnsLookupFailed,
+      .dataNotAllowed,
+      .internationalRoamingOff,
+      .callIsActive,
+      .cannotLoadFromNetwork,
+      .resourceUnavailable,
+      .badServerResponse:
+      true
+    default:
+      false
+    }
   }
 
   private nonisolated static func isTransientClerkCode(_ code: String) -> Bool {
