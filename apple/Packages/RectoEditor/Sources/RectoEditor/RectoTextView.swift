@@ -212,7 +212,67 @@ public struct RectoTextView {
         RectoImageTransferBridge.install(handler, on: textView)
     }
 
-    func rects(forSourceRange range: NSRange) -> [CGRect] {
+    public enum ViewportAnchor: Equatable, Sendable {
+        case visible(CGFloat)
+        case above
+        case below
+    }
+
+    public func viewportAnchor(forSourceRange range: NSRange) -> ViewportAnchor? {
+        guard range.length > 0,
+              let textView = nsTextView,
+              let scrollView = textView.enclosingScrollView,
+              let layoutManager = textView.textLayoutManager,
+              let contentManager = layoutManager.textContentManager,
+              NSMaxRange(range) <= (textView.string as NSString).length,
+              let start = contentManager.location(
+                contentManager.documentRange.location,
+                offsetBy: range.location
+              ),
+              let end = contentManager.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end)
+        else { return nil }
+
+        if let viewport = layoutManager.textViewportLayoutController.viewportRange {
+            if end.compare(viewport.location) == .orderedAscending {
+                return .above
+            }
+            if start.compare(viewport.endLocation) == .orderedDescending {
+                return .below
+            }
+        }
+
+        let origin = textView.textContainerOrigin
+        var first: CGRect?
+        layoutManager.enumerateTextSegments(
+            in: textRange,
+            type: .selection,
+            options: []
+        ) { _, rect, _, _ in
+            first = rect.offsetBy(dx: origin.x, dy: origin.y)
+            return false
+        }
+        guard let rect = first else { return nil }
+        let converted = textView.convert(rect, to: scrollView)
+        let y = scrollView.isFlipped ? converted.midY : scrollView.bounds.height - converted.midY
+        if y < -140 { return .above }
+        if y > scrollView.bounds.height + 140 { return .below }
+        return .visible(y)
+    }
+
+    public func textColumnRightEdgeInScrollView() -> CGFloat? {
+        guard let textView = nsTextView,
+              let scrollView = textView.enclosingScrollView,
+              let container = textView.textContainer
+        else { return nil }
+        let width = container.containerSize.width
+        guard width.isFinite, width > 0 else { return nil }
+        let origin = textView.textContainerOrigin
+        let column = CGRect(x: origin.x, y: 0, width: width, height: 1)
+        return textView.convert(column, to: scrollView).maxX
+    }
+
+    public func rects(forSourceRange range: NSRange) -> [CGRect] {
         guard range.length > 0,
               let textView = nsTextView,
               let layoutManager = textView.textLayoutManager,

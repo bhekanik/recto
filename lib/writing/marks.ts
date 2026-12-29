@@ -24,6 +24,8 @@ export type WritingMark = {
 	context?: { before: string; after: string };
 	/** A Lab cut's index, drawn as `data-lab-cut` so a click can name it. */
 	index?: number;
+	/** A metaphor stop's group, drawn as `data-metaphor-group` so marginalia can anchor to it. */
+	group?: number;
 };
 
 export function writingMarksFor(

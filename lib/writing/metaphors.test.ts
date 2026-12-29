@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { findFlags, flagToken } from "@/lib/markdown/flags";
 import { followReview, type LabReview, labMarksFor } from "./lab";
 import {
+	closeStop,
 	currentStop,
 	decideStop,
 	flagOfStop,
@@ -11,8 +12,10 @@ import {
 	phrases,
 	rememberFlag,
 	reworkNote,
+	selectStop,
 	startWalk,
 	stepBack,
+	stepNext,
 	wornAlone,
 } from "./metaphors";
 
@@ -95,6 +98,19 @@ describe("the metaphor walkthrough", () => {
 		const edited = text.replace("The attack was nestled amid war. ", "");
 		const followed = followReview(walking, edited);
 		expect(currentStop(followed)?.group).toBe(2);
+	});
+
+	it("selects a stop directly, steps forward, closes back to overview, and tags only stop marks with a group", () => {
+		const jumped = selectStop(review, 2);
+		expect(jumped.walk?.at).toBe(2);
+		expect(selectStop(review, 0).walk?.at).toBeNull();
+		expect(stepNext(startWalk(review)).walk?.at).toBe(2);
+		expect(closeStop(jumped).walk?.at).toBeNull();
+
+		const marks = labMarksFor(null, review);
+		expect(marks.find((mark) => mark.text === "grasp")?.group).toBeUndefined();
+		expect(marks.find((mark) => mark.text === "nestled")?.group).toBe(1);
+		expect(marks.find((mark) => mark.text === "toolkits")?.group).toBe(2);
 	});
 
 	it.each([

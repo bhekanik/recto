@@ -47,6 +47,7 @@ import {
 	walkThrough,
 } from "./lab";
 import {
+	closeStop,
 	currentStop,
 	decideStop,
 	flagOfStop,
@@ -58,8 +59,10 @@ import {
 	rememberFlag,
 	rememberFlags,
 	reworkNote,
+	selectStop,
 	startWalk,
 	stepBack,
+	stepNext,
 } from "./metaphors";
 import { fittingRewrites, type Rewrites, sentencesAt } from "./rewrites";
 import {
@@ -690,11 +693,41 @@ export function useLab({
 
 	const seenStopRef = useRef<number | null>(null);
 	seenStopRef.current = review?.walk?.at ?? null;
+	const skipNextRevealRef = useRef(false);
 
 	const previousMetaphor = useCallback(() => {
 		const current = currentReview();
 		if (current) setReview(stepBack(current));
 	}, [currentReview, setReview]);
+
+	const nextMetaphor = useCallback(() => {
+		const current = currentReview();
+		if (current) setReview(stepNext(current));
+	}, [currentReview, setReview]);
+
+	const selectMetaphor = useCallback(
+		(group: number, opts?: { reveal?: boolean }) => {
+			const current = currentReview();
+			if (!current) {
+				toast(SWITCH_MODE, "info");
+				return;
+			}
+			if (opts?.reveal === false) skipNextRevealRef.current = true;
+			setReview(
+				rememberFlags(selectStop(current, group), findFlags(current.text)),
+			);
+		},
+		[currentReview, setReview],
+	);
+
+	const closeMetaphorStop = useCallback(() => {
+		const current = currentReview();
+		if (current) setReview(closeStop(current));
+	}, [currentReview, setReview]);
+
+	const revealMetaphor = useCallback(() => {
+		resolve()?.handle.metaphor?.reveal();
+	}, [resolve]);
 
 	const decideMetaphor = useCallback(
 		(choice: MetaphorChoice) => {
@@ -821,9 +854,34 @@ export function useLab({
 		);
 	}, [activeDocId, activePaneId, activeMode, proposal, review]);
 
+	const hasMetaphors = Boolean(review?.walk);
+	useEffect(() => {
+		if (!hasMetaphors) return;
+		const onClick = (event: MouseEvent) => {
+			if (event.defaultPrevented || event.button !== 0) return;
+			const selection = window.getSelection();
+			if (selection && !selection.isCollapsed) return;
+			const mark =
+				event.target instanceof Element
+					? event.target.closest("[data-metaphor-group]")
+					: null;
+			if (!mark) return;
+			const group = Number(mark.getAttribute("data-metaphor-group"));
+			if (!Number.isInteger(group) || seenStopRef.current === group) return;
+			selectMetaphor(group, { reveal: false });
+		};
+		document.addEventListener("click", onClick);
+		return () => document.removeEventListener("click", onClick);
+	}, [hasMetaphors, selectMetaphor]);
+
 	const walkingAt = review?.walk?.at ?? null;
 	useEffect(() => {
-		if (walkingAt !== null) resolve()?.handle.metaphor?.reveal();
+		if (walkingAt === null) return;
+		if (skipNextRevealRef.current) {
+			skipNextRevealRef.current = false;
+			return;
+		}
+		resolve()?.handle.metaphor?.reveal();
 	}, [walkingAt, resolve]);
 
 	return {
@@ -850,6 +908,10 @@ export function useLab({
 		compareOpenings,
 		walkMetaphors,
 		previousMetaphor,
+		nextMetaphor,
+		selectMetaphor,
+		closeMetaphorStop,
+		revealMetaphor,
 		decideMetaphor,
 	};
 }

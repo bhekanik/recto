@@ -143,7 +143,7 @@ struct CloudDocumentView: View {
                     frontmatter: paneStorage(model).frontmatter, fallbackTitle: model.state.title, theme: styler.theme)
             }
             page(model, styler)
-            if let ai, ai.lab != nil || ai.labState != .idle || ai.labReview?.pass == .metaphors {
+            if let ai, ai.lab != nil || ai.labState != .idle {
                 LabBar(ai: ai, theme: styler.theme)
             }
             if settings.showStatusBar, !zen.hidesChrome {
@@ -509,7 +509,23 @@ struct CloudDocumentView: View {
                         passage: marks.first { $0.kind == "lab-passage" }?.range,
                         current: marks.filter { $0.kind == "lab-metaphor-current" }.map(\.range),
                         quiet: marks.filter { $0.kind == "lab-metaphor-quiet" }.map(\.range),
-                        remaining: marks.filter { $0.kind == "lab-metaphor" }.map(\.range))
+                        remaining: marks.filter { $0.kind == "lab-metaphor" }.map(\.range),
+                        stops: marks.compactMap { mark in
+                            mark.group.map { RectoDecorationController.MetaphorStopMark(group: $0, range: mark.range) }
+                        }
+                    )
+                }
+                let controller = ai
+                chrome.decorations.onOpenMetaphor = review?.pass == .metaphors ? { [weak controller] group in
+                    guard let controller, let current = controller.labReview, current.walk?.at != group else { return }
+                    Task { await controller.moveMetaphor(.select(group), seen: current, reveal: false) }
+                } : nil
+            }
+            .overlay {
+                if let ai, ai.lab == nil, ai.labState == .idle,
+                   let review = ai.labReview, review.pass == .metaphors,
+                   let summary = review.summary, !zen.hidesChrome {
+                    MetaphorMarginView(ai: ai, review: review, summary: summary, chrome: chrome, styler: styler)
                 }
             }
             .onChange(of: model.storage.markdown) { _, text in ai?.followText(text) }

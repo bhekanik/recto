@@ -115,21 +115,41 @@ public final class RectoDecorationController: NSObject {
         didSet { if findingRanges != oldValue { apply() } }
     }
 
+    public struct MetaphorStopMark: Equatable, Sendable {
+        public var group: Int
+        public var range: NSRange
+
+        public init(group: Int, range: NSRange) {
+            self.group = group
+            self.range = range
+        }
+    }
+
     public struct Metaphors: Equatable {
         var passage: NSRange?
         var current, quiet, remaining: [NSRange]
+        var stops: [MetaphorStopMark]
 
-        public init(passage: NSRange?, current: [NSRange], quiet: [NSRange], remaining: [NSRange]) {
+        public init(
+            passage: NSRange?,
+            current: [NSRange],
+            quiet: [NSRange],
+            remaining: [NSRange],
+            stops: [MetaphorStopMark] = []
+        ) {
             self.passage = passage
             self.current = current
             self.quiet = quiet
             self.remaining = remaining
+            self.stops = stops
         }
     }
 
     public var metaphors: Metaphors? {
         didSet { if metaphors != oldValue { apply() } }
     }
+
+    public var onOpenMetaphor: ((Int) -> Void)?
 
     /// Cuts a Lab pass proposes, faded so the draft reads as if they were gone.
     public var proposedCuts: [NSRange] = [] {
@@ -189,6 +209,7 @@ public final class RectoDecorationController: NSObject {
             MainActor.assumeIsolated {
                 if self?.focusDim != nil { self?.apply() }
                 self?.openCommentUnderClick()
+                self?.openMetaphorUnderClick()
             }
         })
         if let storage = textView.textStorage {
@@ -236,6 +257,17 @@ public final class RectoDecorationController: NSObject {
         onOpenComment(mark.id)
     }
 
+    private func openMetaphorUnderClick() {
+        guard let onOpenMetaphor, let textView, let stops = metaphors?.stops, !stops.isEmpty,
+              let type = NSApp.currentEvent?.type, type == .leftMouseDown || type == .leftMouseUp
+        else { return }
+        let caret = textView.selectedRange()
+        guard caret.length == 0,
+              let mark = stops.first(where: { NSLocationInRange(caret.location, $0.range) })
+        else { return }
+        onOpenMetaphor(mark.group)
+    }
+
     /// Carry the lint marks through an edit so the underlines stay on their
     /// words while typing; the embedder's next lint pass replaces them. A
     /// mark the edit touched is dropped rather than guessed at.
@@ -263,8 +295,15 @@ public final class RectoDecorationController: NSObject {
         proposedCuts = proposedCuts.compactMap(shift)
         findingRanges = findingRanges.compactMap(shift)
         if let marks = metaphors {
-            metaphors = Metaphors(passage: marks.passage.flatMap(shift), current: marks.current.compactMap(shift),
-                                  quiet: marks.quiet.compactMap(shift), remaining: marks.remaining.compactMap(shift))
+            metaphors = Metaphors(
+                passage: marks.passage.flatMap(shift),
+                current: marks.current.compactMap(shift),
+                quiet: marks.quiet.compactMap(shift),
+                remaining: marks.remaining.compactMap(shift),
+                stops: marks.stops.compactMap { stop in
+                    shift(stop.range).map { MetaphorStopMark(group: stop.group, range: $0) }
+                }
+            )
         }
         // Rendering attributes are laid down against TextKit's own locations;
         // lay them again once this edit has been processed.

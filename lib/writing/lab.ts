@@ -286,12 +286,14 @@ export function labMarksFor(
 		const mark = (
 			{ from, to }: Range,
 			kind: WritingMark["kind"],
+			group?: number,
 		): WritingMark => ({
 			from,
 			to,
 			kind,
 			text: text.slice(from, to),
 			context: contextOf(text, from, to),
+			...(group === undefined ? {} : { group }),
 		});
 		marks.push(
 			...(review.pass === "metaphors"
