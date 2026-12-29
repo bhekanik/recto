@@ -132,6 +132,30 @@ struct CloudLibraryView: View {
             }
             .scrollContentBackground(.hidden)
             .background(Color(nsColor: theme.canvas))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if model.isOfflineSession {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wifi.slash")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text(model.isRetryingConnection ? "Reconnecting…" : "Offline")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Button("Retry") {
+                            Task { await model.retryConnection() }
+                        }
+                        .controlSize(.small)
+                        .disabled(model.isRetryingConnection)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color(nsColor: theme.canvas))
+                    .overlay(alignment: .top) {
+                        Color(nsColor: theme.line.withAlphaComponent(0.55)).frame(height: 1)
+                    }
+                }
+            }
             .focused($documentsFocused)
             // Return opens the highlighted document for writing.
             .onKeyPress(.return) {
@@ -340,6 +364,7 @@ extension CloudLibraryView {
                let registry = model.registry {
                 CloudDocumentView(
                     localId: localId, registry: registry, api: model.api, imageAuth: model.auth,
+                    isOffline: model.isOfflineSession,
                     panes: PaneContext(
                         documents: documents, paneId: pane.id, isActive: isActive,
                         activate: { layout.activate(pane.id) }, commands: commands,

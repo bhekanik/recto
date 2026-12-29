@@ -1,3 +1,4 @@
+import ClerkKit
 import Foundation
 import RectoStore
 import Testing
@@ -175,23 +176,245 @@ struct ColdSessionRestorationTests {
     #expect(await coordinator.events == ["sessions.freeze", "sessions.resume", "sync.start"])
   }
 
-  @Test("a failed restored login locks the mirror and keeps sync stopped")
-  func restoredSessionFailureBlocksSync() async throws {
+  @Test("a transient offline failure on relaunch opens the cached mirror without starting sync")
+  func restoredSessionOfflineOpensCachedMirror() async throws {
     let store = try RectoStore.inMemory()
     try await store.setMirrorOwner("user-restored")
+    try await store.save(
+      DocumentRecord(
+        localId: "doc-cached", title: "Cached", markdown: "offline copy", wordCount: 2,
+        localHeadNodeId: "root", syncState: .synced, updatedAt: 1, createdAt: 1))
     let auth = await RectoAuth(store: store)
     let coordinator = Coordinator()
     await auth.attach(sync: coordinator)
     await auth.attach(sessions: coordinator)
     await MainActor.run {
       auth.convexAuthProvider.activeSessionID = { "session-restored" }
-      auth.convexAuthProvider.cachedLogin = { false }
+      auth.convexAuthProvider.cachedLoginResult = { .transientFailure }
     }
 
     await auth.restoreSessionForTesting(userId: "user-restored")
 
-    #expect(await auth.status == .convexLoginRequired(userId: "user-restored"))
+    #expect(await auth.status == .offlineCached(userId: "user-restored"))
+    #expect(await auth.status.hasLibraryAccess)
+    #expect(await coordinator.events == ["sessions.freeze", "sessions.resume"])
     #expect(await coordinator.events.contains("sync.start") == false)
+    #expect(try await store.document(localId: "doc-cached")?.markdown == "offline copy")
+  }
+
+  @Test("relaunch with a transient failure for an uncached user blocks instead of opening offline")
+  func restoredSessionOfflineUncachedUserBlocks() async throws {
+    let store = try RectoStore.inMemory()
+    let auth = await RectoAuth(store: store)
+    let coordinator = Coordinator()
+    await auth.attach(sync: coordinator)
+    await auth.attach(sessions: coordinator)
+    await MainActor.run {
+      auth.convexAuthProvider.activeSessionID = { "session-new" }
+      auth.convexAuthProvider.cachedLoginResult = { .transientFailure }
+    }
+
+    await auth.restoreSessionForTesting(userId: "user-new")
+
+    #expect(await auth.status == .convexLoginRequired(userId: "user-new"))
+    #expect(await coordinator.events.contains("sessions.resume") == false)
+    #expect(await coordinator.events.contains("sync.start") == false)
+  }
+
+  @Test("relaunch with a hard auth failure stays signed out and clears the cached mirror")
+  func restoredSessionHardAuthFailureSignsOutAndPurges() async throws {
+    let store = try RectoStore.inMemory()
+    try await store.setMirrorOwner("user-restored")
+    try await store.save(
+      DocumentRecord(
+        localId: "doc-cached", title: "Private", markdown: "secret", wordCount: 1,
+        localHeadNodeId: "root", syncState: .synced, updatedAt: 1, createdAt: 1))
+    let auth = await RectoAuth(store: store)
+    let coordinator = Coordinator()
+    await auth.attach(sync: coordinator)
+    await auth.attach(sessions: coordinator)
+    let accountEnded = Counter()
+    let convexLogouts = Counter()
+    await MainActor.run {
+      auth.onAccountEnd = { Task { await accountEnded.bump() } }
+      auth.convexAuthProvider.activeSessionID = { "session-restored" }
+      auth.convexAuthProvider.cachedLoginResult = { .hardAuthFailure }
+      auth.convexAuthProvider.convexLogout = { await convexLogouts.bump() }
+    }
+
+    await auth.restoreSessionForTesting(userId: "user-restored")
+
+    #expect(await auth.status == .signedOut)
+    #expect(try await store.documents().isEmpty)
+    #expect(try await store.mirrorOwner() == nil)
+    #expect(await coordinator.events.contains("sessions.resume") == false)
+    #expect(await coordinator.events.contains("sessions.invalidate"))
+    #expect(await coordinator.events.contains("sync.start") == false)
+    #expect(await convexLogouts.value >= 1)
+    for _ in 0..<50 where await accountEnded.value == 0 { await Task.yield() }
+    #expect(await accountEnded.value == 1)
+  }
+
+  @Test("offline relaunch revalidates and starts sync when connectivity returns")
+  func offlineRelaunchRevalidatesOnReconnect() async throws {
+    let store = try RectoStore.inMemory()
+    try await store.setMirrorOwner("user-restored")
+    let auth = await RectoAuth(store: store)
+    let coordinator = Coordinator()
+    await auth.attach(sync: coordinator)
+    await auth.attach(sessions: coordinator)
+    let attempts = Counter()
+    await MainActor.run {
+      auth.convexAuthProvider.activeSessionID = { "session-restored" }
+      auth.convexAuthProvider.cachedLoginResult = {
+        await attempts.bump() == 1 ? .transientFailure : .succeeded
+      }
+    }
+
+    await auth.restoreSessionForTesting(userId: "user-restored")
+    #expect(await auth.status == .offlineCached(userId: "user-restored"))
+    #expect(await coordinator.events.contains("sync.start") == false)
+
+    #expect(await auth.recoverConvexLoginIfNeeded())
+    #expect(await auth.status == .signedIn(userId: "user-restored"))
+    #expect(await coordinator.events.contains("sync.start"))
+    #expect(await attempts.value == 2)
+  }
+
+  @Test("offline relaunch signs out and purges cached data if Clerk later rejects with hard auth failure")
+  func offlineRelaunchHardRejectionOnReconnectSignsOutAndPurges() async throws {
+    let store = try RectoStore.inMemory()
+    try await store.setMirrorOwner("user-restored")
+    try await store.save(
+      DocumentRecord(
+        localId: "doc-cached", title: "Cached", markdown: "private", wordCount: 1,
+        localHeadNodeId: "root", syncState: .synced, updatedAt: 1, createdAt: 1))
+    let auth = await RectoAuth(store: store)
+    let coordinator = Coordinator()
+    await auth.attach(sync: coordinator)
+    await auth.attach(sessions: coordinator)
+    let attempts = Counter()
+    let accountEnded = Counter()
+    await MainActor.run {
+      auth.onAccountEnd = { Task { await accountEnded.bump() } }
+      auth.convexAuthProvider.activeSessionID = { "session-restored" }
+      auth.convexAuthProvider.cachedLoginResult = {
+        await attempts.bump() == 1 ? .transientFailure : .hardAuthFailure
+      }
+    }
+
+    await auth.restoreSessionForTesting(userId: "user-restored")
+    #expect(await auth.status == .offlineCached(userId: "user-restored"))
+    #expect(try await store.documents().count == 1)
+
+    #expect(await auth.recoverConvexLoginIfNeeded() == false)
+    #expect(await auth.status == .signedOut)
+    #expect(try await store.documents().isEmpty)
+    #expect(try await store.mirrorOwner() == nil)
+    #expect(await coordinator.events.contains("sessions.invalidate"))
+    #expect(await coordinator.events.contains("sync.start") == false)
+    for _ in 0..<50 where await accountEnded.value == 0 { await Task.yield() }
+    #expect(await accountEnded.value == 1)
+  }
+
+  @Test("offline relaunch preserves cross-user isolation when cached mirror belongs to another account")
+  func offlineRelaunchCrossUserIsolation() async throws {
+    let store = try RectoStore.inMemory()
+    try await store.setMirrorOwner("user-A")
+    try await store.save(
+      DocumentRecord(
+        localId: "doc-A", title: "A's doc", markdown: "A's secret", wordCount: 2,
+        localHeadNodeId: "root", syncState: .synced, updatedAt: 1, createdAt: 1))
+    let auth = await RectoAuth(store: store)
+    let coordinator = Coordinator()
+    await auth.attach(sync: coordinator)
+    await auth.attach(sessions: coordinator)
+    await MainActor.run {
+      auth.convexAuthProvider.activeSessionID = { "session-B" }
+      auth.convexAuthProvider.cachedLoginResult = { .transientFailure }
+    }
+
+    await auth.restoreSessionForTesting(userId: "user-B")
+
+    #expect(await auth.status == .convexLoginRequired(userId: "user-B"))
+    #expect(try await store.documents().isEmpty)
+    #expect(try await store.mirrorOwner() == "user-B")
+    #expect(await coordinator.events.contains("sessions.resume") == false)
+    #expect(await coordinator.events.contains("sync.start") == false)
+  }
+
+  @Test("refused sign-out in offline cached mode resumes editing without starting sync")
+  func refusedSignOutOfflineDoesNotStartSync() async throws {
+    let store = try RectoStore.inMemory()
+    try await store.setMirrorOwner("user-restored")
+    try await store.save(
+      DocumentRecord(
+        localId: "doc-1", title: "Draft", markdown: "base", draftMarkdown: "edited offline",
+        wordCount: 2, localHeadNodeId: "root", syncState: .pending, updatedAt: 1, createdAt: 1))
+    let auth = await RectoAuth(store: store)
+    let coordinator = Coordinator()
+    await auth.attach(sync: coordinator)
+    await auth.attach(sessions: coordinator)
+    await MainActor.run {
+      auth.convexAuthProvider.activeSessionID = { "session-restored" }
+      auth.convexAuthProvider.cachedLoginResult = { .transientFailure }
+    }
+
+    await auth.restoreSessionForTesting(userId: "user-restored")
+    #expect(await auth.status == .offlineCached(userId: "user-restored"))
+
+    await #expect(throws: RectoAuthError.unsyncedWork(count: 1)) {
+      try await auth.signOut()
+    }
+    #expect(await auth.status == .offlineCached(userId: "user-restored"))
+    #expect(await coordinator.events.contains("sync.start") == false)
+  }
+
+  @Test("login failure classifier separates transient network and 5xx errors from hard auth rejections")
+  func loginFailureClassification() throws {
+    func clerkError(_ code: String, message: String) throws -> ClerkAPIError {
+      let json = Data(#"{"code":"\#(code)","message":"\#(message)"}"#.utf8)
+      return try JSONDecoder().decode(ClerkAPIError.self, from: json)
+    }
+
+    let transientErrors: [any Error] = [
+      URLError(.notConnectedToInternet),
+      URLError(.dnsLookupFailed),
+      URLError(.timedOut),
+      URLError(.networkConnectionLost),
+      URLError(.cannotFindHost),
+      URLError(.badServerResponse),
+      URLError(.unknown),
+      CancellationError(),
+      NSError(domain: "HTTP", code: 503, userInfo: ["HTTPStatusCode": 503]),
+      NSError(domain: "HTTP", code: 500, userInfo: ["statusCode": 500]),
+      NSError(domain: "HTTP", code: 429, userInfo: ["statusCode": 429]),
+      try clerkError("internal_clerk_error", message: "Internal error"),
+      try clerkError("service_unavailable", message: "Unavailable"),
+      try clerkError("too_many_requests", message: "Rate limited"),
+    ]
+    for error in transientErrors {
+      #expect(ConvexTemplateAuthProvider.classifyLoginFailure(error) == .transientFailure)
+    }
+
+    let hardAuthErrors: [any Error] = [
+      RectoAuthError.noActiveSession,
+      RectoAuthError.noToken,
+      RectoAuthError.wrongAudience("other"),
+      RectoAuthError.clerkNotLoaded,
+      URLError(.userAuthenticationRequired),
+      NSError(domain: "HTTP", code: 401, userInfo: ["HTTPStatusCode": 401]),
+      NSError(domain: "HTTP", code: 403, userInfo: ["statusCode": 403]),
+      try clerkError("authentication_invalid", message: "Invalid auth"),
+      try clerkError("authorization_invalid", message: "Forbidden"),
+      try clerkError("session_revoked", message: "Session revoked"),
+      try clerkError("session_expired", message: "Session expired"),
+      try clerkError("resource_not_found", message: "Not found"),
+      try clerkError("signed_out", message: "Signed out"),
+    ]
+    for error in hardAuthErrors {
+      #expect(ConvexTemplateAuthProvider.classifyLoginFailure(error) == .hardAuthFailure)
+    }
   }
 
   @Test("an auth event emitted during session restoration is not lost")
@@ -1530,7 +1753,7 @@ struct Round6AuthTests {
     auth.convexAuthProvider.activeSessionID = { session.id }
     auth.convexAuthProvider.cachedLogin = { false }
     await auth.restoreSessionForTesting(userId: "user_A")
-    #expect(auth.status == .convexLoginRequired(userId: "user_A"))
+    #expect(auth.status == .offlineCached(userId: "user_A"))
     auth.convexAuthProvider.cachedLogin = { true }
     return (auth, coordinator, session)
   }

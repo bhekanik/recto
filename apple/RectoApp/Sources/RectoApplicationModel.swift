@@ -19,6 +19,7 @@ final class RectoApplicationModel {
         /// Function calls for features beyond sync (versions, sharing, AI).
         var api: (any RectoAPI)? = nil
         var beforeAuthConsumption: (@MainActor @Sendable () async -> Void)? = nil
+        var unsentReviewsDirectory: URL = GuestReview.defaultBackupDirectory
     }
     enum ForegroundSyncAction: Equatable {
         case stayStopped
@@ -127,11 +128,17 @@ final class RectoApplicationModel {
     private(set) var isManagingLibrary = false
     private(set) var isOnline = false
     private var deployment: URL?
+    private var unsentReviewsDirectory: URL = GuestReview.defaultBackupDirectory
     /// The sign-out confirmation is on screen, asked for by the library's
     /// account menu or the palette.
     var isConfirmingSignOut = false
     private(set) var isRetryingConnection = false
     private(set) var connectionRetryFailed = false
+
+    var isOfflineSession: Bool {
+        if case .offlineCached = authStatus { return true }
+        return false
+    }
 
     init(components: Components? = nil) {
         injectedComponents = components
@@ -221,7 +228,7 @@ final class RectoApplicationModel {
     }
 
     func refreshDocuments() async {
-        guard case .signedIn(let owner) = authStatus, let library else {
+        guard authStatus.hasLibraryAccess, let owner = authStatus.userId, let library else {
             loadedLibraryOwner = nil
             documents = []
             selectedDocumentId = nil
@@ -230,7 +237,7 @@ final class RectoApplicationModel {
         }
         do {
             let records = try await library.documents()
-            guard authStatus == .signedIn(userId: owner) else { return }
+            guard authStatus.hasLibraryAccess, authStatus.userId == owner else { return }
             documents = records
             loadedLibraryOwner = owner
             if guests?.selected == nil,
@@ -275,13 +282,13 @@ final class RectoApplicationModel {
     }
 
     func present(_ action: LibraryAction) {
-        guard case .signedIn(let owner) = authStatus, !isManagingLibrary else { return }
+        guard authStatus.hasLibraryAccess, let owner = authStatus.userId, !isManagingLibrary else { return }
         libraryPrompt = LibraryPrompt(action: action, owner: owner)
     }
 
     func submit(_ prompt: LibraryPrompt, text: String) async -> String? {
         guard libraryPrompt?.id == prompt.id, !isManagingLibrary,
-              let auth, auth.status == .signedIn(userId: prompt.owner), !auth.isTransitioning,
+              let auth, auth.status.hasLibraryAccess, auth.status.userId == prompt.owner, !auth.isTransitioning,
               let library else { return "Check your account and try again." }
         isManagingLibrary = true
         defer { isManagingLibrary = false }
@@ -290,7 +297,9 @@ final class RectoApplicationModel {
             case .rename(let document):
                 try await library.renameDocument(localId: document.localId, title: text, owner: prompt.owner)
             case .remove, .deleteAccount:
-                guard isOnline, let deployment else { return "Connect to the internet to delete." }
+                guard isOnline, let deployment, auth.status == .signedIn(userId: prompt.owner) else {
+                    return "Connect to the internet to delete."
+                }
                 let target: RectoAuth.Deletion
                 if case .remove(let document) = prompt.action {
                     let liveConvexId = documents.first { $0.localId == document.localId }?.convexId ?? document.convexId
@@ -302,7 +311,7 @@ final class RectoApplicationModel {
                 try await auth.delete(target, owner: prompt.owner, deployment: deployment)
                 if case .deleteAccount = prompt.action {
                     StudioSettings.shared.forgetAccount(prompt.owner)
-                    do { try GuestReview.forgetAccount(prompt.owner) }
+                    do { try GuestReview.forgetAccount(prompt.owner, in: unsentReviewsDirectory) }
                     catch { errorMessage = "Your account was deleted, but Recto couldn’t remove unsent suggestions from this Mac." }
                 }
             }
@@ -405,11 +414,18 @@ final class RectoApplicationModel {
 
     func networkChanged(satisfied: Bool) async {
         isOnline = satisfied
-        guard networkReturn.update(satisfied: satisfied), let auth, !auth.isTransitioning else { return }
+        let returned = networkReturn.update(satisfied: satisfied)
+        guard let auth, !auth.isTransitioning else { return }
         switch auth.status {
-        case .signedIn, .convexLoginRequired:
+        case .signedIn:
+            guard returned else { return }
             _ = await auth.recoverConvexLoginIfNeeded()
             await enterForeground()
+        case .offlineCached, .convexLoginRequired:
+            guard satisfied else { return }
+            if await auth.recoverConvexLoginIfNeeded() {
+                await enterForeground()
+            }
         case .loading, .signedOut, .blockedByRetainedWork:
             return
         }
@@ -467,7 +483,7 @@ final class RectoApplicationModel {
     static func foregroundSyncAction(for status: AuthStatus) -> ForegroundSyncAction {
         switch status {
         case .signedIn: .resume
-        case .convexLoginRequired: .recoverThenResume
+        case .offlineCached, .convexLoginRequired: .recoverThenResume
         case .loading, .signedOut, .blockedByRetainedWork: .stayStopped
         }
     }
@@ -484,7 +500,7 @@ final class RectoApplicationModel {
         if case .signedIn(let userId) = status, let api {
             if guests?.userId != userId {
                 endGuestSession()
-                guests = GuestLibrary(userId: userId, api: api)
+                guests = GuestLibrary(userId: userId, api: api, backupDirectory: unsentReviewsDirectory)
             }
         } else {
             endGuestSession()
@@ -520,14 +536,14 @@ final class RectoApplicationModel {
 
     @ObservationIgnored private var guestLookup: Task<Void, Never>?
 
-    private func endGuestSession() {
+    private func endGuestSession(clearingBackups: Bool = false) {
         guard let guests else { return }
         guestLookup?.cancel()
         guestLookup = nil
         pendingOpenDeadline?.cancel()
         pendingOpenDeadline = nil
         pendingOpen = nil
-        guests.stop()
+        guests.stop(discardingBackups: clearingBackups)
         self.guests = nil
     }
 
@@ -601,8 +617,11 @@ final class RectoApplicationModel {
         )
         store = components.store
         auth = components.auth
+        unsentReviewsDirectory = components.unsentReviewsDirectory
+        let unsentDirectory = components.unsentReviewsDirectory
         components.auth.onAccountEnd = { [weak self] in
-            self?.endGuestSession()
+            self?.endGuestSession(clearingBackups: true)
+            try? GuestReview.clearAllBackups(in: unsentDirectory)
             StudioSettings.shared.stopFollowing()
             VimMemory.shared.forget()
         }

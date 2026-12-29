@@ -76,6 +76,7 @@ public enum AuthStatus: Sendable, Equatable {
   case loading
   case signedOut
   case signedIn(userId: String)
+  case offlineCached(userId: String)
   /// A different account's mirror is on this disk and it still holds work that
   /// exists nowhere else. The UI must offer "recover as \(owner)" or an explicit
   /// discard; signing in over it would delete that work.
@@ -88,8 +89,15 @@ public enum AuthStatus: Sendable, Equatable {
 
   public var userId: String? {
     switch self {
-    case .signedIn(let userId), .convexLoginRequired(let userId): userId
+    case .signedIn(let userId), .offlineCached(let userId), .convexLoginRequired(let userId): userId
     case .loading, .signedOut, .blockedByRetainedWork: nil
+    }
+  }
+
+  public var hasLibraryAccess: Bool {
+    switch self {
+    case .signedIn, .offlineCached: true
+    case .loading, .signedOut, .blockedByRetainedWork, .convexLoginRequired: false
     }
   }
 }
@@ -154,6 +162,7 @@ public final class RectoAuth {
 
   private var activePublicationLease: IdentityLease?
   private var publicationContainment: PublicationContainment?
+  private var activeRecovery: (lease: IdentityLease, task: Task<Bool, Never>)?
   private var containmentGeneration = 0
   private var activeContainmentCount = 0
   private var containmentWaiters: [CheckedContinuation<Void, Never>] = []
@@ -229,7 +238,7 @@ public final class RectoAuth {
       status = .signedOut
       return
     }
-    while !Clerk.shared.isLoaded {
+    while !Clerk.shared.isLoaded && Self.activeIdentity(of: Clerk.shared.session) == nil {
       try? await Task.sleep(for: .milliseconds(50))
     }
 
@@ -353,6 +362,12 @@ public final class RectoAuth {
 
   private func restoreSession(identity: ClerkIdentity?) async {
     let freeze = await sessions?.freezeAndFlushAll()
+    let existingOwner: String?
+    if identity != nil {
+      existingOwner = try? await store.mirrorOwner()
+    } else {
+      existingOwner = nil
+    }
     guard await claimMirror(for: identity?.userID) else { return }
     guard let identity else {
       status = .signedOut
@@ -360,7 +375,13 @@ public final class RectoAuth {
       return
     }
     guard let lease = identityLease(for: identity) else { return }
-    await publishSignedIn(identity, blockingOnFailure: true, lease: lease, after: freeze)
+    let canOpenOfflineCache = existingOwner == identity.userID
+    await publishSignedIn(
+      identity,
+      blockingOnFailure: true,
+      allowOfflineCache: canOpenOfflineCache,
+      lease: lease,
+      after: freeze)
   }
 
   func restoreSessionForTesting(userId: String?) async {
@@ -490,6 +511,7 @@ public final class RectoAuth {
   private func publishSignedIn(
     _ identity: ClerkIdentity,
     blockingOnFailure: Bool,
+    allowOfflineCache: Bool = false,
     lease: IdentityLease,
     after initialFreeze: EditSessionFreezeToken? = nil
   ) async -> Bool {
@@ -498,21 +520,47 @@ public final class RectoAuth {
     defer {
       if activePublicationLease == lease { activePublicationLease = nil }
     }
-    let loginSucceeded = await convexAuthProvider.syncActiveSession()
+    let loginOutcome = await convexAuthProvider.syncActiveSessionResult()
     guard await containIfSuperseded(lease) else { return false }
-    guard loginSucceeded else {
-      // convex-swift keeps the previous account's `authBridge` and FFI callback
-      // when a login fails — it publishes `unauthenticated`, but only `logout()`
-      // clears those. Resuming sessions and starting sockets here opens
-      // subscriptions that can still authenticate as the PREVIOUS user and copy
-      // their documents into a mirror that now belongs to this one.
+    switch loginOutcome {
+    case .succeeded:
+      guard await resumeSessions(lease: lease, after: initialFreeze) else { return false }
+      status = .signedIn(userId: identity.userID)
+      await sync?.start()
+      guard await containIfSuperseded(lease) else { return false }
+      return true
+
+    case .transientFailure:
       logger.error(
         "Convex refused the login for \(identity.userID, privacy: .public); sync stays stopped")
       await convexAuthProvider.dropConvexBridge()
       guard await containIfSuperseded(lease) else { return false }
+      if allowOfflineCache {
+        if case .offlineCached(let currentUserId) = status,
+          currentUserId == identity.userID,
+          initialFreeze == nil
+        {
+          return false
+        }
+        guard await resumeSessions(lease: lease, after: initialFreeze) else { return false }
+        status = .offlineCached(userId: identity.userID)
+        return false
+      }
       if blockingOnFailure { status = .convexLoginRequired(userId: identity.userID) }
       return false
+
+    case .hardAuthFailure:
+      logger.error(
+        "Clerk rejected the session for \(identity.userID, privacy: .public); signing out")
+      await handleHardAuthFailure(lease: lease, after: initialFreeze)
+      return false
     }
+  }
+
+  private func resumeSessions(
+    lease: IdentityLease,
+    after initialFreeze: EditSessionFreezeToken?
+  ) async -> Bool {
     var freeze = initialFreeze
     if freeze == nil { freeze = await sessions?.freezeAndFlushAll() }
     while true {
@@ -536,12 +584,52 @@ public final class RectoAuth {
         freeze = await sessions?.freezeAndFlushAll()
         continue
       }
-      break
+      return true
     }
-    status = .signedIn(userId: identity.userID)
-    await sync?.start()
-    guard await containIfSuperseded(lease) else { return false }
-    return true
+  }
+
+  private func revokeAfterHardAuthFailure(
+    expectedEpoch: Int,
+    expectedIdentity: ClerkIdentity,
+    after initialFreeze: EditSessionFreezeToken?
+  ) async {
+    guard isExpected(epoch: expectedEpoch, identity: expectedIdentity) else { return }
+    beginTransition()
+    let revocationEpoch = lifecycleEpoch
+    self.expectedIdentity = nil
+    defer { transitionCount -= 1 }
+    if initialFreeze == nil { _ = await sessions?.freezeAndFlushAll() }
+    await sync?.stop()
+    onAccountEnd?()
+    await convexAuthProvider.logoutConvexClient()
+    if Self.isClerkConfigured {
+      try? await convexAuthProvider.logout()
+    }
+    guard isExpected(epoch: revocationEpoch, identity: nil) else { return }
+    do {
+      try await store.purgeAndSetMirrorOwner(nil)
+    } catch {
+      logger.error(
+        "purge after auth rejection failed: \(error.localizedDescription, privacy: .public)")
+    }
+    guard isExpected(epoch: revocationEpoch, identity: nil) else { return }
+    await sessions?.invalidateAll()
+    guard isExpected(epoch: revocationEpoch, identity: nil) else { return }
+    status = self.expectedIdentity == nil ? .signedOut : .loading
+  }
+
+  private func handleHardAuthFailure(
+    lease: IdentityLease,
+    after initialFreeze: EditSessionFreezeToken?
+  ) async {
+    guard isCurrent(lease) else {
+      _ = await containIfSuperseded(lease)
+      return
+    }
+    await revokeAfterHardAuthFailure(
+      expectedEpoch: lease.lifecycleEpoch,
+      expectedIdentity: lease.identity,
+      after: initialFreeze)
   }
 
   private func containIfSuperseded(_ lease: IdentityLease) async -> Bool {
@@ -595,27 +683,52 @@ public final class RectoAuth {
   public func recoverConvexLoginIfNeeded() async -> Bool {
     let userId: String
     let blocking: Bool
+    let allowOfflineCache: Bool
     switch status {
     case .signedIn(let id):
       guard convexAuthProvider.needsCachedLogin else {
         return convexAuthProvider.activeSessionID() != nil
       }
-      // The mirror is already this user's, so a failure is only an outage: the
-      // status stays `.signedIn` and offline editing continues into the outbox.
-      (userId, blocking) = (id, false)
+      (userId, blocking, allowOfflineCache) = (id, false, false)
+    case .offlineCached(let id):
+      (userId, blocking, allowOfflineCache) = (id, false, true)
     case .convexLoginRequired(let id):
-      // The transition never completed. Until it does, nothing may run.
-      (userId, blocking) = (id, true)
+      (userId, blocking, allowOfflineCache) = (id, true, false)
     default:
       return false
     }
-    guard let sessionID = convexAuthProvider.activeSessionID() else { return false }
+    guard let sessionID = convexAuthProvider.activeSessionID() else {
+      if case .offlineCached(let id) = status,
+        let expected = expectedIdentity,
+        expected.userID == id
+      {
+        await revokeAfterHardAuthFailure(
+          expectedEpoch: lifecycleEpoch,
+          expectedIdentity: expected,
+          after: nil)
+      }
+      return false
+    }
     let identity = ClerkIdentity(userID: userId, sessionID: sessionID)
     guard let lease = identityLease(for: identity) else { return false }
-    logger.info("retrying the cached Convex login with the sockets stopped")
-    await sync?.stop()
-    guard isCurrent(lease) else { return false }
-    return await publishSignedIn(identity, blockingOnFailure: blocking, lease: lease)
+    if let existing = activeRecovery, existing.lease == lease {
+      return await existing.task.value
+    }
+    let task = Task { @MainActor [weak self] () -> Bool in
+      guard let self else { return false }
+      self.logger.info("retrying the cached Convex login with the sockets stopped")
+      await self.sync?.stop()
+      guard self.isCurrent(lease) else { return false }
+      return await self.publishSignedIn(
+        identity,
+        blockingOnFailure: blocking,
+        allowOfflineCache: allowOfflineCache,
+        lease: lease)
+    }
+    activeRecovery = (lease: lease, task: task)
+    let result = await task.value
+    if activeRecovery?.lease == lease { activeRecovery = nil }
+    return result
   }
 
   /// Status changes, for the UI and for `RectoSync` (which must re-subscribe on
@@ -856,10 +969,15 @@ public final class RectoAuth {
       await containStaleRefusedSignOutRecovery(from: identity)
       return
     }
-    await sync?.start()
-    guard isCurrent(epoch: epoch, identity: identity) else {
-      await containStaleRefusedSignOutRecovery(from: identity)
+    switch status {
+    case .offlineCached, .convexLoginRequired:
       return
+    default:
+      await sync?.start()
+      guard isCurrent(epoch: epoch, identity: identity) else {
+        await containStaleRefusedSignOutRecovery(from: identity)
+        return
+      }
     }
   }
 
@@ -867,7 +985,8 @@ public final class RectoAuth {
     if let successor = expectedIdentity,
       successor != identity,
       convexAuthProvider.activeSessionID() == successor.sessionID,
-      status == .signedIn(userId: successor.userID)
+      status.hasLibraryAccess,
+      status.userId == successor.userID
     {
       return
     }

@@ -6,6 +6,12 @@ import OSLog
 /// The Clerk JWT template Convex trusts (`convex/auth.config.ts`).
 public let convexJWTTemplate = "convex"
 
+public enum CachedLoginResult: Sendable, Equatable {
+  case succeeded
+  case transientFailure
+  case hardAuthFailure
+}
+
 public enum RectoAuthError: LocalizedError, Equatable {
   case clerkNotLoaded
   case noActiveSession
@@ -100,6 +106,7 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
   }
   /// Overrides for the two effects on the Convex client, for the same reason.
   var cachedLogin: (@MainActor @Sendable () async -> Bool)?
+  var cachedLoginResult: (@MainActor @Sendable () async -> CachedLoginResult)?
   var convexLogout: (@MainActor @Sendable () async -> Void)?
 
   public init(template: String = convexJWTTemplate) {
@@ -189,8 +196,8 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
 
   private func fetchToken(reason: String) async throws -> String {
     guard RectoAuth.isClerkConfigured else { throw RectoAuthError.clerkNotLoaded }
-    guard Clerk.shared.isLoaded else { throw RectoAuthError.clerkNotLoaded }
     guard let session = Clerk.shared.session, session.status == .active else {
+      guard Clerk.shared.isLoaded else { throw RectoAuthError.clerkNotLoaded }
       throw RectoAuthError.noActiveSession
     }
     guard let token = try await session.getToken(.init(template: template)) else {
@@ -216,50 +223,126 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
   /// Returns whether Convex now holds the identity Clerk has.
   @discardableResult
   public func syncActiveSession() async -> Bool {
+    await syncActiveSessionResult() == .succeeded
+  }
+
+  @discardableResult
+  public func syncActiveSessionResult() async -> CachedLoginResult {
     let activeID = activeSessionID()
-    guard activeID != syncedSessionID else { return true }
+    guard activeID != syncedSessionID else { return .succeeded }
 
     guard let activeID else {
       logger.info("clerk session ended; logging Convex out")
       await runConvexLogout()
       syncedSessionID = nil
-      return true
+      return .succeeded
     }
 
     logger.info("clerk session became active; logging Convex in from cache")
     syncedSessionID = nil
-    guard await runCachedLogin() else {
-      // Deliberately record NOTHING. Writing the id first and ignoring the
-      // result meant one transient token or network failure left Convex
-      // unauthenticated while every later attempt for the same session returned
-      // early. A user with no queued work never reaches auth-error recovery, so
-      // their documents simply never arrived until the process restarted.
+    let outcome = await runCachedLogin()
+    guard outcome == .succeeded else {
       logger.error("cached Convex login failed; leaving the session unsynced for a retry")
       syncedSessionID = nil
-      return false
+      return outcome
     }
     guard activeSessionID() == activeID else {
       syncedSessionID = nil
-      return false
+      return .hardAuthFailure
     }
     syncedSessionID = activeID
-    return true
+    return .succeeded
   }
 
-  /// Clerk has an active session that Convex is not logged in for — the state a
-  /// failed `syncActiveSession()` leaves behind, and what a reconnect or a
-  /// foreground resume checks.
   public var needsCachedLogin: Bool {
     guard let activeID = activeSessionID() else { return false }
     return activeID != syncedSessionID
   }
 
-  private func runCachedLogin() async -> Bool {
-    if let cachedLogin { return await cachedLogin() }
-    guard let client else { return false }
-    return await ConvexAuthCoordinator.shared.perform { () -> Bool in
-      if case .success = await client.loginFromCache() { return true }
-      return false
+  public nonisolated static func classifyLoginFailure(_ error: any Error) -> CachedLoginResult {
+    if error is CancellationError { return .transientFailure }
+
+    if let authError = error as? RectoAuthError {
+      switch authError {
+      case .noActiveSession, .noToken, .wrongAudience, .clerkNotLoaded,
+        .featureDisabled, .unsyncedWork:
+        return .hardAuthFailure
+      }
+    }
+
+    if let clerkError = error as? ClerkAPIError {
+      return Self.isTransientClerkCode(clerkError.code) ? .transientFailure : .hardAuthFailure
+    }
+
+    if let urlError = error as? URLError {
+      switch urlError.code {
+      case .userAuthenticationRequired, .userCancelledAuthentication:
+        return .hardAuthFailure
+      default:
+        return .transientFailure
+      }
+    }
+
+    let nsError = error as NSError
+    if nsError.domain == NSURLErrorDomain {
+      let code = URLError.Code(rawValue: nsError.code)
+      if code == .userAuthenticationRequired || code == .userCancelledAuthentication {
+        return .hardAuthFailure
+      }
+      return .transientFailure
+    }
+    if nsError.domain == NSPOSIXErrorDomain || nsError.domain == kCFErrorDomainCFNetwork as String {
+      return .transientFailure
+    }
+
+    if let statusCode = Self.httpStatusCode(from: nsError) {
+      if statusCode == 401 || statusCode == 403 { return .hardAuthFailure }
+      if statusCode == 408 || statusCode == 429 || (500...599).contains(statusCode) {
+        return .transientFailure
+      }
+    }
+
+    if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? any Error {
+      return classifyLoginFailure(underlying)
+    }
+
+    return .hardAuthFailure
+  }
+
+  private nonisolated static func isTransientClerkCode(_ code: String) -> Bool {
+    switch code.lowercased() {
+    case "internal_clerk_error",
+      "service_unavailable",
+      "too_many_requests",
+      "rate_limit_exceeded",
+      "server_error",
+      "gateway_timeout",
+      "bad_gateway",
+      "request_timeout":
+      true
+    default:
+      false
+    }
+  }
+
+  private nonisolated static func httpStatusCode(from error: NSError) -> Int? {
+    for key in ["HTTPStatusCode", "statusCode", "status_code"] {
+      if let value = error.userInfo[key] as? Int { return value }
+    }
+    return nil
+  }
+
+  private func runCachedLogin() async -> CachedLoginResult {
+    if let cachedLoginResult { return await cachedLoginResult() }
+    if let cachedLogin { return await cachedLogin() ? .succeeded : .transientFailure }
+    guard let client else { return .transientFailure }
+    return await ConvexAuthCoordinator.shared.perform { () -> CachedLoginResult in
+      switch await client.loginFromCache() {
+      case .success:
+        return .succeeded
+      case .failure(let error):
+        return Self.classifyLoginFailure(error)
+      }
     }
   }
 

@@ -61,7 +61,7 @@ struct RectoCloudRootView: View {
             switch auth {
             case .loading: .opening
             case .signedOut: .signedOut
-            case .signedIn: .signedIn
+            case .signedIn, .offlineCached: .signedIn
             case .blockedByRetainedWork(let owner, let count): .blocked(owner: owner, count: count)
             case .convexLoginRequired: .convexLoginRequired
             }

@@ -34,11 +34,13 @@ struct GuestReviewTests {
         Issue.record("Timed out waiting for the review subscription")
     }
 
-    @Test("Unsent suggestions survive restart only for the same reviewer and never overwrite newer text")
+    @Test("Unsent suggestions survive restart for the same reviewer, never overwrite newer text, and are cleared on sign-out")
     func recovery() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "guest-recovery-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
         let api = await prepare("suggester")
         func open(_ id: String) async throws -> GuestReview {
-            let review = GuestReview(documentId: "doc", userId: id, api: api, directory: directory)
+            let review = GuestReview(documentId: "doc", userId: id, api: api, directory: dir)
             review.open()
             try await waitFor { review.storage != nil }
             return review
@@ -46,15 +48,7 @@ struct GuestReviewTests {
         let first = try await open("one")
         first.storage?.markdown = "Unsent"
         first.changed()
-        let store = try RectoStore.inMemory()
-        let auth = RectoAuth(store: store)
-        auth.onAccountEnd = { first.stop() }
-        auth.convexAuthProvider.convexLogout = {
-            #expect(first.storage == nil)
-            await api.push(ConvexFunction.reviewDocumentShareState, json: "null")
-        }
-        try await auth.signOut()
-        await api.respond(ConvexFunction.reviewDocumentShareState, json: #"{"role":"suggester"}"#)
+        first.stop()
         let other = try await open("two")
         #expect(other.storage?.markdown == "Merged suggestion")
         other.stop()
@@ -69,6 +63,75 @@ struct GuestReviewTests {
         #expect(changed.conflictingDraft == "Unsent")
         changed.finishRecovery()
         changed.stop()
+
+        await api.respond(ConvexFunction.reviewGetReviewerDocument, json: seed)
+        let beforeSignOut = try await open("one")
+        beforeSignOut.storage?.markdown = "Cleared on sign-out"
+        beforeSignOut.changed()
+        beforeSignOut.flushBackup()
+        let store = try RectoStore.inMemory()
+        let auth = RectoAuth(store: store)
+        auth.onAccountEnd = {
+            beforeSignOut.stopDiscardingBackup()
+            try? GuestReview.clearAllBackups(in: dir)
+        }
+        auth.convexAuthProvider.convexLogout = {
+            #expect(beforeSignOut.storage == nil)
+            await api.push(ConvexFunction.reviewDocumentShareState, json: "null")
+        }
+        try await auth.signOut()
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
+        await api.respond(ConvexFunction.reviewDocumentShareState, json: #"{"role":"suggester"}"#)
+        let afterSignOut = try await open("one")
+        #expect(afterSignOut.storage?.markdown == "Merged suggestion")
+        #expect(!afterSignOut.hasChanges)
+        afterSignOut.stop()
+    }
+
+    @Test("A pending debounced guest backup cannot recreate a file after sign-out")
+    func pendingDebouncedBackupCannotResurrectAfterSignOut() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "guest-signout-race-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func backupFiles() -> [String] {
+            (try? FileManager.default.subpathsOfDirectory(atPath: dir.path))?.filter { path in
+                var isDir: ObjCBool = false
+                let full = dir.appending(path: path).path
+                return FileManager.default.fileExists(atPath: full, isDirectory: &isDir) && !isDir.boolValue
+            } ?? []
+        }
+
+        let api = await prepare("suggester")
+        let review = GuestReview(documentId: "doc-race", userId: "one", api: api, directory: dir)
+        review.open()
+        try await waitFor { review.storage != nil }
+
+        review.storage?.markdown = "Persisted before sign-out"
+        review.changed()
+        try await waitFor { backupFiles().count == 1 }
+
+        review.storage?.markdown = "Pending debounced draft"
+        review.changed()
+
+        let store = try RectoStore.inMemory()
+        let auth = RectoAuth(store: store)
+        auth.onAccountEnd = {
+            review.stopDiscardingBackup()
+            try? GuestReview.clearAllBackups(in: dir)
+        }
+        try await auth.signOut()
+
+        #expect(backupFiles().isEmpty)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(backupFiles().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
+
+        let reopenedAPI = await prepare("suggester")
+        let reopened = GuestReview(documentId: "doc-race", userId: "one", api: reopenedAPI, directory: dir)
+        reopened.open()
+        defer { reopened.stop() }
+        try await waitFor { reopened.storage != nil }
+        #expect(reopened.storage?.markdown == "Merged suggestion")
     }
 
     @Test("The sidebar filters owned documents and duplicate invitations")
