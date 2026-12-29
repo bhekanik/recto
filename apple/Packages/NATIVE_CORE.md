@@ -534,8 +534,8 @@ so in exactly one order: freeze editing → stop and **await** every socket →
 `ConvexTemplateAuthProvider` no longer follows `Clerk.shared.auth.events`; Clerk
 broadcasts to every listener with no ordering between them, so a second listener
 could log Convex in as B while A's subscriptions were still delivering into A's
-mirror. `bind(client:)` does one login while the transport is still being
-constructed and no socket exists yet.
+mirror. `bind(client:)` stores the client reference during transport construction, and
+`RectoAuth.start()` owns the initial cached login.
 
 **A failed cached login is classified before locking out.** Transient network
 or 5xx failures during cold launch for the mirror's existing owner publish

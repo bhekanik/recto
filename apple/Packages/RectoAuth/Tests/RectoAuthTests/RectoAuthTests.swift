@@ -473,6 +473,81 @@ struct ColdSessionRestorationTests {
     #expect(auth.status == .signedOut)
   }
 
+  @MainActor
+  @Test("in-process offline sign-out resets Clerk runtime state and allows a clean subsequent sign-in")
+  func inProcessOfflineSignOutResetsClerkRuntimeAndAllowsReSignIn() async throws {
+    let store = try RectoStore.inMemory()
+    try await store.setMirrorOwner("user-A")
+    try await store.save(
+      DocumentRecord(
+        localId: "doc-A", title: "A", markdown: "synced", wordCount: 1,
+        localHeadNodeId: "root", syncState: .synced, updatedAt: 1, createdAt: 1))
+    let auth = RectoAuth(store: store)
+    let coordinator = Coordinator()
+    auth.attach(sync: coordinator)
+    auth.attach(sessions: coordinator)
+    let session = ActiveSession("session-A")
+    let resets = Counter()
+    let keychainFallbacks = Counter()
+    let (events, continuation) = AsyncStream<RectoAuth.LifecycleEvent>.makeStream()
+
+    auth.convexAuthProvider.activeSessionID = { session.id }
+    auth.convexAuthProvider.cachedLoginResult = { .transientFailure }
+    auth.convexAuthProvider.clerkSignOut = { throw URLError(.notConnectedToInternet) }
+    auth.convexAuthProvider.resetClerkRuntime = {
+      await resets.bump()
+      session.id = nil
+      continuation.yield(.sessionChanged(userId: nil, sessionID: nil))
+    }
+    auth.convexAuthProvider.clearClerkKeychain = {
+      await keychainFallbacks.bump()
+    }
+
+    await auth.startForTesting(
+      restoredUserId: "user-A", restoredSessionID: "session-A", events: events)
+    #expect(auth.status == .offlineCached(userId: "user-A"))
+
+    try await auth.signOut()
+    #expect(auth.status == .signedOut)
+    #expect(auth.convexAuthProvider.activeSessionID() == nil)
+    #expect(await resets.value == 1)
+    #expect(await keychainFallbacks.value == 0)
+    #expect(try await store.documents().isEmpty)
+    #expect(try await store.mirrorOwner() == nil)
+
+    auth.convexAuthProvider.cachedLoginResult = { .succeeded }
+    session.id = "session-B"
+    continuation.yield(.sessionChanged(userId: "user-B", sessionID: "session-B"))
+    continuation.finish()
+    await auth.waitForEventListenerForTesting()
+
+    #expect(auth.status == .signedIn(userId: "user-B"))
+    #expect(try await store.mirrorOwner() == "user-B")
+    #expect(await coordinator.events.contains("sync.start"))
+  }
+
+  @MainActor
+  @Test("endClerkSession falls back to clearing Clerk keychain when runtime reconfiguration throws")
+  func endClerkSessionFallsBackToKeychainClearWhenRuntimeResetThrows() async throws {
+    let provider = ConvexTemplateAuthProvider()
+    let order = OrderRecorder()
+    provider.clerkSignOut = {
+      await order.append("signOut")
+      throw URLError(.notConnectedToInternet)
+    }
+    provider.resetClerkRuntime = {
+      await order.append("reconfigure")
+      throw URLError(.cannotWriteToFile)
+    }
+    provider.clearClerkKeychain = {
+      await order.append("clearKeychain")
+    }
+
+    let remoteSignedOut = try await provider.endClerkSession(clearingLocalCacheOnFailure: true)
+    #expect(remoteSignedOut == false)
+    #expect(await order.events == ["signOut", "reconfigure", "clearKeychain"])
+  }
+
   @Test("login failure classifier separates transient network and 5xx errors from hard auth rejections")
   func loginFailureClassification() throws {
     func clerkError(_ code: String, message: String) throws -> ClerkAPIError {

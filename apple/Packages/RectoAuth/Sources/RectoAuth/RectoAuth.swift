@@ -614,7 +614,9 @@ public final class RectoAuth {
       logger.error(
         "could not count unsynced work after auth rejection; retaining the mirror: \(error.localizedDescription, privacy: .public)"
       )
+      guard isExpected(epoch: revocationEpoch, identity: nil) else { return }
       await sessions?.invalidateAll()
+      guard isExpected(epoch: revocationEpoch, identity: nil) else { return }
       status = self.expectedIdentity == nil ? .signedOut : .loading
       return
     }
@@ -625,6 +627,7 @@ public final class RectoAuth {
       )
       retainedUnsyncedWork = pending
       await sessions?.invalidateAll()
+      guard isExpected(epoch: revocationEpoch, identity: nil) else { return }
       status = self.expectedIdentity == nil ? .signedOut : .loading
       return
     }

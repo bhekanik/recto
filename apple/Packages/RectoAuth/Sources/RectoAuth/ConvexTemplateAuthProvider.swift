@@ -130,25 +130,13 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
   var cachedLoginResult: (@MainActor @Sendable () async -> CachedLoginResult)?
   var convexLogout: (@MainActor @Sendable () async -> Void)?
   var clerkSignOut: (@MainActor @Sendable () async throws -> Void)?
+  var resetClerkRuntime: (@MainActor @Sendable () async throws -> Void)?
   var clearClerkKeychain: (@MainActor @Sendable () async throws -> Void)?
 
   public init(template: String = convexJWTTemplate) {
     self.template = template
   }
 
-  /// Hand the provider the client it authenticates, and bring Convex in line
-  /// with whatever session Clerk restored from the keychain.
-  ///
-  /// A ONE-SHOT, not a listener. This used to follow `Clerk.shared.auth.events`
-  /// itself, and `RectoAuth` follows the same stream: Clerk broadcasts to both
-  /// with no ordering between them, so on an A-to-B switch this side could reach
-  /// `loginFromCache()` — replacing the FFI auth bridge and its callback — while
-  /// A's subscriptions were still running and still writing into A's mirror.
-  /// Every transition after this one is `RectoAuth`'s, which freezes editing,
-  /// stops and awaits the sockets, and settles ownership first.
-  ///
-  /// Safe here because the transport is still being constructed: no socket
-  /// exists yet.
   public func bind(client: ConvexClientWithAuth<String>) async {
     self.client = client
   }
@@ -196,9 +184,36 @@ public final class ConvexTemplateAuthProvider: AuthProvider {
       return true
     } catch {
       guard clearingLocalCacheOnFailure else { throw error }
+      if let resetClerkRuntime {
+        do {
+          try await resetClerkRuntime()
+          return false
+        } catch {
+          if let clearClerkKeychain {
+            try await clearClerkKeychain()
+            return false
+          }
+          throw error
+        }
+      }
       if let clearClerkKeychain {
         try await clearClerkKeychain()
-      } else if RectoAuth.isClerkConfigured {
+        return false
+      }
+      if RectoAuth.isClerkConfigured {
+        let publishableKey = Clerk.shared.publishableKey
+        if !publishableKey.isEmpty {
+          do {
+            _ = try await Clerk.reconfigure(
+              publishableKey: publishableKey,
+              options: Clerk.shared.options
+            )
+            return false
+          } catch {
+            try await Clerk.clearAllKeychainItemsAndWait()
+            return false
+          }
+        }
         try await Clerk.clearAllKeychainItemsAndWait()
       }
       return false
