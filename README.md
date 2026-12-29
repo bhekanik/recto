@@ -13,7 +13,7 @@ export SPARKLE_BIN=/absolute/path/to/sparkle-2.11.1/bin
 export RECTO_CONVEX_URL=https://careful-capybara-416.convex.cloud
 export RECTO_CLERK_PUBLISHABLE_KEY=pk_live_...
 export RECTO_WEB_URL=https://writer.bhekani.com
-apple/scripts/release-mac.sh 0.1.21
+apple/scripts/release-mac.sh 0.1.24
 ```
 
 The signing Mac needs the Developer ID Application certificate for team `WAVMJLFY95`, the `recto-notary` Keychain profile, and the `com.bhekani.recto` Sparkle key in Keychain. Keep a secure backup of the Sparkle key. Publish the signed `appcast.xml` and `Recto.dmg` together on every release, because the app reads the feed from GitHub's latest release. On macOS 27, if `hdiutil create` fails with `No child processes`, package the stapled app directory with `diskutil image create from --volumeName Recto --format UDZO <stage> <dmg>` before signing and notarizing the disk image.
@@ -76,12 +76,28 @@ GitHub skips the [live Assist test](e2e/ai-accept-reject.spec.ts) because it has
 
 ## Deployment
 
-Hosted on Vercel (team **Planetary Escape**), Convex production, Clerk auth.
-**A merge to `main` does not deploy.** The Convex backend and the web app are built
-and released by hand from the maintainer's Mac. Production env vars (Convex URL,
-Clerk keys, deploy key) live in the Vercel project settings.
-Every push to `main` and every PR also runs the CI gate — `typecheck` + `biome` +
-`test` + `build` — via GitHub Actions ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)).
+Hosted on Vercel (team Planetary Escape) at `writer.bhekani.com`, with Convex production (`careful-capybara-416`) and Clerk production auth. `recto-dusky.vercel.app` redirects to `writer.bhekani.com` with HTTP 308.
+
+A merge to `main` does not deploy. The maintainer builds and releases Convex and the web app by hand from a clean checkout of `main`. Production env vars (Convex URL, Clerk keys, deploy key) live in the Vercel project settings.
+Every push to `main` and every PR runs the CI gate (`typecheck`, `biome`, `test`, and `build`) via GitHub Actions ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)).
+
+Deploy Convex first when `convex/` changed (check the plan with `--dry-run` first):
+
+```bash
+bunx convex deploy --dry-run
+bunx convex deploy
+```
+
+Build and deploy the web app prebuilt so Vercel does not run a remote build:
+
+```bash
+vercel pull --yes --environment=production
+printf '{"buildCommand":"bun run build"}\n' > /tmp/recto-vercel-local.json
+vercel build --prod --local-config /tmp/recto-vercel-local.json
+vercel deploy --prebuilt --prod
+```
+
+Use the temporary local config because `vercel.json` runs `npx convex deploy` inside `buildCommand` on production. Running Convex separately lets you verify the backend before you publish the web build.
 
 ### Production env (Convex deployment)
 
