@@ -340,7 +340,7 @@ private struct StudioCommands: Commands {
     }
 
     private var isSignedIn: Bool {
-        if case .signedIn = model.authStatus { true } else { false }
+        model.authStatus.hasLibraryAccess
     }
 
     @ViewBuilder
@@ -371,7 +371,7 @@ private struct StudioCommands: Commands {
     }
 
     private var documentCommands: PaletteLibrary {
-        guard case .signedIn = model.authStatus else { return PaletteLibrary() }
+        guard model.authStatus.hasLibraryAccess else { return PaletteLibrary() }
         return PaletteLibrary(
             isSignedIn: true,
             documents: model.documents,

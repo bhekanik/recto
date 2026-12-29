@@ -121,6 +121,10 @@ struct EditorStatusBarTests {
         #expect(SyncIndicator.label(state: .synced, pendingCount: 1) == "Saving")
         #expect(SyncIndicator.label(state: .diverged, pendingCount: 1) == "Saving")
         #expect(SyncIndicator.label(state: .failed, pendingCount: 1) == "Saving")
+        #expect(SyncIndicator.label(state: .synced, pendingCount: 0, isOffline: true) == "Offline")
+        #expect(SyncIndicator.label(state: .pending, pendingCount: 1, isOffline: true) == "Offline")
+        #expect(SyncIndicator.label(state: .diverged, pendingCount: 0, isOffline: true) == "Not synced")
+        #expect(SyncIndicator.label(state: .synced, pendingCount: 0, isBlocked: true, isOffline: true) == "Not synced")
     }
 
     @Test("a save that starts after a failure, or never settles, does not claim to be saved")
@@ -157,6 +161,7 @@ struct EditorStatusBarTests {
             (.failed, 0), (.failed, 1),
         ]
         let widths = samples.map { measureSyncIndicator(state: $0.0, pendingCount: $0.1) }
+            + [measureSyncIndicator(state: .synced, pendingCount: 0, isOffline: true)]
         let first = widths[0]
         #expect(first > 0)
         for (index, width) in widths.enumerated() {
@@ -167,11 +172,12 @@ struct EditorStatusBarTests {
         }
     }
 
-    private func measureSyncIndicator(state: SyncState, pendingCount: Int) -> CGFloat {
+    private func measureSyncIndicator(state: SyncState, pendingCount: Int, isOffline: Bool = false) -> CGFloat {
         let host = NSHostingView(rootView: SyncIndicator(
             state: state,
             pendingCount: pendingCount,
-            theme: .twilight
+            theme: .twilight,
+            isOffline: isOffline
         ))
         let window = NSWindow(contentViewController: NSViewController())
         window.contentView = host

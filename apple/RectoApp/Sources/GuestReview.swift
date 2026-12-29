@@ -5,6 +5,7 @@ import Observation
 import RectoEditor
 import RectoHistory
 import RectoSync
+import Synchronization
 
 extension ConvexFunction {
     static let reviewListSharedWithMe = "review:listSharedWithMe"
@@ -63,7 +64,8 @@ final class GuestReview {
     private var documentTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     private var backupTask: Task<Void, Never>?
-    private let backupQueue = DispatchQueue(label: "recto.guest-review.backup", qos: .utility)
+    private static let backupQueue = DispatchQueue(label: "recto.guest-review.backup", qos: .utility)
+    private nonisolated static let clearEpochs = Mutex<[String: UInt64]>([:])
     private var backupGeneration: UInt64 = 0
     private var terminateObserver: NSObjectProtocol?
     private var nodesSinceSnapshot = 0
@@ -76,6 +78,7 @@ final class GuestReview {
     }
 
     private let backupURL: URL
+    private let backupDirectoryKey: String
     private(set) var conflictingDraft: String?
     private(set) var backupError: String?
 
@@ -83,15 +86,44 @@ final class GuestReview {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func forgetAccount(_ owner: String) throws {
-        let folder = URL.applicationSupportDirectory.appending(path: "Recto/UnsentReviews").appending(path: digest(owner))
-        do {
-            try FileManager.default.removeItem(at: folder)
-        } catch CocoaError.fileNoSuchFile {}
+    nonisolated private static func directoryKey(for directory: URL) -> String {
+        directory.standardizedFileURL.path
+    }
+
+    nonisolated private static func currentEpoch(for key: String) -> UInt64 {
+        clearEpochs.withLock { $0[key] ?? 0 }
+    }
+
+    nonisolated private static func bumpEpoch(for key: String) {
+        clearEpochs.withLock { $0[key, default: 0] &+= 1 }
+    }
+
+    nonisolated static var defaultBackupDirectory: URL {
+        URL.applicationSupportDirectory.appending(path: "Recto/UnsentReviews")
+    }
+
+    static func forgetAccount(_ owner: String, in directory: URL = defaultBackupDirectory) throws {
+        bumpEpoch(for: directoryKey(for: directory))
+        let folder = directory.appending(path: digest(owner))
+        try backupQueue.sync {
+            do {
+                try FileManager.default.removeItem(at: folder)
+            } catch CocoaError.fileNoSuchFile {}
+        }
+    }
+
+    static func clearAllBackups(in directory: URL = defaultBackupDirectory) throws {
+        bumpEpoch(for: directoryKey(for: directory))
+        try backupQueue.sync {
+            do {
+                try FileManager.default.removeItem(at: directory)
+            } catch CocoaError.fileNoSuchFile {}
+        }
     }
 
     init(documentId: String, userId: String, api: any RectoAPI,
-         directory: URL = URL.applicationSupportDirectory.appending(path: "Recto/UnsentReviews")) {
+         directory: URL = GuestReview.defaultBackupDirectory) {
+        backupDirectoryKey = Self.directoryKey(for: directory)
         backupURL = directory.appending(path: Self.digest(userId)).appending(path: Self.digest(documentId))
         self.documentId = documentId
         self.userId = userId
@@ -130,7 +162,7 @@ final class GuestReview {
         backupGeneration &+= 1
         let url = backupURL
         do {
-            try backupQueue.sync { try Self.deleteBackup(at: url) }
+            try Self.backupQueue.sync { try Self.deleteBackup(at: url) }
             backupError = nil
         } catch {
             backupError = "Recto couldn’t clear the local copy of your suggestions."
@@ -155,7 +187,7 @@ final class GuestReview {
         let backup = Backup(original: savedMarkdown, text: text)
         let url = backupURL
         do {
-            try backupQueue.sync { try Self.writeBackup(backup, to: url) }
+            try Self.backupQueue.sync { try Self.writeBackup(backup, to: url) }
             backupError = nil
         } catch {
             backupError = "Recto couldn’t save these suggestions on this Mac. Send them before closing."
@@ -167,17 +199,24 @@ final class GuestReview {
         backupTask?.cancel()
         backupGeneration &+= 1
         let expectedGeneration = backupGeneration
+        let directoryKey = backupDirectoryKey
+        let expectedEpoch = Self.currentEpoch(for: directoryKey)
         let url = backupURL
         backupTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             guard let self, !Task.isCancelled, self.backupGeneration == expectedGeneration,
+                  Self.currentEpoch(for: directoryKey) == expectedEpoch,
                   self.role == .suggester, self.conflictingDraft == nil,
                   let liveStorage = self.storage else { return }
             let latestText = liveStorage.markdown
             let latestOriginal = self.savedMarkdown
             let isSending = self.sending
             let errorMessage: String? = await withCheckedContinuation { continuation in
-                self.backupQueue.async {
+                Self.backupQueue.async {
+                    guard Self.currentEpoch(for: directoryKey) == expectedEpoch else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
                     if !isSending && Self.sameUTF8(latestText, latestOriginal) {
                         do {
                             try Self.deleteBackup(at: url)
@@ -203,7 +242,7 @@ final class GuestReview {
     private func recover() -> String {
         let url = backupURL
         do {
-            let data = try backupQueue.sync { try Data(contentsOf: url) }
+            let data = try Self.backupQueue.sync { try Data(contentsOf: url) }
             let backup = try JSONDecoder().decode(Backup.self, from: data)
             if Self.sameUTF8(backup.text, savedMarkdown) {
                 removeBackup()
@@ -343,6 +382,10 @@ final class GuestReview {
 
     func stop() {
         flushBackup()
+        stopWithoutFlush()
+    }
+
+    func stopDiscardingBackup() {
         stopWithoutFlush()
     }
 

@@ -12,13 +12,14 @@ struct SyncIndicator: View {
     let theme: RectoEditorTheme
     /// Nothing in this document can sync until the writer acts.
     var isBlocked = false
+    var isOffline = false
 
     private static let font = NSFont.systemFont(ofSize: 12)
     private static let dotSize: CGFloat = 6
     private static let spacing: CGFloat = 8
     /// Widest of the four words, measured in the bar's 12 pt system font.
     static let labelMinWidth: CGFloat = {
-        let labels = ["Saving", "Saved", "Unsynced", "Not synced"]
+        let labels = ["Saving", "Saved", "Unsynced", "Not synced", "Offline"]
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
         return labels.map { ($0 as NSString).size(withAttributes: attributes).width }.max() ?? 60
     }()
@@ -31,8 +32,15 @@ struct SyncIndicator: View {
     private static let twilightWarning = NSColor.oklch(0.84, 0.1, 85)
     private static let paperWarning = NSColor.oklch(0.51, 0.11, 70)
 
-    static func label(state: SyncState, pendingCount: Int, isBlocked: Bool = false) -> String {
+    static func label(
+        state: SyncState,
+        pendingCount: Int,
+        isBlocked: Bool = false,
+        isOffline: Bool = false
+    ) -> String {
         if isBlocked { return "Not synced" }
+        if state == .diverged && pendingCount == 0 { return "Not synced" }
+        if isOffline { return "Offline" }
         if pendingCount > 0 { return "Saving" }
         return switch state {
         case .pending, .syncing: "Saving"
@@ -48,7 +56,7 @@ struct SyncIndicator: View {
                 .fill(Color(nsColor: dotColor))
                 .frame(width: Self.dotSize, height: Self.dotSize)
                 .accessibilityHidden(true)
-            Text(Self.label(state: state, pendingCount: pendingCount, isBlocked: isBlocked))
+            Text(Self.label(state: state, pendingCount: pendingCount, isBlocked: isBlocked, isOffline: isOffline))
                 .foregroundStyle(Color(nsColor: textColor))
                 .lineLimit(1)
                 .frame(minWidth: Self.labelMinWidth, maxWidth: Self.labelMinWidth, alignment: .leading)
@@ -57,7 +65,7 @@ struct SyncIndicator: View {
         .fixedSize()
         .help(helpText)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Self.label(state: state, pendingCount: pendingCount, isBlocked: isBlocked))
+        .accessibilityLabel(Self.label(state: state, pendingCount: pendingCount, isBlocked: isBlocked, isOffline: isOffline))
         .accessibilityValue(helpText)
     }
 
@@ -73,6 +81,8 @@ struct SyncIndicator: View {
 
     private var presentation: (dot: NSColor, text: NSColor) {
         if isBlocked { return (dangerColor, dangerColor) }
+        if state == .diverged && pendingCount == 0 { return (dangerColor, dangerColor) }
+        if isOffline { return (warningColor, warningColor) }
         if pendingCount > 0 {
             return (theme.ink3, theme.ink3)
         }
@@ -88,6 +98,7 @@ struct SyncIndicator: View {
 
     private var helpText: String {
         if isBlocked { return "This document can’t sync. Your changes are safe on this Mac." }
+        if isOffline { return "You’re offline. Your changes stay on this Mac and sync once you reconnect." }
         return switch state {
         case .synced: "This document matches Recto on the web."
         case .pending, .syncing: "Changes are saved locally and waiting to sync."

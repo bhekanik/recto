@@ -10,6 +10,7 @@ import SwiftUI
 struct CloudDocumentView: View {
     let localId: String
     let imageAuth: RectoAuth?
+    let isOffline: Bool
     let registry: DocumentSessionRegistry
     let api: (any RectoAPI)?
     /// The window's shared documents and pane commands; `nil` outside panes.
@@ -56,6 +57,7 @@ struct CloudDocumentView: View {
         registry: DocumentSessionRegistry,
         api: (any RectoAPI)? = nil,
         imageAuth: RectoAuth? = nil,
+        isOffline: Bool = false,
         panes: PaneContext? = nil,
         settings: StudioSettings = .shared
     ) {
@@ -63,6 +65,7 @@ struct CloudDocumentView: View {
         self.registry = registry
         self.api = api
         self.imageAuth = imageAuth
+        self.isOffline = isOffline
         self.panes = panes
         self.settings = settings
         _chrome = State(initialValue: EditorHostController(settings: settings))
@@ -211,6 +214,7 @@ struct CloudDocumentView: View {
         .onChange(of: settings.theme) { chrome.applySettings() }
         .onChange(of: settings.typewriter) { chrome.applySettings() }
         .onChange(of: settings.focusBlur) { chrome.applySettings() }
+        .onChange(of: isOffline) { syncCloudContext(for: model) }
         .onChange(of: styler.presentation) { _, presentation in
             vim.sync(seam: paneStorage(model).textView, presentation: presentation)
             chrome.applySettings()
@@ -341,16 +345,21 @@ struct CloudDocumentView: View {
     }
 
     private func cloudContext(_ model: CloudDocumentModel, convexId: String?) -> CloudDocumentContext? {
-        api.map { CloudDocumentContext(api: $0, convexId: convexId, syncForExport: { await model.syncForExport() }) }
+        guard !isOffline, let api else { return nil }
+        return CloudDocumentContext(api: api, convexId: convexId, syncForExport: { await model.syncForExport() })
+    }
+
+    private func syncCloudContext(for model: CloudDocumentModel, convexId: String? = nil) {
+        chrome.cloud = cloudContext(model, convexId: convexId ?? model.state.convexId)
+        history?.followVersions(chrome.cloud)
+        comments.follow(chrome.cloud)
+        review?.follow(chrome.cloud)
     }
 
     private func react(_ change: DocumentChanges.Change, _ model: CloudDocumentModel) {
         switch change {
         case .convexId(let convexId):
-            chrome.cloud = cloudContext(model, convexId: convexId)
-            history?.followVersions(chrome.cloud)
-            comments.follow(chrome.cloud)
-            review?.follow(chrome.cloud)
+            syncCloudContext(for: model, convexId: convexId)
         case .title(let title):
             chrome.documentTitle = title
         case .head:
@@ -644,7 +653,8 @@ struct CloudDocumentView: View {
             onSelect: choose
         ) {
             DocumentCloudStatus(
-                model: model, store: registry.store, webOrigin: webOrigin, theme: styler.theme, openInWeb: openInWeb)
+                model: model, store: registry.store, webOrigin: webOrigin, theme: styler.theme,
+                isOffline: isOffline, openInWeb: openInWeb)
         }
     }
 
@@ -857,6 +867,7 @@ private struct DocumentCloudStatus: View {
     let store: RectoStore
     let webOrigin: URL?
     let theme: RectoEditorTheme
+    let isOffline: Bool
     let openInWeb: (String?) -> Void
 
     var body: some View {
@@ -872,7 +883,8 @@ private struct DocumentCloudStatus: View {
                 state: isSaving ? wait.shown(model.state.syncState, lastSettled: lastSettled) : model.state.syncState,
                 pendingCount: wait == .slow ? pendingCount : 0,
                 theme: theme,
-                isBlocked: model.state.syncBlock != nil
+                isBlocked: model.state.syncBlock != nil,
+                isOffline: isOffline
             )
         }
         .onReceive(model.pendingEditCounts) { pendingCount = $0 }

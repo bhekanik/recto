@@ -12,15 +12,17 @@ enum LibrarySelection: Hashable {
 final class GuestLibrary {
     let userId: String
     private let api: any RectoAPI
+    private let backupDirectory: URL
     private(set) var documents: [GuestDocument] = []
     private(set) var failed = false
     private(set) var selected: GuestReview?
     private var subscription: Task<Void, Never>?
     private var drafts: [String: GuestReview] = [:]
 
-    init(userId: String, api: any RectoAPI) {
+    init(userId: String, api: any RectoAPI, backupDirectory: URL = GuestReview.defaultBackupDirectory) {
         self.userId = userId
         self.api = api
+        self.backupDirectory = backupDirectory
         follow()
     }
 
@@ -53,7 +55,7 @@ final class GuestLibrary {
                 draft.onSaved = nil
                 selected = draft
             } else {
-                selected = GuestReview(documentId: id, userId: userId, api: api)
+                selected = GuestReview(documentId: id, userId: userId, api: api, directory: backupDirectory)
                 selected?.open()
             }
         }
@@ -76,11 +78,21 @@ final class GuestLibrary {
         selected = nil
     }
 
-    func stop() {
+    func stop(discardingBackups: Bool = false) {
         subscription?.cancel()
-        selected?.stop()
+        if discardingBackups {
+            selected?.stopDiscardingBackup()
+        } else {
+            selected?.stop()
+        }
         selected = nil
-        for draft in drafts.values { draft.stop() }
+        for draft in drafts.values {
+            if discardingBackups {
+                draft.stopDiscardingBackup()
+            } else {
+                draft.stop()
+            }
+        }
         drafts.removeAll()
         documents = []
     }

@@ -534,16 +534,20 @@ so in exactly one order: freeze editing → stop and **await** every socket →
 `ConvexTemplateAuthProvider` no longer follows `Clerk.shared.auth.events`; Clerk
 broadcasts to every listener with no ordering between them, so a second listener
 could log Convex in as B while A's subscriptions were still delivering into A's
-mirror. `bind(client:)` does one login while the transport is still being
-constructed and no socket exists yet.
+mirror. `bind(client:)` stores the client reference during transport construction, and
+`RectoAuth.start()` owns the initial cached login.
 
-**A failed cached login is recorded as failed.** The session id is written only
-after `loginFromCache()` succeeds and cleared when it does not, and
-`RectoAuth.recoverConvexLoginIfNeeded()` is the quiesced retry to call on
-reconnect and on foreground. Recording the id first and ignoring the result left
-one transient failure suppressing every later attempt for that session — and a
-user with an empty outbox never reaches the drain's auth-error recovery, so
-their library simply never arrived.
+**A failed cached login is classified before locking out.** Transient network
+or 5xx failures during cold launch for the mirror's existing owner publish
+`.offlineCached(userId:)` with sync stopped so the writer can keep reading and
+editing locally while `RectoAuth.recoverConvexLoginIfNeeded()` retries on
+reconnect and foreground. Hard auth rejections (HTTP 401/403, revoked or
+expired sessions, missing credentials) sign out immediately, clear `UnsentReviews`,
+invalidate open sessions, and purge the mirror when clean; if unsynced offline
+work exists, it is retained under the previous owner just like an observed
+revocation. The session id is written only after `loginFromCache()` succeeds
+and cleared when it does not, so one transient failure never suppresses later
+retries.
 
 **One coordinator owns every Convex auth call.** `ConvexAuthCoordinator` is the
 single path for `login`/`logout` on the client — foreground resume, auth-error
