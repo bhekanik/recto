@@ -8,7 +8,7 @@ Press `⇧⌘;` or click the writing check button in the status bar. Choose `Che
 
 Click a marked word to open its issue. Press `⌥⌘;` to go to the next issue. Use the arrows to go back or forward. Select a correction, or choose `Edit it` to select the text in the editor. For a repeated mistake, `Change all` applies the same correction throughout the draft. Press `⌘Z` to undo the change.
 
-Choose `Dismiss` to hide an issue. Under `More`, add an unknown word to the dictionary or turn off a rule. Open `Check settings` in the panel or `Settings → Writing` to change the English variety, reading audience, style checks, dictionary or disabled rules. Automatic English follows your system language.
+Choose `Dismiss` to hide an issue. Under `More`, add an unknown word to the dictionary or turn off a rule. Use `This piece` and `Default language` near the top of the panel to set the document language or the default English variety. Open `Check settings` in the panel or `Settings → Writing` to change the reading audience, style checks, dictionary, or disabled rules (`Settings → Writing` also includes `Default language`). Automatic English follows your system language.
 
 Recto uses Mac spelling when it cannot load the English checker or detects another language. Preview has no marks.
 
@@ -62,18 +62,23 @@ To compare several wordings over time, [keep alternatives with the draft](compar
 | Yellow background | A sentence that is hard to read |
 | Darker yellow background | A sentence that is very hard to read |
 
-The status bar shows how many issues there are, or says that the check failed. Click it to open the panel.
+The status bar shows how many issues there are, or says that the check failed. Click it to open the panel. If the check fails to load, choose `Try again` in the panel to retry without reloading the page.
 
 The panel also shows the reading grade, how many sentences are hard to read, and the number of paragraphs and characters. The grade is the Automated Readability Index: the number of years of school a reader needs. Lower is easier.
 
 ## Change what the web checks
 
-Open the panel and choose `Check settings`.
+At the top of the Writing check panel, set the language controls:
 
-- `English` sets American, British, Australian, Canadian or Indian spelling. The default follows your browser.
+- `This piece` sets the language for the current document and stores it in frontmatter `lang:`. Switch out of Preview before you change it.
+- `Default language` sets American, British, Australian, Canadian, or Indian spelling, or `Match browser`. You can also set `Default language` from `View options`.
+
+Open `Check settings` in the panel for the rest:
+
 - `Written for` sets how hard a sentence can be before Recto marks it.
-- The style switches turn off passive voice, hard sentences, adverbs, or wordy and vague phrases.
-- Your dictionary and the checks you turned off are listed here. You can remove a word, or turn a check back on.
+- The `Style checks` switches turn off passive voice, hard sentences, adverbs, or wordy and vague phrases.
+- `Your dictionary` lets you add or remove words.
+- `Checks you turned off` lists disabled rules so you can turn a check back on.
 
 To bring back the issues you dismissed, choose `Show again` under the issues.
 
