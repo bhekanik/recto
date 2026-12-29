@@ -240,17 +240,17 @@ export function ViewMenuContent({
 					checked={settings.lint}
 					onChange={() => onRun("toggle-lint")}
 				/>
-				<div className="flex min-h-7 items-center justify-between gap-[var(--space-2)] pt-[var(--space-1)]">
+				<div className="flex flex-col gap-[var(--space-1)] pt-[var(--space-1)]">
 					<Label
 						htmlFor={defaultLanguageId}
-						className="shrink-0 whitespace-nowrap font-normal text-[var(--color-ink-primary)]"
+						className="font-normal text-[var(--color-ink-primary)]"
 					>
 						Default language
 					</Label>
 					<NativeSelect
 						id={defaultLanguageId}
 						size="sm"
-						className="min-w-0 max-w-44"
+						className="w-full"
 						value={settings.englishVariety}
 						onChange={(event) =>
 							settings.setEnglishVariety(
